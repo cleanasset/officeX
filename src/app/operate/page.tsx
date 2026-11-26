@@ -36,6 +36,8 @@ import Footer from "@/components/Footer";
 import EnquirySlideIn from "@/components/marketing/EnquirySlideIn";
 import { ModuleCoverFlow } from "@/components/marketing/ModuleCoverFlow";
 import OperatePricingSection from "@/components/operate/OperatePricingSection";
+import { getClientUserEmail, getClientAuthHeaders } from "@/lib/auth-storage";
+import { supabase } from "@/lib/supabase";
 
 export default function OperatePage() {
   const [slideInOpen, setSlideInOpen] = useState(false);
@@ -43,11 +45,37 @@ export default function OperatePage() {
     { modules?: string[] } | undefined
   >(undefined);
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
+  const [isSubscribed, setIsSubscribed] = useState(false);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
       sessionStorage.setItem("officex_active_operate_module", "operate_hub");
     }
+
+    async function checkSub() {
+      try {
+        let email = getClientUserEmail();
+        if (!email) {
+          try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (session?.user?.email) email = session.user.email.toLowerCase().trim();
+          } catch {}
+        }
+        if (email) {
+          const res = await fetch(`/api/subscription/status?email=${encodeURIComponent(email)}`, {
+            headers: { ...getClientAuthHeaders(), "x-user-email": email },
+            cache: "no-store",
+          });
+          if (res.ok) {
+            const d = await res.json();
+            if (d?.subscribed && d.plan !== "none" && d.plan !== "free") {
+              setIsSubscribed(true);
+            }
+          }
+        }
+      } catch {}
+    }
+    checkSub();
   }, []);
 
   const openEnquiry = (mod: string) => {
@@ -185,16 +213,27 @@ export default function OperatePage() {
             optical speed-gates, commercial leasing, and statutory compliance across 15M+ sq.ft.
           </p>
 
-          {/* Action CTAs — Sleek High-Conversion Pill Buttons */}
+          {/* Action CTAs — Context-aware for Active Subscribers vs Prospects */}
           <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 mb-6">
-            <button
-              onClick={() => openEnquiry("General Platform")}
-              className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm tracking-wide shadow-lg shadow-[#0D7B6C]/25 hover:shadow-xl hover:shadow-[#0D7B6C]/35 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
-            >
-              <Calendar className="w-4 h-4 text-emerald-200 group-hover:scale-110 transition-transform" />
-              <span>Request Walkthrough</span>
-              <ArrowRight className="w-4 h-4 text-emerald-100 group-hover:translate-x-1 transition-transform" />
-            </button>
+            {isSubscribed ? (
+              <a
+                href="#saas-modules"
+                className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm tracking-wide shadow-lg shadow-[#0D7B6C]/25 hover:shadow-xl hover:shadow-[#0D7B6C]/35 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-200" />
+                <span>Open Active Consoles</span>
+                <ArrowRight className="w-4 h-4 text-emerald-100 group-hover:translate-x-1 transition-transform" />
+              </a>
+            ) : (
+              <button
+                onClick={() => openEnquiry("General Platform")}
+                className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm tracking-wide shadow-lg shadow-[#0D7B6C]/25 hover:shadow-xl hover:shadow-[#0D7B6C]/35 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
+              >
+                <Calendar className="w-4 h-4 text-emerald-200 group-hover:scale-110 transition-transform" />
+                <span>Request Walkthrough</span>
+                <ArrowRight className="w-4 h-4 text-emerald-100 group-hover:translate-x-1 transition-transform" />
+              </button>
+            )}
 
             <a
               href="#saas-modules"
@@ -210,7 +249,7 @@ export default function OperatePage() {
               className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-teal-50 hover:bg-teal-100 text-[#0D7B6C] font-black text-xs sm:text-sm border border-teal-200/90 shadow-2xs hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
             >
               <CreditCard className="w-4 h-4 text-[#0D7B6C]" />
-              <span>Pricing &amp; Plans</span>
+              <span>{isSubscribed ? "Active Plan & Quota" : "Pricing & Plans"}</span>
             </a>
           </div>
 
@@ -324,23 +363,27 @@ export default function OperatePage() {
                           href={product.landingRoute}
                           className="px-5 py-2.5 bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold rounded-xl text-xs sm:text-sm transition-all shadow-sm flex items-center gap-2 group cursor-pointer"
                         >
-                          <span>Explore {product.name} Service</span>
+                          <span>{isSubscribed ? `Open ${product.name}` : `Explore ${product.name} Service`}</span>
                           <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-1" />
                         </Link>
-                        <Link
-                          href={product.landingRoute}
-                          className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs sm:text-sm transition-all cursor-pointer flex items-center gap-1.5"
-                        >
-                          <span>Live Portal Demo</span>
-                          <ArrowUpRight size={13} />
-                        </Link>
-                        <button
-                          type="button"
-                          onClick={() => openEnquiry(product.name)}
-                          className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-600 font-bold rounded-xl text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all cursor-pointer"
-                        >
-                          Enquire
-                        </button>
+                        {!isSubscribed && (
+                          <>
+                            <Link
+                              href={product.landingRoute}
+                              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs sm:text-sm transition-all cursor-pointer flex items-center gap-1.5"
+                            >
+                              <span>Live Portal Demo</span>
+                              <ArrowUpRight size={13} />
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => openEnquiry(product.name)}
+                              className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-600 font-bold rounded-xl text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all cursor-pointer"
+                            >
+                              Enquire
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -647,19 +690,38 @@ export default function OperatePage() {
             Join 450+ commercial properties managing operations, rent, and compliance on OfficeX.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-4">
-            <button
-              type="button"
-              onClick={() => openEnquiry("Enterprise Onboarding")}
-              className="px-7 py-3.5 bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-semibold rounded-xl text-sm shadow-sm transition-all flex items-center gap-2 cursor-pointer"
-            >
-              Launch Live Platform ↗
-            </button>
-            <button
-              onClick={() => openEnquiry("Enterprise Onboarding")}
-              className="px-7 py-3.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold rounded-xl text-sm border border-slate-200 transition-all cursor-pointer"
-            >
-              Talk to Operations Team
-            </button>
+            {isSubscribed ? (
+              <>
+                <a
+                  href="#saas-modules"
+                  className="px-7 py-3.5 bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-semibold rounded-xl text-sm shadow-sm transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  Open Active Modules ↗
+                </a>
+                <Link
+                  href="/operate/subscription"
+                  className="px-7 py-3.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold rounded-xl text-sm border border-slate-200 transition-all cursor-pointer"
+                >
+                  Manage Plan &amp; Quota
+                </Link>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openEnquiry("Enterprise Onboarding")}
+                  className="px-7 py-3.5 bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-semibold rounded-xl text-sm shadow-sm transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  Launch Live Platform ↗
+                </button>
+                <button
+                  onClick={() => openEnquiry("Enterprise Onboarding")}
+                  className="px-7 py-3.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold rounded-xl text-sm border border-slate-200 transition-all cursor-pointer"
+                >
+                  Talk to Operations Team
+                </button>
+              </>
+            )}
           </div>
         </div>
       </section>

@@ -354,19 +354,21 @@ export default function ComplianceCalendarProductPage() {
                       <span>{isSubscribed ? "Launch Compliance Center" : "Start 14-Day Free Trial"}</span>
                       <ArrowRight size={15} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenWorkspace("compliance")}
-                      className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
-                    >
-                      <ShieldCheck size={15} className="text-[#0D7B6C]" />
-                      <span>Interactive Audit Radar</span>
-                    </button>
+                    {!isSubscribed && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenWorkspace("compliance")}
+                        className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
+                      >
+                        <ShieldCheck size={15} className="text-[#0D7B6C]" />
+                        <span>Interactive Audit Radar</span>
+                      </button>
+                    )}
                     <Link
                       href="/operate/pricing?mode=standalone&module=compliance"
                       className="px-5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
                     >
-                      <span>View Compliance Pricing</span>
+                      <span>{isSubscribed ? "Active Plan" : "View Compliance Pricing"}</span>
                       <ArrowRight size={14} className="text-[#0D7B6C]" />
                     </Link>
                   </div>

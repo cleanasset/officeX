@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { occupant, contract, space, building, property, contractCharge, organization, billingEntity } from "@/db/schema";
+import { occupant, contract, space, building, property, contractCharge, rentStep, organization, billingEntity } from "@/db/schema";
 import { validatePanFormat, validateGstinFormat, validateCinFormat, validatePincodeFormat, validatePhoneFormat } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import { checkOwnerTenantIdentityOverlap } from "@/lib/rent-roll/counterparty-guard";
-import { eq, and, sql, desc, or, ilike } from "drizzle-orm";
+import {
+  computeContractFinancialSummary,
+  roundInr,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+import { eq, and, sql, desc, asc, or, ilike } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
@@ -69,17 +73,64 @@ export async function GET(req: Request) {
 
     // Fetch all properties for this org to resolve unleased tenant property associations (strictly org-isolated)
     const orgProperties = await db
-      .select({ id: property.id, name: property.property_name })
+      .select({
+        id: property.id,
+        name: property.property_name,
+        totalAreaSqft: property.total_leasable_area_sqft,
+      })
       .from(property)
       .where(and(eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`));
     const propMap = new Map<string, string>();
+    const propAreaMap = new Map<string, number>();
     for (const p of orgProperties) {
       propMap.set(p.id, p.name);
+      propAreaMap.set(p.id, Number(p.totalAreaSqft || 0));
       if (p.name) propMap.set(p.name.toLowerCase().trim(), p.name);
     }
 
-    // Fetch all contract charges for accurate rent & CAM
-    const chargesMap: Record<string, { rent: number; cam: number }> = {};
+    const contractSpaceAreaMap = new Map<string, number>();
+    for (const item of list) {
+      if (item.contract?.id) {
+        const spArea = Number(
+          (item.space as any)?.usable_area_sqft ||
+            (item.space as any)?.chargeable_area_sqft ||
+            (item.space as any)?.carpet_area_sqft ||
+            0
+        );
+        if (spArea > 0) contractSpaceAreaMap.set(item.contract.id, spArea);
+      }
+    }
+
+    // Fetch all rent steps to extract actual escalation rates configured per charge
+    const steps = await db
+      .select()
+      .from(rentStep)
+      .where(and(eq(rentStep.org_id, auth.orgId), sql`${rentStep.deleted_at} IS NULL`))
+      .orderBy(asc(rentStep.step_no));
+    const chargeEscMap = new Map<string, { pct: number; cycleMonths: number }>();
+    for (const st of steps) {
+      const escVal = Number(st.escalation_value || 0);
+      if (st.contract_charge_id && escVal > 0 && !chargeEscMap.has(st.contract_charge_id)) {
+        chargeEscMap.set(st.contract_charge_id, {
+          pct: escVal,
+          cycleMonths: Number(st.cycle_months || 12),
+        });
+      }
+    }
+
+    // Fetch all contract charges for accurate rent, CAM, parking & utility totals
+    const chargesMap: Record<
+      string,
+      {
+        rent: number;
+        cam: number;
+        parking: number;
+        utility: number;
+        derivedArea: number;
+        escalationPct: number | null;
+        escalationCycleMonths: number;
+      }
+    > = {};
     const charges = await db
       .select()
       .from(contractCharge)
@@ -90,12 +141,49 @@ export async function GET(req: Request) {
         )
       );
     for (const ch of charges) {
-      if (!chargesMap[ch.contract_id]) chargesMap[ch.contract_id] = { rent: 0, cam: 0 };
-      const val = parseFloat(ch.rate || "0");
+      if (!chargesMap[ch.contract_id]) {
+        chargesMap[ch.contract_id] = {
+          rent: 0,
+          cam: 0,
+          parking: 0,
+          utility: 0,
+          derivedArea: 0,
+          escalationPct: null,
+          escalationCycleMonths: 12,
+        };
+      }
+      if (ch.is_included) continue;
+
+      const rawRate = parseFloat(ch.rate || "0") || 0;
+      const monthlyRate = ch.rate_period === "year" ? rawRate / 12 : rawRate;
+      const basis = (ch.calc_basis || "").toLowerCase();
+      const contractArea = contractSpaceAreaMap.get(ch.contract_id) || 0;
+
+      let lineAmount = 0;
+      if (basis === "per_area" || basis === "per_sqft" || basis === "per_seat" || basis === "per_slot") {
+        const qty = parseFloat(ch.quantity_basis || "0") || contractArea || 1;
+        lineAmount = roundInr(monthlyRate * qty);
+        if ((basis === "per_area" || basis === "per_sqft") && qty > 0 && chargesMap[ch.contract_id].derivedArea === 0) {
+          chargesMap[ch.contract_id].derivedArea = qty;
+        }
+      } else {
+        const qty = parseFloat(ch.quantity_basis || "1") || 1;
+        lineAmount = roundInr(monthlyRate * qty);
+      }
+
       if (ch.component === "base_rent" || ch.invoice_group === "rent") {
-        chargesMap[ch.contract_id].rent += val;
+        chargesMap[ch.contract_id].rent = roundInr(chargesMap[ch.contract_id].rent + lineAmount);
+        const stepEsc = chargeEscMap.get(ch.id);
+        if (stepEsc && chargesMap[ch.contract_id].escalationPct === null) {
+          chargesMap[ch.contract_id].escalationPct = stepEsc.pct;
+          chargesMap[ch.contract_id].escalationCycleMonths = stepEsc.cycleMonths;
+        }
       } else if (ch.component === "cam" || ch.invoice_group === "cam") {
-        chargesMap[ch.contract_id].cam += val;
+        chargesMap[ch.contract_id].cam = roundInr(chargesMap[ch.contract_id].cam + lineAmount);
+      } else if (ch.component === "parking" || ch.component === "parking_slot" || ch.invoice_group === "parking") {
+        chargesMap[ch.contract_id].parking = roundInr(chargesMap[ch.contract_id].parking + lineAmount);
+      } else if (ch.invoice_group === "utility") {
+        chargesMap[ch.contract_id].utility = roundInr(chargesMap[ch.contract_id].utility + lineAmount);
       }
     }
 
@@ -138,6 +226,7 @@ export async function GET(req: Request) {
         }
       }
 
+      const hasContract = Boolean(item.contract);
       let contractMeta: any = {};
       if (item.contract?.source_row_id && item.contract.source_row_id.startsWith("{")) {
         try {
@@ -145,66 +234,160 @@ export async function GET(req: Request) {
         } catch { }
       }
 
-      const rentRate = item.contract
-        ? chargesMap[item.contract.id]?.rent || Number((item.contract as any)?.base_rent_rate || 0)
+      const chSummary = hasContract && item.contract ? chargesMap[item.contract.id] : undefined;
+      const rentRate = hasContract
+        ? roundInr(chSummary?.rent || Number((item.contract as any)?.base_rent_rate || 0))
         : 0;
-      const camRate = item.contract ? chargesMap[item.contract.id]?.cam || 0 : 0;
-      const lockIn = item.contract?.lock_in_period_days
-        ? Math.round(item.contract.lock_in_period_days / 30)
-        : Number(contractMeta.lock_in_months || 0);
-      const noticePeriod = item.contract?.notice_period_days
-        ? Math.round(item.contract.notice_period_days / 30)
-        : Number(contractMeta.notice_period_months || 0);
-      const escalationStr = contractMeta.escalation_pct
-        ? `${contractMeta.escalation_pct}%`
-        : (item.contract as any)?.escalation_value || "5%";
+      const camRate = hasContract ? roundInr(chSummary?.cam || 0) : 0;
+      const parkingRate = hasContract ? roundInr(chSummary?.parking || 0) : 0;
+      const utilityRate = hasContract ? roundInr(chSummary?.utility || 0) : 0;
 
-      if (!seenOccupants.has(occ.id)) {
-        seenOccupants.set(occ.id, {
-          id: occ.id,
-          tenant_name: occMeta.legal_name || occ.occupant_name,
-          trade_name: occMeta.trade_name || occ.occupant_name,
-          occupant_code: occ.occupant_code,
-          occupant_type: occ.occupant_type,
-          company_type: occ.occupant_type === "individual" ? "sole_proprietorship" : "pvt_ltd",
-          pan: occ.pan_number,
-          gstin: occ.gst_number,
-          cin: occMeta.cin_number || occMeta.cin || "",
-          cin_number: occMeta.cin_number || occMeta.cin || "",
-          signatory_name: occMeta.signatory_name || "",
-          signatory_designation: occMeta.signatory_designation || "",
-          alt_contact_name: occMeta.alt_contact_name || "",
-          alt_contact_phone: occMeta.alt_contact_phone || "",
-          email: occ.email,
-          phone: occ.phone,
-          address: occ.address,
-          billing_address: occ.address,
-          city: occ.city || occMeta.city || "",
-          state: occ.state || occMeta.state || "",
-          postal_code: occ.postal_code || occMeta.postal_code || occMeta.pincode || "",
-          pincode: occ.postal_code || occMeta.postal_code || occMeta.pincode || "",
-          industry_sector: occ.industry_sector || occMeta.industry_type || "IT & Software",
-          status: occ.occupant_status || "active",
-          portal_status: (item.contract && (item.contract.contract_status === "active" || (item.contract as any).contract_status === "pending_acceptance")) || occ.occupant_status === "active" ? "active" : "pending",
-          is_activated: Boolean(item.contract) || occ.occupant_status === "active",
-          property_id: associatedPropId,
-          property_name: associatedPropName,
-          unit_number: item.space?.space_name || "--",
-          space_code: item.space?.space_code || "--",
-          area_sqft: Number((item.space as any)?.usable_area_sqft || (item.space as any)?.chargeable_area_sqft || 0),
-          lease_status: item.contract ? (item.contract.contract_status === "active" ? "Active Lease" : item.contract.contract_status) : "Unassigned",
-          contract_id: item.contract?.id || null,
-          contract_code: item.contract?.contract_code || null,
-          start_date: item.contract?.start_date || null,
-          end_date: item.contract?.end_date || null,
-          base_rent_rate: rentRate,
-          cam_rate: camRate,
-          gross_monthly_rent: rentRate,
-          deposit_amount_inr: Number(item.contract?.deposit_amount_inr || 0),
-          escalation_value: escalationStr,
-          lock_in_months: lockIn,
-          notice_period_months: noticePeriod,
-        });
+      const lockIn = hasContract
+        ? contractMeta.lock_in_months !== undefined && contractMeta.lock_in_months !== null
+          ? Number(contractMeta.lock_in_months)
+          : item.contract?.lock_in_period_days
+          ? Math.round(item.contract.lock_in_period_days / 30)
+          : 0
+        : 0;
+      const noticePeriod = hasContract
+        ? item.contract?.notice_period_days
+          ? Math.round(item.contract.notice_period_days / 30)
+          : Number(contractMeta.notice_period_months || 0)
+        : 0;
+
+      const resolvedEscalationPct = hasContract
+        ? contractMeta.escalation_pct !== undefined && contractMeta.escalation_pct !== null
+          ? Number(contractMeta.escalation_pct)
+          : chSummary?.escalationPct ?? (
+              (item.contract as any)?.escalation_value !== undefined && (item.contract as any)?.escalation_value !== null
+                ? Number((item.contract as any).escalation_value)
+                : null
+            )
+        : null;
+      const escalationStr =
+        hasContract && resolvedEscalationPct !== null && Number.isFinite(resolvedEscalationPct) && resolvedEscalationPct > 0
+          ? `${resolvedEscalationPct}%`
+          : null;
+      const escalationCycleMonths = chSummary?.escalationCycleMonths || 12;
+      const escalationFrequency =
+        hasContract && escalationStr
+          ? contractMeta.escalation_frequency ||
+            (escalationCycleMonths === 3
+              ? "Quarterly"
+              : escalationCycleMonths === 24
+              ? "Biannual"
+              : escalationCycleMonths === 36
+              ? "Triennial"
+              : "Annual")
+          : null;
+
+      const financialSummary = hasContract
+        ? computeContractFinancialSummary({
+            startDate: item.contract?.start_date || undefined,
+            endDate: item.contract?.end_date || undefined,
+            fitoutDays: Number(contractMeta.fitout_days) || 0,
+            camPayableDuringFitout: contractMeta.cam_payable_during_fitout === true,
+            monthlyRent: rentRate,
+            camMonthly: camRate,
+            carParkingMonthly: parkingRate,
+            twoWheelerMonthly: 0,
+            fixedUtilityMonthly: utilityRate,
+            securityDeposit: Number(item.contract?.deposit_amount_inr || 0),
+            gstRatePercent: 18,
+            tdsPolicy: contractMeta.tds_policy,
+            escalationPct: resolvedEscalationPct || 0,
+            escalationFrequency: escalationFrequency || "Annual",
+          })
+        : null;
+
+      const spaceAreaSqft = hasContract
+        ? Number(
+            (item.space as any)?.usable_area_sqft ||
+              (item.space as any)?.chargeable_area_sqft ||
+              (item.space as any)?.carpet_area_sqft ||
+              chSummary?.derivedArea ||
+              0
+          )
+        : 0;
+
+      const formattedTenant = {
+        id: occ.id,
+        tenant_name: occMeta.legal_name || occ.occupant_name,
+        trade_name: occMeta.trade_name || occ.occupant_name,
+        occupant_code: occ.occupant_code,
+        occupant_type: occ.occupant_type,
+        company_type: occ.occupant_type === "individual" ? "sole_proprietorship" : "pvt_ltd",
+        pan: occ.pan_number,
+        gstin: occ.gst_number,
+        cin: occMeta.cin_number || occMeta.cin || "",
+        cin_number: occMeta.cin_number || occMeta.cin || "",
+        signatory_name: occMeta.signatory_name || "",
+        signatory_designation: occMeta.signatory_designation || "",
+        alt_contact_name: occMeta.alt_contact_name || "",
+        alt_contact_phone: occMeta.alt_contact_phone || "",
+        email: occ.email,
+        phone: occ.phone,
+        address: occ.address,
+        billing_address: occ.address,
+        city: occ.city || occMeta.city || "",
+        state: occ.state || occMeta.state || "",
+        postal_code: occ.postal_code || occMeta.postal_code || occMeta.pincode || "",
+        pincode: occ.postal_code || occMeta.postal_code || occMeta.pincode || "",
+        industry_sector: occ.industry_sector || occMeta.industry_type || "IT & Software",
+        status: occ.occupant_status || "active",
+        portal_status:
+          item.contract && (item.contract.contract_status === "active" || (item.contract as any).contract_status === "pending_acceptance")
+            ? "active"
+            : occ.occupant_status === "active"
+            ? "active"
+            : "pending",
+        is_activated: Boolean(item.contract) || occ.occupant_status === "active",
+        has_contract: hasContract,
+        property_id: associatedPropId,
+        property_name: associatedPropName,
+        property_total_sqft: associatedPropId ? propAreaMap.get(associatedPropId) || 0 : 0,
+        unit_number: hasContract ? item.space?.space_name || "--" : "--",
+        space_code: hasContract ? item.space?.space_code || "--" : "--",
+        area_sqft: spaceAreaSqft,
+        lease_status: item.contract
+          ? item.contract.contract_status === "active"
+            ? "Active Lease"
+            : item.contract.contract_status
+          : "Unassigned",
+        contract_id: item.contract?.id || null,
+        contract_code: item.contract?.contract_code || null,
+        start_date: item.contract?.start_date || null,
+        end_date: item.contract?.end_date || null,
+        rcd_date: contractMeta.rcd_date || item.contract?.commencement_date || null,
+        fitout_days: hasContract ? Number(contractMeta.fitout_days || 0) : 0,
+        billing_entity: hasContract ? contractMeta.billing_entity || null : null,
+        payment_terms: hasContract ? contractMeta.payment_terms || null : null,
+        base_rent_rate: rentRate,
+        cam_rate: camRate,
+        parking_rate: parkingRate,
+        utility_rate: utilityRate,
+        subtotal_excl_gst: financialSummary ? financialSummary.steadyState.subtotalExclGst : 0,
+        gst_amount: financialSummary ? financialSummary.steadyState.gstAmount : 0,
+        gross_monthly_rent: financialSummary ? financialSummary.steadyState.grossInclGst : 0,
+        tds_deducted: financialSummary ? financialSummary.steadyState.tdsTotal : 0,
+        net_monthly_receivable: financialSummary ? financialSummary.steadyState.netReceivable : 0,
+        tds_policy: financialSummary ? financialSummary.tdsPolicy : null,
+        deposit_amount_inr: hasContract ? Number(item.contract?.deposit_amount_inr || 0) : 0,
+        escalation_value: escalationStr,
+        escalation_frequency: escalationFrequency,
+        lock_in_months: lockIn,
+        lock_in_end_date: hasContract ? contractMeta.lock_in_end_date || null : null,
+        notice_period_months: noticePeriod,
+        tenure_label: financialSummary ? financialSummary.tenure.label : null,
+      };
+
+      const existing = seenOccupants.get(occ.id);
+      if (
+        !existing ||
+        (!existing.contract_id && formattedTenant.contract_id) ||
+        (formattedTenant.lease_status === "Active Lease" && existing.lease_status !== "Active Lease")
+      ) {
+        seenOccupants.set(occ.id, formattedTenant);
       }
     }
 
@@ -299,7 +482,7 @@ export async function POST(req: Request) {
       if (landlordOrg) {
         let landlordMeta: any = {};
         if (landlordOrg.source_row_id && typeof landlordOrg.source_row_id === "string" && landlordOrg.source_row_id.startsWith("{")) {
-          try { landlordMeta = JSON.parse(landlordOrg.source_row_id); } catch {}
+          try { landlordMeta = JSON.parse(landlordOrg.source_row_id); } catch { }
         }
         if (landlordMeta.pan) ownerPans.push(landlordMeta.pan);
         if (landlordMeta.gstin) ownerGstins.push(landlordMeta.gstin);
@@ -325,7 +508,7 @@ export async function POST(req: Request) {
             if (pMeta.email) ownerEmails.push(pMeta.email);
             if (pMeta.pan) ownerPans.push(pMeta.pan);
             if (pMeta.gstin) ownerGstins.push(pMeta.gstin);
-          } catch {}
+          } catch { }
         }
       }
 

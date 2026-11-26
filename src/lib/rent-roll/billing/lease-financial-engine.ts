@@ -167,15 +167,15 @@ export function calculateLeaseTenure(startYmd?: string, endYmd?: string): LeaseT
       ? `${exactMonths} Months${years > 0 && months === 0 ? ` (${years} ${years === 1 ? "Year" : "Years"})` : ""}`
       : `${parts.join(" ")} (${totalDays.toLocaleString("en-IN")} Days)`;
 
-  // Check if end date stops slightly short (1..20 days) of an exact annual anniversary
+  // Check if end date stops slightly short (1..20 days) or slightly overshoots (1..3 days) an exact annual anniversary
   let shortNote: string | null = null;
   let suggestedFullPeriodEndDate: string | null = null;
   let suggestedFullYears: number | null = null;
   let daysShortOfFullPeriod = 0;
 
   if (days > 0) {
-    const candidateYears = months >= 11 ? years + 1 : null;
-    if (candidateYears && candidateYears >= 1) {
+    if (months >= 11) {
+      const candidateYears = years + 1;
       const exactFullEnd = addDaysYmd(addMonthsYmd(startYmd, candidateYears * 12), -1);
       const diff = diffDaysInclusiveYmd(endYmd, exactFullEnd) - 1;
       if (diff > 0 && diff <= 20) {
@@ -184,6 +184,12 @@ export function calculateLeaseTenure(startYmd?: string, endYmd?: string): LeaseT
         daysShortOfFullPeriod = diff;
         shortNote = `${diff} ${diff === 1 ? "day" : "days"} short of exact ${candidateYears}-Year end date (${formatDisplayDateInr(exactFullEnd)})`;
       }
+    } else if (years >= 1 && months === 0 && days >= 1 && days <= 3) {
+      const exactFullEnd = addDaysYmd(addMonthsYmd(startYmd, years * 12), -1);
+      suggestedFullPeriodEndDate = exactFullEnd;
+      suggestedFullYears = years;
+      daysShortOfFullPeriod = 0;
+      shortNote = `${days} ${days === 1 ? "day" : "days"} past exact ${years}-Year end date (${formatDisplayDateInr(exactFullEnd)})`;
     }
   }
 
@@ -521,5 +527,126 @@ export function computeInvoiceDueDateYmd(
 
   const dueDays = fallbackNoticeDays ? Math.min(30, Math.max(7, fallbackNoticeDays)) : 15;
   return addDaysYmd(periodStartYmd, dueDays);
+}
+
+/**
+ * Computes the inclusive calendar end date for a period of `months` starting at `startYmd`
+ * (e.g. 2026-11-01 + 12M -> 2027-10-31; 2026-11-01 + 24M -> 2028-10-31), optionally clamped to `maxEndYmd`.
+ */
+export function computeInclusivePeriodEndYmd(
+  startYmd?: string | null,
+  months?: number,
+  maxEndYmd?: string | null
+): string {
+  const m = Math.max(0, Math.trunc(Number(months) || 0));
+  if (!startYmd || !parseLocalYmd(startYmd) || m <= 0) return "";
+  const rawEnd = addDaysYmd(addMonthsYmd(startYmd, m), -1);
+  if (maxEndYmd && parseLocalYmd(maxEndYmd) && rawEnd > maxEndYmd) {
+    return maxEndYmd;
+  }
+  return rawEnd;
+}
+
+export interface LockInSyncResult {
+  lockInMonths: number;
+  lockInEndDate: string;
+  lockBaseDate: string;
+  maxLockInMonths: number;
+}
+
+/**
+ * Keeps Lock-in Period (months & inclusive Lock-in End Date) synchronized with Contract Start Date,
+ * Contract End Date, Fit-out Days, and Commencement Anchor ("handover" vs "rcd").
+ */
+export function syncContractLockIn(params: {
+  startDate?: string;
+  endDate?: string;
+  fitoutDays?: number | string;
+  lockInCommencement?: "handover" | "rcd";
+  currentLockInMonths?: string | number;
+  explicitZero?: boolean;
+  forceAutoRecalc?: boolean;
+}): LockInSyncResult {
+  const fit = Math.max(0, Math.trunc(Number(params.fitoutDays) || 0));
+  const hasStart = Boolean(params.startDate && parseLocalYmd(params.startDate));
+  const lockBaseDate = hasStart
+    ? params.lockInCommencement === "rcd" && fit > 0
+      ? addDaysYmd(params.startDate!, fit)
+      : params.startDate!
+    : "";
+
+  const fullTenure = calculateLeaseTenure(params.startDate, params.endDate);
+  const baseTenure = lockBaseDate && params.endDate
+    ? calculateLeaseTenure(lockBaseDate, params.endDate)
+    : fullTenure;
+
+  let maxLockInMonths = 0;
+  if (fullTenure.valid) {
+    if (params.lockInCommencement === "rcd" && !baseTenure.valid) {
+      maxLockInMonths = 0;
+    } else {
+      maxLockInMonths = Math.max(
+        1,
+        baseTenure.valid ? baseTenure.approxTotalMonths : fullTenure.approxTotalMonths
+      );
+    }
+  }
+
+  if (params.explicitZero && !params.forceAutoRecalc) {
+    return {
+      lockInMonths: 0,
+      lockInEndDate: "",
+      lockBaseDate,
+      maxLockInMonths,
+    };
+  }
+
+  const curM = Math.max(0, Math.trunc(Number(params.currentLockInMonths) || 0));
+
+  if (!hasStart) {
+    const m = params.forceAutoRecalc || curM <= 0 ? 12 : curM;
+    return {
+      lockInMonths: m,
+      lockInEndDate: "",
+      lockBaseDate: "",
+      maxLockInMonths,
+    };
+  }
+
+  if (!fullTenure.valid) {
+    const m = params.forceAutoRecalc || curM <= 0 ? 12 : curM;
+    return {
+      lockInMonths: m,
+      lockInEndDate: m > 0 ? computeInclusivePeriodEndYmd(lockBaseDate, m) : "",
+      lockBaseDate,
+      maxLockInMonths: 0,
+    };
+  }
+
+  if (maxLockInMonths <= 0) {
+    return {
+      lockInMonths: 0,
+      lockInEndDate: "",
+      lockBaseDate,
+      maxLockInMonths: 0,
+    };
+  }
+
+  const effectiveMonths =
+    params.forceAutoRecalc || curM <= 0
+      ? Math.min(12, maxLockInMonths)
+      : Math.min(curM, maxLockInMonths);
+
+  const lockInEndDate =
+    effectiveMonths > 0
+      ? computeInclusivePeriodEndYmd(lockBaseDate, effectiveMonths, params.endDate)
+      : "";
+
+  return {
+    lockInMonths: effectiveMonths,
+    lockInEndDate,
+    lockBaseDate,
+    maxLockInMonths,
+  };
 }
 

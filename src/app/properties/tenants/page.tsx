@@ -70,6 +70,17 @@ export default function TenantDirectoryPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [hierarchyModalOpen, setHierarchyModalOpen] = useState(false);
   const [hierarchyTab, setHierarchyTab] = useState<HierarchyTab>("tenant");
+  const [contractModalTarget, setContractModalTarget] = useState<{ propertyId?: string; occupantId?: string }>({});
+
+  const openContractSetupForTenant = (tenant: any) => {
+    setSelectedTenantDetails(null);
+    setContractModalTarget({
+      propertyId: tenant?.property_id || undefined,
+      occupantId: tenant?.id || undefined,
+    });
+    setHierarchyTab("contract");
+    setHierarchyModalOpen(true);
+  };
 
   // Restore wizard if page is refreshed in the middle of step 2, 3, etc.
   useWizardDraftResume(setHierarchyModalOpen, setHierarchyTab);
@@ -522,13 +533,24 @@ export default function TenantDirectoryPage() {
                           {t.pan || t.pan_number || "—"}
                         </td>
                         <td className="py-3.5 px-4 text-slate-600 font-medium">
-                          {t.unit_number || t.space_code || "—"}
+                          {t.contract_id && t.unit_number && t.unit_number !== "--"
+                            ? t.unit_number
+                            : t.contract_id && t.space_code && t.space_code !== "--"
+                            ? t.space_code
+                            : (
+                              <span className="text-[11px] text-amber-700 font-semibold">Pending Contract</span>
+                            )}
                         </td>
                         <td className="py-3.5 px-4">
-                          {t.is_activated || t.portal_status === "active" || t.lease_status === "Active Lease" || t.status === "active" ? (
+                          {t.contract_id && (t.is_activated || t.portal_status === "active" || t.lease_status === "Active Lease" || t.status === "active") ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-800 border border-emerald-200">
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                               Live on OfficeX
+                            </span>
+                          ) : !t.contract_id ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-50 text-amber-800 border border-amber-200">
+                              <Clock size={10} className="text-amber-600" />
+                              Contract Pending
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-50 text-amber-800 border border-amber-200">
@@ -595,16 +617,31 @@ export default function TenantDirectoryPage() {
                               </button>
                             )}
 
-                            {/* View Executed Contract Modal */}
-                            <button
-                              type="button"
-                              onClick={(e) => handleOpenContractViewer(t, e)}
-                              className="px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F8B7D] font-bold text-xs transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                              title="View Executed Commercial Lease Contract"
-                            >
-                              <FileText size={12} />
-                              <span>Contract →</span>
-                            </button>
+                            {/* View Executed Contract or Complete Contract Setup */}
+                            {t.contract_id ? (
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenContractViewer(t, e)}
+                                className="px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F8B7D] font-bold text-xs transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                title="View Executed Commercial Lease Contract"
+                              >
+                                <FileText size={12} />
+                                <span>Contract →</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openContractSetupForTenant(t);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-xs transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                title="Complete Step 3 Commercial Lease Contract"
+                              >
+                                <FileText size={12} />
+                                <span>Add Contract →</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -635,16 +672,25 @@ export default function TenantDirectoryPage() {
                       <span className="text-[10px] font-black uppercase tracking-wider text-teal-700">
                         Corporate Tenant Master
                       </span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                        Active Lease
-                      </span>
+                      {selectedTenantDetails.contract_id ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                          {selectedTenantDetails.lease_status || "Active Lease"}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
+                          Pending Lease Contract
+                        </span>
+                      )}
                     </div>
                     <h2 className="text-xl font-black text-slate-900 tracking-tight mt-0.5">
                       {selectedTenantDetails.tenant_name}
                     </h2>
                     <p className="text-xs text-slate-500 flex items-center gap-1">
                       <Building2 size={12} className="text-slate-400" />
-                      {selectedTenantDetails.property_name || "Property"} · Unit: {selectedTenantDetails.unit_number || "—"}
+                      {selectedTenantDetails.property_name || "Property"} ·{" "}
+                      {selectedTenantDetails.contract_id
+                        ? `Unit: ${selectedTenantDetails.unit_number && selectedTenantDetails.unit_number !== "--" ? selectedTenantDetails.unit_number : "Assigned"}`
+                        : "Lease Contract Not Yet Assigned"}
                     </p>
                   </div>
                 </div>
@@ -729,6 +775,94 @@ export default function TenantDirectoryPage() {
                 </p>
               </div>
 
+              {/* Corporate & Contact Master Profile */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-black uppercase tracking-wider text-slate-400">
+                  Tenant Corporate &amp; Contact Master
+                </h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                    <span className="text-[10px] text-slate-400 block font-semibold">Trade / Brand Name</span>
+                    <strong className="text-slate-900 font-bold block mt-0.5 truncate">
+                      {selectedTenantDetails.trade_name || selectedTenantDetails.tenant_name || "—"}
+                    </strong>
+                    <span className="text-[10px] text-slate-500 block truncate">
+                      {selectedTenantDetails.industry_sector || "Commercial Lessee"}
+                    </span>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                    <span className="text-[10px] text-slate-400 block font-semibold">Primary Email</span>
+                    <strong className="text-slate-900 font-bold block mt-0.5 break-all">
+                      {selectedTenantDetails.email || "—"}
+                    </strong>
+                    <span className="text-[10px] text-slate-500">Authorized Portal Email</span>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                    <span className="text-[10px] text-slate-400 block font-semibold">Contact Phone</span>
+                    <strong className="text-slate-900 font-bold block mt-0.5">
+                      {selectedTenantDetails.phone || "—"}
+                    </strong>
+                    <span className="text-[10px] text-slate-500 block truncate">
+                      {selectedTenantDetails.alt_contact_name
+                        ? `Alt: ${selectedTenantDetails.alt_contact_name}${selectedTenantDetails.alt_contact_phone ? ` (${selectedTenantDetails.alt_contact_phone})` : ""}`
+                        : selectedTenantDetails.occupant_code || "SPOC Contact"}
+                    </span>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                    <span className="text-[10px] text-slate-400 block font-semibold">Authorized Signatory &amp; CIN</span>
+                    <strong className="text-slate-900 font-bold block mt-0.5 truncate">
+                      {selectedTenantDetails.signatory_name
+                        ? `${selectedTenantDetails.signatory_name}${selectedTenantDetails.signatory_designation ? ` (${selectedTenantDetails.signatory_designation})` : ""}`
+                        : "—"}
+                    </strong>
+                    <span className="text-[10px] text-slate-500 font-mono block truncate">
+                      {selectedTenantDetails.cin_number || selectedTenantDetails.cin || "CIN Not Provided"}
+                    </span>
+                  </div>
+                </div>
+
+                {selectedTenantDetails.address && (
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs flex items-start gap-2">
+                    <MapPin size={14} className="text-teal-600 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider block">
+                        Registered / Billing Address
+                      </span>
+                      <span className="text-slate-800 font-medium leading-relaxed">
+                        {selectedTenantDetails.address}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {!selectedTenantDetails.contract_id && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    <Info size={16} className="text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="text-amber-950 font-black block">
+                        Lease Contract Not Executed Yet (Step 3 Pending)
+                      </strong>
+                      <p className="text-[11px] text-amber-900/80 mt-0.5 leading-relaxed">
+                        Tenant profile is saved, but space allocation, rent, CAM, deposit, and tenure have not been submitted in Step 3 (Lease Contract).
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openContractSetupForTenant(selectedTenantDetails)}
+                    className="px-3.5 py-2 rounded-xl bg-amber-900 hover:bg-slate-900 text-white font-bold text-xs transition inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <span>Complete Lease Contract</span>
+                    <ArrowRight size={13} />
+                  </button>
+                </div>
+              )}
+
               {/* Building & Demarcated Space Specifications */}
               <div className="space-y-2">
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-400">
@@ -740,25 +874,41 @@ export default function TenantDirectoryPage() {
                     <strong className="text-slate-900 font-bold block mt-0.5">
                       {selectedTenantDetails.property_name || "Main Building"}
                     </strong>
-                    <span className="text-[10px] text-slate-500">Active Portfolio</span>
+                    <span className="text-[10px] text-slate-500">
+                      {selectedTenantDetails.contract_id
+                        ? "Active Portfolio"
+                        : selectedTenantDetails.property_total_sqft
+                        ? `${Number(selectedTenantDetails.property_total_sqft).toLocaleString("en-IN")} sq.ft asset`
+                        : "Registered Property"}
+                    </span>
                   </div>
 
                   <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                     <span className="text-[10px] text-slate-400 block font-semibold">Demarcated Space</span>
                     <strong className="text-slate-900 font-bold block mt-0.5">
-                      {selectedTenantDetails.unit_number || "—"}
+                      {selectedTenantDetails.contract_id && selectedTenantDetails.unit_number && selectedTenantDetails.unit_number !== "--"
+                        ? selectedTenantDetails.unit_number
+                        : "Pending Allocation"}
                     </strong>
                     <span className="text-[10px] text-teal-700 font-mono">
-                      {selectedTenantDetails.space_code || "—"}
+                      {selectedTenantDetails.contract_id && selectedTenantDetails.space_code && selectedTenantDetails.space_code !== "--"
+                        ? selectedTenantDetails.space_code
+                        : "Select in Step 3"}
                     </span>
                   </div>
 
                   <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                     <span className="text-[10px] text-slate-400 block font-semibold">Leasable Area</span>
                     <strong className="text-slate-900 font-bold block mt-0.5">
-                      {selectedTenantDetails.area_sqft ? `${Number(selectedTenantDetails.area_sqft).toLocaleString()} sqft` : "—"}
+                      {selectedTenantDetails.area_sqft ? `${Number(selectedTenantDetails.area_sqft).toLocaleString("en-IN")} sqft` : "Not Allocated"}
                     </strong>
-                    <span className="text-[10px] text-emerald-600 font-bold">Allocated Capacity</span>
+                    <span className="text-[10px] text-emerald-600 font-bold">
+                      {selectedTenantDetails.area_sqft
+                        ? "Allocated Capacity"
+                        : selectedTenantDetails.property_total_sqft
+                        ? `Asset Total: ${Number(selectedTenantDetails.property_total_sqft).toLocaleString("en-IN")} sqft`
+                        : "Pending Contract"}
+                    </span>
                   </div>
 
                   <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
@@ -784,23 +934,39 @@ export default function TenantDirectoryPage() {
                     <p className="text-base font-black text-slate-900 mt-1">
                       {selectedTenantDetails.base_rent_rate ? `₹${Number(selectedTenantDetails.base_rent_rate).toLocaleString("en-IN")} / mo` : "—"}
                     </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">As specified in contract</p>
+                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                      {selectedTenantDetails.contract_id ? "As specified in contract" : "Pending Step 3 Contract"}
+                    </p>
                   </div>
 
                   <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">CAM &amp; Maintenance</span>
                     <p className="text-base font-black text-slate-900 mt-1">
-                      {selectedTenantDetails.cam_rate ? `₹${Number(selectedTenantDetails.cam_rate).toLocaleString("en-IN")} / mo` : "At Actuals"}
+                      {!selectedTenantDetails.contract_id
+                        ? "—"
+                        : selectedTenantDetails.cam_rate
+                        ? `₹${Number(selectedTenantDetails.cam_rate).toLocaleString("en-IN")} / mo`
+                        : "Nil / Included"}
                     </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">Cost pool true-up monthly</p>
+                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                      {!selectedTenantDetails.contract_id
+                        ? "Pending Step 3 Contract"
+                        : selectedTenantDetails.parking_rate > 0
+                        ? `Parking: ₹${Number(selectedTenantDetails.parking_rate).toLocaleString("en-IN")} / mo`
+                        : "Monthly common area upkeep"}
+                    </p>
                   </div>
 
-                  <div className="p-3.5 bg-teal-50 border border-teal-200">
+                  <div className="p-3.5 bg-teal-50 border border-teal-200 rounded-xl">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-teal-800">Gross Billed Rent (with GST)</span>
                     <p className="text-base font-black text-teal-900 mt-1">
                       {selectedTenantDetails.gross_monthly_rent ? `₹${Number(selectedTenantDetails.gross_monthly_rent).toLocaleString("en-IN")} / mo` : "—"}
                     </p>
-                    <p className="text-[10px] text-teal-700 mt-0.5 font-medium">Incl. Base + CAM + Applicable GST</p>
+                    <p className="text-[10px] text-teal-700 mt-0.5 font-medium">
+                      {selectedTenantDetails.contract_id && selectedTenantDetails.tds_deducted > 0
+                        ? `Net Receivable: ₹${Number(selectedTenantDetails.net_monthly_receivable || 0).toLocaleString("en-IN")} / mo (after TDS)`
+                        : "Incl. Base + CAM + Parking + 18% GST"}
+                    </p>
                   </div>
 
                   <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
@@ -808,41 +974,68 @@ export default function TenantDirectoryPage() {
                     <p className="text-base font-black text-slate-900 mt-1">
                       {selectedTenantDetails.deposit_amount_inr ? `₹${Number(selectedTenantDetails.deposit_amount_inr).toLocaleString("en-IN")}` : "—"}
                     </p>
-                    <p className="text-[10px] text-emerald-600 mt-0.5 font-bold">Held in Escrow / Custody</p>
+                    <p className="text-[10px] text-emerald-600 mt-0.5 font-bold">
+                      {selectedTenantDetails.contract_id ? "Held in Escrow / Custody" : "Pending Step 3 Contract"}
+                    </p>
                   </div>
 
                   <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Term &amp; Lock-in Period</span>
                     <p className="text-base font-black text-slate-900 mt-1">
-                      {selectedTenantDetails.lock_in_months ? `${selectedTenantDetails.lock_in_months} Months` : "—"}
+                      {!selectedTenantDetails.contract_id
+                        ? "—"
+                        : selectedTenantDetails.lock_in_months
+                        ? `${selectedTenantDetails.lock_in_months} Months Lock-in`
+                        : "No Lock-in"}
                     </p>
                     <p className="text-[10px] text-slate-500 mt-0.5">
-                      {selectedTenantDetails.start_date && selectedTenantDetails.end_date ? `${selectedTenantDetails.start_date} to ${selectedTenantDetails.end_date}` : "Tenure according to contract"}
+                      {selectedTenantDetails.start_date && selectedTenantDetails.end_date
+                        ? `${selectedTenantDetails.start_date} to ${selectedTenantDetails.end_date}`
+                        : "Pending Step 3 Contract"}
                     </p>
                   </div>
 
                   <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Annual Escalation</span>
                     <p className="text-base font-black text-slate-900 mt-1">
-                      {selectedTenantDetails.escalation_value ? `${selectedTenantDetails.escalation_value} Step-up` : "—"}
+                      {!selectedTenantDetails.contract_id
+                        ? "—"
+                        : selectedTenantDetails.escalation_value
+                        ? `${selectedTenantDetails.escalation_value} Step-up`
+                        : "None (Fixed)"}
                     </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Sub-meter kWh actuals billed monthly</p>
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      {selectedTenantDetails.contract_id
+                        ? `${selectedTenantDetails.escalation_frequency || "Annual"} contractual step-up`
+                        : "Pending Step 3 Contract"}
+                    </p>
                   </div>
                 </div>
               </div>
 
               {/* Modal Actions */}
               <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleOpenContractViewer(selectedTenantDetails);
-                  }}
-                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-xs"
-                >
-                  <FileText size={14} />
-                  <span>View Contract Document (PDF)</span>
-                </button>
+                {selectedTenantDetails.contract_id ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleOpenContractViewer(selectedTenantDetails);
+                    }}
+                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                  >
+                    <FileText size={14} />
+                    <span>View Contract Document (PDF)</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openContractSetupForTenant(selectedTenantDetails)}
+                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                  >
+                    <span>Create Lease Contract</span>
+                    <ArrowRight size={14} />
+                  </button>
+                )}
 
                 <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
                   <button
@@ -992,13 +1185,13 @@ export default function TenantDirectoryPage() {
                         <div className="flex justify-between border-b border-teal-100 pb-1">
                           <span className="font-bold text-teal-900 uppercase">Rent Period:</span>
                           <span className="font-mono font-bold text-slate-900">
-                            {contractToView.start_date && contractToView.end_date ? `${contractToView.start_date} to ${contractToView.end_date}` : "3 Years"}
+                            {contractToView.start_date && contractToView.end_date ? `${contractToView.start_date} to ${contractToView.end_date}` : "Not Specified"}
                           </span>
                         </div>
                         <div className="flex justify-between border-b border-teal-100 pb-1">
                           <span className="font-bold text-teal-900 uppercase">Lock-in Period:</span>
                           <span className="font-mono font-bold text-slate-900">
-                            {contractToView.lock_in_months ? `${contractToView.lock_in_months} Months` : "12 Months"}
+                            {contractToView.lock_in_months ? `${contractToView.lock_in_months} Months` : "No Lock-in"}
                           </span>
                         </div>
                         <div className="flex justify-between border-b border-teal-100 pb-1">
@@ -1016,7 +1209,7 @@ export default function TenantDirectoryPage() {
                         <div className="flex justify-between border-b border-teal-100 pb-1">
                           <span className="font-bold text-teal-900 uppercase">Rent Escalation:</span>
                           <span className="font-mono font-bold text-slate-900">
-                            {contractToView.escalation_value || 5}% on last paid rental
+                            {contractToView.escalation_value ? `${contractToView.escalation_value} on last paid rental` : "Fixed (0%)"}
                           </span>
                         </div>
                         <div className="flex justify-between border-b border-teal-100 pb-1">
@@ -1070,21 +1263,23 @@ export default function TenantDirectoryPage() {
                       <div>
                         <h4 className="font-bold text-slate-900 uppercase">2. Lease Period &amp; Lock-in Terms</h4>
                         <p className="mt-0.5 text-slate-600">
-                          The lease for the Demised Premises shall be for a total term commencing from <strong>{contractToView.start_date || "Commencement Date"}</strong> to <strong>{contractToView.end_date || "Expiry Date"}</strong> with a mandatory <strong>Lock-in Period of {contractToView.lock_in_months || 12} Months</strong>. Neither party shall be entitled to terminate this agreement during the lock-in period without cause.
+                          The lease for the Demised Premises shall be for a total term commencing from <strong>{contractToView.start_date || "Commencement Date"}</strong> to <strong>{contractToView.end_date || "Expiry Date"}</strong>{contractToView.lock_in_months ? <> with a mandatory <strong>Lock-in Period of {contractToView.lock_in_months} Months</strong>. Neither party shall be entitled to terminate this agreement during the lock-in period without cause.</> : ". Standard notice period terms apply."}
                         </p>
                       </div>
 
                       <div>
                         <h4 className="font-bold text-slate-900 uppercase">3. Monthly Lease Rent &amp; Statutory Deductions</h4>
                         <p className="mt-0.5 text-slate-600">
-                          The Lessee covenants to pay to the Lessor an advance monthly lease rent of <strong>₹{Number(contractToView.base_rent_rate || 0).toLocaleString("en-IN")}/-</strong> plus applicable Goods and Services Tax (GST @ 18%), on or before the 5th day of every calendar month. The Lessee shall deduct TDS under Section 194-I of the Income Tax Act, 1961, and furnish quarterly Form 16A certificates.
+                          The Lessee covenants to pay to the Lessor an advance monthly lease rent of <strong>₹{Number(contractToView.base_rent_rate || 0).toLocaleString("en-IN")}/-</strong> plus applicable Goods and Services Tax (GST @ 18%), on or before the 5th day of every calendar month. Applicable statutory TDS provisions (e.g., Section 194-I) and quarterly Form 16A certificates shall follow the executed contract tax schedule.
                         </p>
                       </div>
 
                       <div>
                         <h4 className="font-bold text-slate-900 uppercase">4. Rent Escalation Schedule</h4>
                         <p className="mt-0.5 text-slate-600">
-                          After expiry of every 12 months, the monthly leased rent shall be increased by <strong>{contractToView.escalation_value || 5}%</strong> on the last paid monthly rental.
+                          {contractToView.escalation_value
+                            ? <>After expiry of every {contractToView.escalation_frequency === "Quarterly" ? "3" : contractToView.escalation_frequency === "Biannual" ? "24" : contractToView.escalation_frequency === "Triennial" ? "36" : "12"} months, the monthly leased rent shall be increased by <strong>{contractToView.escalation_value}</strong> on the last paid monthly rental.</>
+                            : "The monthly leased rent shall remain fixed across the agreed lease term unless mutually amended."}
                         </p>
                       </div>
 
@@ -1188,8 +1383,13 @@ export default function TenantDirectoryPage() {
         {/* Unified Canonical Commercial Hierarchy & Tenant Modal */}
         <PropertyHierarchyModal
           isOpen={hierarchyModalOpen}
-          onClose={() => setHierarchyModalOpen(false)}
+          onClose={() => {
+            setHierarchyModalOpen(false);
+            setContractModalTarget({});
+          }}
           initialTab={hierarchyTab}
+          initialPropertyId={contractModalTarget.propertyId}
+          initialOccupantId={contractModalTarget.occupantId}
           onSuccess={fetchData}
         />
 

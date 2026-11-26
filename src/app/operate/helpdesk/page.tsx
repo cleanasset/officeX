@@ -653,12 +653,22 @@ export default function HelpdeskProductPage() {
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-3.5">
-            <button
-              onClick={() => setEnquiryOpen(true)}
-              className="px-7 py-3.5 bg-white text-[#0D7B6C] hover:bg-slate-100 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition-all cursor-pointer"
-            >
-              Request Custom Deployment Plan
-            </button>
+            {isSubscribed ? (
+              <Link
+                href="/ops/helpdesk"
+                className="px-7 py-3.5 bg-white text-[#0D7B6C] hover:bg-slate-100 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition-all cursor-pointer flex items-center gap-2"
+              >
+                <CheckCircle2 size={15} />
+                <span>✓ Active Subscription · Open Helpdesk Console →</span>
+              </Link>
+            ) : (
+              <button
+                onClick={() => setEnquiryOpen(true)}
+                className="px-7 py-3.5 bg-white text-[#0D7B6C] hover:bg-slate-100 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition-all cursor-pointer"
+              >
+                Request Custom Deployment Plan
+              </button>
+            )}
             <Link
               href="/operate"
               className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all"

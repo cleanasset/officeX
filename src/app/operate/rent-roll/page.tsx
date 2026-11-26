@@ -218,7 +218,7 @@ export default function RentRollProductPage() {
                 Replace spreadsheet chaos. Eliminate billing disputes, automate step-up lease escalations, streamline CAM reconciliations, and enforce timely collection through institutional escrow workflows.
               </p>
 
-              {/* Action Buttons — Clean, Direct & High-Impact */}
+              {/* Action Buttons — Context-aware for Prospects vs Active Subscribers */}
               <div className="flex flex-wrap items-center gap-3 mb-4 w-full sm:w-auto">
                 <Link
                   href={
@@ -236,24 +236,36 @@ export default function RentRollProductPage() {
                   </span>
                   <ArrowRight size={15} />
                 </Link>
-                <a
-                  href="https://calendly.com/admin-cleanasset/30min"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-calendly="true"
-                  data-calendly-url="https://calendly.com/admin-cleanasset/30min"
-                  className="px-5 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
-                >
-                  <Calendar size={15} className="text-[#0D7B6C]" />
-                  <span>Book a Demo</span>
-                </a>
-                <Link
-                  href="/operate/rent-roll/pricing"
-                  className="px-5 py-3.5 rounded-xl bg-teal-50/80 hover:bg-teal-100 text-[#0D7B6C] font-extrabold text-xs sm:text-sm border border-teal-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer w-full sm:w-auto"
-                >
-                  <Tag size={15} />
-                  <span>Pricing &amp; Plans</span>
-                </Link>
+                {!(isLoggedIn && isSubscribed) && (
+                  <a
+                    href="https://calendly.com/admin-cleanasset/30min"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-calendly="true"
+                    data-calendly-url="https://calendly.com/admin-cleanasset/30min"
+                    className="px-5 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
+                  >
+                    <Calendar size={15} className="text-[#0D7B6C]" />
+                    <span>Book a Demo</span>
+                  </a>
+                )}
+                {isLoggedIn && isSubscribed ? (
+                  <Link
+                    href="/operate/subscription"
+                    className="px-5 py-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold text-xs sm:text-sm border border-emerald-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer w-full sm:w-auto"
+                  >
+                    <CheckCircle2 size={15} className="text-emerald-600" />
+                    <span>Active Plan &amp; Quota</span>
+                  </Link>
+                ) : (
+                  <Link
+                    href="/operate/rent-roll/pricing"
+                    className="px-5 py-3.5 rounded-xl bg-teal-50/80 hover:bg-teal-100 text-[#0D7B6C] font-extrabold text-xs sm:text-sm border border-teal-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer w-full sm:w-auto"
+                  >
+                    <Tag size={15} />
+                    <span>Pricing &amp; Plans</span>
+                  </Link>
+                )}
               </div>
 
               {/* Direct Institutional Value Ribbon */}
@@ -521,7 +533,7 @@ export default function RentRollProductPage() {
           <div className="absolute top-0 right-0 w-72 h-72 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 border border-teal-200/80 text-[11px] font-bold text-[#0D7B6C] mb-3">
             <Sparkles size={13} />
-            <span>ENTERPRISE WALKTHROUGH &amp; ONBOARDING</span>
+            <span>{isLoggedIn && isSubscribed ? "ACTIVE RENT ROLL WORKSPACE" : "ENTERPRISE WALKTHROUGH & ONBOARDING"}</span>
           </div>
           <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
             Experience Institutional Rent Roll &amp; CAM Automation
@@ -546,17 +558,27 @@ export default function RentRollProductPage() {
               </span>
               <ArrowRight size={15} />
             </Link>
-            <a
-              href="https://calendly.com/admin-cleanasset/30min"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-calendly="true"
-              data-calendly-url="https://calendly.com/admin-cleanasset/30min"
-              className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center gap-2 cursor-pointer hover:border-teal-300"
-            >
-              <Calendar size={15} className="text-[#0D7B6C]" />
-              <span>Book a Demo with Us</span>
-            </a>
+            {isLoggedIn && isSubscribed ? (
+              <Link
+                href="/operate/subscription"
+                className="px-6 py-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs sm:text-sm border border-emerald-200 shadow-2xs transition-all flex items-center gap-2 cursor-pointer"
+              >
+                <CheckCircle2 size={15} className="text-emerald-600" />
+                <span>Manage Plan &amp; Quota</span>
+              </Link>
+            ) : (
+              <a
+                href="https://calendly.com/admin-cleanasset/30min"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-calendly="true"
+                data-calendly-url="https://calendly.com/admin-cleanasset/30min"
+                className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center gap-2 cursor-pointer hover:border-teal-300"
+              >
+                <Calendar size={15} className="text-[#0D7B6C]" />
+                <span>Book a Demo with Us</span>
+              </a>
+            )}
           </div>
         </div>
       </section>
@@ -589,17 +611,27 @@ export default function RentRollProductPage() {
               </span>
               <ArrowRight size={14} />
             </Link>
-            <a
-              href="https://calendly.com/admin-cleanasset/30min"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-calendly="true"
-              data-calendly-url="https://calendly.com/admin-cleanasset/30min"
-              className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all cursor-pointer flex items-center gap-2"
-            >
-              <Calendar size={15} className="text-teal-200" />
-              <span>Book a Demo with Us</span>
-            </a>
+            {isLoggedIn && isSubscribed ? (
+              <Link
+                href="/operate/subscription"
+                className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all cursor-pointer flex items-center gap-2"
+              >
+                <CheckCircle2 size={15} className="text-emerald-300" />
+                <span>Manage Subscription &amp; Quota</span>
+              </Link>
+            ) : (
+              <a
+                href="https://calendly.com/admin-cleanasset/30min"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-calendly="true"
+                data-calendly-url="https://calendly.com/admin-cleanasset/30min"
+                className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all cursor-pointer flex items-center gap-2"
+              >
+                <Calendar size={15} className="text-teal-200" />
+                <span>Book a Demo with Us</span>
+              </a>
+            )}
           </div>
         </div>
       </section>

@@ -87,7 +87,7 @@ export async function POST(req: Request) {
       let candidateSpaceId: string | null = null;
       for (const spc of existingSpaces) {
         const nameMatches = targetUnitName && spc.spaceName.toLowerCase() === targetUnitName.toLowerCase();
-        
+
         // Check if this space already has an active overlapping contract
         const activeContractsOnSpace = await db
           .select({
@@ -232,10 +232,10 @@ export async function POST(req: Request) {
     const normalizedBillingModel = rawBillingModel.includes("seat")
       ? "seats"
       : rawBillingModel.includes("fixed")
-      ? "fixed"
-      : rawBillingModel.includes("hybrid")
-      ? "hybrid"
-      : "area";
+        ? "fixed"
+        : rawBillingModel.includes("hybrid")
+          ? "hybrid"
+          : "area";
 
     const finalSpaceId = targetSpaceId || body.space_id;
     if (!finalSpaceId) {
@@ -389,8 +389,8 @@ export async function POST(req: Request) {
     const normalizedTdsPolicy = body.tds_policy
       ? normalizeTdsPolicy(body.tds_policy)
       : body.tds_applicable === false
-      ? normalizeTdsPolicy({ enabled: false })
-      : normalizeTdsPolicy({ enabled: true });
+        ? normalizeTdsPolicy({ enabled: false })
+        : normalizeTdsPolicy({ enabled: true });
 
     const fitoutDays = Math.max(0, Math.trunc(Number(body.fitout_days) || 0));
     const camPayableDuringFitout = body.cam_payable_during_fitout === true;
@@ -410,6 +410,8 @@ export async function POST(req: Request) {
       payment_terms: body.payment_terms || null,
       stamp_duty_sharing: body.stamp_duty_sharing || null,
       escalation_anchor: escalationAnchor,
+      escalation_pct: Number(body.escalation_value || payload.escalation_value || 0) || 0,
+      escalation_frequency: body.escalation_frequency || "Annual",
       lock_in_months: body.lock_in_months ?? null,
       lock_in_end_date: body.lock_in_end_date || null,
     };
@@ -417,7 +419,7 @@ export async function POST(req: Request) {
     // Build statutory metadata remarks if provided
     const tdsLabel = normalizedTdsPolicy.enabled
       ? normalizedTdsPolicy.sectionNote ||
-        `Applicable (Rent ${normalizedTdsPolicy.rentRatePercent}%, CAM ${normalizedTdsPolicy.camRatePercent}%)`
+      `Applicable (Rent ${normalizedTdsPolicy.rentRatePercent}%, CAM ${normalizedTdsPolicy.camRatePercent}%)`
       : "No TDS / Exempt (0%)";
     const statutoryNotes = [
       body.registration_status ? `Registration: ${body.registration_status}` : null,
@@ -491,7 +493,7 @@ export async function POST(req: Request) {
           .update(space)
           .set({ occupancy_status: "occupied" })
           .where(eq(space.id, spId))
-          .catch(() => {});
+          .catch(() => { });
       }
     }
 
@@ -503,8 +505,8 @@ export async function POST(req: Request) {
           (ch.invoice_group === "cam" || ch.component === "cam"
             ? "997221"
             : ch.component === "parking" || ch.component === "parking_slot"
-            ? "9967"
-            : "997212");
+              ? "9967"
+              : "997212");
 
         const [insertedCharge] = await db
           .insert(contractCharge)
@@ -556,8 +558,8 @@ export async function POST(req: Request) {
           const initialRate = parseFloat(ch.rate || "0");
           const cycleMonths =
             body.escalation_frequency === "Quarterly" ? 3 :
-            body.escalation_frequency === "Biannual" ? 24 :
-            body.escalation_frequency === "Triennial" ? 36 : 12;
+              body.escalation_frequency === "Biannual" ? 24 :
+                body.escalation_frequency === "Triennial" ? 36 : 12;
 
           const contractStart = payload.start_date;
           const contractEnd = payload.end_date;
@@ -641,8 +643,8 @@ export async function POST(req: Request) {
         let stepNo = 1;
         const cycleMonths =
           body.escalation_frequency === "Quarterly" ? 3 :
-          body.escalation_frequency === "Biannual" ? 24 :
-          body.escalation_frequency === "Triennial" ? 36 : 12;
+            body.escalation_frequency === "Biannual" ? 24 :
+              body.escalation_frequency === "Triennial" ? 36 : 12;
 
         const contractStart = payload.start_date;
         const contractEnd = payload.end_date;

@@ -367,19 +367,21 @@ export default function VisitorsProductPage() {
                       <span>{isSubscribed ? "Open Live Visitor Console" : "Start 14-Day Free Trial"}</span>
                       <ArrowRight size={15} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenWorkspace("visitors")}
-                      className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
-                    >
-                      <Sparkles size={15} className="text-[#0D7B6C]" />
-                      <span>Interactive Gate Demo</span>
-                    </button>
+                    {!isSubscribed && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenWorkspace("visitors")}
+                        className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
+                      >
+                        <Sparkles size={15} className="text-[#0D7B6C]" />
+                        <span>Interactive Gate Demo</span>
+                      </button>
+                    )}
                     <Link
                       href="/operate/pricing?mode=standalone&module=visitor"
                       className="px-5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
                     >
-                      <span>View Visitor Pricing</span>
+                      <span>{isSubscribed ? "Active Plan" : "View Visitor Pricing"}</span>
                       <ArrowRight size={14} className="text-[#0D7B6C]" />
                     </Link>
                   </div>
@@ -551,13 +553,22 @@ export default function VisitorsProductPage() {
                   {isSubscribed ? <Sparkles size={16} /> : <Lock size={16} />}
                   <span>{isSubscribed ? "Open Live Interactive Workspace" : "Start 14-Day Free Trial"}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setEnquiryOpen(true)}
-                  className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all cursor-pointer"
-                >
-                  Request Turnstile Integration Demo
-                </button>
+                {isSubscribed ? (
+                  <Link
+                    href="/operate/pricing?mode=standalone&module=visitor"
+                    className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all"
+                  >
+                    Manage Subscription
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEnquiryOpen(true)}
+                    className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all cursor-pointer"
+                  >
+                    Request Turnstile Integration Demo
+                  </button>
+                )}
               </div>
             </div>
           </section>

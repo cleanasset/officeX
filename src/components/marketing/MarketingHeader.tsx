@@ -7,6 +7,8 @@ import { useRouter, usePathname } from "next/navigation";
 import { ChevronDown, Menu, X, ArrowRight } from "lucide-react";
 import HeaderAuthButton from "./HeaderAuthButton";
 import EnquirySlideIn from "./EnquirySlideIn";
+import { getClientUserEmail, getClientAuthHeaders } from "@/lib/auth-storage";
+import { supabase } from "@/lib/supabase";
 
 interface MarketingHeaderProps {
   transparentAtTop?: boolean;
@@ -130,6 +132,56 @@ export default function MarketingHeader({
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [enquiryOpen, setEnquiryOpen] = useState(false);
+  const [hasActiveSub, setHasActiveSub] = useState(false);
+
+  useEffect(() => {
+    const syncHeaderSubStatus = async () => {
+      if (typeof window === "undefined") return;
+      let email =
+        getClientUserEmail() ||
+        (localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email") || "")
+          .toLowerCase()
+          .trim();
+
+      if (!email) {
+        try {
+          const { data: { session } } = await supabase.auth.getSession();
+          if (session?.user?.email) email = session.user.email.toLowerCase().trim();
+        } catch {}
+      }
+
+      if (!email) {
+        setHasActiveSub(false);
+        return;
+      }
+
+      const localSub =
+        localStorage.getItem("officex_subscription") === "active" ||
+        sessionStorage.getItem("officex_subscription") === "active" ||
+        localStorage.getItem("officex_subscription_status") === "active" ||
+        localStorage.getItem(`officex_sub_${email}`) === "active";
+      if (localSub) setHasActiveSub(true);
+
+      try {
+        const res = await fetch(`/api/subscription/status?email=${encodeURIComponent(email)}`, {
+          headers: { ...getClientAuthHeaders(), "x-user-email": email },
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const d = await res.json();
+          setHasActiveSub(Boolean(d?.subscribed && d.plan !== "none" && d.plan !== "free"));
+        }
+      } catch {}
+    };
+
+    syncHeaderSubStatus();
+    window.addEventListener("storage", syncHeaderSubStatus);
+    window.addEventListener("officex_auth_change", syncHeaderSubStatus);
+    return () => {
+      window.removeEventListener("storage", syncHeaderSubStatus);
+      window.removeEventListener("officex_auth_change", syncHeaderSubStatus);
+    };
+  }, []);
 
   useEffect(() => {
     if (!transparentAtTop) return;
@@ -202,12 +254,18 @@ export default function MarketingHeader({
               </Link>
 
               <Link
-                href={standaloneProduct.pricingHref}
+                href={
+                  hasActiveSub && standaloneProduct.prefix === "/operate/rent-roll"
+                    ? "/operate/subscription"
+                    : standaloneProduct.pricingHref
+                }
                 className={`hover:text-[#0D7B6C] transition-colors py-2 whitespace-nowrap font-semibold ${
-                  isPricingActive ? "text-[#0D7B6C] font-extrabold" : "text-slate-700"
+                  isPricingActive || pathname === "/operate/subscription"
+                    ? "text-[#0D7B6C] font-extrabold"
+                    : "text-slate-700"
                 }`}
               >
-                Pricing &amp; Plans
+                {hasActiveSub ? "Active Plan" : "Pricing & Plans"}
               </Link>
 
               <Link
@@ -535,16 +593,26 @@ export default function MarketingHeader({
           )}
         </nav>
 
-        {/* Right: Actions — per client doc Section 6.1 */}
+        {/* Right: Actions — Context-aware for active SaaS subscribers vs visitors */}
         <div className="hidden md:flex items-center justify-end gap-2 xl:gap-2.5 shrink-0">
           <HeaderAuthButton loginContext={loginContext} redirectUrl={pathname || activePath || "/"} onSignInClick={onSignInClick} />
-          <button
-            type="button"
-            onClick={() => setEnquiryOpen(true)}
-            className="px-4 py-2 rounded-lg bg-[#0F8B7D] hover:bg-[#0c7368] text-white text-xs font-bold shadow-xs transition-all cursor-pointer whitespace-nowrap"
-          >
-            Enquire
-          </button>
+          {hasActiveSub && (standaloneProduct || isOperate || isVisitorCompliance) ? (
+            <Link
+              href={standaloneProduct ? standaloneProduct.consoleHref : "/operate#saas-modules"}
+              className="px-4 py-2 rounded-lg bg-[#0F8B7D] hover:bg-[#0c7368] text-white text-xs font-bold shadow-xs transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+            >
+              <span>{standaloneProduct ? standaloneProduct.consoleLabel : "Open Workspace"}</span>
+              <ArrowRight size={13} />
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setEnquiryOpen(true)}
+              className="px-4 py-2 rounded-lg bg-[#0F8B7D] hover:bg-[#0c7368] text-white text-xs font-bold shadow-xs transition-all cursor-pointer whitespace-nowrap"
+            >
+              Enquire
+            </button>
+          )}
         </div>
 
         {/* Mobile Menu Button */}
@@ -590,8 +658,16 @@ export default function MarketingHeader({
               <Link href={standaloneProduct.featuresHref} onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-slate-700 hover:text-[#0D7B6C]">
                 Features
               </Link>
-              <Link href={standaloneProduct.pricingHref} onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0D7B6C]">
-                Pricing &amp; Plans
+              <Link
+                href={
+                  hasActiveSub && standaloneProduct.prefix === "/operate/rent-roll"
+                    ? "/operate/subscription"
+                    : standaloneProduct.pricingHref
+                }
+                onClick={() => setMobileMenuOpen(false)}
+                className="text-left text-base font-bold text-[#0D7B6C]"
+              >
+                {hasActiveSub ? "Active Plan" : "Pricing & Plans"}
               </Link>
               <Link href={standaloneProduct.consoleHref} onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-slate-800 hover:text-[#0D7B6C]">
                 {standaloneProduct.consoleLabel} &rarr;
@@ -602,17 +678,27 @@ export default function MarketingHeader({
               <Link href="/operate" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0D7B6C]">
                 Platform Overview
               </Link>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  if (onSignInClick) onSignInClick();
-                  else router.push("/login?context=operate&redirect=/operate");
-                }}
-                className="text-left text-base font-bold text-[#0D7B6C] cursor-pointer"
-              >
-                Live Portal Demo
-              </button>
+              {hasActiveSub ? (
+                <Link
+                  href="/operate#saas-modules"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="text-left text-base font-bold text-[#0D7B6C]"
+                >
+                  Open Live Consoles
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    if (onSignInClick) onSignInClick();
+                    else router.push("/login?context=operate&redirect=/operate");
+                  }}
+                  className="text-left text-base font-bold text-[#0D7B6C] cursor-pointer"
+                >
+                  Live Portal Demo
+                </button>
+              )}
               <div className="py-2 border-y border-slate-100 flex flex-col gap-2">
                 <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">Operating Modules</div>
                 <Link href="/operate/rent-roll" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
@@ -710,16 +796,26 @@ export default function MarketingHeader({
               }}
             />
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              setEnquiryOpen(true);
-            }}
-            className="w-full py-3 rounded-xl bg-[#0F8B7D] text-white font-bold text-center shadow-md cursor-pointer text-sm"
-          >
-            Enquire
-          </button>
+          {hasActiveSub && (standaloneProduct || isOperate || isVisitorCompliance) ? (
+            <Link
+              href={standaloneProduct ? standaloneProduct.consoleHref : "/operate#saas-modules"}
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full py-3 rounded-xl bg-[#0F8B7D] text-white font-bold text-center shadow-md cursor-pointer text-sm block"
+            >
+              {standaloneProduct ? `${standaloneProduct.consoleLabel} →` : "Open Workspace →"}
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setEnquiryOpen(true);
+              }}
+              className="w-full py-3 rounded-xl bg-[#0F8B7D] text-white font-bold text-center shadow-md cursor-pointer text-sm"
+            >
+              Enquire
+            </button>
+          )}
         </div>
       )}
 
