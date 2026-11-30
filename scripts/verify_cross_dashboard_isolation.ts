@@ -57,7 +57,7 @@ async function run() {
     alertNotifications,
     billingRuns,
   } = await import("@/db/schema");
-  const { eq, inArray } = await import("drizzle-orm");
+  const { and, eq, inArray, sql } = await import("drizzle-orm");
   const { getDeterministicOrgId, ensureTenantOrgRecord, ensureLegacyPropertyRecord } = await import("@/lib/rent-roll/ensure-org");
   const { getAuthContext } = await import("@/lib/rent-roll/auth-context");
   const { signSessionToken } = await import("@/lib/auth-server");
@@ -1077,6 +1077,66 @@ async function run() {
       // Calling triggerOpportunisticAutoBilling immediately again must be throttled (cyclesRun === 0)
       const secondTick = await triggerOpportunisticAutoBilling({ orgId: ownerAOrgId });
       assert.equal(secondTick.cyclesRun, 0, "Auto-billing cycle must throttle within 15-minute cooldown");
+    });
+
+    await test("11. Monthly Billing Run blocks duplicate invoices across Owner and delegated PM for the same period", async () => {
+      const ownerAToken11 = signSessionToken({ email: ownerAEmail, roleKey: "owner", isSuperAdmin: false });
+      const ownerACookie11 = `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(ownerAToken11)}`;
+
+      // Grant PM full monthlyInvoicing authority so RBAC isn't what blocks the second run
+      await rrPropPatch(
+        makeReq(`http://localhost:3000/api/rent-roll/properties/${propA1.id}`, ownerACookie11, {
+          method: "PATCH",
+          body: { rights_config: { monthlyInvoicing: "full" } },
+        }),
+        { params: Promise.resolve({ id: propA1.id }) }
+      );
+
+      // Owner runs Monthly Billing Run and issues Dec-2026 immediately
+      const ownerRunRes = await billingRunsPost(
+        makeReq("http://localhost:3000/api/billing-runs", ownerACookie11, {
+          method: "POST",
+          body: { period: "Dec-2026", action: "issue", dispatch_mode: "instant" },
+        })
+      );
+      assert.equal(ownerRunRes.status, 200);
+      const ownerRunJson = await ownerRunRes.json();
+      assert.equal(ownerRunJson.success, true);
+      assert.ok((ownerRunJson.invoices_created || ownerRunJson.count) >= 1, "Owner must create Dec-2026 invoice");
+
+      // Third-party delegated PM attempts Monthly Billing Run (generate AND issue) for the same Dec-2026 period
+      const pmDupGenRes = await billingRunsPost(
+        makeReq("http://localhost:3000/api/billing-runs", pmCookie, {
+          method: "POST",
+          body: { period: "Dec-2026", action: "generate" },
+        })
+      );
+      assert.equal(pmDupGenRes.status, 409, "PM duplicate generate for already-issued Dec-2026 must return 409");
+      const pmDupGenJson = await pmDupGenRes.json();
+      assert.equal(pmDupGenJson.already_billed, true);
+      assert.equal(pmDupGenJson.invoices_created, 0);
+      assert.ok(pmDupGenJson.skipped_count >= 1);
+
+      const pmDupIssueRes = await billingRunsPost(
+        makeReq("http://localhost:3000/api/billing-runs", pmCookie, {
+          method: "POST",
+          body: { period: "Dec-2026", action: "issue", dispatch_mode: "instant" },
+        })
+      );
+      assert.equal(pmDupIssueRes.status, 409, "PM duplicate issue for already-issued Dec-2026 must return 409");
+
+      // DB verification: strictly 1 non-cancelled Dec-2026 invoice exists for conA1
+      const decInvoices = await db
+        .select({ id: invoice.id, invoice_number: invoice.invoice_number, status: invoice.status })
+        .from(invoice)
+        .where(
+          and(
+            eq(invoice.contract_id, conA1.id),
+            sql`${invoice.status} != 'cancelled'`,
+            sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = '2026-12'`
+          )
+        );
+      assert.equal(decInvoices.length, 1, `Expected strictly 1 Dec-2026 invoice for conA1, found ${decInvoices.length}`);
     });
 
     console.log("ALL CROSS-DASHBOARD ISOLATION & PM SECURITY CHECKS PASSED!");

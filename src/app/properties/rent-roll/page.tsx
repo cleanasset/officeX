@@ -149,6 +149,7 @@ export default function RentRollRegisterPage() {
   const [isUserSubscribed, setIsUserSubscribed] = useState<boolean>(true);
   const [mounted, setMounted] = useState<boolean>(false);
   const [showGracePeriodModal, setShowGracePeriodModal] = useState(false);
+  const [dismissedCapacityValue, setDismissedCapacityValue] = useState<string | null>(null);
 
   // Persist active view / tab selection across refreshes
   useEffect(() => {
@@ -191,6 +192,7 @@ export default function RentRollRegisterPage() {
       const stored = Number(localStorage.getItem("officex_subscribed_sqft"));
       if (stored && stored > 0) setLicensedCapacity(stored);
       setIsUserSubscribed(isUserSubscribedSync());
+      setDismissedCapacityValue(localStorage.getItem("officex_dismissed_capacity_warning"));
     }
   }, []);
 
@@ -692,7 +694,7 @@ export default function RentRollRegisterPage() {
             )}
 
             {/* Capacity Warning Alert (if applicable) */}
-            {mounted && isApproachingLimit && (
+            {mounted && isApproachingLimit && dismissedCapacityValue !== String(effectiveCapacity) && (
               <div className="relative overflow-hidden rounded-2xl border-2 border-amber-400 bg-gradient-to-r from-amber-50 via-orange-50/60 to-amber-50 p-4 sm:p-5 shadow-xs">
                 <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
                   <div className="flex items-start gap-3.5">
@@ -714,13 +716,30 @@ export default function RentRollRegisterPage() {
                       </h3>
                     </div>
                   </div>
-                  <Link
-                    href="/operate/subscription"
-                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-2xs shrink-0"
-                  >
-                    <Zap size={14} />
-                    <span>Upgrade Quota</span>
-                  </Link>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Link
+                      href="/operate/subscription"
+                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-2xs shrink-0"
+                    >
+                      <Zap size={14} />
+                      <span>Upgrade Quota</span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const capKey = String(effectiveCapacity);
+                        setDismissedCapacityValue(capKey);
+                        if (typeof window !== "undefined") {
+                          localStorage.setItem("officex_dismissed_capacity_warning", capKey);
+                        }
+                      }}
+                      aria-label="Dismiss capacity warning"
+                      title="Dismiss notification"
+                      className="p-2 rounded-xl text-amber-800/80 hover:text-amber-950 hover:bg-amber-200/70 transition cursor-pointer shrink-0"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

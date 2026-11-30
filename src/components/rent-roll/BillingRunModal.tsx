@@ -109,9 +109,9 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
       if (json.success) {
         setBannerMessage(
           action === "generate"
-            ? `Successfully generated ${json.invoices_created || json.summary?.total_invoices || "monthly"} draft invoices for ${period}!`
+            ? json.message || `Successfully generated ${json.invoices_created || json.summary?.total_invoices || "monthly"} draft invoices for ${period}!`
             : action === "approve"
-            ? `All draft invoices approved for ${period}!`
+            ? json.message || `All draft invoices approved for ${period}!`
             : json.message || `Invoices issued and queued for notification!`
         );
         await fetchBillingRunStatus();

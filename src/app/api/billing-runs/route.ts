@@ -375,6 +375,7 @@ export async function GET(req: Request) {
       .where(
         and(
           orgFilter(invoice.org_id),
+          sql`${invoice.status} != 'cancelled'`,
           sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${yyyyMm}`
         )
       )
@@ -983,6 +984,36 @@ export async function POST(req: Request) {
     }
 
     const generatedInvoices = [];
+    const skippedAlreadyBilled: Array<{ contract_id: string; contract_code: string | null; occupant_name: string | null; existing_invoice_number: string }> = [];
+    const skippedZeroAmount: string[] = [];
+
+    // Pre-fetch all remaining non-cancelled invoices overlapping this billing period across active contracts
+    // so neither Property Owner nor third-party Property Manager can double-invoice an already-billed contract.
+    const activeContractIds = activeContracts.map((c) => c.id);
+    const existingPeriodInvoicesByContract = new Map<string, string>();
+    if (activeContractIds.length > 0) {
+      const nonCancelledForPeriod = await db
+        .select({
+          contract_id: invoice.contract_id,
+          invoice_number: invoice.invoice_number,
+        })
+        .from(invoice)
+        .where(
+          and(
+            inArray(invoice.contract_id, activeContractIds),
+            sql`${invoice.status} != 'cancelled'`,
+            or(
+              and(sql`${invoice.period_start} <= ${pEnd}`, sql`${invoice.period_end} >= ${pStart}`),
+              sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${yyyyMm}`
+            )!
+          )
+        );
+      for (const row of nonCancelledForPeriod) {
+        if (row.contract_id && !existingPeriodInvoicesByContract.has(row.contract_id)) {
+          existingPeriodInvoicesByContract.set(row.contract_id, row.invoice_number);
+        }
+      }
+    }
     
     // Dynamically derive next sequence from existing records
     const [invCount] = await db
@@ -1023,6 +1054,18 @@ export async function POST(req: Request) {
     for (const c of activeContracts) {
       // RR-03: Skip contracts that have not started yet
       if (c.start_date && c.start_date > pEnd) {
+        continue;
+      }
+
+      // Idempotency guard: prevent double-invoicing if Owner, PM, or Auto-Billing already created an invoice for this period
+      const existingInvNum = existingPeriodInvoicesByContract.get(c.id);
+      if (existingInvNum) {
+        skippedAlreadyBilled.push({
+          contract_id: c.id,
+          contract_code: c.contract_code,
+          occupant_name: c.occupant_name,
+          existing_invoice_number: existingInvNum,
+        });
         continue;
       }
 
@@ -1084,6 +1127,7 @@ export async function POST(req: Request) {
         // Consolidated single invoice per contract — skip ₹0 empty fit-out periods
         const subtotal = Math.max(0, baseRentAmt + camAmt + utilAmt + adjAmount);
         if (subtotal <= 0) {
+          skippedZeroAmount.push(c.id);
           continue;
         }
         const invNum = `INV-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
@@ -1420,6 +1464,25 @@ export async function POST(req: Request) {
       }
     }
 
+    if (generatedInvoices.length === 0 && skippedAlreadyBilled.length > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          already_billed: true,
+          invoices_created: 0,
+          skipped_count: skippedAlreadyBilled.length,
+          skipped_contracts: skippedAlreadyBilled,
+          error: `An active or issued invoice already exists for ${period} (${skippedAlreadyBilled.length} contract(s) skipped). No duplicate invoices were generated.`,
+        },
+        { status: 409 }
+      );
+    }
+
+    const skippedSuffix =
+      skippedAlreadyBilled.length > 0
+        ? ` (${skippedAlreadyBilled.length} already-billed contract(s) skipped)`
+        : "";
+
     if (isBufferDispatch && generatedInvoices.length > 0) {
       const bufRes = await queueInvoicesIntoOwnerBuffer({
         orgId: (generatedInvoices[0] as any)?.org_id || bankOrgId,
@@ -1438,11 +1501,13 @@ export async function POST(req: Request) {
 
       return NextResponse.json({
         success: true,
-        message: `✓ Generated ${generatedInvoices.length} draft invoice(s) and queued in 2-Hour Owner Review Buffer. Auto-dispatch scheduled at ${formatIstDateTimeLabel(new Date(bufRes.releaseAtIso))} unless paused.`,
+        message: `✓ Generated ${generatedInvoices.length} draft invoice(s) and queued in 2-Hour Owner Review Buffer. Auto-dispatch scheduled at ${formatIstDateTimeLabel(new Date(bufRes.releaseAtIso))} unless paused.${skippedSuffix}`,
         buffer_active: true,
         buffer_hours: 2,
         release_at: bufRes.releaseAtIso,
         count: generatedInvoices.length,
+        invoices_created: generatedInvoices.length,
+        skipped_count: skippedAlreadyBilled.length,
         invoices: generatedInvoices.slice(0, 20),
       });
     }
@@ -1451,9 +1516,11 @@ export async function POST(req: Request) {
       success: true,
       message: `Billing run generated ${generatedInvoices.length} invoices across selected groups in ${
         consolidate ? "Consolidated" : "Split Invoices"
-      } Mode.`,
+      } Mode.${skippedSuffix}`,
       buffer_active: false,
       count: generatedInvoices.length,
+      invoices_created: generatedInvoices.length,
+      skipped_count: skippedAlreadyBilled.length,
       invoices: generatedInvoices.slice(0, 20),
     });
   } catch (error: any) {
