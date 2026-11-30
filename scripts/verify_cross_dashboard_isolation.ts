@@ -55,12 +55,16 @@ async function run() {
     camPools,
     depositTransactions,
     alertNotifications,
+    billingRuns,
   } = await import("@/db/schema");
   const { eq, inArray } = await import("drizzle-orm");
   const { getDeterministicOrgId, ensureTenantOrgRecord, ensureLegacyPropertyRecord } = await import("@/lib/rent-roll/ensure-org");
   const { getAuthContext } = await import("@/lib/rent-roll/auth-context");
   const { signSessionToken } = await import("@/lib/auth-server");
-  const { resolveOwnerRecipientEmails } = await import("@/lib/rent-roll/billing/auto-billing-engine");
+  const {
+    resolveOwnerRecipientEmails,
+    triggerOpportunisticAutoBilling,
+  } = await import("@/lib/rent-roll/billing/auto-billing-engine");
   const { proxy } = await import("@/proxy");
 
   const { POST: inviteActivatePost } = await import("@/app/api/invite/activate/route");
@@ -1069,10 +1073,15 @@ async function run() {
       assert.ok(titles.includes(`PM-VISIBLE-LEASE-A1-${ts}`), "PM must see delegated A1 lease pre-24h alert");
       assert.ok(!titles.includes(`OWNER-PRIVATE-A2-${ts}`), "PM must NOT see private A2 invoice alert");
       assert.ok(!titles.includes(`OWNER-PRIVATE-LEASE-A2-${ts}`), "PM must NOT see private A2 lease alert");
+
+      // Calling triggerOpportunisticAutoBilling immediately again must be throttled (cyclesRun === 0)
+      const secondTick = await triggerOpportunisticAutoBilling({ orgId: ownerAOrgId });
+      assert.equal(secondTick.cyclesRun, 0, "Auto-billing cycle must throttle within 15-minute cooldown");
     });
 
     console.log("ALL CROSS-DASHBOARD ISOLATION & PM SECURITY CHECKS PASSED!");
   } finally {
+    await db.delete(billingRuns).where(inArray(billingRuns.orgId, orgsToClean)).catch(() => {});
     await db.delete(alertNotifications).where(inArray(alertNotifications.orgId, orgsToClean)).catch(() => {});
     await db.delete(depositTransactions).where(inArray(depositTransactions.orgId, orgsToClean)).catch(() => {});
     await db.delete(adjustmentNotes).where(inArray(adjustmentNotes.orgId, orgsToClean)).catch(() => {});

@@ -603,6 +603,80 @@ export async function issueAndNotifyInvoice(params: {
 }
 
 /**
+ * Auto-releases any queued 2-hour buffer draft invoices whose release timestamp has passed
+ * and have not been paused. Safe and idempotent to call from cron OR dashboard/portal reads.
+ */
+export async function releaseExpiredBufferInvoices(params?: {
+  orgId?: string;
+  orgIds?: string[];
+  now?: Date;
+}): Promise<{ releasedCount: number; releasedInvoices: string[] }> {
+  const now = params?.now || new Date();
+  const currentMonth = getTodayYmdIst().slice(0, 7);
+  const orgFilterCond = params?.orgId
+    ? eq(invoice.org_id, params.orgId)
+    : params?.orgIds && params.orgIds.length > 0
+      ? inArray(invoice.org_id, params.orgIds)
+      : sql`TRUE`;
+
+  const draftRows = await db
+    .select({
+      id: invoice.id,
+      org_id: invoice.org_id,
+      invoice_number: invoice.invoice_number,
+      period_start: invoice.period_start,
+    })
+    .from(invoice)
+    .where(and(orgFilterCond, eq(invoice.status, "draft")));
+
+  const releasedInvoices: string[] = [];
+  if (draftRows.length === 0) {
+    return { releasedCount: 0, releasedInvoices };
+  }
+
+  const draftIds = draftRows.map((d) => d.id);
+  const bufferStates = await getDraftBufferStates(draftIds);
+  const touchedRuns = new Set<string>();
+
+  for (const draft of draftRows) {
+    const st = bufferStates[draft.id];
+    if (!st || !st.queued || st.paused || !st.releaseAtIso) continue;
+    if (now.getTime() < new Date(st.releaseAtIso).getTime()) continue;
+
+    const rel = await issueAndNotifyInvoice({
+      invoiceId: draft.id,
+      now,
+      markReleasedAudit: true,
+    });
+    if (rel.released) {
+      releasedInvoices.push(draft.invoice_number);
+      if (draft.org_id) {
+        const pMonth = draft.period_start ? String(draft.period_start).slice(0, 7) : currentMonth;
+        touchedRuns.add(`${draft.org_id}|${pMonth}`);
+      }
+    }
+  }
+
+  for (const key of touchedRuns) {
+    const [oId, pMonth] = key.split("|");
+    try {
+      await db
+        .update(billingRuns)
+        .set({ status: "issued" })
+        .where(
+          and(
+            eq(billingRuns.orgId, oId),
+            eq(billingRuns.periodMonth, pMonth),
+            eq(billingRuns.status, "buffer_queued")
+          )
+        );
+    } catch {}
+  }
+
+  return { releasedCount: releasedInvoices.length, releasedInvoices };
+}
+
+/**
  * Full autonomous Rent Roll monthly billing lifecycle:
  * 0. Sync future -> active and active -> expired lease statuses for today's IST date
  * 1. T-24h Advance Notification to Property Owner / PM (1 day before billing trigger)
@@ -947,62 +1021,9 @@ export async function runAutonomousRentRollBillingCycle(options?: {
 
   // 3. Auto-Release expired 2-hour buffer drafts (unless paused) -> Tenant Portal & Email
   try {
-    const draftRows = await db
-      .select({
-        id: invoice.id,
-        org_id: invoice.org_id,
-        invoice_number: invoice.invoice_number,
-        period_start: invoice.period_start,
-      })
-      .from(invoice)
-      .where(
-        and(
-          options?.orgId ? eq(invoice.org_id, options.orgId) : sql`TRUE`,
-          eq(invoice.status, "draft")
-        )
-      );
-
-    if (draftRows.length > 0) {
-      const draftIds = draftRows.map((d) => d.id);
-      const bufferStates = await getDraftBufferStates(draftIds);
-      const touchedRuns = new Set<string>();
-
-      for (const draft of draftRows) {
-        const st = bufferStates[draft.id];
-        if (!st || !st.queued || st.paused || !st.releaseAtIso) continue;
-        if (now.getTime() < new Date(st.releaseAtIso).getTime()) continue;
-
-        const rel = await issueAndNotifyInvoice({
-          invoiceId: draft.id,
-          now,
-          markReleasedAudit: true,
-        });
-        if (rel.released) {
-          result.bufferInvoicesReleased++;
-          result.details.releasedInvoices.push(draft.invoice_number);
-          if (draft.org_id) {
-            const pMonth = draft.period_start ? String(draft.period_start).slice(0, 7) : currentMonth;
-            touchedRuns.add(`${draft.org_id}|${pMonth}`);
-          }
-        }
-      }
-
-      for (const key of touchedRuns) {
-        const [orgId, periodMonth] = key.split("|");
-        try {
-          await db
-            .update(billingRuns)
-            .set({ status: "issued" })
-            .where(
-              and(
-                eq(billingRuns.orgId, orgId),
-                eq(billingRuns.periodMonth, periodMonth),
-                eq(billingRuns.status, "buffer_queued")
-              )
-            );
-        } catch {}
-      }
-    }
+    const relRes = await releaseExpiredBufferInvoices({ orgId: options?.orgId, now });
+    result.bufferInvoicesReleased = relRes.releasedCount;
+    result.details.releasedInvoices = relRes.releasedInvoices;
   } catch (err: unknown) {
     result.errors.push(`Buffer release error: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -1030,4 +1051,83 @@ export async function runAutonomousRentRollBillingCycle(options?: {
   }
 
   return result;
+}
+
+const DEFAULT_OPPORTUNISTIC_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
+const inFlightAutoCycleOrgs = new Set<string>();
+const lastAutoCycleMemory = new Map<string, number>();
+
+/**
+ * Pure in-code throttled scheduler for serverless environments (no Vercel Cron or GitHub Actions required).
+ * Runs `runAutonomousRentRollBillingCycle` at most once per `intervalMs` per org (coordinated via DB auditLogs),
+ * and always checks `releaseExpiredBufferInvoices` on cooldown skips so expired 2h buffer drafts dispatch immediately.
+ */
+export async function triggerOpportunisticAutoBilling(params: {
+  orgId?: string;
+  orgIds?: string[];
+  intervalMs?: number;
+  now?: Date;
+}): Promise<{ cyclesRun: number; bufferReleased: number }> {
+  const now = params.now || new Date();
+  const nowMs = now.getTime();
+  const intervalMs = Math.max(60_000, params.intervalMs ?? DEFAULT_OPPORTUNISTIC_INTERVAL_MS);
+
+  const targetOrgIds = Array.from(
+    new Set(
+      [...(params.orgId ? [params.orgId] : []), ...(params.orgIds || [])].filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0
+      )
+    )
+  );
+
+  let cyclesRun = 0;
+  let bufferReleased = 0;
+
+  for (const orgId of targetOrgIds) {
+    if (inFlightAutoCycleOrgs.has(orgId)) continue;
+
+    const memLast = lastAutoCycleMemory.get(orgId);
+    if (memLast && nowMs - memLast < intervalMs) {
+      const rel = await releaseExpiredBufferInvoices({ orgId, now }).catch(() => ({ releasedCount: 0 }));
+      bufferReleased += rel.releasedCount;
+      continue;
+    }
+
+    const cycleTraceId = `AUTO-CYCLE-${orgId.slice(0, 18)}`;
+    try {
+      const [recentRun] = await db
+        .select({ createdAt: auditLogs.createdAt })
+        .from(auditLogs)
+        .where(eq(auditLogs.traceId, cycleTraceId))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(1);
+
+      if (recentRun?.createdAt && nowMs - new Date(recentRun.createdAt).getTime() < intervalMs) {
+        lastAutoCycleMemory.set(orgId, new Date(recentRun.createdAt).getTime());
+        const rel = await releaseExpiredBufferInvoices({ orgId, now }).catch(() => ({ releasedCount: 0 }));
+        bufferReleased += rel.releasedCount;
+        continue;
+      }
+
+      inFlightAutoCycleOrgs.add(orgId);
+      lastAutoCycleMemory.set(orgId, nowMs);
+
+      await db.insert(auditLogs).values({
+        traceId: cycleTraceId,
+        module: "Rent Roll Auto-Billing",
+        action: `Opportunistic auto-billing cycle started for org ${orgId}`,
+        severity: "info",
+      });
+
+      const summary = await runAutonomousRentRollBillingCycle({ orgId, now });
+      cyclesRun++;
+      bufferReleased += summary.bufferInvoicesReleased;
+    } catch (err) {
+      console.warn("[AutoBilling] Opportunistic cycle notice:", err);
+    } finally {
+      inFlightAutoCycleOrgs.delete(orgId);
+    }
+  }
+
+  return { cyclesRun, bufferReleased };
 }

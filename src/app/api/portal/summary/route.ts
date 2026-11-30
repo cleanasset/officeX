@@ -23,6 +23,7 @@ import {
   addDaysYmd,
   getTodayYmdIst,
 } from "@/lib/rent-roll/billing/lease-financial-engine";
+import { triggerOpportunisticAutoBilling } from "@/lib/rent-roll/billing/auto-billing-engine";
 import { supabase } from "@/lib/supabase";
 import { eq, and, sql, desc, asc, or, inArray, ilike } from "drizzle-orm";
 
@@ -320,6 +321,11 @@ export async function GET(req: NextRequest) {
           .set({ occupant_status: "active" as any, updated_at: new Date() })
           .where(eq(occupant.id, currentOccupant.id));
       } catch (e) {}
+    }
+
+    // Run pure in-code throttled auto-billing cycle (including expired 2-hour buffer release) when Tenant opens Portal
+    if (currentOccupant?.org_id) {
+      await triggerOpportunisticAutoBilling({ orgId: currentOccupant.org_id }).catch(() => {});
     }
 
     // Find all matching occupant IDs for currentOccupant (e.g. duplicate rows with same company name)

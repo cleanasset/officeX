@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, contract, invoice, alertNotifications } from "@/db/schema";
 import { eq, and, desc, sql, inArray } from "drizzle-orm";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   resolveWorkspaceDelegationScope,
   resolveScopedAccessTargets,
 } from "@/lib/rent-roll/delegation-access";
+import { triggerOpportunisticAutoBilling } from "@/lib/rent-roll/billing/auto-billing-engine";
 import { supabase } from "@/lib/supabase";
 
 function formatRelativeTime(dateInput?: string | Date | null): string {
@@ -214,6 +215,13 @@ export async function GET(req: Request) {
           console.warn("Error fetching subscription status for notification:", e);
         }
       }
+    }
+
+    // Run pure in-code throttled auto-billing cycle (T-24h notice, 1st-of-month drafts, 2h buffer release, overdue sync)
+    if (!isPlatformAdmin && isAuthenticated(req) && auth.role !== "occupant" && auth.role !== "tenant") {
+      await triggerOpportunisticAutoBilling({
+        orgIds: scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId],
+      }).catch(() => {});
     }
 
     // 4. Database Alert Notifications (Alerts from alertNotifications table, strictly org + delegation scoped)

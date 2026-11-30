@@ -15,8 +15,15 @@ import {
   resolveScopedAccessTargets,
   resolvePropertyRightsForScope,
 } from "@/lib/rent-roll/delegation-access";
-import { generateInvoicesBatch, generateInvoiceNumber, getFiscalYear } from "@/lib/rent-roll/jobs/invoice-generation";
-import { getDraftBufferStates } from "@/lib/rent-roll/billing/auto-billing-engine";
+import {
+  generateInvoicesBatch,
+  generateInvoiceNumber,
+  getFiscalYear,
+} from "@/lib/rent-roll/jobs/invoice-generation";
+import {
+  getDraftBufferStates,
+  releaseExpiredBufferInvoices,
+} from "@/lib/rent-roll/billing/auto-billing-engine";
 import { eq, and, sql, desc, or, ilike, count, inArray } from "drizzle-orm";
 
 /**
@@ -34,6 +41,18 @@ export async function GET(req: Request) {
     }
 
     const scope = await resolveWorkspaceDelegationScope(auth);
+
+    // Opportunistically release any expired 2-hour buffer drafts on dashboard load (no external cron required)
+    if (auth.role !== "occupant" && auth.role !== "tenant") {
+      await releaseExpiredBufferInvoices(
+        auth.isSuperAdmin
+          ? undefined
+          : scope.authorizedOrgIds.length > 0
+            ? { orgIds: scope.authorizedOrgIds }
+            : { orgId: auth.orgId }
+      ).catch(() => {});
+    }
+
     const { searchParams } = new URL(req.url);
 
     const statusFilter = searchParams.get("status"); // 'draft' | 'issued' | 'partially_paid' | 'paid' | 'overdue' | 'cancelled'
