@@ -7,8 +7,12 @@ import {
   property,
   space,
 } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  resolveWorkspaceDelegationScope,
+  resolvePropertyRightsForScope,
+} from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
 /**
  * S-31 Meter Readings Entry API
@@ -16,23 +20,35 @@ import { eq, and, sql, desc } from "drizzle-orm";
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
     const period = searchParams.get("period") || "Sep-2026";
 
-    // 1. Fetch all active meters for this property
-    const meterQuery = [eq(meters.status, "active")];
-    if (auth.orgId) meterQuery.push(eq(meters.org_id, auth.orgId));
+    // 1. Fetch all active meters scoped by org & delegation
+    const meterQuery: any[] = [
+      eq(meters.status, "active"),
+      auth.isSuperAdmin ? sql`1=1` : inArray(meters.org_id, scope.authorizedOrgIds),
+    ];
     if (propertyId && propertyId !== "all") meterQuery.push(eq(meters.property_id, propertyId));
 
-    const activeMeters = await db
+    const rawActiveMeters = await db
       .select({
         id: meters.id,
+        org_id: meters.org_id,
         property_id: meters.property_id,
+        property_name: property.property_name,
         space_id: meters.space_id,
         space_code: space.space_code,
         space_name: space.space_name,
+        floor_name: space.floor_name,
         meter_code: meters.meter_code,
         meter_name: meters.meter_name,
         utility: meters.utility,
@@ -40,14 +56,24 @@ export async function GET(req: Request) {
       })
       .from(meters)
       .leftJoin(space, eq(meters.space_id, space.id))
+      .leftJoin(property, eq(meters.property_id, property.id))
       .where(and(...meterQuery))
       .orderBy(meters.meter_code);
 
-    // 2. Fetch tariffs for property
+    const activeMeters = rawActiveMeters.filter((m) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: m.org_id,
+        propertyId: m.property_id,
+        floorName: m.floor_name,
+        spaceName: m.space_name,
+      })
+    );
+
+    // 2. Fetch tariffs for authorized orgs
     const tariffsList = await db
       .select()
       .from(tariffs)
-      .where(auth.orgId ? eq(tariffs.org_id, auth.orgId) : undefined);
+      .where(auth.isSuperAdmin ? sql`1=1` : inArray(tariffs.org_id, scope.authorizedOrgIds));
 
     // Map tariff rates by property + utility
     const tariffMap = new Map<string, number>();
@@ -65,13 +91,13 @@ export async function GET(req: Request) {
       hvac_btu: 18.0,
     };
 
-    // 3. Fetch existing readings for this period
+    // 3. Fetch existing readings for this period scoped by authorized orgs
     const existingReadings = await db
       .select()
       .from(meterReadings)
       .where(
         and(
-          auth.orgId ? eq(meterReadings.org_id, auth.orgId) : undefined,
+          auth.isSuperAdmin ? sql`1=1` : inArray(meterReadings.org_id, scope.authorizedOrgIds),
           eq(meterReadings.period, period),
           propertyId && propertyId !== "all" ? eq(meterReadings.property_id, propertyId) : undefined
         )
@@ -86,7 +112,7 @@ export async function GET(req: Request) {
       .from(meterReadings)
       .where(
         and(
-          auth.orgId ? eq(meterReadings.org_id, auth.orgId) : undefined,
+          auth.isSuperAdmin ? sql`1=1` : inArray(meterReadings.org_id, scope.authorizedOrgIds),
           sql`${meterReadings.period} != ${period}`
         )
       )
@@ -193,7 +219,14 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
     const {
@@ -227,6 +260,26 @@ export async function POST(req: Request) {
         source = "manual",
         spike_note,
       } = item;
+
+      const [meterRow] = await db.select().from(meters).where(eq(meters.id, meter_id)).limit(1);
+      if (
+        !meterRow ||
+        !scope.canAccessPropertyRecord({ recordOrgId: meterRow.org_id, propertyId: meterRow.property_id })
+      ) {
+        return NextResponse.json({ error: "Forbidden: Meter access denied" }, { status: 403 });
+      }
+
+      const pmRights = resolvePropertyRightsForScope(scope, {
+        propertyId: meterRow.property_id,
+        recordOrgId: meterRow.org_id,
+        isSuperAdmin: auth.isSuperAdmin,
+      });
+      if (pmRights?.utilitySubmetering === "restricted") {
+        return NextResponse.json(
+          { error: "Restricted: Utility sub-metering is disabled by the Property Owner." },
+          { status: 403 }
+        );
+      }
 
       const numOpening = Number(opening) || 0;
       const numClosing = Number(closing);
@@ -291,8 +344,8 @@ export async function POST(req: Request) {
         const [inserted] = await db
           .insert(meterReadings)
           .values({
-            org_id: auth.orgId,
-            property_id: property_id || auth.orgId,
+            org_id: meterRow.org_id,
+            property_id: meterRow.property_id || property_id || auth.orgId,
             meter_id,
             space_id: space_id || null,
             period,

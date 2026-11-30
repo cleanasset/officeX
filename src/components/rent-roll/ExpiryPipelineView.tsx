@@ -98,9 +98,9 @@ export default function ExpiryPipelineView({
               <AlertTriangle className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900 tracking-tight">Lease Expiry Pipeline (§S-24)</h3>
+              <h3 className="text-base font-bold text-slate-900 tracking-tight">Lease Expiry Pipeline</h3>
               <p className="text-xs text-slate-500">
-                Nightly proactive renewal alerts at 12, 6, 3, and 1 months before contract expiration (RR-CONT-09)
+                Proactive renewal monitoring at 12, 6, 3, and 1 months before contract expiration
               </p>
             </div>
           </div>

@@ -30,6 +30,7 @@ import {
   Lock,
 } from "lucide-react";
 import AgreementEditorModal from "@/components/rent-roll/AgreementEditorModal";
+import { getClientAuthHeaders, isClientSuperAdminSync } from "@/lib/auth-storage";
 
 interface ContractDetailDrawerProps {
   contractId: string | null;
@@ -60,6 +61,10 @@ export default function ContractDetailDrawer({
 
   const getTenantSharableLink = () => {
     const origin = typeof window !== "undefined" && window.location.origin ? window.location.origin : "";
+    const serverInviteToken = data?.invite_token || data?.occupant?.invite_token;
+    if (serverInviteToken) {
+      return `${origin}/invite?token=${encodeURIComponent(serverInviteToken)}`;
+    }
     const prop = data?.property?.property_name || data?.property_name || (typeof window !== "undefined" ? localStorage.getItem("officex_active_property") || "" : "");
     const name = data?.occupant?.occupant_name || data?.occupant?.trade_name || "Tenant";
     const email = data?.occupant?.billing_email || data?.occupant?.email || "";
@@ -69,13 +74,17 @@ export default function ContractDetailDrawer({
     const unit = data?.space?.space_name || data?.unit_number || "";
     const ownerName = typeof window !== "undefined" ? (localStorage.getItem("officex_company_name") || localStorage.getItem("officex_brand_name") || "Commercial Asset Owner") : "Commercial Asset Owner";
 
+    const inviteToken = occupantId ? `t_${String(occupantId).slice(0, 8)}` : "t_portal";
+
     const queryParts = [
       "role=tenant",
       `mgr=${encodeURIComponent(name)}`,
+      `tenant=${encodeURIComponent(name)}`,
       `prop=${encodeURIComponent(prop)}`,
       `email=${encodeURIComponent(email)}`,
       "owner_sub=1",
       `invite=t_${Date.now()}`,
+      `invite=${encodeURIComponent(inviteToken)}`,
     ];
     if (propId) queryParts.push(`prop_id=${encodeURIComponent(propId)}`);
     if (occupantId) queryParts.push(`occupant_id=${encodeURIComponent(occupantId)}`);
@@ -84,6 +93,7 @@ export default function ContractDetailDrawer({
     if (ownerName) queryParts.push(`owner=${encodeURIComponent(ownerName)}`);
 
     return `${origin}/portal/invoices?occupant_id=${encodeURIComponent(occupantId)}&prop=${encodeURIComponent(prop)}`;
+    return `${origin}/invite?${queryParts.join("&")}`;
   };
 
   const formatPhoneForWhatsApp = (rawPhone?: string): string => {
@@ -164,7 +174,10 @@ export default function ContractDetailDrawer({
     try {
       setLoading(true);
       setActionError(null);
-      const res = await fetch(`/api/contracts/${id}`);
+      const res = await fetch(`/api/contracts/${id}`, {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+      });
       const json = await res.json();
       if (json.success && json.data) {
         setData(json.data);
@@ -339,9 +352,8 @@ export default function ContractDetailDrawer({
               )}
               {data && (
                 <span
-                  className={`text-[11px] uppercase font-semibold px-2 py-0.5 rounded-full border ${
-                    statusColors[data.contract_status] || "bg-slate-100 text-slate-700"
-                  }`}
+                  className={`text-[11px] uppercase font-semibold px-2 py-0.5 rounded-full border ${statusColors[data.contract_status] || "bg-slate-100 text-slate-700"
+                    }`}
                 >
                   {data.contract_status?.replace(/_/g, " ")}
                 </span>
@@ -495,30 +507,35 @@ export default function ContractDetailDrawer({
                 className="w-full mt-2 flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-bold text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-300 rounded-lg shadow-2xs transition cursor-pointer"
               >
                 <Edit className="w-3.5 h-3.5 text-indigo-700" />
-                Customize Agreement Terms &amp; Clauses
+                Edit Contract Dates, Terms &amp; Clauses
               </button>
 
               {(() => {
-                let revStatus: string | null = null;
+                let rev: any = null;
                 if (data?.remarks && typeof data.remarks === "string" && data.remarks.trim().startsWith("{")) {
                   try {
                     const parsed = JSON.parse(data.remarks);
-                    revStatus = parsed.agreement_revision?.status || null;
-                  } catch (e) {}
+                    rev = parsed.agreement_revision || null;
+                  } catch (e) { }
                 }
-                if (revStatus === "pending_admin_approval") {
+                if (rev?.status === "pending_admin_approval") {
+                  const isSuperAdminClient = isClientSuperAdminSync();
                   return (
-                    <div className="mt-2 p-2.5 bg-amber-50 border border-amber-300 rounded-lg flex items-center justify-between text-xs text-amber-900">
-                      <div className="flex items-center gap-1.5">
+                    <div className="mt-2 p-2.5 bg-amber-50 border border-amber-300 rounded-lg flex items-center justify-between gap-2 text-xs text-amber-900">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <Clock className="w-4 h-4 text-amber-700 shrink-0" />
-                        <span>Agreement Revision Pending Admin Approval</span>
+                        <span className="truncate">
+                          {isSuperAdminClient
+                            ? "Amendment Pending Your Approval"
+                            : "Date / Term Amendment Pending Admin Approval"}
+                        </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setAgreementEditorOpen(true)}
-                        className="px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded text-[10px] cursor-pointer"
+                        className="px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded text-[10px] cursor-pointer shrink-0"
                       >
-                        Review
+                        {isSuperAdminClient ? "Review" : "View Request"}
                       </button>
                     </div>
                   );
@@ -621,11 +638,10 @@ export default function ContractDetailDrawer({
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id as any)}
-              className={`py-3 px-3 border-b-2 whitespace-nowrap transition-colors ${
-                activeTab === tab.id
+              className={`py-3 px-3 border-b-2 whitespace-nowrap transition-colors ${activeTab === tab.id
                   ? "border-teal-700 text-teal-800 font-semibold"
                   : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
+                }`}
             >
               {tab.label}
             </button>
@@ -790,21 +806,50 @@ export default function ContractDetailDrawer({
               )}
 
               {/* Tab 3: Key Dates */}
-              {activeTab === "dates" && (
-                <div className="space-y-3 text-xs">
-                  {[
-                    { label: "Lease Start Date", date: data.start_date },
-                    { label: "Commencement Date", date: data.commencement_date || data.start_date },
-                    { label: "Lease Expiry Date", date: data.end_date },
-                    { label: "Renewal Notice Date", date: data.renewal_date || "—" },
-                  ].map((d, i) => (
-                    <div key={i} className="flex justify-between items-center p-3 bg-slate-50 rounded-lg border border-slate-200">
-                      <span className="text-slate-600 font-medium">{d.label}</span>
-                      <span className="font-mono font-semibold text-slate-900">{d.date}</span>
+              {activeTab === "dates" && (() => {
+                let meta: any = {};
+                if (data?.source_row_id && typeof data.source_row_id === "string" && data.source_row_id.trim().startsWith("{")) {
+                  try { meta = JSON.parse(data.source_row_id); } catch {}
+                }
+                const fitoutDays = Number(meta.fitout_days || 0) || 0;
+                const rcdDate = meta.rcd_date || data.commencement_date || data.start_date;
+                const fitoutConc = Array.isArray(data?.concessions)
+                  ? data.concessions.find((cn: any) => cn.concession_type === "rent_free" || cn.concession_type === "fitout_period")
+                  : null;
+                const fitoutDisplay = fitoutDays > 0
+                  ? `${fitoutDays} Days${fitoutConc?.end_date ? ` (${fitoutConc.start_date} → ${fitoutConc.end_date})` : ""}`
+                  : "None (Billing Starts Day 1)";
+
+                return (
+                  <div className="space-y-3 text-xs">
+                    {[
+                      { label: "Lease Start Date (Handover)", date: data.start_date },
+                      { label: "Rent-Free Fit-out Moratorium", date: fitoutDisplay },
+                      { label: "Rent Commencement Date (RCD)", date: rcdDate },
+                      { label: "CAM During Fit-out", date: meta.cam_payable_during_fitout ? "Payable (Billed)" : "Waived (₹0)" },
+                      { label: "Lock-in End Date", date: meta.lock_in_end_date || "—" },
+                      { label: "Lease Expiry Date", date: data.end_date },
+                      { label: "Renewal Notice Date", date: data.renewal_date || "—" },
+                    ].map((d, i) => (
+                      <div key={i} className="flex justify-between items-center p-3 bg-slate-50 rounded-lg border border-slate-200">
+                        <span className="text-slate-600 font-medium">{d.label}</span>
+                        <span className="font-mono font-semibold text-slate-900 text-right">{d.date}</span>
+                      </div>
+                    ))}
+
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setAgreementEditorOpen(true)}
+                        className="w-full py-2.5 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-300 text-indigo-900 font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Edit className="w-3.5 h-3.5 text-indigo-700" />
+                        <span>Edit Dates / Fit-out / Terms (Requires Admin Approval)</span>
+                      </button>
                     </div>
-                  ))}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
               {/* Tab 4: Outstanding & Deposits */}
               {activeTab === "outstanding" && (
@@ -1151,9 +1196,10 @@ export default function ContractDetailDrawer({
           isOpen={agreementEditorOpen}
           onClose={() => setAgreementEditorOpen(false)}
           onSuccess={() => {
+            if (contractId) fetchContractDetail(contractId);
             if (typeof onRefresh === "function") onRefresh();
           }}
-          isAdmin={true}
+          isAdmin={isClientSuperAdminSync()}
         />
       )}
     </>

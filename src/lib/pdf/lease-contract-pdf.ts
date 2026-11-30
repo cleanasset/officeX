@@ -5,6 +5,16 @@
  * Note: OfficeX is strictly a software platform; the agreement is strictly between LESSOR and LESSEE.
  */
 
+import {
+  addDaysYmd,
+  addMonthsYmd,
+  buildEscalationSchedule,
+  calculateLeaseTenure,
+  formatDisplayDateInr,
+  getCycleMonthsFromFrequency,
+  parseLocalYmd,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+
 export interface AgreementCustomClause {
   id?: string;
   clauseNumber?: string;
@@ -48,11 +58,17 @@ export interface LeaseContractPdfData {
   securityDepositMonths?: number;
   startDate: string;
   endDate: string;
+  commencementDate?: string;
+  fitoutEndDate?: string;
+  camPayableDuringFitout?: boolean;
   lockInMonths?: number;
+  lockInCommencement?: "handover" | "rcd";
+  lockInEndDate?: string;
   noticePeriodDays?: number;
   fitoutPeriodDays?: number;
   escalationPct?: number;
   escalationFrequency?: string;
+  escalationAnchor?: "start" | "rcd";
   carParkingSlots?: number;
   twoWheelerSlots?: number;
   billingEntity?: string;
@@ -126,32 +142,59 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
   const formatCurrency = (val: number) =>
     "₹" + Number(val || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
 
-  // Calculate tenure in years
-  let tenureYears = 3;
-  if (data.startDate && data.endDate) {
-    const start = new Date(data.startDate);
-    const end = new Date(data.endDate);
-    const diffMonths = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
-    tenureYears = Math.max(1, Math.round(diffMonths / 12));
-  }
+  // Calculate exact lease tenure via single-source engine
+  const tenureInfo = calculateLeaseTenure(data.startDate, data.endDate);
+  const tenureLabel = tenureInfo.valid ? tenureInfo.label : "Fixed Term";
 
-  const lockInMonths = data.lockInMonths !== undefined ? data.lockInMonths : 12;
+  const fitoutDays = data.fitoutPeriodDays !== undefined ? Math.max(0, Number(data.fitoutPeriodDays) || 0) : 0;
+  const rcdDate =
+    data.commencementDate ||
+    (fitoutDays > 0 && parseLocalYmd(data.startDate) ? addDaysYmd(data.startDate, fitoutDays) : data.startDate);
+  const fitoutEndDate =
+    data.fitoutEndDate ||
+    (fitoutDays > 0 && parseLocalYmd(data.startDate) ? addDaysYmd(data.startDate, fitoutDays - 1) : "");
+  const camDuringFitout = Boolean(data.camPayableDuringFitout);
+
+  const lockInMonths = data.lockInMonths !== undefined ? Math.max(0, Number(data.lockInMonths) || 0) : 12;
   const lockInDisplay = lockInMonths >= 12
     ? `${Math.round(lockInMonths / 12)} Year${Math.round(lockInMonths / 12) > 1 ? "s" : ""} (${lockInMonths} Months)`
     : `${lockInMonths} Months`;
+  const lockInAnchor = data.lockInCommencement === "rcd" ? "rcd" : "handover";
+  const lockInStartRef = lockInAnchor === "rcd" ? rcdDate : data.startDate;
+  const lockInEndRef =
+    data.lockInEndDate ||
+    (lockInMonths > 0 && parseLocalYmd(lockInStartRef)
+      ? addDaysYmd(addMonthsYmd(lockInStartRef, lockInMonths), -1)
+      : "");
+  const lockInClauseText =
+    lockInMonths <= 0
+      ? `<strong>No Lock-in Period</strong> (Standard exit notice period applies).`
+      : lockInAnchor === "rcd"
+        ? `<strong>${lockInDisplay}</strong> commencing strictly from the Rent Commencement Date (<strong>${rcdDate}</strong>)${lockInEndRef ? ` up to <strong>${lockInEndRef}</strong>` : ""}. Neither Party can terminate during this period except for material uncured default.`
+        : `<strong>${lockInDisplay}</strong> commencing from the Lease Commencement / Physical Handover Date (<strong>${data.startDate}</strong>)${lockInEndRef ? ` up to <strong>${lockInEndRef}</strong>` : ""}. Neither Party can terminate during this period except for material uncured default.`;
 
-  const noticePeriodDays = data.noticePeriodDays || 90;
-  const noticeMonths = Math.round(noticePeriodDays / 30);
-  const fitoutDays = data.fitoutPeriodDays !== undefined ? data.fitoutPeriodDays : 30;
+  const noticePeriodDays = data.noticePeriodDays !== undefined ? Number(data.noticePeriodDays) : 90;
+  const noticeMonths = Math.max(1, Math.round(noticePeriodDays / 30));
   const penalInterestPct = data.penalInterestPct || 18;
-  const paymentDueDate = data.paymentDueDate || "5th day of each English calendar month";
+  const rawPaymentDue = (data.paymentDueDate || "5th day of each English calendar month").trim();
+  const paymentDueDate = rawPaymentDue.replace(/^due\s+(on\s+)?/i, "").trim() || rawPaymentDue;
   const stampDutySharing = data.stampDutySharing || "Shared equally (50:50) between Lessor and Lessee";
 
-  const escalationPct = data.escalationPct !== undefined ? data.escalationPct : 5;
-  const escalationFreq = data.escalationFrequency || "every year";
+  const escalationPct = data.escalationPct !== undefined ? Number(data.escalationPct) : 5;
+  const rawEscFreq = (data.escalationFrequency || "Annual").trim();
+  const escalationFreqDisplay =
+    rawEscFreq.toLowerCase() === "annual"
+      ? "every year"
+      : rawEscFreq.toLowerCase() === "quarterly"
+        ? "every quarter"
+        : rawEscFreq.toLowerCase() === "biannual"
+          ? "every 2 years"
+          : rawEscFreq.toLowerCase() === "triennial"
+            ? "every 3 years"
+            : rawEscFreq.toLowerCase();
 
-  // Build multi-year escalation projection rows (matching authentic Indian lease deeds)
-  const baseRent = Number(data.monthlyRent) || 0;
+  // Build exact escalation projection rows aligned with Lease Financial Engine
+  const baseRent = Math.round(Number(data.monthlyRent) || 0);
   const escalationRows: Array<{
     period: string;
     rent: number;
@@ -161,28 +204,62 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
     net: number;
   }> = [];
 
-  const startYear = data.startDate ? new Date(data.startDate).getFullYear() : new Date().getFullYear();
-  let currentRent = baseRent;
+  const cycleMonths = getCycleMonthsFromFrequency(rawEscFreq);
+  const explicitFirstEscDate =
+    data.escalationAnchor === "rcd" && parseLocalYmd(rcdDate)
+      ? addMonthsYmd(rcdDate, cycleMonths)
+      : undefined;
+  const scheduledSteps =
+    escalationPct > 0 && parseLocalYmd(data.startDate) && parseLocalYmd(data.endDate)
+      ? buildEscalationSchedule({
+          startDate: data.startDate,
+          endDate: data.endDate,
+          baseMonthlyRent: baseRent,
+          escalationPct,
+          escalationFrequency: rawEscFreq,
+          explicitFirstEscalationDate: explicitFirstEscDate,
+        })
+      : [];
 
-  for (let yr = 0; yr < Math.min(tenureYears, 10); yr++) {
-    if (yr > 0) {
-      currentRent = Math.round(currentRent * (1 + escalationPct / 100));
-    }
-    const ratePsf = data.chargeableAreaSqft > 0 ? Number((currentRent / data.chargeableAreaSqft).toFixed(2)) : 0;
-    const gst = Math.round(currentRent * 0.18);
-    const tds = Math.round(currentRent * 0.10);
-    const net = currentRent + gst - tds;
-    const fromDate = data.startDate
-      ? `Year ${yr + 1} (${startYear + yr} - ${startYear + yr + 1})`
-      : `Year ${yr + 1}`;
-    escalationRows.push({
-      period: fromDate,
-      rent: currentRent,
+  const makeEscRow = (periodLabel: string, rentAmt: number) => {
+    const ratePsf = data.chargeableAreaSqft > 0 ? Number((rentAmt / data.chargeableAreaSqft).toFixed(2)) : 0;
+    const gst = Math.round(rentAmt * 0.18);
+    const tds = Math.round(rentAmt * 0.10);
+    return {
+      period: periodLabel,
+      rent: rentAmt,
       ratePsf,
       gst,
       tds,
-      net,
-    });
+      net: rentAmt + gst - tds,
+    };
+  };
+
+  if (scheduledSteps.length === 0) {
+    const lbl =
+      parseLocalYmd(data.startDate) && parseLocalYmd(data.endDate)
+        ? `Base Term (${formatDisplayDateInr(data.startDate)} – ${formatDisplayDateInr(data.endDate)})`
+        : "Base Term";
+    escalationRows.push(makeEscRow(lbl, baseRent));
+  } else {
+    const firstStepEnd = addDaysYmd(scheduledSteps[0].effectiveDate, -1);
+    escalationRows.push(
+      makeEscRow(
+        `Period 1 (${formatDisplayDateInr(data.startDate)} – ${formatDisplayDateInr(firstStepEnd)})`,
+        baseRent
+      )
+    );
+    for (let i = 0; i < scheduledSteps.length; i++) {
+      const step = scheduledSteps[i];
+      const nextStep = scheduledSteps[i + 1];
+      const segEnd = nextStep ? addDaysYmd(nextStep.effectiveDate, -1) : data.endDate;
+      escalationRows.push(
+        makeEscRow(
+          `Step ${step.stepNo + 1} (${formatDisplayDateInr(step.effectiveDate)} – ${formatDisplayDateInr(segEnd)})`,
+          Math.round(step.monthlyRent)
+        )
+      );
+    }
   }
 
   const lessorName = (data.billingEntity || data.landlordName || "Commercial Property Asset SPV").trim();
@@ -638,14 +715,14 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         <td class="col-sr">3</td>
         <td class="col-key">Lease Term &amp; Dates</td>
         <td class="col-val">
-          <strong>${tenureYears} Years</strong>, commencing from <strong>${data.startDate || "Handover Date"}</strong> up to <strong>${data.endDate || "Expiration Date"}</strong>.
+          <strong>${tenureLabel}</strong>, commencing from <strong>${data.startDate || "Handover Date"}</strong> up to <strong>${data.endDate || "Expiration Date"}</strong>${fitoutDays > 0 && rcdDate && rcdDate !== data.startDate ? ` (Rent Commencement Date: <strong>${rcdDate}</strong>)` : ""}.
         </td>
       </tr>
       <tr>
         <td class="col-sr">4</td>
         <td class="col-key">Mandatory Lock-in Period</td>
         <td class="col-val">
-          <strong>${lockInDisplay}</strong> commencing strictly from the Rent Commencement Date. Neither Party can terminate during this period except for material uncured default.
+          ${lockInClauseText}
         </td>
       </tr>
       <tr>
@@ -669,7 +746,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         <td class="col-sr">7</td>
         <td class="col-key">Rent Escalation</td>
         <td class="col-val">
-          <strong>${escalationPct}% ${escalationFreq}</strong> on the last paid monthly base rental.
+          <strong>${escalationPct}% ${escalationFreqDisplay}</strong> on the last paid monthly base rental${data.escalationAnchor === "rcd" ? " (anchored to Rent Commencement Date)" : ""}.
         </td>
       </tr>
       <tr>
@@ -701,7 +778,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         <td class="col-sr">11</td>
         <td class="col-key">Rent-Free Fitout Period</td>
         <td class="col-val">
-          <strong>${fitoutDays} Days</strong> from the date of physical site handover.
+          <strong>${fitoutDays} Days</strong> from the date of physical site handover${fitoutDays > 0 && fitoutEndDate ? ` (${data.startDate} → ${fitoutEndDate}); Rent Commencement Date: <strong>${rcdDate}</strong>; CAM ${camDuringFitout ? "payable" : "waived"} during fit-out.` : "."}
         </td>
       </tr>
       <tr>
@@ -760,8 +837,8 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
 
     <li class="clause-item">
       <strong>LEASE TERM &amp; ENFORCEABLE LOCK-IN PERIOD:</strong><br>
-      The total tenure of this Lease shall be for a period of <strong>${tenureYears} Years</strong> commencing from <strong>${data.startDate || "Handover Date"}</strong> and expiring on <strong>${data.endDate || "Expiration Date"}</strong>.
-      Both Parties expressly agree to a mandatory, irrevocable <strong>Lock-in Period of ${lockInDisplay}</strong>. Neither Party shall be entitled to terminate this Agreement during the lock-in period. If the Lessee vacates or terminates the lease prior to the expiration of the lock-in period, the Lessee shall remain unconditionally liable to pay the Lessor the monthly rent and CAM for the entire remaining unexpired duration of the lock-in period.
+      The total tenure of this Lease shall be for a period of <strong>${tenureLabel}</strong> commencing from <strong>${data.startDate || "Handover Date"}</strong> and expiring on <strong>${data.endDate || "Expiration Date"}</strong>${fitoutDays > 0 && rcdDate && rcdDate !== data.startDate ? `, with Rent Commencement Date effective from <strong>${rcdDate}</strong>` : ""}.
+      Both Parties expressly agree to the following Lock-in Stipulation: ${lockInClauseText} ${lockInMonths > 0 ? "If the Lessee vacates or terminates the lease prior to the expiration of the lock-in period, the Lessee shall remain unconditionally liable to pay the Lessor the monthly rent and CAM for the entire remaining unexpired duration of the lock-in period." : ""}
     </li>
 
     <li class="clause-item">
@@ -773,7 +850,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
 
     <li class="clause-item">
       <strong>RENT ESCALATION:</strong><br>
-      The monthly base lease rent shall automatically escalate by <strong>${escalationPct}% ${escalationFreq}</strong> computed on the immediately preceding last paid monthly lease rental, as delineated in Schedule II hereinabove.
+      The monthly base lease rent shall automatically escalate by <strong>${escalationPct}% ${escalationFreqDisplay}</strong> computed on the immediately preceding last paid monthly lease rental, as delineated in Schedule II hereinabove.
     </li>
 
     <li class="clause-item">

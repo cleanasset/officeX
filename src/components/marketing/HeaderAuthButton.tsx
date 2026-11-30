@@ -10,7 +10,9 @@ import {
   ChevronDown,
   CheckCircle2,
   Building,
-  CreditCard
+  CreditCard,
+  Compass,
+  Zap
 } from "lucide-react";
 
 import { supabase } from "@/lib/supabase";
@@ -35,6 +37,12 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
   const [userName, setUserName] = useState("");
   const [userRole, setUserRole] = useState("");
   const [isSubscribed, setIsSubscribed] = useState(false);
+  const [tenantAccess, setTenantAccess] = useState<{
+    is_tenant: boolean;
+    is_pure_tenant: boolean;
+    primary_occupant_id: string | null;
+    occupants: Array<{ id: string; occupant_name: string; property_name: string | null }>;
+  } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [isModuleChooserOpen, setIsModuleChooserOpen] = useState(false);
 
@@ -58,6 +66,7 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
           setUserName("");
           setUserRole("");
           setIsSubscribed(false);
+          setTenantAccess(null);
           return;
         }
 
@@ -81,11 +90,20 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
         }
         if (!name) name = "Member";
 
-        // Query active profile to ensure DB full name takes precedence
+        // Query active profile & server-verified tenant portal eligibility
         if (email) {
           fetch("/api/users/me")
             .then((res) => (res.ok ? res.json() : null))
             .then((data) => {
+              if (data?.tenant_access) {
+                setTenantAccess(data.tenant_access);
+                if (data.tenant_access.primary_occupant_id && typeof window !== "undefined") {
+                  localStorage.setItem("officex_tenant_occupant_id", data.tenant_access.primary_occupant_id);
+                }
+                if (data.user?.currentRole) {
+                  setUserRole(data.user.currentRole);
+                }
+              }
               if (data?.user?.fullName) {
                 const dbName = data.user.fullName.trim();
                 if (dbName && /[a-zA-Z]/.test(dbName) && dbName.toLowerCase() !== email.split("@")[0].toLowerCase()) {
@@ -111,16 +129,18 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
           role = "Super Administrator";
         } else if (rawRole === "tenant" || rawRole === "tenant_admin" || rawRole === "Tenant Occupant") {
           role = "Tenant Occupant";
-        } else if (rawRole === "broker" || rawRole === "Broker / Channel Partner") {
-          role = "Broker / Channel Partner";
+        } else if (rawRole === "property_manager" || rawRole === "Property Manager") {
+          role = "Property Manager";
+        } else if (rawRole === "facility_manager" || rawRole === "Facility Manager") {
+          role = "Facility Manager";
+        } else if (rawRole === "broker" || rawRole === "Broker / Channel Partner" || rawRole === "Leasing & Channel Partner") {
+          role = "Leasing & Channel Partner";
         } else if (rawRole === "vendor" || rawRole === "vendor_admin" || rawRole === "Facility / Service Vendor") {
           role = "Facility / Service Vendor";
-        } else if (rawRole === "owner" || rawRole === "Property Owner & Asset Manager" || rawRole === "Commercial Owner" || rawRole === "Property Manager") {
+        } else if (rawRole === "auditor" || rawRole === "Auditor & Compliance") {
+          role = "Auditor & Compliance";
+        } else if (rawRole === "owner" || rawRole === "Property Owner & Asset Manager" || rawRole === "Commercial Owner") {
           role = "Property Owner & Asset Manager";
-          if (typeof window !== "undefined") {
-            localStorage.setItem("officex_user_role", "Property Owner & Asset Manager");
-            sessionStorage.setItem("officex_user_role", "Property Owner & Asset Manager");
-          }
         } else {
           role = rawRole;
         }
@@ -209,7 +229,6 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
 
   const getDashboardTarget = () => {
     const p = (pathname || "").toLowerCase();
-    const isTenant = userRole.toLowerCase().includes("tenant");
 
     if (p.includes("/operate/rent-roll") || p.includes("/properties/rent-roll") || p.includes("/properties/registry")) {
       if (isSubscribed) {
@@ -240,9 +259,6 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
     }
     if (p.includes("/fm-marketplace")) {
       return { href: "/fm-marketplace", label: "Open FM Procurement Desk", sub: "RFQs, Vendor Bids & Work Orders" };
-    }
-    if (isTenant) {
-      return { href: "/portal", label: "Open Tenant Workplace", sub: "Invoices, Payments & Passes" };
     }
     return { href: "/dashboard", label: "Go to My Dashboard", sub: "Choose Your Active Workspace" };
   };
@@ -325,7 +341,51 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
                 );
               })()}
 
-              {/* Account & Subscriptions */}
+              {/* Tenant Dashboard Switcher: Strictly visible ONLY when this signed-in email is an active invited Tenant */}
+              {tenantAccess?.is_tenant && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setMenuOpen(false);
+                    const occId = tenantAccess.primary_occupant_id;
+                    const targetUrl = occId ? `/portal?occupant_id=${encodeURIComponent(occId)}` : "/portal";
+                    if (typeof window !== "undefined") {
+                      localStorage.setItem("officex_role_key", "tenant");
+                      sessionStorage.setItem("officex_role_key", "tenant");
+                      localStorage.setItem("officex_user_role", "Tenant Occupant");
+                      document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
+                      if (occId) {
+                        localStorage.setItem("officex_tenant_occupant_id", occId);
+                        document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occId)}; path=/; max-age=604800; SameSite=Lax`;
+                      }
+                    }
+                    try {
+                      await fetch("/api/session/context", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          workspace_url: targetUrl,
+                          role: "Tenant Occupant",
+                        }),
+                      });
+                    } catch {}
+                    router.push(targetUrl);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-semibold text-indigo-800 hover:text-indigo-900 hover:bg-indigo-50/70 transition-colors group text-left cursor-pointer"
+                >
+                  <div className="w-6 h-6 rounded-lg bg-indigo-50 group-hover:bg-indigo-600 text-indigo-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+                    <CreditCard size={13} className="stroke-[2.2]" />
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="font-bold text-indigo-900">Open Tenant Dashboard</span>
+                    <span className="text-[10px] text-indigo-500 font-medium">
+                      {tenantAccess.occupants?.[0]?.property_name || "Invoices, Receipts & Lease"}
+                    </span>
+                  </div>
+                </button>
+              )}
+
+              {/* Account & Subscriptions (Shown to all users including tenants so they can manage owned SaaS / subscriptions) */}
               <button
                 type="button"
                 onClick={handleProfileClick}
@@ -342,28 +402,58 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
                 </div>
               </button>
 
-              {/* Entity & SPV Settings (For Landlords, Asset Managers, Admins) */}
-              {(userRole.toLowerCase().includes("owner") ||
-                userRole.toLowerCase().includes("admin") ||
-                userRole.toLowerCase().includes("manager") ||
-                isSubscribed) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    router.push("/settings");
-                  }}
-                  className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-slate-700 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
-                >
-                  <div className="w-6 h-6 rounded-lg bg-slate-100 group-hover:bg-[#0F8B7D] text-slate-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
-                    <Building size={12} className="stroke-[2.2]" />
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="font-bold text-slate-700 group-hover:text-[#0F8B7D] transition-colors">Company &amp; SPV Settings</span>
-                    <span className="text-[10px] text-slate-400 font-medium">GSTIN, Invoicing &amp; Bank Rules</span>
-                  </div>
-                </button>
-              )}
+              {/* Quick Ecosystem Links (Office Marketplace & FM Marketplace) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  router.push("/marketplace");
+                }}
+                className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-slate-700 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
+              >
+                <div className="w-6 h-6 rounded-lg bg-blue-50 group-hover:bg-blue-600 text-blue-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+                  <Compass size={12} className="stroke-[2.2]" />
+                </div>
+                <div className="flex flex-col">
+                  <span className="font-bold text-slate-700 group-hover:text-[#0F8B7D] transition-colors">Office Marketplace</span>
+                  <span className="text-[10px] text-slate-400 font-medium">Browse &amp; List Commercial Spaces</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  router.push("/fm-marketplace");
+                }}
+                className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-slate-700 hover:text-amber-700 hover:bg-amber-50/70 transition-colors group text-left cursor-pointer"
+              >
+                <div className="w-6 h-6 rounded-lg bg-amber-50 group-hover:bg-amber-600 text-amber-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+                  <Zap size={12} className="stroke-[2.2]" />
+                </div>
+                <div className="flex flex-col">
+                  <span className="font-bold text-slate-700 group-hover:text-amber-800 transition-colors">FM Marketplace</span>
+                  <span className="text-[10px] text-slate-400 font-medium">Procurement, Vendors &amp; RFPs</span>
+                </div>
+              </button>
+
+              {/* Entity & SPV Settings */}
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  router.push("/settings");
+                }}
+                className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-slate-700 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
+              >
+                <div className="w-6 h-6 rounded-lg bg-slate-100 group-hover:bg-[#0F8B7D] text-slate-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+                  <Building size={12} className="stroke-[2.2]" />
+                </div>
+                <div className="flex flex-col">
+                  <span className="font-bold text-slate-700 group-hover:text-[#0F8B7D] transition-colors">Company &amp; SPV Settings</span>
+                  <span className="text-[10px] text-slate-400 font-medium">GSTIN, Invoicing &amp; Bank Rules</span>
+                </div>
+              </button>
             </div>
 
             {/* Sign Out */}

@@ -166,6 +166,49 @@ export function getClientAuthHeaders(): Record<string, string> {
   return headers;
 }
 
+const SUPER_ADMIN_EMAILS = new Set([
+  "admin@gmail.com",
+  "medistationlifecare@gmail.com",
+  "admin@officex.pro",
+]);
+
+/**
+ * Synchronous client-side check for verified OfficeX Super Admin session.
+ */
+export function isClientSuperAdminSync(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const email = (
+      getClientUserEmail() ||
+      localStorage.getItem("officex_user_email") ||
+      sessionStorage.getItem("officex_user_email") ||
+      getAuthCookie("officex_user_email") ||
+      ""
+    )
+      .toLowerCase()
+      .trim();
+
+    if (SUPER_ADMIN_EMAILS.has(email)) return true;
+
+    const roleLocal = (localStorage.getItem("officex_role") || "").toLowerCase().trim();
+    const roleCookie = getAuthCookie("officex_role").toLowerCase().trim();
+    const roleKeyCookie = getAuthCookie("officex_role_key").toLowerCase().trim();
+    const adminFlag =
+      localStorage.getItem("officex_admin") === "1" ||
+      sessionStorage.getItem("officex_admin") === "1" ||
+      getAuthCookie("officex_admin") === "1";
+
+    return Boolean(
+      adminFlag ||
+        roleLocal === "super_admin" ||
+        roleCookie === "super_admin" ||
+        roleKeyCookie === "super_admin"
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Synchronous client-side check for active subscription.
  * Checks super admin whitelist, user-scoped sub keys, universal sub keys, and cookies.
@@ -174,18 +217,9 @@ export function getClientAuthHeaders(): Record<string, string> {
 export function isUserSubscribedSync(): boolean {
   if (typeof window === "undefined") return false;
   try {
-    const email = (getClientUserEmail() || localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email") || "").toLowerCase().trim();
-    
-    // Super admins always have full access across the entire platform
-    const isAdmin =
-      email === "admin@gmail.com" ||
-      email === "medistationlifecare@gmail.com" ||
-      localStorage.getItem("officex_admin") === "1" ||
-      sessionStorage.getItem("officex_admin") === "1" ||
-      getAuthCookie("officex_admin") === "1" ||
-      localStorage.getItem("officex_role") === "super_admin";
-    if (isAdmin) return true;
+    if (isClientSuperAdminSync()) return true;
 
+    const email = (getClientUserEmail() || localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email") || "").toLowerCase().trim();
     if (!email) return false;
 
     // Check user-scoped key first (prevents cross-tenant pollution)

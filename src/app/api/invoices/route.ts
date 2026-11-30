@@ -10,8 +10,14 @@ import {
   property,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  resolveWorkspaceDelegationScope,
+  resolveScopedAccessTargets,
+  resolvePropertyRightsForScope,
+} from "@/lib/rent-roll/delegation-access";
 import { generateInvoicesBatch, generateInvoiceNumber, getFiscalYear } from "@/lib/rent-roll/jobs/invoice-generation";
-import { eq, and, sql, desc, or, ilike, count } from "drizzle-orm";
+import { getDraftBufferStates } from "@/lib/rent-roll/billing/auto-billing-engine";
+import { eq, and, sql, desc, or, ilike, count, inArray } from "drizzle-orm";
 
 /**
  * GET /api/invoices — List invoices with multi-tenant filtering, search & KPI aggregates (§S-12)
@@ -23,6 +29,11 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
+    if (["facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role lacks invoicing access" }, { status: 403 });
+    }
+
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
 
     const statusFilter = searchParams.get("status"); // 'draft' | 'issued' | 'partially_paid' | 'paid' | 'overdue' | 'cancelled'
@@ -36,7 +47,9 @@ export async function GET(req: Request) {
     const offset = (page - 1) * limit;
 
     const conditions = [
-      eq(invoice.org_id, auth.orgId),
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : inArray(invoice.org_id, scope.authorizedOrgIds),
     ];
 
     // Strict occupant/tenant role isolation (§3.3 & §7.3)
@@ -76,10 +89,10 @@ export async function GET(req: Request) {
       conditions.push(sql`${invoice.occupant_id} = ANY(${tenantIds})`);
     }
 
-    // Client Account scoping
-    if (!auth.isPortfolioRole && auth.clientAccountId) {
+    // Client Account scoping (for own portfolio, never block owner-org records of delegated properties)
+    if (!scope.hasDelegatedAccess && !auth.isSuperAdmin && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(invoice.client_account_id, auth.clientAccountId));
-    } else {
+    } else if (!scope.hasDelegatedAccess || auth.isSuperAdmin) {
       const paramClientId = searchParams.get("client_account_id");
       if (paramClientId) {
         conditions.push(eq(invoice.client_account_id, paramClientId));
@@ -128,10 +141,11 @@ export async function GET(req: Request) {
       );
     }
 
-    // Query Invoices with joins
-    const rows = await db
+    // Query Invoices with joins (fetch scoped pool and apply per-property delegation filter)
+    const rawRows = await db
       .select({
         id: invoice.id,
+        org_id: invoice.org_id,
         invoice_number: invoice.invoice_number,
         fy_year: invoice.fy_year,
         invoice_date: invoice.invoice_date,
@@ -157,11 +171,12 @@ export async function GET(req: Request) {
         occupant_id: invoice.occupant_id,
         occupant_name: occupant.occupant_name,
         occupant_code: occupant.occupant_code,
-        property_id: invoice.property_id,
+        property_id: sql<string | null>`COALESCE(${invoice.property_id}, ${property.id})`,
         property_name: property.property_name,
         building_name: building.building_name,
         space_name: space.space_name,
         space_code: space.space_code,
+        floor_name: space.floor_name,
         contract_id: invoice.contract_id,
         contract_code: contract.contract_code,
         billing_model: contract.billing_model,
@@ -173,34 +188,62 @@ export async function GET(req: Request) {
       .leftJoin(building, eq(space.building_id, building.id))
       .leftJoin(property, or(eq(invoice.property_id, property.id), eq(building.property_id, property.id)))
       .where(and(...conditions))
-      .orderBy(desc(invoice.created_at), desc(invoice.invoice_date))
-      .limit(limit)
-      .offset(offset);
+      .orderBy(desc(invoice.created_at), desc(invoice.invoice_date));
 
-    // Compute KPI Aggregates for Top Cards (§S-12) strictly scoped to org, excluding cancelled and deleted properties
-    const allInvoices = await db
+    const scopedRows = rawRows.filter((r) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: r.org_id,
+        propertyId: r.property_id,
+        occupantName: r.occupant_name,
+        floorName: r.floor_name,
+        spaceName: r.space_name,
+      })
+    );
+    const rows = scopedRows.slice(offset, offset + limit);
+
+    // Compute KPI Aggregates strictly from accessible org/delegated invoices
+    const allRawInvoices = await db
       .select({
+        org_id: invoice.org_id,
         gross_total: invoice.gross_total,
         net_payable: invoice.net_payable,
         amount_paid: invoice.amount_paid,
         balance_due: invoice.balance_due,
         status: invoice.status,
         due_date: invoice.due_date,
+        property_id: sql<string | null>`COALESCE(${invoice.property_id}, ${property.id})`,
+        property_name: property.property_name,
+        occupant_name: occupant.occupant_name,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
       })
       .from(invoice)
+      .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
       .leftJoin(contract, eq(invoice.contract_id, contract.id))
       .leftJoin(space, eq(contract.space_id, space.id))
       .leftJoin(building, eq(space.building_id, building.id))
       .leftJoin(property, or(eq(invoice.property_id, property.id), eq(building.property_id, property.id)))
       .where(
         and(
-          eq(invoice.org_id, auth.orgId),
+          auth.isSuperAdmin ? sql`1=1` : inArray(invoice.org_id, scope.authorizedOrgIds),
           sql`${invoice.status} != 'cancelled'`,
           sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`,
           sql`(${contract.id} IS NULL OR (${contract.deleted_at} IS NULL AND ${contract.contract_status} != 'terminated'))`,
-          auth.isPortfolioRole ? undefined : (auth.clientAccountId ? eq(invoice.client_account_id, auth.clientAccountId) : undefined)
+          !scope.hasDelegatedAccess && !auth.isSuperAdmin && !auth.isPortfolioRole && auth.clientAccountId
+            ? eq(invoice.client_account_id, auth.clientAccountId)
+            : undefined
         )
       );
+
+    const allInvoices = allRawInvoices.filter((inv) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: inv.org_id,
+        propertyId: inv.property_id,
+        occupantName: inv.occupant_name,
+        floorName: inv.floor_name,
+        spaceName: inv.space_name,
+      })
+    );
 
     const todayStr = new Date().toISOString().split("T")[0];
 
@@ -233,9 +276,16 @@ export async function GET(req: Request) {
       }
     }
 
+    const draftIds = rows.filter((r) => r.status === "draft").map((r) => r.id);
+    const bufferStates = draftIds.length > 0 ? await getDraftBufferStates(draftIds) : {};
+    const enrichedRows = rows.map((r) => ({
+      ...r,
+      auto_dispatch: bufferStates[r.id] || null,
+    }));
+
     return NextResponse.json({
       success: true,
-      invoices: rows,
+      invoices: enrichedRows,
       kpis: {
         total_invoiced_inr: Math.round(totalInvoicedInr * 100) / 100,
         pending_approval_count: pendingApprovalCount,
@@ -267,23 +317,66 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot generate invoices" }, { status: 403 });
+    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot generate invoices" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json().catch(() => ({}));
 
-    // If contract_id provided, generate invoice for that single contract
+    // If contract_id provided, verify contract authorization and generate invoice for that contract's org
     if (body.contract_id) {
+      const [cRow] = await db
+        .select({
+          contract: contract,
+          property_id: property.id,
+          property_name: property.property_name,
+          occupant_name: occupant.occupant_name,
+          floor_name: space.floor_name,
+          space_name: space.space_name,
+        })
+        .from(contract)
+        .leftJoin(space, eq(contract.space_id, space.id))
+        .leftJoin(building, eq(space.building_id, building.id))
+        .leftJoin(property, eq(building.property_id, property.id))
+        .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+        .where(and(eq(contract.id, body.contract_id), sql`${contract.deleted_at} IS NULL`))
+        .limit(1);
+
+      if (
+        !cRow ||
+        !scope.canAccessPropertyRecord({
+          recordOrgId: cRow.contract.org_id,
+          propertyId: cRow.property_id,
+          occupantName: cRow.occupant_name,
+          floorName: cRow.floor_name,
+          spaceName: cRow.space_name,
+        })
+      ) {
+        return NextResponse.json({ error: "Forbidden: Contract access denied" }, { status: 403 });
+      }
+
+      const pmRights = resolvePropertyRightsForScope(scope, {
+        propertyId: cRow.property_id,
+        recordOrgId: cRow.contract.org_id,
+        isSuperAdmin: auth.isSuperAdmin,
+      });
+      if (pmRights?.monthlyInvoicing === "restricted") {
+        return NextResponse.json(
+          { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
+          { status: 403 }
+        );
+      }
+
       const batchResult = await generateInvoicesBatch({
-        orgId: auth.orgId,
-        clientAccountId: body.client_account_id || auth.clientAccountId || undefined,
+        orgId: cRow.contract.org_id,
+        clientAccountId: cRow.contract.client_account_id || auth.clientAccountId || undefined,
         contractId: body.contract_id,
         billingMonth: body.billing_month,
         periodStart: body.period_start,
         periodEnd: body.period_end,
         overrideCharges: body.override_charges,
-        autoApprove: body.auto_approve ?? false,
+        autoApprove: pmRights?.monthlyInvoicing === "draft_only" ? false : (body.auto_approve ?? false),
         userId: auth.userId,
       });
 
@@ -295,6 +388,15 @@ export async function POST(req: Request) {
       }
 
       if (batchResult.invoices_created === 0 && batchResult.invoices_skipped > 0) {
+        if ((batchResult.skipped_rent_free || 0) > 0) {
+          return NextResponse.json({
+            success: true,
+            skipped_rent_free: true,
+            invoices_created: 0,
+            invoices_skipped: batchResult.invoices_skipped,
+            message: "No invoice generated: this billing period is 100% within the Rent-Free Fit-out / Waiver window (₹0.00 payable).",
+          });
+        }
         return NextResponse.json({
           success: false,
           message: "An active invoice already exists for this contract and billing period.",
@@ -324,16 +426,86 @@ export async function POST(req: Request) {
       });
     }
 
-    // Otherwise, trigger batch run for all contracts
-    const batchResult = await generateInvoicesBatch({
-      orgId: auth.orgId,
-      clientAccountId: body.client_account_id || (auth.isPortfolioRole ? undefined : auth.clientAccountId || undefined),
-      billingMonth: body.billing_month,
-      periodStart: body.period_start,
-      periodEnd: body.period_end,
-      autoApprove: body.auto_approve ?? false,
-      userId: auth.userId,
-    });
+    // Otherwise, trigger batch run strictly for authorized / delegated contracts
+    let batchResult;
+    if (scope.hasDelegatedAccess || scope.authorizedOrgIds.length > 1) {
+      const accessible = await resolveScopedAccessTargets(scope, auth.isSuperAdmin);
+      const rawContractIds = Array.from(accessible.contractIds);
+      let accessibleContractIds = rawContractIds;
+      let forceDraftOnly = false;
+
+      if (!auth.isSuperAdmin && rawContractIds.length > 0) {
+        const contractProps = await db
+          .select({
+            contract_id: contract.id,
+            org_id: contract.org_id,
+            property_id: building.property_id,
+          })
+          .from(contract)
+          .leftJoin(space, eq(contract.space_id, space.id))
+          .leftJoin(building, eq(space.building_id, building.id))
+          .where(inArray(contract.id, rawContractIds));
+
+        const allowedIds: string[] = [];
+        for (const cp of contractProps) {
+          const r = resolvePropertyRightsForScope(scope, {
+            propertyId: cp.property_id,
+            recordOrgId: cp.org_id,
+            isSuperAdmin: auth.isSuperAdmin,
+          });
+          if (r?.monthlyInvoicing === "restricted") continue;
+          if (r?.monthlyInvoicing === "draft_only") forceDraftOnly = true;
+          allowedIds.push(cp.contract_id);
+        }
+
+        if (allowedIds.length === 0) {
+          return NextResponse.json(
+            { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
+            { status: 403 }
+          );
+        }
+        accessibleContractIds = allowedIds;
+      } else if (
+        !auth.isSuperAdmin &&
+        scope.delegatedProperties.length > 0 &&
+        scope.delegatedProperties.every((d) => d.rightsConfig.monthlyInvoicing === "restricted")
+      ) {
+        return NextResponse.json(
+          { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
+          { status: 403 }
+        );
+      }
+
+      if (accessibleContractIds.length === 0) {
+        return NextResponse.json({
+          success: true,
+          invoices_created: 0,
+          invoices_skipped: 0,
+          total_amount: 0,
+          created_invoices: [],
+          errors: [],
+          message: "Batch complete: 0 invoices generated, 0 skipped",
+        });
+      }
+      batchResult = await generateInvoicesBatch({
+        contractIds: accessibleContractIds,
+        billingMonth: body.billing_month,
+        periodStart: body.period_start,
+        periodEnd: body.period_end,
+        autoApprove: forceDraftOnly ? false : (body.auto_approve ?? false),
+        userId: auth.userId,
+      });
+    } else {
+      batchResult = await generateInvoicesBatch({
+        orgId: auth.orgId,
+        clientAccountId: body.client_account_id || (auth.isPortfolioRole ? undefined : auth.clientAccountId || undefined),
+        billingMonth: body.billing_month,
+        periodStart: body.period_start,
+        periodEnd: body.period_end,
+        autoApprove: body.auto_approve ?? false,
+        userId: auth.userId,
+      });
+    }
 
     return NextResponse.json({
       success: true,

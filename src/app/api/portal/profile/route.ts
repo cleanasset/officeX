@@ -2,52 +2,25 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { occupant, task } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc, or, ilike } from "drizzle-orm";
+import {
+  parseJsonMeta,
+  resolvePortalOccupant,
+} from "@/lib/rent-roll/portal-occupant";
+import { eq, and, sql } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
     const requestedOccupantId = searchParams.get("occupant_id");
-    const isTenant = auth.role === "occupant" || auth.role === "tenant";
 
-    let occupantId = requestedOccupantId;
-
-    if (isTenant) {
-      // Find occupant record belonging strictly to this tenant
-      const [myOcc] = await db
-        .select({ id: occupant.id })
-        .from(occupant)
-        .where(
-          and(
-            eq(occupant.org_id, auth.orgId),
-            or(
-              eq(occupant.id, auth.userId),
-              auth.userEmail ? ilike(occupant.email, auth.userEmail) : sql`FALSE`
-            )!,
-            sql`${occupant.deleted_at} IS NULL`
-          )
-        )
-        .limit(1);
-
-      if (!myOcc) {
-        return NextResponse.json({ success: true, profile: null });
-      }
-
-      if (requestedOccupantId && requestedOccupantId !== myOcc.id) {
-        return NextResponse.json({ error: "Access denied to requested occupant profile" }, { status: 403 });
-      }
-      occupantId = myOcc.id;
-    } else {
-      if (!occupantId && auth.orgId) {
-        const [firstOcc] = await db
-          .select({ id: occupant.id })
-          .from(occupant)
-          .where(and(eq(occupant.org_id, auth.orgId), sql`${occupant.deleted_at} IS NULL`))
-          .limit(1);
-        occupantId = firstOcc?.id;
-      }
+    const resolved = await resolvePortalOccupant(req, auth, {
+      requestedOccupantId,
+    });
+    if (resolved.forbidden) {
+      return NextResponse.json({ error: "Access denied to requested occupant profile" }, { status: 403 });
     }
+    const occupantId = resolved.occupantId;
 
     if (!occupantId) {
       return NextResponse.json({ success: true, profile: null });
@@ -62,19 +35,36 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Occupant not found" }, { status: 404 });
     }
 
-    // Default Contacts list derived from active tenant record
-    const primaryName = occ.occupant_name || "Authorized Signatory";
-    const contacts = [
+    // Derive real contacts & metadata from occupant + source_row_id
+    const occMeta = parseJsonMeta(occ.source_row_id);
+    const legalName = occMeta.legal_name || occ.occupant_name || "Corporate Tenant";
+    const tradeName = occMeta.trade_name || occ.occupant_name || legalName;
+    const primaryName = occMeta.signatory_name || legalName;
+    const primaryDesignation = occMeta.signatory_designation || "Authorized Representative / Signatory";
+
+    const contacts: any[] = [
       {
         id: "c-1",
         name: primaryName,
-        designation: "Authorized Representative / Signatory",
-        email: occ.email || "billing@tenant.com",
-        phone: occ.phone || "+91 9800000000",
+        designation: primaryDesignation,
+        email: occ.email || "",
+        phone: occ.phone || "",
         role: "primary_billing",
         receives_invoices: true,
       },
     ];
+
+    if (occMeta.alt_contact_name || occMeta.alt_contact_phone) {
+      contacts.push({
+        id: "c-2",
+        name: occMeta.alt_contact_name || "Alternate Representative",
+        designation: "Alternate Contact / Operations",
+        email: occ.email || "",
+        phone: occMeta.alt_contact_phone || "",
+        role: "operations_contact",
+        receives_invoices: false,
+      });
+    }
 
     const notificationPreferences = {
       email: true, // mandatory for invoices per spec
@@ -87,16 +77,18 @@ export async function GET(req: NextRequest) {
       profile: {
         id: occ.id,
         occupant_code: occ.occupant_code,
-        occupant_name: occ.occupant_name,
-        legal_name: occ.occupant_name,
+        occupant_name: legalName,
+        legal_name: legalName,
+        trade_name: tradeName,
+        cin_number: occMeta.cin_number || occMeta.cin || null,
         occupant_type: occ.occupant_type,
         pan_number: occ.pan_number,
         gst_number: occ.gst_number,
         address: occ.address,
-        city: occ.city,
-        state: occ.state,
-        postal_code: occ.postal_code,
-        industry_sector: occ.industry_sector,
+        city: occ.city || occMeta.city || null,
+        state: occ.state || occMeta.state || null,
+        postal_code: occ.postal_code || occMeta.postal_code || occMeta.pincode || null,
+        industry_sector: occ.industry_sector || occMeta.industry_type || null,
         contacts: contacts,
         notification_preferences: notificationPreferences,
       },
@@ -117,25 +109,14 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "Occupant ID required" }, { status: 400 });
     }
 
-    const isTenant = auth.role === "occupant" || auth.role === "tenant";
-    if (isTenant) {
-      const [myOcc] = await db
-        .select({ id: occupant.id })
-        .from(occupant)
-        .where(
-          and(
-            eq(occupant.id, occupant_id),
-            eq(occupant.org_id, auth.orgId),
-            or(
-              eq(occupant.id, auth.userId),
-              auth.userEmail ? ilike(occupant.email, auth.userEmail) : sql`FALSE`
-            )!
-          )
-        );
-      if (!myOcc) {
-        return NextResponse.json({ error: "Access denied to update this occupant profile" }, { status: 403 });
-      }
+    const resolved = await resolvePortalOccupant(req, auth, {
+      requestedOccupantId: occupant_id,
+    });
+    if (resolved.forbidden || !resolved.occupant) {
+      return NextResponse.json({ error: "Access denied to update this occupant profile" }, { status: 403 });
     }
+
+    const targetOrgId = resolved.occupant.org_id;
 
     // Direct updates allowed for contact email and phone
     const updateData: any = { updated_at: new Date() };
@@ -145,7 +126,7 @@ export async function PATCH(req: NextRequest) {
     await db
       .update(occupant)
       .set(updateData)
-      .where(and(eq(occupant.id, occupant_id), eq(occupant.org_id, auth.orgId)));
+      .where(and(eq(occupant.id, resolved.occupant.id), eq(occupant.org_id, targetOrgId)));
 
     // Per §T-08: "Changes to GSTIN or billing address are requests to Finance (not direct edits)."
     let requestNote = null;
@@ -154,8 +135,8 @@ export async function PATCH(req: NextRequest) {
       // Create workflow task for Finance team
       try {
         await db.insert(task).values({
-          org_id: auth.orgId,
-          client_account_id: auth.clientAccountId || auth.orgId,
+          org_id: targetOrgId,
+          client_account_id: auth.clientAccountId || targetOrgId,
           task_type: "dispute_followup",
           title: `GSTIN Change Request from Occupant`,
           description: `Occupant requested GSTIN update to: ${requested_gstin_change}`,

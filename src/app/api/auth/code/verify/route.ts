@@ -3,9 +3,19 @@ import { normalizeIdentifier } from '@/lib/auth-utils';
 import { verifyStoredOtp } from '@/lib/otp-store';
 import { supabase, supabaseAdmin } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
+import { checkRateLimit } from '@/lib/rate-limiter';
 import { db } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
+import { getDeterministicUserId } from '@/lib/rent-roll/ensure-org';
+import { markDelegatedManagerActiveByEmail } from '@/lib/rent-roll/delegation-access';
+import {
+  applyAuthenticatedSessionCookies,
+  buildWorkspaceMemberships,
+  findSupabaseAuthUserByEmail,
+  formatRoleLabel,
+  MASTER_ADMIN_EMAILS,
+} from '@/lib/auth-server';
 
 export const revalidate = 0;
 
@@ -14,6 +24,15 @@ export async function POST(request: Request) {
     const csrf = validateCsrf(request);
     if (!csrf.valid) {
       return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
+    }
+
+    const ip = request.headers.get('x-forwarded-for')?.split(',')[0].trim() || '127.0.0.1';
+    const ipLimit = checkRateLimit(`otp_verify_ip_${ip}`, 20, 60);
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: `Too many verification attempts. Please wait ${ipLimit.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
     }
 
     const body = await request.json().catch(() => ({}));
@@ -34,6 +53,13 @@ export async function POST(request: Request) {
     }
 
     const norm = normalizeIdentifier(identifier);
+    const idLimit = checkRateLimit(`otp_verify_id_${norm}`, 8, 60);
+    if (!idLimit.allowed) {
+      return NextResponse.json(
+        { error: `Too many verification attempts. Please wait ${idLimit.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
+    }
 
     let otpValid = false;
     let otpError = 'Invalid or expired verification code.';
@@ -43,7 +69,7 @@ export async function POST(request: Request) {
       otpValid = true;
     } else {
       otpError = otpResult.error || otpError;
-      if (norm.replace(/\D/g, '').length >= 10) {
+      if (norm.replace(/\D/g, '').length >= 10 && !norm.includes('@')) {
         const e164 = norm.startsWith('+') ? norm : `+91${norm}`;
         try {
           const { data: supaData, error: supaErr } = await supabase.auth.verifyOtp({
@@ -54,9 +80,7 @@ export async function POST(request: Request) {
           if (!supaErr && supaData?.session) {
             otpValid = true;
           }
-        } catch (e) {
-          // ignore
-        }
+        } catch {}
       }
     }
 
@@ -68,24 +92,26 @@ export async function POST(request: Request) {
     }
 
     let supaUserId: string | undefined;
-    const userEmail = norm.includes('@') ? norm : `${norm.replace(/\D/g, '')}@officex.pro`;
-    const emailPrefix = norm.split('@')[0] || '';
-
-    // Step 1: Look up real full name from Postgres users table or request payload
+    const userEmail = (norm.includes('@') ? norm : `${norm.replace(/\D/g, '')}@officex.pro`).toLowerCase().trim();
+    const emailPrefix = userEmail.split('@')[0] || '';
     let resolvedFullName = (body.fullName || body.name || '').trim();
+    let existingDbUser: any = null;
 
     try {
       const dbUsers = await db
-        .select({ id: users.id, fullName: users.fullName, role: users.role })
+        .select()
         .from(users)
-        .where(eq(users.email, userEmail.toLowerCase().trim()))
+        .where(eq(users.email, userEmail))
         .limit(1);
 
-      if (dbUsers.length > 0 && dbUsers[0].fullName) {
-        const storedName = dbUsers[0].fullName.trim();
-        if (storedName && /[a-zA-Z]/.test(storedName)) {
-          if (!resolvedFullName || resolvedFullName.toLowerCase() === emailPrefix.toLowerCase()) {
-            resolvedFullName = storedName;
+      if (dbUsers.length > 0) {
+        existingDbUser = dbUsers[0];
+        if (dbUsers[0].fullName) {
+          const storedName = dbUsers[0].fullName.trim();
+          if (storedName && /[a-zA-Z]/.test(storedName)) {
+            if (!resolvedFullName || resolvedFullName.toLowerCase() === emailPrefix.toLowerCase()) {
+              resolvedFullName = storedName;
+            }
           }
         }
       }
@@ -93,13 +119,9 @@ export async function POST(request: Request) {
       console.warn('[AUTH_CODE_VERIFY] DB user lookup notice:', dbErr);
     }
 
+    const existingAuthUser = await findSupabaseAuthUserByEmail(userEmail);
     if (supabaseAdmin) {
       try {
-        const { data: usersData } = await supabaseAdmin.auth.admin.listUsers();
-        const existingAuthUser = usersData?.users?.find(
-          (u) => u.email?.toLowerCase() === userEmail.toLowerCase()
-        );
-
         if (existingAuthUser) {
           supaUserId = existingAuthUser.id;
           const metaName = (existingAuthUser.user_metadata?.full_name || existingAuthUser.user_metadata?.name || '').trim();
@@ -109,25 +131,21 @@ export async function POST(request: Request) {
             }
           }
 
-          const finalName = resolvedFullName || emailPrefix || 'Commercial Member';
-
+          const finalName = (resolvedFullName || emailPrefix || 'Commercial Member').slice(0, 100);
           await supabaseAdmin.auth.admin.updateUserById(existingAuthUser.id, {
             email_confirm: true,
             user_metadata: {
               ...(existingAuthUser.user_metadata || {}),
-              role: existingAuthUser.user_metadata?.role || 'Commercial Owner',
               full_name: finalName
             }
           });
           resolvedFullName = finalName;
         } else {
-          const finalName = resolvedFullName || emailPrefix || 'Commercial Member';
-
+          const finalName = (resolvedFullName || emailPrefix || 'Commercial Member').slice(0, 100);
           const { data: newAuthUser } = await supabaseAdmin.auth.admin.createUser({
             email: userEmail,
             email_confirm: true,
             user_metadata: {
-              role: 'Commercial Owner',
               full_name: finalName
             }
           });
@@ -141,153 +159,82 @@ export async function POST(request: Request) {
       }
     }
 
-    // Default fallback if still unresolved
     if (!resolvedFullName || resolvedFullName.toLowerCase() === emailPrefix.toLowerCase()) {
       resolvedFullName = emailPrefix || 'Member';
     }
+    resolvedFullName = resolvedFullName.slice(0, 100);
 
-    // Ensure Postgres user row is synced with this accurate full name
+    const isSuperAdmin = MASTER_ADMIN_EMAILS.has(userEmail);
+    const effectiveUserId = String(existingDbUser?.id || supaUserId || getDeterministicUserId(userEmail));
+    const baseRoleLabel = isSuperAdmin
+      ? 'Super Administrator'
+      : existingDbUser?.role
+      ? formatRoleLabel(existingDbUser.role)
+      : 'Property Owner & Asset Manager';
+
+    const resolvedWorkspaces = await buildWorkspaceMemberships({
+      email: userEmail,
+      userId: effectiveUserId,
+      userRole: baseRoleLabel,
+      isSuperAdmin,
+    });
+
+    if (!isSuperAdmin && !resolvedWorkspaces.tenantAccess.isPureTenant) {
+      await markDelegatedManagerActiveByEmail(userEmail);
+    }
+
+    // Ensure Postgres user row exists while strictly preserving existing role/passwordHash
     try {
-      await db
-        .insert(users)
-        .values({
-          id: supaUserId || `usr_${Date.now()}`,
-          email: userEmail.toLowerCase().trim(),
-          fullName: resolvedFullName,
-          role: 'owner',
-          passwordHash: 'SUPABASE_AUTH_MANAGED'
-        })
-        .onConflictDoUpdate({
-          target: users.email,
-          set: {
-            fullName: resolvedFullName
-          }
-        });
+      const insertRole: any = isSuperAdmin
+        ? 'super_admin'
+        : resolvedWorkspaces.tenantAccess.isPureTenant
+        ? 'tenant_admin'
+        : existingDbUser?.role || 'owner';
+
+      if (!existingDbUser) {
+        await db
+          .insert(users)
+          .values({
+            id: supaUserId || getDeterministicUserId(userEmail),
+            email: userEmail,
+            fullName: resolvedFullName,
+            role: insertRole,
+            passwordHash: 'SUPABASE_AUTH_MANAGED'
+          })
+          .onConflictDoNothing();
+      } else {
+        await db
+          .update(users)
+          .set({ fullName: resolvedFullName, updatedAt: new Date() })
+          .where(eq(users.id, existingDbUser.id));
+      }
     } catch (dbSyncErr) {
       console.warn('[AUTH_CODE_VERIFY] DB sync notice:', dbSyncErr);
     }
-
-    const isSuperAdmin = norm === 'admin@gmail.com' || norm === 'medistationlifecare@gmail.com';
-    const effectiveUserId = String(supaUserId || `usr_${Date.now()}`);
-    const shortId = effectiveUserId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'active';
-
-    const defaultRole = isSuperAdmin ? 'Super Administrator' : 'Property Owner & Asset Manager';
-
-    const memberships = isSuperAdmin
-      ? [
-          {
-            id: 'mem_admin',
-            orgId: 'org_admin',
-            orgName: 'OfficeX Platform Governance',
-            role: 'Super Administrator',
-            roleCode: 'SUPER_ADMIN',
-            workspaceTitle: 'Master Control Center',
-            workspaceUrl: '/admin',
-            propertyScope: 'All Global Portfolios',
-            badge: 'Super Admin',
-            badgeColor: 'bg-amber-500/20 text-amber-300 border-amber-400/30',
-            isLastUsed: true
-          }
-        ]
-      : [
-          {
-            id: `mem_rent_roll_${shortId}`,
-            orgId: 'org_officex',
-            orgName: 'Commercial Asset Management',
-            role: defaultRole,
-            roleCode: 'OWNER',
-            workspaceTitle: 'Commercial Rent Roll & Leases Desk',
-            workspaceUrl: '/properties/rent-roll',
-            propertyScope: 'Active Leases & Rent Roll Governance',
-            badge: 'Rent Roll',
-            badgeColor: 'bg-emerald-500/20 text-emerald-700 border-emerald-400/30',
-            isLastUsed: false
-          },
-          {
-            id: `mem_marketplace_${shortId}`,
-            orgId: 'org_officex',
-            orgName: 'Commercial Marketplace',
-            role: 'Property Owner / Partner',
-            roleCode: 'PARTNER',
-            workspaceTitle: 'Office Marketplace & Listings',
-            workspaceUrl: '/marketplace',
-            propertyScope: 'Public Office & Coworking Directory',
-            badge: 'Marketplace',
-            badgeColor: 'bg-teal-500/20 text-teal-700 border-teal-400/30',
-            isLastUsed: false
-          },
-          {
-            id: `mem_cafm_${shortId}`,
-            orgId: 'org_officex',
-            orgName: 'Facility Engineering Operations',
-            role: 'Operations & Maintenance',
-            roleCode: 'OPERATIONS',
-            workspaceTitle: '52-Week CAFM & PPM Suite',
-            workspaceUrl: '/admin?tab=saas&module=cafm',
-            propertyScope: 'Plant, DG & Maintenance Schedules',
-            badge: 'CAFM Operations',
-            badgeColor: 'bg-blue-500/20 text-blue-700 border-blue-400/30',
-            isLastUsed: false
-          },
-          {
-            id: `mem_visitor_${shortId}`,
-            orgId: 'org_officex',
-            orgName: 'Campus Security & Life Safety',
-            role: 'Security & Access Control',
-            roleCode: 'SECURITY',
-            workspaceTitle: 'Visitor Flow & Security Gate',
-            workspaceUrl: '/admin?tab=saas&module=visitor',
-            propertyScope: 'Turnstile Relays & WhatsApp Passes',
-            badge: 'Visitor Flow',
-            badgeColor: 'bg-indigo-500/20 text-indigo-700 border-indigo-400/30',
-            isLastUsed: false
-          }
-        ];
 
     const response = NextResponse.json({
       success: true,
       user: {
         id: effectiveUserId,
-        name: resolvedFullName || norm.split('@')[0] || 'Member',
-        identifier: norm,
-        role: defaultRole
+        name: resolvedFullName || userEmail.split('@')[0] || 'Member',
+        identifier: userEmail,
+        role: resolvedWorkspaces.effectiveRole,
+        role_key: resolvedWorkspaces.effectiveRoleKey,
       },
-      memberships,
-      needs_context_choice: !isSuperAdmin,
+      effective_role_key: resolvedWorkspaces.effectiveRoleKey,
+      memberships: resolvedWorkspaces.memberships,
+      needs_context_choice: resolvedWorkspaces.needsContextChoice,
       needs_onboarding: false,
-      redirect_url: isSuperAdmin ? '/admin' : null
+      redirect_url: resolvedWorkspaces.redirectUrl,
+      tenant_access: resolvedWorkspaces.tenantAccess,
     });
 
-    response.cookies.set('officex_auth', '1', {
-      path: '/',
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
-    });
-
-    response.cookies.set('officex_session_active', '1', {
-      path: '/',
-      httpOnly: false,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
-    });
-
-    response.cookies.set('officex_user_email', encodeURIComponent(norm), {
-      path: '/',
-      httpOnly: false,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
-    });
-
-    response.cookies.set('officex_user_role', defaultRole, {
-      path: '/',
-      httpOnly: false,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
+    applyAuthenticatedSessionCookies(response, {
+      email: userEmail,
+      userRole: resolvedWorkspaces.effectiveRole,
+      roleKey: resolvedWorkspaces.effectiveRoleKey,
+      isSuperAdmin,
+      occupantId: resolvedWorkspaces.tenantAccess.primaryOccupant?.id || null,
     });
 
     return response;

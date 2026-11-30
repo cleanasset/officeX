@@ -12,6 +12,7 @@ import {
 } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
 import { getDeterministicOrgId, getDeterministicClientAccountId } from "@/lib/rent-roll/ensure-org";
+import { mergePropertyDelegationMeta } from "@/lib/rent-roll/delegation-access";
 import { eq, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
@@ -299,6 +300,21 @@ export async function POST(req: Request) {
     else if (rawType.includes("mixed")) dbPropertyType = "mixed";
     else if (rawType.includes("residential")) dbPropertyType = "residential";
 
+    const dm = body.team?.delegatedManager;
+    const propSourceMeta = mergePropertyDelegationMeta(null, {
+      has_delegated_manager: Boolean(dm && (dm.name || dm.email)),
+      manager_name: dm?.name || null,
+      manager_email: dm?.email || null,
+      manager_type: dm?.type || null,
+      manager_rights: dm?.role || (dm ? "Full Operating & Leasing Authority" : null),
+      delegation_scope: dm?.delegationScope || "whole_property",
+      managed_tenant_names: dm?.managedTenants,
+      managed_floors: dm?.managedFloors,
+    });
+    if (body.fitoutCondition || propData.fitoutCondition) {
+      propSourceMeta.fitout_condition = propData.fitoutCondition || body.fitoutCondition;
+    }
+
     await db
       .insert(property)
       .values({
@@ -314,6 +330,7 @@ export async function POST(req: Request) {
         address: address,
         postal_code: propData.pincode || null,
         country_code: "IN",
+        source_row_id: JSON.stringify(propSourceMeta),
       })
       .onConflictDoNothing();
 

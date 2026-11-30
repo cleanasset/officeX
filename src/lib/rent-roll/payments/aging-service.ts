@@ -10,7 +10,8 @@
 
 import { db } from "@/db";
 import { invoice, occupant, contract, space, building, property } from "@/db/schema";
-import { eq, and, isNull, sql } from "drizzle-orm";
+import { eq, and, isNull, sql, inArray } from "drizzle-orm";
+import type { WorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 
 export interface AgingBucketItem {
   invoice_id: string;
@@ -77,24 +78,33 @@ export interface AgingReportResponse {
 export async function calculateAgingReport(
   orgId: string,
   clientAccountId?: string | null,
-  asOfDateStr?: string
+  asOfDateStr?: string,
+  scope?: WorkspaceDelegationScope | null,
+  isSuperAdmin?: boolean
 ): Promise<AgingReportResponse> {
   const asOf = asOfDateStr ? new Date(asOfDateStr) : new Date();
 
+  const orgCondition = isSuperAdmin
+    ? sql`1=1`
+    : scope && scope.authorizedOrgIds.length > 0
+    ? inArray(invoice.org_id, scope.authorizedOrgIds)
+    : eq(invoice.org_id, orgId);
+
   // Query unpaid or partially paid invoices
   const conditions = [
-    eq(invoice.org_id, orgId),
+    orgCondition,
     sql`${invoice.balance_due} > 0`,
     sql`${invoice.status} != 'written_off'`,
   ];
 
-  if (clientAccountId && clientAccountId !== "all") {
+  if (clientAccountId && clientAccountId !== "all" && !scope?.hasDelegatedAccess && !isSuperAdmin) {
     conditions.push(eq(invoice.client_account_id, clientAccountId));
   }
 
   const rawInvoices = await db
     .select({
       id: invoice.id,
+      org_id: invoice.org_id,
       invoice_number: invoice.invoice_number,
       invoice_date: invoice.invoice_date,
       due_date: invoice.due_date,
@@ -105,7 +115,10 @@ export async function calculateAgingReport(
       occupant_id: invoice.occupant_id,
       contract_id: invoice.contract_id,
       contract_code: contract.contract_code,
+      property_id: property.id,
       property_name: property.property_name,
+      floor_name: space.floor_name,
+      space_name: space.space_name,
     })
     .from(invoice)
     .leftJoin(contract, eq(invoice.contract_id, contract.id))
@@ -114,7 +127,13 @@ export async function calculateAgingReport(
     .leftJoin(property, eq(building.property_id, property.id))
     .where(and(...conditions));
 
-  // Query all occupants in this org
+  // Query all occupants in authorized orgs
+  const occupantOrgCondition = isSuperAdmin
+    ? sql`1=1`
+    : scope && scope.authorizedOrgIds.length > 0
+    ? inArray(occupant.org_id, scope.authorizedOrgIds)
+    : eq(occupant.org_id, orgId);
+
   const occupantsList = await db
     .select({
       id: occupant.id,
@@ -124,7 +143,7 @@ export async function calculateAgingReport(
       phone: occupant.phone,
     })
     .from(occupant)
-    .where(and(eq(occupant.org_id, orgId), isNull(occupant.deleted_at)));
+    .where(and(occupantOrgCondition, isNull(occupant.deleted_at)));
 
   const occupantMap = new Map(occupantsList.map((o) => [o.id, o]));
 
@@ -151,6 +170,18 @@ export async function calculateAgingReport(
       continue;
     }
     if (inv.property_name && inv.property_name.toLowerCase().includes("divi")) {
+      continue;
+    }
+    if (
+      scope &&
+      !scope.canAccessPropertyRecord({
+        recordOrgId: inv.org_id,
+        propertyId: inv.property_id,
+        occupantName: occupantMap.get(occId)?.occupant_name || null,
+        floorName: inv.floor_name,
+        spaceName: inv.space_name,
+      })
+    ) {
       continue;
     }
 

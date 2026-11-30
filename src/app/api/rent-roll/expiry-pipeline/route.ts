@@ -1,30 +1,41 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { contract, space, occupant, deal } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc, asc } from "drizzle-orm";
+import { contract, contract_charge, space, building, property, occupant, deal } from "@/db/schema";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, asc, inArray } from "drizzle-orm";
 
 /**
  * RR-CONT-09, §S-24: Expiry Pipeline & Alerts
- * - Buckets contracts by 1, 3, 6, 12 months before expiry
- * - Action: [Create renewal deal]
+ * - Buckets contracts by 1, 3, 6, 12 months before expiry (plus UI 0_90 / 91_180 / 181_365 / 365_plus)
+ * - Enforces multi-tenant delegation scoping via resolveWorkspaceDelegationScope
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const windowFilter = searchParams.get("window"); // 1 | 3 | 6 | 12 | all
 
     const today = new Date();
-    const todayStr = today.toISOString().split("T")[0];
 
     const conditions = [
-      eq(contract.org_id, auth.orgId),
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : inArray(contract.org_id, scope.authorizedOrgIds),
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
     ];
 
-    if (!auth.isPortfolioRole && auth.clientAccountId) {
+    if (!scope.hasDelegatedAccess && !auth.isSuperAdmin && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(contract.client_account_id, auth.clientAccountId));
     }
 
@@ -32,16 +43,52 @@ export async function GET(req: Request) {
       .select({
         contract: contract,
         space: space,
+        building: building,
+        property: property,
         occupant: occupant,
       })
       .from(contract)
       .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(and(...conditions))
       .orderBy(asc(contract.end_date));
 
-    // Calculate days remaining and classify into alert windows
-    const pipelineItems = contractsList.map((c) => {
+    const scopedContracts = contractsList.filter((c) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: c.contract.org_id,
+        propertyId: c.property?.id || null,
+        occupantName: c.occupant?.occupant_name || null,
+        floorName: c.space?.floor_name || null,
+        spaceName: c.space?.space_name || null,
+      })
+    );
+
+    const contractIds = scopedContracts.map((c) => c.contract.id);
+    const chargesByContract = new Map<string, number>();
+    if (contractIds.length > 0) {
+      const chargeRows = await db
+        .select()
+        .from(contract_charge)
+        .where(inArray(contract_charge.contract_id, contractIds));
+      for (const ch of chargeRows) {
+        if (ch.is_included) continue;
+        const rate = parseFloat(String(ch.rate || "0"));
+        const qty = parseFloat(String(ch.quantity_basis || "1"));
+        const amt =
+          ch.calc_basis === "fixed"
+            ? rate
+            : ch.calc_basis === "per_area"
+            ? rate * qty
+            : ch.calc_basis === "per_seat"
+            ? rate * qty
+            : rate;
+        chargesByContract.set(ch.contract_id, (chargesByContract.get(ch.contract_id) || 0) + amt);
+      }
+    }
+
+    const pipelineItems = scopedContracts.map((c) => {
       const expDate = new Date(c.contract.end_date);
       const diffTime = expDate.getTime() - today.getTime();
       const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -60,6 +107,21 @@ export async function GET(req: Request) {
         priority = "medium";
       }
 
+      const timeBucket =
+        diffDays <= 90 ? "0_90" : diffDays <= 180 ? "91_180" : diffDays <= 365 ? "181_365" : "365_plus";
+
+      const renewalStage =
+        c.contract.contract_status === "holding_over"
+          ? "overholding"
+          : c.contract.contract_status === "notice_served"
+          ? "notice_served"
+          : diffDays <= 30
+          ? "in_negotiation"
+          : "upcoming";
+
+      const areaSqft = parseFloat(String(c.space?.chargeable_area_sqft || "0")) || 0;
+      const monthlyRent = chargesByContract.get(c.contract.id) || 0;
+
       return {
         id: c.contract.id,
         contract_code: c.contract.contract_code,
@@ -67,16 +129,25 @@ export async function GET(req: Request) {
         space_id: c.contract.space_id,
         space_name: c.space?.space_name || "—",
         space_code: c.space?.space_code || "—",
+        property_name: c.property?.property_name || "—",
         occupant_id: c.contract.occupant_id,
         occupant_name: c.occupant?.occupant_name || "—",
         occupant_code: c.occupant?.occupant_code || "—",
+        chargeable_area: areaSqft,
+        monthly_rent: Math.round(monthlyRent),
+        start_date: c.contract.start_date,
+        end_date: c.contract.end_date,
         expiry_date: c.contract.end_date,
+        days_to_expiry: diffDays,
         days_left: diffDays,
         months_left: monthsLeft,
+        time_bucket: timeBucket,
         alert_bucket: alertBucket,
-        priority: priority,
+        priority,
         status: c.contract.contract_status,
-        renewal_stage: diffDays <= 30 ? "urgent_decision" : diffDays <= 90 ? "negotiating" : "review_scheduled",
+        renewal_stage: renewalStage,
+        notice_period_days: Number((c.contract as any).notice_period_days || 60),
+        lock_in_end_date: (c.contract as any).lock_in_end_date || undefined,
       };
     });
 
@@ -98,6 +169,7 @@ export async function GET(req: Request) {
         upcoming_12m: pipelineItems.filter((p) => p.alert_bucket === "upcoming_12m").length,
       },
       data: filtered,
+      leases: filtered,
     });
   } catch (err: any) {
     console.error("Error fetching expiry pipeline:", err);
@@ -113,7 +185,14 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "facility_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
     const { contract_id } = body;
 
@@ -125,21 +204,34 @@ export async function POST(req: Request) {
       .select({
         contract: contract,
         space: space,
+        building: building,
+        property: property,
         occupant: occupant,
       })
       .from(contract)
       .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(
         and(
           eq(contract.id, contract_id),
-          eq(contract.org_id, auth.orgId),
+          auth.isSuperAdmin ? sql`1=1` : inArray(contract.org_id, scope.authorizedOrgIds),
           sql`${contract.deleted_at} IS NULL`
         )
       );
 
-    if (!c) {
-      return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    if (
+      !c ||
+      !scope.canAccessPropertyRecord({
+        recordOrgId: c.contract.org_id,
+        propertyId: c.property?.id || null,
+        occupantName: c.occupant?.occupant_name || null,
+        floorName: c.space?.floor_name || null,
+        spaceName: c.space?.space_name || null,
+      })
+    ) {
+      return NextResponse.json({ error: "Contract not found or access denied" }, { status: 404 });
     }
 
     const renewalDealCode = `RNW-${c.contract.contract_code}`;

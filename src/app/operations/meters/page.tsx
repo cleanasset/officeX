@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getCurrentBillingPeriodLabelIst, getBillingPeriodOptionsIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import {
   Gauge,
   Zap,
@@ -52,7 +54,8 @@ interface MeterReadingRow {
 export default function MeterReadingsPage() {
   const [loading, setLoading] = useState(true);
   const [propertyId, setPropertyId] = useState("all");
-  const [period, setPeriod] = useState("Sep-2026");
+  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
+  const periodOptions = getBillingPeriodOptionsIst(4, 1);
   const [properties, setProperties] = useState<{ id: string; property_name: string }[]>([]);
   const [readings, setReadings] = useState<MeterReadingRow[]>([]);
   const [summary, setSummary] = useState<any>(null);
@@ -64,14 +67,17 @@ export default function MeterReadingsPage() {
   const fetchReadings = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`/api/meters/readings?property_id=${propertyId}&period=${period}`);
+      const authHeaders = getClientAuthHeaders();
+      const res = await fetch(`/api/meters/readings?property_id=${propertyId}&period=${period}`, {
+        headers: authHeaders,
+      });
       if (res.ok) {
         const json = await res.json();
         setReadings(json.readings || []);
         setSummary(json.summary || null);
       }
       // Also fetch property list
-      const propRes = await fetch("/api/meters");
+      const propRes = await fetch("/api/meters", { headers: authHeaders });
       if (propRes.ok) {
         const pJson = await propRes.json();
         setProperties(pJson.properties || []);
@@ -151,7 +157,7 @@ export default function MeterReadingsPage() {
 
       const res = await fetch("/api/meters/readings", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
 
@@ -397,10 +403,11 @@ export default function MeterReadingsPage() {
               onChange={(e) => setPeriod(e.target.value)}
               className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-700 font-semibold focus:outline-none focus:border-[#0F8B7D]"
             >
-              <option value="Sep-2026">Sep-2026</option>
-              <option value="Oct-2026">Oct-2026</option>
-              <option value="Aug-2026">Aug-2026</option>
-              <option value="Jul-2026">Jul-2026</option>
+              {periodOptions.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
             </select>
           </div>
         </div>

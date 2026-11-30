@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { rentStep } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { rentStep, contractCharge, contract, space, building, property, occupant } from "@/db/schema";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql } from "drizzle-orm";
 
 /**
@@ -14,7 +15,11 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const body = await req.json();
 
@@ -27,20 +32,42 @@ export async function POST(
       );
     }
 
-    const [step] = await db
-      .select()
+    const [stepRow] = await db
+      .select({
+        step: rentStep,
+        contract: contract,
+        propertyId: property.id,
+        occupantName: occupant.occupant_name,
+        floorName: space.floor_name,
+        spaceName: space.space_name,
+      })
       .from(rentStep)
-      .where(
-        and(
-          eq(rentStep.id, id),
-          eq(rentStep.org_id, auth.orgId),
-          sql`${rentStep.deleted_at} IS NULL`
-        )
-      );
+      .innerJoin(contractCharge, eq(rentStep.contract_charge_id, contractCharge.id))
+      .innerJoin(contract, eq(contractCharge.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .where(and(eq(rentStep.id, id), sql`${rentStep.deleted_at} IS NULL`))
+      .limit(1);
 
-    if (!step) {
+    if (!stepRow) {
       return NextResponse.json({ error: "Escalation step not found" }, { status: 404 });
     }
+
+    if (
+      !scope.canAccessPropertyRecord({
+        recordOrgId: stepRow.contract.org_id,
+        propertyId: stepRow.propertyId,
+        occupantName: stepRow.occupantName,
+        floorName: stepRow.floorName,
+        spaceName: stepRow.spaceName,
+      })
+    ) {
+      return NextResponse.json({ error: "Access denied to this escalation step" }, { status: 403 });
+    }
+
+    const step = stepRow.step;
 
     if (action === "postpone") {
       if (!new_effective_date) {

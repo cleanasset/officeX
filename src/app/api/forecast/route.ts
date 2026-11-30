@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contract_charge, space, deals, rent_step } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, sql, and } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { eq, sql, and, inArray } from "drizzle-orm";
 
 interface MonthForecast {
   month: string; // e.g. "Oct-2026"
@@ -16,15 +16,23 @@ interface MonthForecast {
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "property_manager", "facility_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Portfolio forecast restricted to owner/finance/leasing" }, { status: 403 });
+    }
+
     const { searchParams } = new URL(req.url);
     const renewalPct = parseFloat(searchParams.get("renewal_pct") || "70") / 100;
 
-    // 1. Fetch live active contracts with their spaces
-    const contractConditions = [sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`];
-    if (auth.orgId) {
-      contractConditions.push(eq(contract.org_id, auth.orgId));
-    }
+    // 1. Fetch live active contracts strictly scoped to auth.orgId
+    const contractConditions = [
+      eq(contract.org_id, auth.orgId),
+      sql`${contract.deleted_at} IS NULL`,
+      sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
+    ];
 
     const activeContracts = await db
       .select({
@@ -39,25 +47,44 @@ export async function GET(req: Request) {
       .leftJoin(space, eq(contract.space_id, space.id))
       .where(and(...contractConditions));
 
-    // Fetch all real contract charges
+    const activeContractIds = activeContracts.map((c) => c.id);
+
+    // Fetch contract charges strictly for org contracts
     let allCharges: any[] = [];
-    try {
-      allCharges = await db.select().from(contract_charge);
-    } catch (e) {}
+    if (activeContractIds.length > 0) {
+      try {
+        allCharges = await db
+          .select()
+          .from(contract_charge)
+          .where(inArray(contract_charge.contract_id, activeContractIds));
+      } catch (e) {}
+    }
 
-    // Fetch all scheduled rent steps
+    const chargeIds = allCharges.map((ch) => ch.id);
+
+    // Fetch scheduled rent steps strictly for org contract charges
     let allSteps: any[] = [];
-    try {
-      allSteps = await db.select().from(rent_step);
-    } catch (e) {}
+    if (chargeIds.length > 0) {
+      try {
+        allSteps = await db
+          .select()
+          .from(rent_step)
+          .where(inArray(rent_step.contract_charge_id, chargeIds));
+      } catch (e) {}
+    }
 
-    // Fetch open pipeline deals
+    // Fetch open pipeline deals strictly for auth.orgId
     let openDeals: any[] = [];
     try {
       openDeals = await db
         .select()
         .from(deals)
-        .where(sql`${deals.stage} NOT IN ('lost', 'closed_lost')`);
+        .where(
+          and(
+            eq(deals.orgId, auth.orgId),
+            sql`${deals.stage} NOT IN ('lost', 'closed_lost')`
+          )
+        );
     } catch (e) {}
 
     // Build contract monthly rent map

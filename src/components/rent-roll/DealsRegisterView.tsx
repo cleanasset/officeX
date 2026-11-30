@@ -97,9 +97,9 @@ export default function DealsRegisterView({
               <TrendingUp className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900 tracking-tight">Leasing Deals Register (§S-18)</h3>
+              <h3 className="text-base font-bold text-slate-900 tracking-tight">Leasing Deals Register</h3>
               <p className="text-xs text-slate-500">
-                Pipeline deals converted seamlessly to Rent Roll contracts without re-keying (RR-CONT-15, UAT-61)
+                Pipeline deals converted seamlessly to Rent Roll contracts without re-keying
               </p>
             </div>
           </div>

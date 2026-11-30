@@ -5,7 +5,8 @@ import { usePathname, useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import MobileBottomNav from "@/components/MobileBottomNav";
-import { getClientUserEmail, getAuthCookie } from "@/lib/auth-storage";
+import { getClientUserEmail, getAuthCookie, setAuthCookie, getClientAuthHeaders } from "@/lib/auth-storage";
+import { canRoleAccessPath, getRoleHomeDashboard, isRestrictedDelegatedRole, normalizeRoleKey } from "@/lib/rent-roll/permissions";
 
 export default function DashboardLayout({
   children,
@@ -22,7 +23,16 @@ export default function DashboardLayout({
 
   useEffect(() => {
     setMounted(true);
-    if (typeof window !== "undefined") {
+    if (typeof window === "undefined") return;
+    if (isWorkspaceHub) {
+      setIsVerifying(false);
+    } else {
+      setIsVerifying(true);
+    }
+
+    let cancelled = false;
+
+    const verifyAccess = async () => {
       const email =
         getClientUserEmail() ||
         getAuthCookie("officex_user_email") ||
@@ -70,8 +80,74 @@ export default function DashboardLayout({
         }
       }
 
-      setIsVerifying(false);
-    }
+      // Role isolation guard: prevent invited third-party roles from opening other roles' dashboards
+      const rawRoleKey =
+        getAuthCookie("officex_role_key") ||
+        localStorage.getItem("officex_role_key") ||
+        sessionStorage.getItem("officex_role_key") ||
+        localStorage.getItem("officex_active_portal") ||
+        getAuthCookie("officex_user_role") ||
+        localStorage.getItem("officex_user_role") ||
+        "owner";
+      const rk = isSuperAdminEmail ? "super_admin" : normalizeRoleKey(rawRoleKey);
+      if (pathname && !isWorkspaceHub && !canRoleAccessPath(rk, pathname)) {
+        router.replace(getRoleHomeDashboard(rk));
+        return;
+      }
+
+      if (!isWorkspaceHub && !isSuperAdminEmail) {
+        try {
+          const res = await fetch("/api/users/me", {
+            headers: getClientAuthHeaders(),
+            cache: "no-store",
+          });
+          if (res.ok && !cancelled) {
+            const data = await res.json();
+            const user = data?.user;
+            if (user && !user.isAdmin) {
+              const rawServerRole = user.roleKey || user.dbRole;
+              if (rawServerRole) {
+                const serverRk = normalizeRoleKey(rawServerRole);
+                if (isRestrictedDelegatedRole(serverRk)) {
+                  const serverLabel = user.currentRole || "Delegated Workspace";
+                  const changed =
+                    getAuthCookie("officex_role_key") !== serverRk ||
+                    localStorage.getItem("officex_role_key") !== serverRk ||
+                    localStorage.getItem("officex_active_portal") !== serverRk;
+
+                  localStorage.setItem("officex_role_key", serverRk);
+                  sessionStorage.setItem("officex_role_key", serverRk);
+                  localStorage.setItem("officex_active_portal", serverRk);
+                  setAuthCookie("officex_role_key", serverRk);
+                  localStorage.setItem("officex_user_role", serverLabel);
+                  sessionStorage.setItem("officex_user_role", serverLabel);
+                  setAuthCookie("officex_user_role", serverLabel);
+                  if (changed) {
+                    window.dispatchEvent(new Event("officex-role-change"));
+                  }
+                  if (pathname && !canRoleAccessPath(serverRk, pathname)) {
+                    router.replace(getRoleHomeDashboard(serverRk));
+                    return;
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore transient network errors; synchronous client check already passed
+        }
+      }
+
+      if (!cancelled) {
+        setIsVerifying(false);
+      }
+    };
+
+    void verifyAccess();
+
+    return () => {
+      cancelled = true;
+    };
   }, [pathname, router, isWorkspaceHub]);
 
   if (isWorkspaceHub) {

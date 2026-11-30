@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getCurrentBillingPeriodLabelIst, getBillingPeriodOptionsIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import {
   FileText,
   Layers,
@@ -35,7 +37,9 @@ interface PreCheckItem {
 }
 
 export default function BillingRunsPage() {
-  const [period, setPeriod] = useState("Oct-2026");
+  const currentPeriod = getCurrentBillingPeriodLabelIst();
+  const periodOptions = getBillingPeriodOptionsIst(3, 2);
+  const [period, setPeriod] = useState(currentPeriod);
   const [splitMode, setSplitMode] = useState(true); // Split invoices mode: Rent, CAM, Utility
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<any>(null);
@@ -46,7 +50,9 @@ export default function BillingRunsPage() {
   const fetchPreChecks = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/billing-runs?period=${period}`);
+      const res = await fetch(`/api/billing-runs?period=${period}`, {
+        headers: getClientAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success) {
         setData(json);
@@ -67,7 +73,7 @@ export default function BillingRunsPage() {
     try {
       const res = await fetch("/api/billing-runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           period,
           consolidate: !splitMode,
@@ -157,10 +163,11 @@ export default function BillingRunsPage() {
               onChange={(e) => setPeriod(e.target.value)}
               className="bg-transparent text-sm font-semibold text-slate-800 focus:outline-none pr-3"
             >
-              <option value="Oct-2026">Oct-2026 (Current Cycle)</option>
-              <option value="Nov-2026">Nov-2026</option>
-              <option value="Dec-2026">Dec-2026</option>
-              <option value="Jan-2027">Jan-2027</option>
+              {periodOptions.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt === currentPeriod ? `${opt} (Current Cycle)` : opt}
+                </option>
+              ))}
             </select>
           </div>
 

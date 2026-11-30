@@ -36,15 +36,17 @@ import {
   ConcessionInput,
 } from "@/lib/rent-roll/billing/billing-calculator";
 import {
+  addDaysYmd,
   computeInvoiceDueDateYmd,
   parseContractFinancialMeta,
 } from "@/lib/rent-roll/billing/lease-financial-engine";
-import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
+import { ensureLegacyPropertyRecord, ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 
 export interface GenerateInvoicesOptions {
   orgId?: string;
   clientAccountId?: string;
   contractId?: string;
+  contractIds?: string[];
   billingMonth?: string; // "YYYY-MM", defaults to current month
   periodStart?: string;  // "YYYY-MM-DD"
   periodEnd?: string;    // "YYYY-MM-DD"
@@ -63,11 +65,24 @@ export interface InvoiceGenerationResult {
   billing_month: string;
   invoices_created: number;
   invoices_skipped: number;
+  skipped_rent_free?: number;
   total_amount: number;
   created_invoices: Array<{
     id: string;
     invoice_number: string;
+    org_id: string;
+    contract_id: string;
+    occupant_id: string;
     occupant_name: string;
+    occupant_email?: string | null;
+    property_name?: string | null;
+    space_name?: string | null;
+    due_date: string;
+    invoice_date: string;
+    period_start: string;
+    period_end: string;
+    subtotal: number;
+    gst_amount: number;
     gross_total: number;
     status: string;
   }>;
@@ -149,15 +164,11 @@ export async function generateInvoicesBatch(
     errors: [],
   };
 
-  // 1. Fetch eligible contracts
+  // 1. Fetch eligible active approved contracts
   const contractConditions = [
     sql`${contract.deleted_at} IS NULL`,
-    // In production, contract must be active or approved
-    or(
-      eq(contract.contract_status, "active"),
-      eq(contract.contract_status, "future"),
-      eq(contract.approval_status, "approved")
-    ),
+    sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
+    eq(contract.approval_status, "approved"),
     // Must be effective during this period
     sql`${contract.start_date} <= ${periodEnd}`,
     sql`${contract.end_date} >= ${periodStart}`,
@@ -171,6 +182,9 @@ export async function generateInvoicesBatch(
   }
   if (options.contractId) {
     contractConditions.push(eq(contract.id, options.contractId));
+  }
+  if (options.contractIds && options.contractIds.length > 0) {
+    contractConditions.push(inArray(contract.id, options.contractIds));
   }
 
   const contracts = await db
@@ -301,6 +315,28 @@ export async function generateInvoicesBatch(
 
       const contractMeta = parseContractFinancialMeta(c.source_row_id);
 
+      // Ensure fit-out / commencement_date gap is always represented in concessions (even on imported leases without explicit concession rows)
+      const hasExplicitFitout = concessionInputs.some(
+        (cn) => cn.concession_type === "rent_free" || cn.concession_type === "fitout_period" || cn.concession_type === "fitout"
+      );
+      if (!hasExplicitFitout && c.start_date) {
+        const metaFitoutDays = Number(contractMeta.fitout_days || 0);
+        const effectiveRcd =
+          c.commencement_date ||
+          contractMeta.rcd_date ||
+          (metaFitoutDays > 0 ? addDaysYmd(c.start_date, metaFitoutDays) : "");
+        if (effectiveRcd && effectiveRcd > c.start_date) {
+          concessionInputs.push({
+            id: `virtual-fitout-${c.id}`,
+            concession_type: "fitout_period",
+            start_date: c.start_date,
+            end_date: addDaysYmd(effectiveRcd, -1),
+            concession_value: 100,
+            description: "Rent-free Fit-out Period",
+          });
+        }
+      }
+
       // Calculate Billing using Formulas F-01 to F-25 with persisted per-component TDS policy
       const calcResult = calculateBilling({
         billing_month: billingMonth,
@@ -309,6 +345,7 @@ export async function generateInvoicesBatch(
         billing_model: (c.billing_model as any) || "area",
         leased_area_sqft: sp?.chargeable_area_sqft ? parseFloat(sp.chargeable_area_sqft) : undefined,
         number_of_seats: c.billing_model === "seats" ? 10 : undefined, // default flex seats if applicable
+        cam_payable_during_fitout: contractMeta.cam_payable_during_fitout,
         charges: chargeInputs,
         rent_steps: stepInputs,
         concessions: concessionInputs,
@@ -317,18 +354,75 @@ export async function generateInvoicesBatch(
         default_tax_rate_percent: 18.00,
       });
 
+      // Do not issue ₹0.00 invoices during 100% waived rent-free fit-out months (when CAM is also waived/₹0)
+      if (
+        calcResult.subtotal <= 0 &&
+        calcResult.gross_total <= 0 &&
+        calcResult.net_receivable <= 0 &&
+        (!options.overrideCharges || options.overrideCharges.length === 0)
+      ) {
+        result.invoices_skipped++;
+        result.skipped_rent_free = (result.skipped_rent_free || 0) + 1;
+        continue;
+      }
+
+      const netRentBilled = Math.max(
+        0,
+        round2(
+          calcResult.breakdown
+            .filter((b) => (b.invoice_group || "rent").toLowerCase() === "rent")
+            .reduce((sum, b) => sum + Math.max(0, round2(b.amount_inr - b.concession_amount_inr)), 0)
+        )
+      );
+      const netCamBilled = Math.max(
+        0,
+        round2(
+          calcResult.breakdown
+            .filter((b) => (b.invoice_group || "").toLowerCase() === "cam")
+            .reduce((sum, b) => sum + Math.max(0, round2(b.amount_inr - b.concession_amount_inr)), 0)
+        )
+      );
+      const netUtilBilled = Math.max(
+        0,
+        round2(
+          calcResult.breakdown
+            .filter((b) => (b.invoice_group || "").toLowerCase() === "utility")
+            .reduce((sum, b) => sum + Math.max(0, round2(b.amount_inr - b.concession_amount_inr)), 0)
+        )
+      );
+      const netOtherBilled = Math.max(
+        0,
+        round2(calcResult.subtotal - netRentBilled - netCamBilled - netUtilBilled)
+      );
+
       // Calculate due date from persisted Payment Terms (e.g. "Due on 5th of month") or fallback days
+      const fitoutEndMax = concessionInputs
+        .filter((cn) => ["rent_free", "fitout_period", "fitout"].includes(String(cn.concession_type || "")) && cn.end_date)
+        .reduce((acc, cn) => (cn.end_date > acc ? cn.end_date : acc), "");
+      const rcdFloor = fitoutEndMax
+        ? addDaysYmd(fitoutEndMax, 1)
+        : c.commencement_date || contractMeta.rcd_date || "";
+      const effectiveBillStart =
+        !contractMeta.cam_payable_during_fitout && rcdFloor && rcdFloor > periodStart
+          ? rcdFloor
+          : c.start_date && c.start_date > periodStart
+            ? c.start_date
+            : periodStart;
       const dueDateStr = computeInvoiceDueDateYmd(
         periodStart,
         contractMeta.payment_terms,
-        c.notice_period_days
+        c.notice_period_days,
+        effectiveBillStart
       );
 
       // Generate Invoice Number
       const invoiceNumber = await generateInvoiceNumber(c.org_id);
 
-      // Ensure organization record exists in organizations table for FK safety
+      // Ensure organization & legacy properties mirror records exist in DB for FK safety
       await ensureTenantOrgRecord(c.org_id, c.client_account_id);
+      if (item.property?.id) {
+        await ensureLegacyPropertyRecord(item.property.id);
+      }
 
       // Initial Status: draft (awaiting finance approval) or issued if autoApprove
       const initialStatus = options.autoApprove ? "issued" : "draft";
@@ -341,17 +435,17 @@ export async function generateInvoicesBatch(
           client_account_id: c.client_account_id,
           contract_id: c.id,
           occupant_id: c.occupant_id,
-          property_id: null,
+          property_id: item.property?.id || null,
           invoice_number: invoiceNumber,
           fy_year: fyYear,
           invoice_date: formatDate(today),
           due_date: dueDateStr,
           period_start: periodStart,
           period_end: periodEnd,
-          base_rent: calcResult.base_rent.toFixed(2),
-          cam_charges: calcResult.cam_charges.toFixed(2),
-          utility_charges: calcResult.utility_charges.toFixed(2),
-          other_charges: calcResult.other_charges.toFixed(2),
+          base_rent: netRentBilled.toFixed(2),
+          cam_charges: netCamBilled.toFixed(2),
+          utility_charges: netUtilBilled.toFixed(2),
+          other_charges: netOtherBilled.toFixed(2),
           subtotal: calcResult.subtotal.toFixed(2),
           gst_rate: calcResult.gst_rate_effective.toFixed(2),
           gst_amount: calcResult.gst_amount.toFixed(2),
@@ -394,7 +488,19 @@ export async function generateInvoicesBatch(
       result.created_invoices.push({
         id: newInvoice.id,
         invoice_number: invoiceNumber,
+        org_id: c.org_id,
+        contract_id: c.id,
+        occupant_id: c.occupant_id,
         occupant_name: occ?.occupant_name || "Unknown Occupant",
+        occupant_email: occ?.email || null,
+        property_name: item.property?.property_name || null,
+        space_name: sp?.space_name || null,
+        due_date: dueDateStr,
+        invoice_date: formatDate(today),
+        period_start: periodStart,
+        period_end: periodEnd,
+        subtotal: calcResult.subtotal,
+        gst_amount: calcResult.gst_amount,
         gross_total: calcResult.gross_total,
         status: initialStatus,
       });

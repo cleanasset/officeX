@@ -16,14 +16,21 @@ import {
   Lock,
   Loader2,
   MapPin,
-  Users
+  Users,
+  Eye,
+  EyeOff,
+  AlertCircle,
+  KeyRound
 } from "lucide-react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getRoleHomeDashboard, normalizeRoleKey } from "@/lib/rent-roll/permissions";
+import { supabase } from "@/lib/supabase";
 
 function InviteContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
+  const tokenParam = searchParams.get("token") || searchParams.get("t") || "";
   const roleParam = searchParams.get("role") || "pm_company";
   const mgrParam = searchParams.get("mgr") || "";
   const propParam = searchParams.get("prop") || "";
@@ -36,12 +43,29 @@ function InviteContent() {
   const tenantParam = searchParams.get("tenant") || searchParams.get("entity") || "";
   const occupantIdParam = searchParams.get("occupant_id") || "";
 
+  const [resolvedInvite, setResolvedInvite] = useState<any | null>(null);
+  const [tokenError, setTokenError] = useState<string | null>(null);
   const [isAccepting, setIsAccepting] = useState(false);
   const [managerName, setManagerName] = useState(mgrParam);
   const [managerEmail, setManagerEmail] = useState(emailParam);
+  const [invitePassword, setInvitePassword] = useState("");
+  const [inviteConfirmPassword, setInviteConfirmPassword] = useState("");
+  const [showInvitePassword, setShowInvitePassword] = useState(false);
+  const [alreadyHasPassword, setAlreadyHasPassword] = useState(false);
+  const [inviteGoogleOnly, setInviteGoogleOnly] = useState(false);
+  const [activationError, setActivationError] = useState<string | null>(null);
   const [ownerSubscribed, setOwnerSubscribed] = useState<boolean | null>(null);
   const [hasActiveContract, setHasActiveContract] = useState<boolean>(true);
-  const isTenant = roleParam === "tenant" || roleParam === "occupant";
+
+  const isOpaqueTenantToken = Boolean(tokenParam && !tokenParam.startsWith("inv_"));
+  const effectiveRole = resolvedInvite?.role || (isOpaqueTenantToken ? "tenant" : roleParam);
+  const effectiveMgr = resolvedInvite?.contact_name || resolvedInvite?.tenant_name || mgrParam;
+  const effectiveProp = resolvedInvite?.property_name || propParam;
+  const effectiveOwner = resolvedInvite?.owner_name || ownerParam || "Commercial Asset Owner";
+  const effectiveEmail = resolvedInvite?.email || emailParam;
+  const effectiveTenant = resolvedInvite?.tenant_name || tenantParam;
+  const effectiveOccupantId = resolvedInvite?.occupant_id || occupantIdParam;
+  const isTenant = effectiveRole === "tenant" || effectiveRole === "occupant";
 
   // Initial property details resolution with local storage fallbacks
   const [propertyDetails, setPropertyDetails] = useState<{
@@ -80,6 +104,82 @@ function InviteContent() {
   });
 
   useEffect(() => {
+    if (isOpaqueTenantToken) {
+      setTokenError(null);
+      fetch(`/api/invite/resolve?token=${encodeURIComponent(tokenParam)}`)
+        .then(async (r) => {
+          const json = await r.json().catch(() => null);
+          if (!r.ok || !json?.success || !json.invite) {
+            setTokenError(json?.error || "Invalid or expired invitation link.");
+            setOwnerSubscribed(true);
+            return;
+          }
+          const inv = json.invite;
+          setResolvedInvite(inv);
+          setManagerName(inv.contact_name || inv.tenant_name || "");
+          setManagerEmail(inv.email || "");
+          setAlreadyHasPassword(Boolean(inv.has_password));
+          setInviteGoogleOnly(Boolean(inv.is_google_account && !inv.has_password));
+          setOwnerSubscribed(Boolean(inv.owner_subscribed));
+          setHasActiveContract(Boolean(inv.has_active_contract));
+          setPropertyDetails({
+            name: inv.property_name || "",
+            location: inv.property_location || "",
+            totalArea: Number(inv.area_sqft || 0),
+            occupancyPct: inv.has_active_contract ? 100 : 0,
+            monthlyRevenue: Number(inv.monthly_rent_inr || 0),
+            tenants: [],
+          });
+          if (inv.occupant_id && typeof window !== "undefined") {
+            localStorage.setItem("officex_tenant_occupant_id", inv.occupant_id);
+            if (inv.tenant_name) {
+              localStorage.setItem("officex_tenant_name", inv.tenant_name);
+            }
+          }
+
+          // Complete activation automatically if returning from Google OAuth on /invite
+          try {
+            const { data: { session } } = await supabase.auth.getSession();
+            const oauthEmail = session?.user?.email?.trim().toLowerCase() || "";
+            const invEmail = (inv.email || "").trim().toLowerCase();
+            if (session?.access_token && oauthEmail && (!invEmail || oauthEmail === invEmail) && inv.owner_subscribed) {
+              setIsAccepting(true);
+              const actRes = await fetch("/api/invite/activate", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${session.access_token}`,
+                },
+                body: JSON.stringify({
+                  token: tokenParam,
+                  role: "tenant",
+                  authMode: "google_oauth",
+                  email: oauthEmail,
+                  name: inv.contact_name || inv.tenant_name || session.user.user_metadata?.full_name || "",
+                  propertyName: inv.property_name || "",
+                  occupant_id: inv.occupant_id,
+                }),
+              });
+              const actJson = await actRes.json().catch(() => null);
+              if (actRes.ok && actJson?.success) {
+                finalizeClientInviteStorage(actJson, inv.tenant_name || "", oauthEmail, inv.property_name || "");
+                router.push(actJson.redirect_url || `/portal?occupant_id=${encodeURIComponent(inv.occupant_id)}`);
+                return;
+              } else {
+                setIsAccepting(false);
+              }
+            }
+          } catch {
+            setIsAccepting(false);
+          }
+        })
+        .catch(() => {
+          setTokenError("Unable to verify invitation link. Please request a fresh link.");
+          setOwnerSubscribed(true);
+        });
+      return;
+    }
+
     if (mgrParam) setManagerName(mgrParam);
     if (emailParam) setManagerEmail(emailParam);
 
@@ -228,7 +328,7 @@ function InviteContent() {
 
       if (occupantIdParam && typeof window !== "undefined") {
         localStorage.setItem("officex_tenant_occupant_id", occupantIdParam);
-        localStorage.setItem("officex_tenant_name", mgrParam || tenantParam || "Persistent Systems Ltd");
+        localStorage.setItem("officex_tenant_name", mgrParam || tenantParam || "Corporate Occupant");
       } else if (tenantMatch && typeof window !== "undefined") {
         localStorage.setItem("officex_tenant_occupant_id", tenantMatch.id);
         if (tenantMatch.tenant_name) localStorage.setItem("officex_tenant_name", tenantMatch.tenant_name);
@@ -261,7 +361,7 @@ function InviteContent() {
         tenants: matchedTenants,
       });
     });
-  }, [mgrParam, emailParam, propParam]);
+  }, [tokenParam, mgrParam, emailParam, propParam]);
 
   const getRoleDisplayName = (r: string) => {
     if (r === "tenant" || r === "occupant") return "Commercial Tenant / Corporate Occupant";
@@ -274,119 +374,248 @@ function InviteContent() {
     return "Property Manager / Operations Lead";
   };
 
-  const handleAcceptInvite = () => {
+  const finalizeClientInviteStorage = (
+    actJson: any,
+    displayNameInput: string,
+    displayEmailInput: string,
+    propInput: string
+  ) => {
+    if (typeof window === "undefined") return;
+    const displayName = actJson?.user?.name || displayNameInput;
+    const displayEmail = actJson?.user?.email || displayEmailInput;
+    const propToAssign = actJson?.delegated_property_name || propInput || propertyDetails.name || effectiveProp;
+    const occId = actJson?.occupant_id || effectiveOccupantId || "";
+    const resolvedRoleKey = isTenant
+      ? "tenant"
+      : normalizeRoleKey(actJson?.role_key || actJson?.user?.role_key || effectiveRole);
+    const homeDashboard = getRoleHomeDashboard(resolvedRoleKey);
+
+    localStorage.setItem("officex_subscription", "active");
+    sessionStorage.setItem("officex_subscription", "active");
+    document.cookie = "officex_subscription=active; path=/; max-age=2592000; SameSite=Lax";
+
+    // Security: NEVER write a third-party Owner's org_id into the invited user's client storage/cookies.
+    // All backend authorization must be resolved server-side from verified user email + property_delegations.
+    localStorage.removeItem("officex_org_id");
+    sessionStorage.removeItem("officex_org_id");
+    document.cookie = "officex_org_id=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT; SameSite=Lax";
+    localStorage.removeItem("officex_admin");
+    sessionStorage.removeItem("officex_admin");
+    document.cookie = "officex_admin=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT; SameSite=Lax";
+    localStorage.removeItem("officex_role");
+    localStorage.removeItem("officex_user_properties");
+
+    localStorage.setItem("officex_user_name", displayName);
+    sessionStorage.setItem("officex_user_name", displayName);
+    document.cookie = `officex_user_name=${encodeURIComponent(displayName)}; path=/; max-age=604800; SameSite=Lax`;
+
+    localStorage.setItem("officex_user_email", displayEmail);
+    sessionStorage.setItem("officex_user_email", displayEmail);
+    document.cookie = `officex_user_email=${encodeURIComponent(displayEmail)}; path=/; max-age=604800; SameSite=Lax`;
+
+    const roleLabelMap: Record<string, string> = {
+      tenant: "Tenant Occupant",
+      facility_manager: "Facility Manager",
+      leasing_manager: "Leasing & Channel Partner",
+      auditor: "Auditor & Compliance",
+      finance_manager: "Finance & AR/AP Controller",
+      property_manager: "Property Manager / Centre Manager",
+    };
+    const roleLabel = actJson?.user?.role || roleLabelMap[resolvedRoleKey] || "Property Manager / Centre Manager";
+    const roleKey = resolvedRoleKey;
+
+    localStorage.setItem("officex_user_role", roleLabel);
+    sessionStorage.setItem("officex_user_role", roleLabel);
+    document.cookie = `officex_user_role=${encodeURIComponent(roleLabel)}; path=/; max-age=604800; SameSite=Lax`;
+
+    localStorage.setItem("officex_role_key", roleKey);
+    sessionStorage.setItem("officex_role_key", roleKey);
+    document.cookie = `officex_role_key=${roleKey}; path=/; max-age=604800; SameSite=Lax`;
+
+    localStorage.setItem("officex_active_portal", roleKey);
+    sessionStorage.setItem("officex_active_portal", roleKey);
+    localStorage.setItem("officex_dashboard", homeDashboard);
+    sessionStorage.setItem("officex_dashboard", homeDashboard);
+    document.cookie = `officex_dashboard=${encodeURIComponent(homeDashboard)}; path=/; max-age=604800; SameSite=Lax`;
+
+    if (isTenant && occId) {
+      localStorage.setItem("officex_tenant_name", effectiveTenant || displayName);
+      sessionStorage.setItem("officex_tenant_name", effectiveTenant || displayName);
+      localStorage.setItem("officex_tenant_occupant_id", occId);
+      sessionStorage.setItem("officex_tenant_occupant_id", occId);
+      document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occId)}; path=/; max-age=604800; SameSite=Lax`;
+    }
+
+    localStorage.setItem("officex_company_name", effectiveOwner);
+    localStorage.setItem("officex_brand_name", effectiveOwner);
+    localStorage.setItem("officex_active_property", propToAssign);
+    localStorage.setItem("officex_selected_property", propToAssign);
+
+    if (!isTenant) {
+      localStorage.setItem("officex_has_manager", "true");
+      localStorage.setItem("officex_manager_name", displayName);
+      localStorage.setItem("officex_manager_email", displayEmail);
+      localStorage.setItem("officex_manager_dashboard_activated", "true");
+      localStorage.setItem("officex_manager_status", "activated");
+
+      try {
+        const currentAssigns = JSON.parse(localStorage.getItem("officex_property_assignments") || "{}");
+        const existing = currentAssigns[propToAssign] || {};
+        currentAssigns[propToAssign] = {
+          ...existing,
+          name: displayName,
+          email: displayEmail,
+          type: effectiveRole,
+          scope: existing.scope || "whole_property",
+          managedTenantNames: existing.managedTenantNames || "all",
+          managedFloors: existing.managedFloors || "all",
+        };
+        localStorage.setItem("officex_property_assignments", JSON.stringify(currentAssigns));
+      } catch {}
+    }
+
+    localStorage.setItem("officex_session_active", "1");
+    document.cookie = "officex_session_active=1; path=/; max-age=604800; SameSite=Lax";
+  };
+
+  const handleGoogleInviteActivate = async () => {
+    if (ownerSubscribed === false) return;
+    setActivationError(null);
+    setIsAccepting(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const targetEmail = (managerEmail || effectiveEmail || "").trim().toLowerCase();
+      if (session?.access_token && session.user?.email?.toLowerCase() === targetEmail) {
+        const res = await fetch("/api/invite/activate", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            token: tokenParam,
+            role: effectiveRole,
+            authMode: "google_oauth",
+            email: targetEmail,
+            name: managerName.trim() || effectiveMgr,
+            propertyName: propertyDetails.name || effectiveProp,
+            occupant_id: effectiveOccupantId,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success) {
+          setActivationError(json?.error || "Google account verification failed.");
+          setIsAccepting(false);
+          return;
+        }
+        finalizeClientInviteStorage(json, managerName, targetEmail, propertyDetails.name || effectiveProp);
+        router.push(json.redirect_url || (isTenant ? `/portal?occupant_id=${encodeURIComponent(json.occupant_id || effectiveOccupantId)}` : "/dashboard/pm"));
+        return;
+      }
+
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: typeof window !== "undefined" ? window.location.href : undefined,
+        },
+      });
+      if (error || !data?.url) {
+        setActivationError(error?.message || "Unable to connect to Google authentication.");
+        setIsAccepting(false);
+        return;
+      }
+      window.location.href = data.url;
+    } catch (e: any) {
+      setActivationError(e?.message || "Google authentication failed.");
+      setIsAccepting(false);
+    }
+  };
+
+  const handleAcceptInvite = async () => {
     if (ownerSubscribed === false) {
       alert("This invitation cannot be opened or accepted because the property owner has not yet subscribed to OfficeX Rent Roll. Both third-party property management assignment and corporate tenant portal links require an active property owner subscription.");
       return;
     }
 
+    setActivationError(null);
+
+    const displayName = managerName.trim() || effectiveMgr || (isTenant ? "Authorized Tenant Representative" : "Designated Property Manager");
+    const displayEmail = (managerEmail.trim() || effectiveEmail || "").toLowerCase();
+    const propToAssign = propertyDetails.name || effectiveProp;
+
+    if (!displayEmail || !displayEmail.includes("@") || displayEmail === "tenant-portal@occupant.local") {
+      setActivationError("Please enter a valid work or personal email address so you can sign in anytime.");
+      return;
+    }
+
+    if (!invitePassword) {
+      setActivationError(alreadyHasPassword
+        ? "Please enter your existing OfficeX password to link this portal."
+        : "Please create a password to protect your account for future sign-ins.");
+      return;
+    }
+
+    if (!alreadyHasPassword) {
+      if (invitePassword.length < 8 || !/[A-Z]/.test(invitePassword) || !/[a-z]/.test(invitePassword) || !/[0-9]/.test(invitePassword)) {
+        setActivationError("Password must be at least 8 characters and include uppercase, lowercase, and a number.");
+        return;
+      }
+      if (invitePassword !== inviteConfirmPassword) {
+        setActivationError("Passwords do not match. Please confirm your password.");
+        return;
+      }
+    }
+
     setIsAccepting(true);
 
-    const displayName = managerName.trim() || mgrParam || "Designated Property Manager";
-    const displayEmail = managerEmail.trim() || emailParam || "operations@management.com";
-    const propToAssign = propertyDetails.name;
-
-    if (typeof window !== "undefined") {
-      // 1. Authorize session & subscription for delegated managing entity
-      localStorage.setItem("officex_subscription", "active");
-      sessionStorage.setItem("officex_subscription", "active");
-      document.cookie = "officex_subscription=active; path=/; max-age=2592000; SameSite=Lax";
-
-      // 2. Set user credentials
-      localStorage.setItem("officex_user_name", displayName);
-      sessionStorage.setItem("officex_user_name", displayName);
-      document.cookie = `officex_user_name=${encodeURIComponent(displayName)}; path=/; max-age=86400; SameSite=Lax`;
-
-      localStorage.setItem("officex_user_email", displayEmail);
-      sessionStorage.setItem("officex_user_email", displayEmail);
-      document.cookie = `officex_user_email=${encodeURIComponent(displayEmail)}; path=/; max-age=86400; SameSite=Lax`;
-
-      const isTenant = roleParam === "tenant" || roleParam === "occupant";
-
-      // 3. Set role to Tenant or Property Manager console
-      const roleLabel = isTenant ? "Commercial Tenant / Occupant" : "Property Manager / Centre Manager";
-      const roleKey = isTenant ? "tenant" : "property_manager";
-
-      localStorage.setItem("officex_user_role", roleLabel);
-      sessionStorage.setItem("officex_user_role", roleLabel);
-      document.cookie = `officex_user_role=${encodeURIComponent(roleLabel)}; path=/; max-age=86400; SameSite=Lax`;
-
-      localStorage.setItem("officex_role_key", roleKey);
-      sessionStorage.setItem("officex_role_key", roleKey);
-      document.cookie = `officex_role_key=${roleKey}; path=/; max-age=86400; SameSite=Lax`;
-
-      if (isTenant) {
-        const occId = occupantIdParam || localStorage.getItem("officex_tenant_occupant_id") || "";
-        localStorage.setItem("officex_tenant_name", displayName);
-        sessionStorage.setItem("officex_tenant_name", displayName);
-        if (occId) {
-          localStorage.setItem("officex_tenant_occupant_id", occId);
-          sessionStorage.setItem("officex_tenant_occupant_id", occId);
-        }
-      }
-
-      // 4. Set company brand & property
-      localStorage.setItem("officex_company_name", ownerParam);
-      localStorage.setItem("officex_brand_name", ownerParam);
-      localStorage.setItem("officex_active_property", propToAssign);
-      localStorage.setItem("officex_selected_property", propToAssign);
-
-      if (!isTenant) {
-        localStorage.setItem("officex_has_manager", "true");
-        localStorage.setItem("officex_manager_name", displayName);
-        localStorage.setItem("officex_manager_email", displayEmail);
-        localStorage.setItem("officex_manager_dashboard_activated", "true");
-        localStorage.setItem("officex_manager_status", "activated");
-
-        // Save property assignment mapping preserving designated delegation scope
-        let assignedScopeObj: any = { name: displayName, email: displayEmail, type: roleParam, scope: "whole_property" };
-        try {
-          const currentAssigns = JSON.parse(localStorage.getItem("officex_property_assignments") || "{}");
-          const existing = currentAssigns[propToAssign] || {};
-          assignedScopeObj = {
-            ...existing,
-            name: displayName,
-            email: displayEmail,
-            type: roleParam,
-            scope: existing.scope || "whole_property",
-            managedTenantNames: existing.managedTenantNames || "all",
-            managedFloors: existing.managedFloors || "all",
-          };
-          currentAssigns[propToAssign] = assignedScopeObj;
-          localStorage.setItem("officex_property_assignments", JSON.stringify(currentAssigns));
-        } catch {}
-      }
-
-      localStorage.setItem("officex_session_active", "1");
-      document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
-
-      // Persist user record & activation in database
-      fetch("/api/invitations", {
+    try {
+      const res = await fetch("/api/invite/activate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          token: tokenParam,
+          role: effectiveRole,
+          authMode: alreadyHasPassword ? "verify_existing_password" : "create_password",
+          password: invitePassword,
           name: displayName,
           email: displayEmail,
-          role: isTenant ? "tenant" : "property_manager",
           propertyName: propToAssign,
-          status: "active",
+          occupant_id: effectiveOccupantId,
         }),
-      }).catch(() => {});
-    }
+      });
 
-    setTimeout(() => {
-      if (roleParam === "tenant" || roleParam === "occupant") {
-        const occId = occupantIdParam || (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "");
-        router.push(`/portal/invoices?occupant_id=${encodeURIComponent(occId)}&prop=${encodeURIComponent(propToAssign)}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        if (json?.requires_existing_password) {
+          setAlreadyHasPassword(true);
+        }
+        setActivationError(json?.error || "Could not activate your account. Please check your details and try again.");
+        setIsAccepting(false);
+        return;
+      }
+
+      finalizeClientInviteStorage(json, displayName, displayEmail, propToAssign);
+
+      if (isTenant) {
+        const occId = json.occupant_id || effectiveOccupantId || (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "");
+        router.push(json.redirect_url || `/portal?occupant_id=${encodeURIComponent(occId)}&prop=${encodeURIComponent(propToAssign)}`);
       } else {
         const storedAssigns = JSON.parse(localStorage.getItem("officex_property_assignments") || "{}");
         const aObj = storedAssigns[propToAssign] || {};
         const scopeParam = aObj.scope || "whole_property";
         const tenantsParam = Array.isArray(aObj.managedTenantNames) ? aObj.managedTenantNames.join(",") : "";
         const floorsParam = Array.isArray(aObj.managedFloors) ? aObj.managedFloors.join(",") : "";
-        router.push(`/dashboard/pm?role=${encodeURIComponent(roleParam)}&mgr=${encodeURIComponent(displayName)}&prop=${encodeURIComponent(propToAssign)}&scope=${encodeURIComponent(scopeParam)}&tenants=${encodeURIComponent(tenantsParam)}&floors=${encodeURIComponent(floorsParam)}`);
+        const rk = normalizeRoleKey(json?.role_key || json?.user?.role_key || effectiveRole);
+        if (rk === "property_manager") {
+          router.push(`/dashboard/pm?role=${encodeURIComponent(effectiveRole)}&mgr=${encodeURIComponent(displayName)}&prop=${encodeURIComponent(propToAssign)}&scope=${encodeURIComponent(scopeParam)}&tenants=${encodeURIComponent(tenantsParam)}&floors=${encodeURIComponent(floorsParam)}`);
+        } else {
+          router.push(json.redirect_url || getRoleHomeDashboard(rk));
+        }
       }
-    }, 400);
+    } catch (err: any) {
+      setActivationError(err?.message || "Connection error during activation. Please retry.");
+      setIsAccepting(false);
+    }
   };
 
   // 1. Subscription Verification Loading State
@@ -397,6 +626,27 @@ function InviteContent() {
           <Loader2 className="w-9 h-9 animate-spin text-[#0F8B7D] mx-auto" />
           <h3 className="text-sm font-black text-slate-900">Verifying Subscription &amp; Credentials...</h3>
           <p className="text-xs text-slate-500">Checking property owner subscription status and institutional access controls.</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 0. Invalid or tampered opaque token state
+  if (tokenError) {
+    return (
+      <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans text-slate-900">
+        <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-rose-200 p-7 text-center space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+            <Lock size={26} />
+          </div>
+          <h2 className="text-lg font-black text-slate-900">Invalid or Expired Invitation</h2>
+          <p className="text-xs text-slate-600 leading-relaxed">{tokenError}</p>
+          <Link
+            href="/"
+            className="w-full py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs uppercase tracking-wider transition block"
+          >
+            Return to OfficeX Homepage
+          </Link>
         </div>
       </div>
     );
@@ -441,21 +691,21 @@ function InviteContent() {
               </h2>
 
               <p className="text-xs text-slate-600 leading-relaxed max-w-md mx-auto">
-                This invitation link for <strong className="text-slate-900">{propertyDetails.name || propParam || "Commercial Property"}</strong> cannot be opened because the property owner (<strong className="text-slate-900">{ownerParam}</strong>) does not have an active OfficeX Rent Roll subscription.
+                This invitation link for <strong className="text-slate-900">{propertyDetails.name || effectiveProp || "Commercial Property"}</strong> cannot be opened because the property owner (<strong className="text-slate-900">{effectiveOwner}</strong>) does not have an active OfficeX Rent Roll subscription.
               </p>
 
               <div className="p-3.5 bg-white/90 rounded-xl border border-amber-200/90 text-[11px] text-slate-600 text-left space-y-2 shadow-2xs">
                 <div className="flex justify-between">
                   <span className="font-semibold text-slate-500">Invitation Role:</span>
-                  <span className="font-bold text-slate-900">{getRoleDisplayName(roleParam)}</span>
+                  <span className="font-bold text-slate-900">{getRoleDisplayName(effectiveRole)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="font-semibold text-slate-500">Commercial Asset:</span>
-                  <span className="font-bold text-slate-900">{propertyDetails.name || propParam}</span>
+                  <span className="font-bold text-slate-900">{propertyDetails.name || effectiveProp}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="font-semibold text-slate-500">Property Owner / SPV:</span>
-                  <span className="font-bold text-slate-900">{ownerParam}</span>
+                  <span className="font-bold text-slate-900">{effectiveOwner}</span>
                 </div>
                 <div className="flex justify-between items-center pt-1.5 border-t border-slate-100">
                   <span className="font-semibold text-slate-500">Access Status:</span>
@@ -527,15 +777,15 @@ function InviteContent() {
               </div>
               <div>
                 <div className="text-[11px] font-bold text-teal-700 uppercase tracking-wider">
-                  {roleParam === "tenant" ? "Tenant Workspace Invitation" : "Delegation Request"}
+                  {isTenant ? "Tenant Workspace Invitation" : "Delegation Request"}
                 </div>
                 <h2 className="text-lg font-black text-slate-900">
-                  {roleParam === "tenant"
-                    ? (propParam ? `Leased Unit at ${propParam}` : "Corporate Tenant Workspace Portal")
-                    : (propParam ? `Manage ${propParam}` : "Commercial Property Management Invitation")}
+                  {isTenant
+                    ? (effectiveProp ? `Leased Unit at ${effectiveProp}` : "Corporate Tenant Workspace Portal")
+                    : (effectiveProp ? `Manage ${effectiveProp}` : "Commercial Property Management Invitation")}
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Invited by <strong className="text-slate-900">{ownerParam || "Commercial Asset Owner"}</strong> {roleParam === "tenant" ? "to access your corporate tenant portal." : "to assume operational property management oversight."}
+                  Invited by <strong className="text-slate-900">{effectiveOwner}</strong> {isTenant ? "to access your corporate tenant portal." : "to assume operational property management oversight."}
                 </p>
               </div>
             </div>
@@ -544,7 +794,7 @@ function InviteContent() {
             <div className="pt-2 border-t border-teal-200/60 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-slate-600">Assigned Portal Role:</span>
               <span className="font-extrabold text-[#0F8B7D] bg-white px-2.5 py-1 rounded-lg border border-teal-200 shadow-2xs">
-                {getRoleDisplayName(roleParam)}
+                {getRoleDisplayName(effectiveRole)}
               </span>
             </div>
           </div>
@@ -559,7 +809,7 @@ function InviteContent() {
                 </span>
               </div>
               <span className="text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-md">
-                {ownerParam || "Commercial Asset Owner"}
+                {effectiveOwner}
               </span>
             </div>
 
@@ -570,7 +820,7 @@ function InviteContent() {
                   <Building2 size={18} />
                 </div>
                 <div>
-                  <h3 className="text-xs font-black text-slate-900">{propertyDetails.name || propParam || "Commercial Asset"}</h3>
+                  <h3 className="text-xs font-black text-slate-900">{propertyDetails.name || effectiveProp || "Commercial Asset"}</h3>
                   {propertyDetails.location ? (
                     <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                       <MapPin size={11} className="text-slate-400" />
@@ -608,9 +858,9 @@ function InviteContent() {
                       <div className="text-xs font-black text-slate-900 flex flex-wrap items-center gap-1.5">
                         <span>Corporate Occupant:</span>
                         <span className="text-[#0F8B7D] font-extrabold uppercase">
-                          {tenantParam || (managerName && managerName.toLowerCase() !== "tenant" ? managerName : null) || mgrParam || "Corporate Occupant"}
+                          {effectiveTenant || (managerName && managerName.toLowerCase() !== "tenant" ? managerName : null) || effectiveMgr || "Corporate Occupant"}
                         </span>
-                        {tenantParam && managerName && tenantParam.toLowerCase() !== managerName.toLowerCase() && (
+                        {effectiveTenant && managerName && effectiveTenant.toLowerCase() !== managerName.toLowerCase() && (
                           <span className="text-[10px] text-slate-500 font-medium">({managerName})</span>
                         )}
                       </div>
@@ -707,42 +957,117 @@ function InviteContent() {
             )}
           </div>
 
-          {/* Form details confirmation */}
+          {/* Option B: Account Activation / Password Setup */}
           <div className="space-y-3.5">
+            {alreadyHasPassword && (
+              <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 flex items-start gap-2">
+                <KeyRound size={15} className="text-blue-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong>Existing OfficeX Account Detected</strong> — Enter your current password for{" "}
+                  <strong className="font-mono">{managerEmail || effectiveEmail}</strong> to attach this workspace to your login.
+                </div>
+              </div>
+            )}
+
             <div>
               <label className="text-xs font-bold text-slate-700 block mb-1">
-                Your Name / Representative Legal Name
+                {isTenant ? "Company / Representative Legal Name" : "Your Name / Representative Legal Name"}
               </label>
               <input
                 type="text"
                 value={managerName}
                 onChange={(e) => setManagerName(e.target.value)}
-                placeholder="e.g. Apex Property Operations Pvt Ltd"
+                placeholder={isTenant ? "e.g. Acme Corporate Pvt Ltd" : "e.g. Apex Property Operations Pvt Ltd"}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-[#0F8B7D] outline-none"
               />
             </div>
 
             <div>
               <label className="text-xs font-bold text-slate-700 block mb-1">
-                Operations Email Address
+                {isTenant ? "Tenant Login Email Address" : "Operations Login Email Address"}
               </label>
               <input
                 type="email"
                 value={managerEmail}
                 onChange={(e) => setManagerEmail(e.target.value)}
-                placeholder="operations@management.com"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-[#0F8B7D] outline-none"
+                readOnly={Boolean(resolvedInvite?.email)}
+                placeholder={isTenant ? "billing@company.com" : "operations@management.com"}
+                className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 focus:border-[#0F8B7D] outline-none ${
+                  resolvedInvite?.email ? "bg-slate-100 text-slate-700 cursor-not-allowed" : "bg-white"
+                }`}
               />
             </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-bold text-slate-700">
+                  {alreadyHasPassword ? "Existing Account Password *" : "Create Portal Password *"}
+                </label>
+                {alreadyHasPassword && (
+                  <Link
+                    href={`/login?email=${encodeURIComponent(managerEmail || effectiveEmail)}`}
+                    className="text-[11px] font-semibold text-[#0F8B7D] hover:underline"
+                  >
+                    Forgot password?
+                  </Link>
+                )}
+              </div>
+              <div className="relative">
+                <input
+                  type={showInvitePassword ? "text" : "password"}
+                  value={invitePassword}
+                  onChange={(e) => setInvitePassword(e.target.value)}
+                  placeholder={alreadyHasPassword ? "Enter your OfficeX password" : "Min 8 chars (A-Z, a-z, 0-9)"}
+                  autoComplete={alreadyHasPassword ? "current-password" : "new-password"}
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-[#0F8B7D] outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowInvitePassword(!showInvitePassword)}
+                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label={showInvitePassword ? "Hide password" : "Show password"}
+                >
+                  {showInvitePassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+              {!alreadyHasPassword && (
+                <p className="text-[10.5px] text-slate-500 mt-1">
+                  Must contain at least 8 characters, 1 uppercase letter, 1 lowercase letter, and 1 number. You will use this email &amp; password on future Sign Ins.
+                </p>
+              )}
+            </div>
+
+            {!alreadyHasPassword && (
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">
+                  Confirm Password *
+                </label>
+                <input
+                  type={showInvitePassword ? "text" : "password"}
+                  value={inviteConfirmPassword}
+                  onChange={(e) => setInviteConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  autoComplete="new-password"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-[#0F8B7D] outline-none"
+                />
+              </div>
+            )}
+
+            {activationError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
+                <AlertCircle size={15} className="shrink-0 mt-0.5 text-rose-600" />
+                <span>{activationError}</span>
+              </div>
+            )}
           </div>
 
           {/* Capabilities Granted */}
           <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 space-y-2">
             <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-              Authorized Capabilities Granted Upon Acceptance:
+              Authorized Capabilities Granted Upon Activation:
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
-              {roleParam === "tenant" ? (
+              {isTenant ? (
                 <>
                   <div className="flex items-center gap-1.5">
                     <CheckCircle2 size={13} className="text-[#0F8B7D] shrink-0" />
@@ -784,29 +1109,51 @@ function InviteContent() {
             </div>
           </div>
 
-          {/* Accept CTA Button */}
-          <button
-            onClick={handleAcceptInvite}
-            disabled={isAccepting}
-            className="w-full py-3.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-black text-xs uppercase tracking-wider shadow-lg hover:shadow-xl transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-          >
-            {isAccepting ? (
-              <>
-                <Loader2 size={15} className="animate-spin" />
-                <span>Activating Your Management Portal...</span>
-              </>
-            ) : isTenant ? (
-              <>
-                <span>Accept Invitation &amp; Enter Tenant Portal</span>
-                <ArrowRight size={14} />
-              </>
-            ) : (
-              <>
-                <span>Accept Invitation &amp; Enter Property Portal</span>
-                <ArrowRight size={14} />
-              </>
-            )}
-          </button>
+          {/* Accept & Activate CTA Buttons */}
+          <div className="space-y-2.5">
+            <button
+              onClick={handleAcceptInvite}
+              disabled={isAccepting}
+              className="w-full py-3.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-black text-xs uppercase tracking-wider shadow-lg hover:shadow-xl transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              {isAccepting ? (
+                <>
+                  <Loader2 size={15} className="animate-spin" />
+                  <span>{isTenant ? "Activating Your Tenant Portal..." : "Activating Your Management Portal..."}</span>
+                </>
+              ) : alreadyHasPassword ? (
+                <>
+                  <span>{isTenant ? "Verify Password & Enter Tenant Portal" : "Verify Password & Enter Portal"}</span>
+                  <ArrowRight size={14} />
+                </>
+              ) : isTenant ? (
+                <>
+                  <span>Create Account &amp; Enter Tenant Portal</span>
+                  <ArrowRight size={14} />
+                </>
+              ) : (
+                <>
+                  <span>Create Account &amp; Enter Property Portal</span>
+                  <ArrowRight size={14} />
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleGoogleInviteActivate}
+              disabled={isAccepting}
+              className="w-full py-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+              </svg>
+              <span>{inviteGoogleOnly ? "Continue with Google (Recommended)" : "Or Activate with Google"}</span>
+            </button>
+          </div>
 
           <p className="text-[11px] text-center text-slate-400 font-medium">
             This workspace invitation is backed by 256-bit encrypted access controls. No credit card required.

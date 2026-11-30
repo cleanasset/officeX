@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   CreditCard,
   Plus,
@@ -87,16 +88,20 @@ export default function PaymentCentrePage() {
   const fetchPayments = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/payments");
+      const authHeaders = getClientAuthHeaders();
+      const res = await fetch("/api/payments", { headers: authHeaders });
       const json = await res.json();
       if (json.success || json.payments) {
         setPayments(json.payments || []);
       }
-      const occRes = await fetch("/api/occupants");
+      const occRes = await fetch("/api/occupants", { headers: authHeaders });
       const occJson = await occRes.json();
-      if (occJson.occupants) {
-        setOccupants(occJson.occupants);
-      }
+      const occList = Array.isArray(occJson.occupants)
+        ? occJson.occupants
+        : Array.isArray(occJson.data)
+          ? occJson.data
+          : [];
+      setOccupants(occList);
     } catch (e) {
       console.error("Failed to load payments:", e);
     } finally {
@@ -120,7 +125,7 @@ export default function PaymentCentrePage() {
 
       const res = await fetch("/api/payments", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           occupant_id: selectedOccupantId,
           amount_inr: parsedAmt,
@@ -159,7 +164,9 @@ export default function PaymentCentrePage() {
     setActivePaymentForAlloc(payment);
     setIsAllocModalOpen(true);
     try {
-      const res = await fetch(`/api/invoices?occupant_id=${payment.occupant_id}&status=unpaid`);
+      const res = await fetch(`/api/invoices?occupant_id=${payment.occupant_id}&status=unpaid`, {
+        headers: getClientAuthHeaders(),
+      });
       const json = await res.json();
       const invs: OpenInvoice[] = (json.invoices || []).map((inv: any) => ({
         id: inv.id,
@@ -203,6 +210,7 @@ export default function PaymentCentrePage() {
         .filter(([_, amt]) => amt > 0)
         .map(([invoiceId, amt]) => ({
           invoice_id: invoiceId,
+          amount_allocated: amt,
           amount_allocated_inr: amt,
         }));
 
@@ -213,7 +221,7 @@ export default function PaymentCentrePage() {
 
       const res = await fetch(`/api/payments/${activePaymentForAlloc.id}/allocate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ allocations: allocationsPayload }),
       });
       const json = await res.json();

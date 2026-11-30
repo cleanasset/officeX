@@ -6,12 +6,15 @@ import {
   contract,
   contract_space,
   space,
+  building,
+  property,
   occupant,
   invoice,
   adjustmentNotes,
   auditLogs,
 } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql } from "drizzle-orm";
 import { formatDate } from "@/lib/rent-roll/billing/billing-calculator";
 
@@ -25,12 +28,19 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id: poolId } = await params;
     const body = await req.json().catch(() => ({}));
     const shouldExecute = body.execute === true; // If false/preview, returns simulation diff without committing
 
-    // 1. Fetch CAM Pool
+    // 1. Fetch CAM Pool & enforce org/delegation isolation
     const [pool] = await db
       .select()
       .from(camPools)
@@ -39,6 +49,9 @@ export async function POST(
 
     if (!pool) {
       return NextResponse.json({ error: "CAM Pool not found" }, { status: 404 });
+    }
+    if (!scope.canAccessPropertyRecord({ recordOrgId: pool.org_id, propertyId: pool.property_id })) {
+      return NextResponse.json({ error: "Forbidden: CAM Pool access denied" }, { status: 403 });
     }
 
     // 2. Fetch Cost Categories & Total Actual vs Budget
@@ -59,21 +72,44 @@ export async function POST(
 
     let totalArea = parseFloat(pool.total_apportionment_area || "0");
 
-    // 3. Fetch Contracts & Occupants
-    const activeContracts = await db
+    // 3. Fetch Contracts & Occupants strictly belonging to this CAM Pool's org & property
+    const rawActiveContracts = await db
       .select({
         contractId: contract.id,
+        contractOrgId: contract.org_id,
         contractCode: contract.contract_code,
         occupantId: contract.occupant_id,
         occupantName: occupant.occupant_name,
         occupantGstin: occupant.gst_number,
         spaceId: contract.space_id,
+        spaceName: space.space_name,
+        floorName: space.floor_name,
         spaceArea: space.chargeable_area_sqft,
+        propertyId: property.id,
       })
       .from(contract)
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .leftJoin(space, eq(contract.space_id, space.id))
-      .where(sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`);
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(
+        and(
+          eq(contract.org_id, pool.org_id),
+          pool.property_id ? eq(building.property_id, pool.property_id) : sql`1=1`,
+          sql`${contract.deleted_at} IS NULL`,
+          sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`
+        )
+      );
+
+    const activeContracts = rawActiveContracts.filter((c) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: c.contractOrgId,
+        propertyId: c.propertyId || pool.property_id,
+        occupantName: c.occupantName,
+        floorName: c.floorName,
+        spaceName: c.spaceName,
+      })
+    );
 
     // If total area is 0, sum from spaces
     if (totalArea <= 0) {
@@ -131,11 +167,11 @@ export async function POST(
 
         const targetInvoiceId = parentInv?.id || poolId;
 
-        // Insert into adjustment_notes table
+        // Insert into adjustment_notes table under the pool's owner org
         const [inserted] = await db
           .insert(adjustmentNotes)
           .values({
-            orgId: auth.orgId,
+            orgId: pool.org_id,
             invoiceId: targetInvoiceId,
             noteType: noteType,
             noteNumber: noteNumber,
@@ -150,12 +186,13 @@ export async function POST(
 
         createdNote = inserted;
 
-        // Also record in invoices for statements ledger
+        // Also record in invoices for statements ledger under the pool's owner org
         const signedMultiplier = isDebit ? 1 : -1;
         await db.insert(invoice).values({
-          org_id: auth.orgId,
+          org_id: pool.org_id,
           contract_id: c.contractId,
           occupant_id: c.occupantId,
+          property_id: pool.property_id,
           invoice_number: noteNumber,
           fy_year: pool.financial_year,
           invoice_date: todayStr,

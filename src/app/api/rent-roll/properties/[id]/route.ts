@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, building, space, contract, occupant, properties, invoice, contractCharge } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  mergePropertyDelegationMeta,
+  parsePropertyDelegationMeta,
+  resolveWorkspaceDelegationScope,
+} from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, inArray, ne, or } from "drizzle-orm";
 
 export async function GET(
@@ -9,7 +14,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const url = new URL(req.url);
     const isImpactCheck = url.searchParams.get("action") === "impact";
@@ -17,9 +26,14 @@ export async function GET(
     const [p] = await db
       .select()
       .from(property)
-      .where(and(eq(property.id, id), eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`));
+      .where(and(eq(property.id, id), sql`${property.deleted_at} IS NULL`));
 
-    if (!p) return NextResponse.json({ error: "Property not found" }, { status: 404 });
+    if (
+      !p ||
+      !scope.canAccessPropertyRecord({ recordOrgId: p.org_id, propertyId: p.id })
+    ) {
+      return NextResponse.json({ error: "Property not found" }, { status: 404 });
+    }
 
     if (isImpactCheck) {
       // Find all buildings and spaces under this property
@@ -91,9 +105,61 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { id } = await params;
     const body = await req.json();
+
+    const [existing] = await db
+      .select()
+      .from(property)
+      .where(
+        and(
+          eq(property.id, id),
+          auth.isSuperAdmin ? sql`1=1` : eq(property.org_id, auth.orgId),
+          sql`${property.deleted_at} IS NULL`
+        )
+      )
+      .limit(1);
+
+    if (!existing) {
+      return NextResponse.json({ error: "Property not found or owner authorization required" }, { status: 404 });
+    }
+
+    const hasDelegationPayload =
+      body.has_delegated_manager !== undefined ||
+      body.manager_name !== undefined ||
+      body.manager_email !== undefined ||
+      body.manager_phone !== undefined ||
+      body.manager_type !== undefined ||
+      body.manager_rights !== undefined ||
+      body.delegation_scope !== undefined ||
+      body.managed_tenant_names !== undefined ||
+      body.managed_floors !== undefined ||
+      body.settlement_type !== undefined ||
+      body.fee_rate_pct !== undefined ||
+      body.rights_config !== undefined ||
+      body.clear_delegation === true;
+
+    const mergedMeta = hasDelegationPayload
+      ? mergePropertyDelegationMeta(existing.source_row_id, {
+          has_delegated_manager: body.has_delegated_manager,
+          manager_name: body.manager_name,
+          manager_email: body.manager_email,
+          manager_phone: body.manager_phone,
+          manager_type: body.manager_type,
+          manager_rights: body.manager_rights,
+          delegation_scope: body.delegation_scope,
+          managed_tenant_names: body.managed_tenant_names,
+          managed_floors: body.managed_floors,
+          settlement_type: body.settlement_type,
+          fee_rate_pct: body.fee_rate_pct,
+          rights_config: body.rights_config,
+          clear_delegation: body.clear_delegation,
+        })
+      : null;
 
     const [updated] = await db
       .update(property)
@@ -106,13 +172,22 @@ export async function PATCH(
         total_leasable_area_sqft: body.total_leasable_area_sqft ? String(body.total_leasable_area_sqft) : undefined,
         total_leasable_seats: body.total_leasable_seats !== undefined ? Number(body.total_leasable_seats) : undefined,
         property_type: body.property_type,
+        ...(mergedMeta ? { source_row_id: JSON.stringify(mergedMeta) } : {}),
         updated_by: auth.userId,
         updated_at: new Date(),
       })
-      .where(and(eq(property.id, id), eq(property.org_id, auth.orgId)))
+      .where(eq(property.id, existing.id))
       .returning();
 
-    return NextResponse.json({ success: true, data: updated });
+    const parsedUpdatedMeta = parsePropertyDelegationMeta(updated?.source_row_id);
+
+    return NextResponse.json({
+      success: true,
+      data: {
+        ...updated,
+        ...parsedUpdatedMeta,
+      },
+    });
   } catch (err: any) {
     return NextResponse.json({ error: "Failed to update property", message: err.message }, { status: 500 });
   }

@@ -3,10 +3,12 @@ import { getAuthContext } from "@/lib/rent-roll/auth-context";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { eq } from "drizzle-orm";
+import { mapInvitedRoleToPgEnum } from "@/lib/auth-server";
+import { sendDelegationInviteEmail } from "@/lib/email-service";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 
-// Production Deployed Domain Fallback — Verified Vercel and production domain
-const DEPLOYED_BASE_URL =
-  process.env.NEXT_PUBLIC_APP_URL || "https://office-x-cleanassets-projects.vercel.app";
+// Canonical Production Domain — Always https://www.officex.pro
+const DEPLOYED_BASE_URL = getCanonicalAppUrl();
 
 export async function POST(req: Request) {
   try {
@@ -33,16 +35,17 @@ export async function POST(req: Request) {
       );
     }
 
-    // Save delegated manager in Supabase users table
+    // Save unactivated invited placeholder in users table preserving real role (never downgrade tenant -> PM or allow empty password bypass)
     try {
       const cleanEmail = email.toLowerCase().trim();
+      const targetRole = mapInvitedRoleToPgEnum(role);
       const existing = await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1);
       if (existing.length === 0) {
         await db.insert(users).values({
           email: cleanEmail,
-          fullName: name || "Property Manager",
+          fullName: (name || (targetRole === "tenant_admin" ? "Corporate Tenant" : "Property Manager")).slice(0, 100),
           passwordHash: "INVITED_DELEGATION",
-          role: "property_manager",
+          role: targetRole,
         });
       }
     } catch (dbErr) {
@@ -52,22 +55,8 @@ export async function POST(req: Request) {
     // Generate unique secure token
     const token = `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
 
-    // Build strictly deployed domain invitation URL using incoming host/origin
-    let hostOrigin = DEPLOYED_BASE_URL;
-    try {
-      const reqOrigin = req.headers.get("origin") || req.headers.get("referer");
-      if (reqOrigin) {
-        hostOrigin = new URL(reqOrigin).origin;
-      } else {
-        const hostHeader = req.headers.get("x-forwarded-host") || req.headers.get("host");
-        if (hostHeader) {
-          const proto = req.headers.get("x-forwarded-proto") || "https";
-          hostOrigin = `${proto}://${hostHeader}`;
-        }
-      }
-    } catch {}
-
-    const cleanBase = hostOrigin.replace(/\/+$/, "");
+    // Build canonical production invitation URL (always https://www.officex.pro)
+    const cleanBase = getCanonicalAppUrl();
     const ownerSubscribed = Boolean(body.ownerSubscribed);
     const targetProp = (propertyName || body.propertyName || "").trim();
     const targetMgr = (name || body.name || "").trim();
@@ -86,11 +75,28 @@ export async function POST(req: Request) {
 
     const inviteLink = `${cleanBase}/invite?${queryParts.join("&")}`;
 
+    // Dispatch branded email notification asynchronously
+    let emailDispatched = false;
+    try {
+      const emailRes = await sendDelegationInviteEmail({
+        to: email.trim().toLowerCase(),
+        managerName: targetMgr || "Managing Partner",
+        propertyName: targetProp || "Commercial Asset",
+        inviteLink,
+        ownerName,
+        rights: Object.keys(rights || {}),
+      });
+      emailDispatched = emailRes.success;
+    } catch (mailErr) {
+      console.error("Failed to dispatch delegation invite email:", mailErr);
+    }
+
     return NextResponse.json({
       success: true,
       data: {
         token,
         inviteLink,
+        emailDispatched,
         recipient: {
           name: name || "Managing Partner",
           email,

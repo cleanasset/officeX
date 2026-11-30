@@ -34,6 +34,7 @@ import {
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { initiateRazorpayPayment } from "@/lib/razorpay-client";
+import { formatPropertySpaceLabel } from "@/lib/rent-roll/format-space-label";
 
 export default function TenantHomePage() {
   const [data, setData] = useState<any>(null);
@@ -196,7 +197,7 @@ export default function TenantHomePage() {
         await initiateRazorpayPayment({
           amount: Math.round(payableAmount * 100), // in paise
           receipt: (primaryInvoice?.invoice_number || `INV-${Date.now()}`).slice(0, 40),
-          description: `Rent - ${primaryInvoice?.invoice_number || "INV-2026-27-0001"}`,
+          description: `Rent - ${primaryInvoice?.invoice_number || "Lease Invoice"}`,
           prefillName: tenantDisplayName,
           prefillEmail: occupant?.email || "",
           prefillPhone: occupant?.phone || "",
@@ -210,7 +211,7 @@ export default function TenantHomePage() {
             try {
               const res = await fetch("/api/portal/payments/verify", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
                 body: JSON.stringify({
                   razorpay_payment_id: rzpRes.razorpay_payment_id,
                   order_id: rzpRes.razorpay_order_id,
@@ -235,7 +236,7 @@ export default function TenantHomePage() {
                   hour: "2-digit",
                   minute: "2-digit",
                 }),
-                invoice_number: primaryInvoice?.invoice_number || "INV-2026-27-0001",
+                invoice_number: primaryInvoice?.invoice_number || "Lease Invoice",
                 allocations: json.allocations || [],
               });
               setPayModalOpen(false);
@@ -262,15 +263,19 @@ export default function TenantHomePage() {
     // --- Channel 2: Direct Corporate Bank Wire (NEFT / RTGS with UTR) ---
     // --- Channel 3: Instant Demo Settlement (Test Mode) ---
     try {
-      setProcessingPayment(true);
       const isNeft = selectedPayChannel === "neft";
+      if (isNeft && !utrNumber.trim()) {
+        alert("Please enter the Bank Transfer UTR / Transaction Reference number.");
+        return;
+      }
+      setProcessingPayment(true);
       const paymentRef = isNeft
-        ? (utrNumber.trim() || `HDFCR5${Date.now().toString().slice(-10)}`)
+        ? utrNumber.trim()
         : `DEMO_PAY_${Date.now()}_${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
       const res = await fetch("/api/portal/payments/verify", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           razorpay_payment_id: paymentRef,
           invoice_ids: [targetInvoiceId],
@@ -298,7 +303,7 @@ export default function TenantHomePage() {
           hour: "2-digit",
           minute: "2-digit",
         }),
-        invoice_number: primaryInvoice?.invoice_number || "INV-2026-27-0001",
+        invoice_number: primaryInvoice?.invoice_number || "Lease Invoice",
         allocations: json.allocations || [],
       });
 
@@ -333,7 +338,11 @@ export default function TenantHomePage() {
             <Building2 size={15} className="text-indigo-600" />
             <span>
               {primaryContract
-                ? `${primaryContract.property_name} · ${primaryContract.building_name || "Tower 1"} · ${primaryContract.space_name} (${Number(primaryContract.chargeable_area_sqft || 0).toLocaleString("en-IN")} sq.ft.)`
+                ? `${formatPropertySpaceLabel({
+                    propertyName: primaryContract.property_name,
+                    buildingName: primaryContract.building_name,
+                    spaceName: primaryContract.space_name,
+                  })} (${Number(primaryContract.chargeable_area_sqft || 0).toLocaleString("en-IN")} sq.ft.)`
                 : "No Active Lease (Premises Vacated or Pending Contract)"}
             </span>
           </p>
@@ -341,7 +350,7 @@ export default function TenantHomePage() {
         <div className="flex items-center gap-2">
           {primaryContract ? (
             <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200 flex items-center gap-1.5 shadow-2xs">
-              <ShieldCheck size={14} /> Active Commercial Lease
+              <ShieldCheck size={14} /> {primaryContract.is_fitout_active ? "Active Lease · Fit-out Period" : "Active Commercial Lease"}
             </span>
           ) : (
             <span className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 text-xs font-bold border border-amber-300 flex items-center gap-1.5 shadow-2xs">
@@ -368,7 +377,7 @@ export default function TenantHomePage() {
                 </span>
               </div>
               <p className="text-xs font-black text-slate-900">
-                {latestReminder.title || "Payment Reminder: October 2026 Lease Settlement"}
+                {latestReminder.title || "Lease Billing & Compliance Notice"}
               </p>
               <p className="text-xs text-slate-600 leading-relaxed max-w-2xl font-medium">
                 {latestReminder.message}
@@ -397,7 +406,13 @@ export default function TenantHomePage() {
               </span>
               {totalOutstanding > 0 ? (
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                  Due 31-Oct-2026
+                  {summary.next_due_date
+                    ? `Due ${new Date(summary.next_due_date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}`
+                    : "Payment Due"}
+                </span>
+              ) : primaryContract?.is_fitout_active ? (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Fit-out Period
                 </span>
               ) : (
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -412,7 +427,13 @@ export default function TenantHomePage() {
               <span className="text-xs text-slate-400 font-bold">INR</span>
             </div>
             <p className="text-xs text-slate-500 font-medium mt-1">
-              {totalOutstanding > 0 ? "October 2026 Tax Invoice · Dispatched" : "No outstanding bills pending"}
+              {totalOutstanding > 0
+                ? primaryInvoice?.invoice_number
+                  ? `Invoice ${primaryInvoice.invoice_number} · Pending Settlement`
+                  : "Tax Invoice · Pending Settlement"
+                : primaryContract?.is_fitout_active
+                  ? `Rent-free fit-out · Billing starts ${primaryContract.rcd_date || "on Rent Commencement"}`
+                  : "No outstanding bills pending"}
             </p>
           </div>
 
@@ -447,7 +468,13 @@ export default function TenantHomePage() {
                 Security Deposit
               </span>
               <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                Protected in Escrow
+                {primaryContract?.deposit_status === "held"
+                  ? "Held in Escrow"
+                  : primaryContract?.deposit_status === "pending"
+                    ? "Deposit Pending"
+                    : Number(summary.security_deposit_held_inr || primaryContract?.deposit_held || 0) > 0
+                      ? "Held in Escrow"
+                      : "Not Recorded"}
               </span>
             </div>
             <div className="mt-3 flex items-baseline gap-1.5">
@@ -458,14 +485,14 @@ export default function TenantHomePage() {
             </div>
             <p className="text-xs text-slate-500 font-medium mt-1">
               {Number(summary.security_deposit_held_inr || primaryContract?.deposit_held || 0) > 0
-                ? "Security deposit held in designated SPV escrow"
+                ? "Security deposit held per executed lease terms"
                 : "No deposit balance recorded for this active unit"}
             </p>
           </div>
 
           <div className="pt-5 mt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 font-medium">
             <span className="flex items-center gap-1.5 text-emerald-700 font-bold">
-              <ShieldCheck size={14} /> 100% Refundable
+              <ShieldCheck size={14} /> {Number(summary.security_deposit_held_inr || primaryContract?.deposit_held || 0) > 0 ? "Refundable per Lease" : "Per Lease Agreement"}
             </span>
             <Link href="/portal/contract" className="text-xs font-bold text-indigo-600 hover:text-indigo-800">
               Deposit Terms →
@@ -480,26 +507,30 @@ export default function TenantHomePage() {
               <span className="text-[11px] font-black uppercase tracking-wider text-slate-500">
                 Account &amp; Lease Status
               </span>
-              <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
-                primaryContract 
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200" 
-                  : "bg-amber-50 text-amber-800 border-amber-300"
-              }`}>
+              <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${primaryContract
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                : "bg-amber-50 text-amber-800 border-amber-300"
+                }`}>
                 {primaryContract ? "Good Standing" : "Pending Lease"}
               </span>
             </div>
             <div className="mt-3 flex items-baseline gap-1.5">
-              <span className={`text-3xl sm:text-4xl font-black tracking-tight ${
-                primaryContract ? "text-emerald-700" : "text-amber-700"
-              }`}>
+              <span className={`text-3xl sm:text-4xl font-black tracking-tight ${primaryContract ? "text-emerald-700" : "text-amber-700"
+                }`}>
                 {primaryContract ? "Active" : "Enrolled"}
               </span>
-              <span className="text-xs text-slate-400 font-bold">· 0 Arrears</span>
+              <span className="text-xs text-slate-400 font-bold">
+                {totalOutstanding > 0 ? "· Payment Pending" : "· 0 Arrears"}
+              </span>
             </div>
             <p className="text-xs text-slate-500 font-medium mt-1">
               {primaryContract
-                ? `Contract ${primaryContract.contract_code || "Active"} · Lock-in compliant`
-                : "Tenant enrolled · Awaiting landlord lease execution in Step 4"}
+                ? primaryContract.is_fitout_active
+                  ? `Contract ${primaryContract.contract_code || "Active"} · Fit-out until ${primaryContract.fitout_end_date || primaryContract.rcd_date || "RCD"}`
+                  : primaryContract.lock_in_end_date
+                    ? `Contract ${primaryContract.contract_code || "Active"} · Lock-in until ${primaryContract.lock_in_end_date}`
+                    : `Contract ${primaryContract.contract_code || "Active"} · Standard Lease`
+                : "Tenant enrolled · Awaiting landlord lease execution"}
             </p>
           </div>
 
@@ -534,11 +565,11 @@ export default function TenantHomePage() {
                       {brandName || companyName || "Commercial Property Asset SPV"}
                     </h2>
                     <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">
-                      {primaryInvoice.invoice_number || "INV-2026-0001"}
+                      {primaryInvoice.invoice_number || "Tax Invoice"}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 font-medium">
-                    Official Tax Invoice · Due {primaryInvoice.due_date ? new Date(primaryInvoice.due_date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "31-Oct-2026"}
+                    Official Tax Invoice{primaryInvoice.due_date ? ` · Due ${new Date(primaryInvoice.due_date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}` : ""}
                   </p>
                 </div>
               </div>
@@ -627,7 +658,9 @@ export default function TenantHomePage() {
             <div className="space-y-1 max-w-md">
               <h3 className="text-base font-black text-slate-900">No Invoices Pending</h3>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Your commercial lease is active. Monthly rental and CAM invoices will appear here once generated by the scheduled billing cycle.
+                {primaryContract?.is_fitout_active
+                  ? `Your lease is currently in its rent-free fit-out period (${primaryContract.fitout_start_date || "Commencement"} to ${primaryContract.fitout_end_date || "RCD"}). Rent billing starts ${primaryContract.rcd_date || "on Rent Commencement"}${primaryContract.cam_payable_during_fitout ? " (CAM billed separately if applicable)" : ""}.`
+                  : "Your commercial lease is active. Monthly rental and CAM invoices will appear here once generated by the scheduled billing cycle."}
               </p>
             </div>
             <div className="pt-2 flex items-center gap-2">
@@ -686,11 +719,10 @@ export default function TenantHomePage() {
                   <span className={`w-2 h-2 rounded-full ${primaryContract ? "bg-indigo-500" : "bg-amber-500"}`} />
                   Contractual Lease Term
                 </span>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                  primaryContract 
-                    ? "text-emerald-700 bg-emerald-50 border-emerald-200" 
-                    : "text-amber-800 bg-amber-50 border-amber-300"
-                }`}>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${primaryContract
+                  ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                  : "text-amber-800 bg-amber-50 border-amber-300"
+                  }`}>
                   {primaryContract ? "Active" : "Pending Landlord Contract"}
                 </span>
               </div>
@@ -712,9 +744,9 @@ export default function TenantHomePage() {
                 </Link>
               </div>
               <p className="text-xs text-slate-500 font-medium pl-3.5 leading-relaxed">
-                {primaryContract?.escalation_percent
-                  ? `Contractual rent step-up (+${primaryContract.escalation_percent}%) applies per agreed schedule.`
-                  : "Periodic indexation applicable as per master commercial lease agreement."}
+                {Number(primaryContract?.escalation_pct ?? primaryContract?.escalation_percent ?? 0) > 0
+                  ? `Contractual rent step-up (+${Number(primaryContract?.escalation_pct ?? primaryContract?.escalation_percent)}%) applies per agreed schedule.`
+                  : "Fixed rent structure as per executed commercial lease agreement."}
               </p>
             </div>
 
@@ -751,7 +783,7 @@ export default function TenantHomePage() {
                   Official Settlement Terminal
                 </span>
                 <h3 className="text-lg font-black text-slate-900">
-                  Settle Invoice INV-2026-27-0001
+                  Settle {primaryInvoice?.invoice_number || "Lease Invoice"}
                 </h3>
               </div>
               <button
@@ -811,11 +843,10 @@ export default function TenantHomePage() {
                 <button
                   type="button"
                   onClick={() => setSelectedPayChannel("razorpay")}
-                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                    selectedPayChannel === "razorpay"
-                      ? "border-indigo-600 bg-indigo-50/70 shadow-xs ring-2 ring-indigo-500/20"
-                      : "border-slate-200 hover:border-slate-300 bg-white"
-                  }`}
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${selectedPayChannel === "razorpay"
+                    ? "border-indigo-600 bg-indigo-50/70 shadow-xs ring-2 ring-indigo-500/20"
+                    : "border-slate-200 hover:border-slate-300 bg-white"
+                    }`}
                 >
                   <div className="flex items-center gap-2">
                     <CreditCard size={16} className={selectedPayChannel === "razorpay" ? "text-indigo-600" : "text-slate-400"} />
@@ -829,11 +860,10 @@ export default function TenantHomePage() {
                 <button
                   type="button"
                   onClick={() => setSelectedPayChannel("neft")}
-                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                    selectedPayChannel === "neft"
-                      ? "border-teal-600 bg-teal-50/70 shadow-xs ring-2 ring-teal-500/20"
-                      : "border-slate-200 hover:border-slate-300 bg-white"
-                  }`}
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${selectedPayChannel === "neft"
+                    ? "border-teal-600 bg-teal-50/70 shadow-xs ring-2 ring-teal-500/20"
+                    : "border-slate-200 hover:border-slate-300 bg-white"
+                    }`}
                 >
                   <div className="flex items-center gap-2">
                     <Landmark size={16} className={selectedPayChannel === "neft" ? "text-teal-600" : "text-slate-400"} />
@@ -847,11 +877,10 @@ export default function TenantHomePage() {
                 <button
                   type="button"
                   onClick={() => setSelectedPayChannel("instant")}
-                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                    selectedPayChannel === "instant"
-                      ? "border-amber-600 bg-amber-50/70 shadow-xs ring-2 ring-amber-500/20"
-                      : "border-slate-200 hover:border-slate-300 bg-white"
-                  }`}
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${selectedPayChannel === "instant"
+                    ? "border-amber-600 bg-amber-50/70 shadow-xs ring-2 ring-amber-500/20"
+                    : "border-slate-200 hover:border-slate-300 bg-white"
+                    }`}
                 >
                   <div className="flex items-center gap-2">
                     <Zap size={16} className={selectedPayChannel === "instant" ? "text-amber-600" : "text-slate-400"} />
@@ -983,7 +1012,7 @@ export default function TenantHomePage() {
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g. HDFCR5202610220199 or CMS99281729"
+                    placeholder="e.g. Bank UTR / Reference Number"
                     value={utrNumber}
                     onChange={(e) => setUtrNumber(e.target.value)}
                     className="w-full p-2.5 rounded-xl bg-white border border-teal-300 font-mono font-bold text-slate-900 outline-none text-xs"
@@ -1021,13 +1050,12 @@ export default function TenantHomePage() {
                 type="button"
                 disabled={processingPayment || payableAmount <= 0}
                 onClick={handleExecutePayment}
-                className={`px-6 py-2.5 rounded-xl text-white font-bold text-xs flex items-center gap-2 shadow-lg cursor-pointer disabled:opacity-50 transition-all ${
-                  selectedPayChannel === "razorpay"
-                    ? "bg-indigo-600 hover:bg-indigo-500 shadow-indigo-600/30"
-                    : selectedPayChannel === "neft"
+                className={`px-6 py-2.5 rounded-xl text-white font-bold text-xs flex items-center gap-2 shadow-lg cursor-pointer disabled:opacity-50 transition-all ${selectedPayChannel === "razorpay"
+                  ? "bg-indigo-600 hover:bg-indigo-500 shadow-indigo-600/30"
+                  : selectedPayChannel === "neft"
                     ? "bg-teal-700 hover:bg-teal-600 shadow-teal-700/30"
                     : "bg-amber-600 hover:bg-amber-500 shadow-amber-600/30"
-                }`}
+                  }`}
               >
                 {processingPayment ? (
                   <>
@@ -1118,13 +1146,13 @@ export default function TenantHomePage() {
                   Original Tax Invoice
                 </span>
                 <div className="text-sm font-mono font-black text-slate-900 mt-1">
-                  {primaryInvoice?.invoice_number || "INV-2026-0001"}
+                  {primaryInvoice?.invoice_number || "Tax Invoice"}
                 </div>
                 <div className="text-[11px] text-slate-600 font-medium">
-                  Issue Date: <strong className="text-slate-900">{primaryInvoice?.invoice_date ? String(primaryInvoice.invoice_date).split("T")[0] : "21-Oct-2026"}</strong>
+                  Issue Date: <strong className="text-slate-900">{primaryInvoice?.invoice_date ? String(primaryInvoice.invoice_date).split("T")[0] : "—"}</strong>
                 </div>
                 <div className="text-[11px] text-indigo-700 font-bold">
-                  Due Date: <strong>{primaryInvoice?.due_date ? String(primaryInvoice.due_date).split("T")[0] : "31-Oct-2026"}</strong>
+                  Due Date: <strong>{primaryInvoice?.due_date ? String(primaryInvoice.due_date).split("T")[0] : "—"}</strong>
                 </div>
               </div>
             </div>
@@ -1140,7 +1168,7 @@ export default function TenantHomePage() {
                   {primaryContract?.property_name ? `${primaryContract.property_name} Premises` : "Commercial Property Asset"}
                 </p>
                 <p className="text-[11px] text-slate-600 font-medium">
-                  State: <strong>Gujarat (Code: 24)</strong> · Place of Supply: Gujarat
+                  Place of Supply: <strong>{primaryContract?.property_state || primaryContract?.property_city || "As per Lease Jurisdiction"}</strong>
                 </p>
               </div>
 
@@ -1153,7 +1181,7 @@ export default function TenantHomePage() {
                   Demised Space: {primaryContract ? `${primaryContract.space_name}, ${primaryContract.property_name}` : "Demised Commercial Workspace"}
                 </p>
                 <p className="text-[11px] text-slate-600 font-medium">
-                  PAN: <strong>{occupant?.pan_number || "HSHS7878SD"}</strong> · Contract: <strong>{primaryContract?.contract_code || "LEAS-11886"}</strong>
+                  PAN: <strong>{occupant?.pan_number || "—"}</strong> · Contract: <strong>{primaryContract?.contract_code || "Pending Execution"}</strong>
                 </p>
               </div>
             </div>
@@ -1226,7 +1254,8 @@ export default function TenantHomePage() {
       {paymentSuccess && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto receipt-modal-backdrop">
           {/* Print Isolation Stylesheet */}
-          <style dangerouslySetInnerHTML={{ __html: `
+          <style dangerouslySetInnerHTML={{
+            __html: `
             @media print {
               body {
                 background: white !important;

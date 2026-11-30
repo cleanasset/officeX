@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { organization, client_account } from "@/db/rent-roll-schema";
+import { organization, client_account, property } from "@/db/rent-roll-schema";
 import { eq, sql } from "drizzle-orm";
 import { createHash } from "crypto";
 
@@ -62,7 +62,7 @@ export async function ensureTenantOrgRecord(
         VALUES (${orgId}, ${orgName}, ${orgSlug}, 'active')
         ON CONFLICT (id) DO NOTHING
       `);
-    } catch (e) {
+    } catch {
       // ignore
     }
 
@@ -84,10 +84,69 @@ export async function ensureTenantOrgRecord(
         })
         .onConflictDoNothing();
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     // If concurrent insert occurred or constraint already satisfied, ignore
-    console.warn("ensureTenantOrgRecord notice:", err?.message || err);
+    console.warn("ensureTenantOrgRecord notice:", err instanceof Error ? err.message : err);
   }
 
   return { orgId, clientAccountId: finalClientAccountId };
+}
+
+/**
+ * Ensures a canonical Rent Roll `property` row also has a matching mirror row in legacy
+ * `properties` (with the same UUID) so PostgreSQL FKs such as `invoices_property_id_properties_id_fk`
+ * succeed seamlessly across manual billing runs and autonomous invoice generation.
+ */
+export async function ensureLegacyPropertyRecord(propertyId?: string | null): Promise<void> {
+  if (!propertyId) return;
+  try {
+    const [prop] = await db
+      .select({
+        id: property.id,
+        org_id: property.org_id,
+        client_account_id: property.client_account_id,
+        property_name: property.property_name,
+        property_type: property.property_type,
+        address: property.address,
+        city: property.city,
+        state: property.state,
+        postal_code: property.postal_code,
+        total_leasable_area_sqft: property.total_leasable_area_sqft,
+      })
+      .from(property)
+      .where(eq(property.id, propertyId))
+      .limit(1);
+
+    if (!prop) return;
+
+    await ensureTenantOrgRecord(prop.org_id, prop.client_account_id);
+
+    const safeName = (prop.property_name || "Commercial Property").trim().slice(0, 255) || "Commercial Property";
+    const safeType = (prop.property_type || "office").trim().slice(0, 100) || "office";
+    const safeCity = (prop.city || "Mumbai").trim().slice(0, 100) || "Mumbai";
+    const safeState = prop.state ? prop.state.trim().slice(0, 100) : null;
+    const safeAddress =
+      (prop.address || [prop.city, prop.state].filter(Boolean).join(", ") || "India").trim() || "India";
+    const safePincode = (prop.postal_code || "400001").trim().slice(0, 10) || "400001";
+    const areaNum = Math.max(0, Number(prop.total_leasable_area_sqft) || 1000);
+    const safeArea = Math.min(areaNum, 9999999999).toFixed(2);
+
+    await db.execute(sql`
+      INSERT INTO properties (id, org_id, name, type, address, city, state, pincode, total_area)
+      VALUES (
+        ${prop.id},
+        ${prop.org_id},
+        ${safeName},
+        ${safeType},
+        ${safeAddress},
+        ${safeCity},
+        ${safeState},
+        ${safePincode},
+        ${safeArea}
+      )
+      ON CONFLICT (id) DO NOTHING
+    `);
+  } catch (err: unknown) {
+    console.warn("ensureLegacyPropertyRecord notice:", err instanceof Error ? err.message : err);
+  }
 }

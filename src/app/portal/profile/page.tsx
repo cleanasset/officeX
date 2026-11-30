@@ -15,6 +15,7 @@ import {
   Bell,
   Lock
 } from "lucide-react";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 export default function TenantProfilePage() {
   const [profileData, setProfileData] = useState<any>(null);
@@ -43,7 +44,11 @@ export default function TenantProfilePage() {
   async function loadProfile() {
     try {
       setLoading(true);
-      const res = await fetch("/api/portal/profile");
+      const authHeaders = getClientAuthHeaders();
+      const sp = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const savedOccId = sp?.get("occupant_id") || (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "");
+      const url = savedOccId ? `/api/portal/profile?occupant_id=${encodeURIComponent(savedOccId)}` : "/api/portal/profile";
+      const res = await fetch(url, { headers: authHeaders });
       const json = await res.json();
       if (json.success && json.profile) {
         setProfileData(json.profile);
@@ -60,9 +65,10 @@ export default function TenantProfilePage() {
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     try {
+      const authHeaders = getClientAuthHeaders();
       const res = await fetch("/api/portal/profile", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           occupant_id: profileData.id,
           email,
@@ -119,37 +125,50 @@ export default function TenantProfilePage() {
             <h2 className="text-base font-black text-slate-900">Registered Entity Information</h2>
           </div>
           <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 font-mono text-[11px] font-bold">
-            {p.occupant_code || "OCC-0001"}
+            {p.occupant_code || "—"}
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Legal Trade Name</span>
-            <span className="text-sm font-black text-slate-900 block mt-1">{p.occupant_name}</span>
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Legal Entity Name</span>
+            <span className="text-sm font-black text-slate-900 block mt-1">{p.legal_name || p.occupant_name || "—"}</span>
+            {p.trade_name && p.trade_name !== (p.legal_name || p.occupant_name) && (
+              <span className="text-[11px] text-slate-500 block mt-0.5">Trade: {p.trade_name}</span>
+            )}
           </div>
 
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">PAN Number</span>
             <span className="text-sm font-black text-slate-900 font-mono block mt-1">
-              {p.pan_number || "AAACT1234K"}
+              {p.pan_number || "Not Provided"}
             </span>
           </div>
 
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Registered GSTIN</span>
             <span className="text-sm font-black text-slate-900 font-mono block mt-1">
-              {p.gst_number || "29AAACT1234K1Z5"}
+              {p.gst_number || "Not Provided"}
             </span>
           </div>
 
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Industry Sector</span>
             <span className="text-sm font-black text-slate-900 block mt-1">
-              {p.industry_sector || "Enterprise Technology"}
+              {p.industry_sector || "Commercial / Corporate"}
             </span>
+            {p.cin_number && (
+              <span className="text-[11px] text-slate-500 font-mono block mt-0.5">CIN: {p.cin_number}</span>
+            )}
           </div>
         </div>
+
+        {p.address && (
+          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Registered Billing Address</span>
+            <span className="text-xs font-semibold text-slate-800 block mt-1">{p.address}</span>
+          </div>
+        )}
 
         {/* Change Request Notice per Spec (§T-08) */}
         <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900 space-y-2">
@@ -202,12 +221,16 @@ export default function TenantProfilePage() {
                 <span className="font-bold text-slate-900 text-sm block">{contact.name}</span>
                 <span className="text-[11px] text-slate-400 block">{contact.designation}</span>
                 <div className="flex items-center gap-4 text-slate-500 pt-1">
-                  <span className="flex items-center gap-1">
-                    <Mail size={12} /> {contact.email}
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <Phone size={12} /> {contact.phone}
-                  </span>
+                  {contact.email && (
+                    <span className="flex items-center gap-1">
+                      <Mail size={12} /> {contact.email}
+                    </span>
+                  )}
+                  {contact.phone && (
+                    <span className="flex items-center gap-1">
+                      <Phone size={12} /> {contact.phone}
+                    </span>
+                  )}
                 </div>
               </div>
 

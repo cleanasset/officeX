@@ -33,8 +33,11 @@ import { useWizardDraftResume } from "@/lib/rent-roll/wizard-draft";
 import PropertyDetailModal from "@/components/rent-roll/PropertyDetailModal";
 import RentRollExcelImporterModal from "@/components/rent-roll/RentRollExcelImporterModal";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePermission } from "@/lib/rent-roll/use-permission";
 
 export default function SpaceAndBuildingRegistryPage() {
+  const { role, homeDashboard } = usePermission();
+  const isOwnerOrAdmin = role === "owner" || role === "org_admin" || role === "super_admin";
   const [properties, setProperties] = useState<any[]>([]);
   const [spaces, setSpaces] = useState<any[]>([]);
   const [registerRows, setRegisterRows] = useState<any[]>([]);
@@ -249,6 +252,7 @@ export default function SpaceAndBuildingRegistryPage() {
       }
       return;
     }
+    setSelectedPropertyIdForHierarchy(undefined);
     setHierarchyTab("property");
     setHierarchyModalOpen(true);
   };
@@ -523,7 +527,9 @@ export default function SpaceAndBuildingRegistryPage() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
             <div>
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                <Link href="/properties" className="hover:text-slate-800">Portfolio</Link>
+                <Link href={homeDashboard} className="hover:text-slate-800">
+                  {isOwnerOrAdmin ? "Portfolio" : "Workspace"}
+                </Link>
                 <span>/</span>
                 <span className="text-[#0F8B7D] font-bold">Property &amp; Space Registry</span>
               </div>
@@ -543,20 +549,24 @@ export default function SpaceAndBuildingRegistryPage() {
               >
                 <RefreshCw size={15} className={loading ? "animate-spin text-teal-600" : ""} />
               </button>
-              <button
-                onClick={() => setExcelImporterOpen(true)}
-                className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                <span>Upload in Bulk</span>
-              </button>
-              <button
-                onClick={handleOpenRegisterProperty}
-                className="px-4 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white text-xs font-bold shadow-md shadow-teal-700/20 flex items-center gap-2 transition cursor-pointer"
-              >
-                <Plus size={16} />
-                <span>Register Property</span>
-              </button>
+              {isOwnerOrAdmin && (
+                <>
+                  <button
+                    onClick={() => setExcelImporterOpen(true)}
+                    className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                    <span>Upload in Bulk</span>
+                  </button>
+                  <button
+                    onClick={handleOpenRegisterProperty}
+                    className="px-4 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white text-xs font-bold shadow-md shadow-teal-700/20 flex items-center gap-2 transition cursor-pointer"
+                  >
+                    <Plus size={16} />
+                    <span>Register Property</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -582,21 +592,23 @@ export default function SpaceAndBuildingRegistryPage() {
               <Layers size={16} />
               <span>Demarcated Units &amp; Spaces ({spaces.length})</span>
             </button>
-            <button
-              onClick={() => setActiveTab("approvals")}
-              className={`pb-3 px-2 text-xs sm:text-sm font-black flex items-center gap-2 border-b-2 transition cursor-pointer ${activeTab === "approvals"
-                ? "border-amber-500 text-amber-700"
-                : "border-transparent text-slate-500 hover:text-slate-800"
-                }`}
-            >
-              <AlertTriangle size={16} className={pendingDeletionProperties.length > 0 ? "text-amber-500" : ""} />
-              <span>Pending Deletions &amp; Approvals</span>
-              {pendingDeletionProperties.length > 0 && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                  {pendingDeletionProperties.length}
-                </span>
-              )}
-            </button>
+            {isOwnerOrAdmin && (
+              <button
+                onClick={() => setActiveTab("approvals")}
+                className={`pb-3 px-2 text-xs sm:text-sm font-black flex items-center gap-2 border-b-2 transition cursor-pointer ${activeTab === "approvals"
+                  ? "border-amber-500 text-amber-700"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+                  }`}
+              >
+                <AlertTriangle size={16} className={pendingDeletionProperties.length > 0 ? "text-amber-500" : ""} />
+                <span>Pending Deletions &amp; Approvals</span>
+                {pendingDeletionProperties.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                    {pendingDeletionProperties.length}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
           {/* Search & Filter Bar */}
@@ -664,24 +676,28 @@ export default function SpaceAndBuildingRegistryPage() {
                     </div>
                     <h4 className="text-base font-black text-slate-900">No properties registered yet</h4>
                     <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                      Register your property or business park to manage leases, rent rolls, and tenant allocations.
+                      {isOwnerOrAdmin
+                        ? "Register your property or business park to manage leases, rent rolls, and tenant allocations."
+                        : "Delegated commercial assets assigned to your account will appear here."}
                     </p>
-                    <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                      <button
-                        onClick={() => setExcelImporterOpen(true)}
-                        className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-2 shadow-2xs cursor-pointer"
-                      >
-                        <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                        <span>Upload via Excel Sheet</span>
-                      </button>
-                      <button
-                        onClick={handleOpenRegisterProperty}
-                        className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white text-xs font-bold transition flex items-center gap-2 shadow-md shadow-teal-700/20 cursor-pointer"
-                      >
-                        <Plus size={15} />
-                        <span>Register Property Now</span>
-                      </button>
-                    </div>
+                    {isOwnerOrAdmin && (
+                      <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                        <button
+                          onClick={() => setExcelImporterOpen(true)}
+                          className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-2 shadow-2xs cursor-pointer"
+                        >
+                          <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                          <span>Upload via Excel Sheet</span>
+                        </button>
+                        <button
+                          onClick={handleOpenRegisterProperty}
+                          className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white text-xs font-bold transition flex items-center gap-2 shadow-md shadow-teal-700/20 cursor-pointer"
+                        >
+                          <Plus size={15} />
+                          <span>Register Property Now</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )
               ) : (() => {
@@ -977,25 +993,27 @@ export default function SpaceAndBuildingRegistryPage() {
                                 )}
 
                                 <Link
-                                  href={`/properties/rent-roll?property=${encodeURIComponent(p.id)}`}
+                                  href={isOwnerOrAdmin ? `/properties/rent-roll?property=${encodeURIComponent(p.id)}` : "/contracts"}
                                   className="text-[#0F8B7D] font-bold text-xs hover:underline flex items-center gap-0.5 ml-1 whitespace-nowrap"
-                                  title="Open Rent Roll"
+                                  title={isOwnerOrAdmin ? "Open Rent Roll" : "Open Active Leases"}
                                 >
-                                  <span>Rent Roll</span>
+                                  <span>{isOwnerOrAdmin ? "Rent Roll" : "Leases"}</span>
                                   <ChevronRight size={13} className="shrink-0" />
                                 </Link>
 
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteProperty(p.id, p.property_name);
-                                  }}
-                                  className="p-1.5 rounded-xl border border-transparent hover:border-rose-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                                  title="Request Deletion for this property"
-                                >
-                                  <Trash2 size={13} />
-                                </button>
+                                {isOwnerOrAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteProperty(p.id, p.property_name);
+                                    }}
+                                    className="p-1.5 rounded-xl border border-transparent hover:border-rose-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                    title="Request Deletion for this property"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1126,10 +1144,10 @@ export default function SpaceAndBuildingRegistryPage() {
                           <td className="py-3.5 px-4 text-right">
                             <div className="flex items-center justify-end gap-2">
                               <Link
-                                href="/properties/rent-roll"
+                                href={isOwnerOrAdmin ? "/properties/rent-roll" : "/contracts"}
                                 className="text-[#0F8B7D] font-bold text-xs hover:underline flex items-center gap-0.5"
                               >
-                                <span>Rent Roll</span>
+                                <span>{isOwnerOrAdmin ? "Rent Roll" : "Leases"}</span>
                                 <ChevronRight size={13} />
                               </Link>
                               <button

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 import {
   Building2,
   TrendingUp,
@@ -47,6 +48,10 @@ import { useWizardDraftResume } from "@/lib/rent-roll/wizard-draft";
 import RentRollExcelImporterModal from "@/components/rent-roll/RentRollExcelImporterModal";
 import OwnerStatementModal from "@/components/rent-roll/OwnerStatementModal";
 import { getClientAuthHeaders, isUserSubscribedSync } from "@/lib/auth-storage";
+import {
+  getTodayYmdIst,
+  signedDiffDaysYmd,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 
 interface PropertySummary {
   id: string;
@@ -96,7 +101,12 @@ export function formatINR(val: number): string {
 
 export default function OwnerDashboardPage() {
   const [scope, setScope] = useState("all");
-  const [period, setPeriod] = useState("Oct-2026");
+  const [period, setPeriod] = useState(() => {
+    const istYmd = getTodayYmdIst();
+    const [yr, mo] = istYmd.split("-").map(Number);
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return `${months[(mo || 1) - 1]}-${yr}`;
+  });
   const [loading, setLoading] = useState(false);
   const [lastRefreshed, setLastRefreshed] = useState("Just now");
   const [statementModalOpen, setStatementModalOpen] = useState(false);
@@ -234,10 +244,7 @@ export default function OwnerDashboardPage() {
   }, []);
 
   const getManagerSharableLink = () => {
-    const origin =
-      typeof window !== "undefined" && window.location.origin
-        ? window.location.origin
-        : (process.env.NEXT_PUBLIC_APP_URL || "https://office-x-cleanassets-projects.vercel.app");
+    const origin = getCanonicalAppUrl();
     const activePropName = (typeof window !== "undefined" ? localStorage.getItem("officex_selected_property_name") || localStorage.getItem("officex_active_property") || "" : "") || properties.find((p) => p.id === scope)?.name || properties[0]?.name || "";
     return `${origin}/invite?role=${encodeURIComponent(delegatedManagerType)}&mgr=${encodeURIComponent(delegatedManagerName)}&prop=${encodeURIComponent(activePropName)}&owner=${encodeURIComponent(brandName || "Commercial Property Owner")}&invite=act_${Date.now()}`;
   };
@@ -280,13 +287,14 @@ export default function OwnerDashboardPage() {
     }
   };
 
-  const handleSaveManagerAssignment = () => {
+  const handleSaveManagerAssignment = async () => {
     if (!reassignModalProperty) return;
     const currentAssignments = { ...propertyAssignments };
-    const assignedObj = selectedNewManagerName
+    const isRemoving = !selectedNewManagerName.trim() && !selectedNewManagerEmail.trim();
+    const assignedObj = !isRemoving
       ? {
-          name: selectedNewManagerName,
-          email: selectedNewManagerEmail,
+          name: selectedNewManagerName.trim(),
+          email: selectedNewManagerEmail.trim().toLowerCase(),
           type: delegatedManagerType,
           assignedAt: new Date().toISOString(),
         }
@@ -303,6 +311,23 @@ export default function OwnerDashboardPage() {
     setPropertyAssignments(currentAssignments);
     if (typeof window !== "undefined") {
       localStorage.setItem("officex_property_assignments", JSON.stringify(currentAssignments));
+    }
+
+    // Persist third-party delegation directly in PostgreSQL so manager dashboard resolves live across devices
+    try {
+      await fetch(`/api/rent-roll/properties/${reassignModalProperty.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          clear_delegation: isRemoving,
+          has_delegated_manager: !isRemoving,
+          manager_name: assignedObj?.name || null,
+          manager_email: assignedObj?.email || null,
+          manager_type: assignedObj?.type || delegatedManagerType,
+        }),
+      });
+    } catch (err) {
+      console.warn("Could not persist property manager delegation:", err);
     }
 
     // Update in live properties list
@@ -389,17 +414,42 @@ export default function OwnerDashboardPage() {
           const mgrType = typeof window !== "undefined" ? localStorage.getItem("officex_manager_type") || "pm_agency" : "pm_agency";
 
           liveProps = json.data.map((p: any) => {
+            const dbAssigned =
+              p.has_delegated_manager || p.manager_name || p.manager_email
+                ? {
+                    name: p.manager_name || "Assigned Property Manager",
+                    email: p.manager_email || "",
+                    type: p.manager_type || mgrType,
+                  }
+                : null;
             const assigned =
+              dbAssigned ||
               storedAssignments[p.id] ||
               storedAssignments[p.property_name] ||
               (hasMgr && mgrName ? { name: mgrName, email: mgrEmail, type: mgrType } : null);
 
-            // Compute revenue from live rent roll or contracts
+            // Compute revenue from live rent roll per property cleanly
             const totalArea = parseFloat(p.total_leasable_area_sqft || 0);
-            const occArea = parseFloat(p.occupied_area_sqft || 0);
+            const propContractRows = registerRows.filter(
+              (r: any) => r.type === "contract" && (r.property_id === p.id || r.property_name === p.property_name)
+            );
+            const propMonthlyRent = propContractRows.reduce(
+              (sum: number, r: any) => sum + Number(r.monthly_base_rent || 0),
+              0
+            );
+            const propOccArea = propContractRows.reduce(
+              (sum: number, r: any) => sum + Number(r.area_sqft || 0),
+              0
+            );
+            const occArea = propOccArea > 0 ? propOccArea : parseFloat(p.occupied_area_sqft || 0);
             const occPct = totalArea > 0 ? Math.min(100, Math.round((occArea / totalArea) * 100)) : 0;
 
-            const finalRevenue = liveMonthlyRent > 0 ? liveMonthlyRent : 0;
+            const finalRevenue =
+              propMonthlyRent > 0
+                ? propMonthlyRent
+                : json.data.length === 1 && liveMonthlyRent > 0
+                  ? liveMonthlyRent
+                  : 0;
 
             return {
               id: p.id,
@@ -459,9 +509,10 @@ export default function OwnerDashboardPage() {
         }));
         setTopOccupants(topOccs);
 
+        const todayIst = getTodayYmdIst();
         const expList: ExpirationItem[] = activeContractRows.map((r: any) => {
-          const endDate = r.end_date ? new Date(r.end_date) : new Date();
-          const daysLeft = Math.ceil((endDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+          const endYmd = r.end_date ? String(r.end_date).slice(0, 10) : "";
+          const daysLeft = endYmd ? (signedDiffDaysYmd(todayIst, endYmd) ?? 0) : 0;
           return {
             id: r.id,
             occupant: r.occupant_name || "Tenant",

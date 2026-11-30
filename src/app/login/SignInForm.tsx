@@ -43,6 +43,12 @@ import {
   findMockUser
 } from "@/lib/auth-utils";
 import { supabase } from "@/lib/supabase";
+import {
+  canRoleAccessPath,
+  getRoleHomeDashboard,
+  isRestrictedDelegatedRole,
+  normalizeRoleKey,
+} from "@/lib/rent-roll/permissions";
 import RoleSelectorModal, { SpecRoleItem } from "@/components/auth/RoleSelectorModal";
 
 interface SignInFormProps {
@@ -164,6 +170,7 @@ export default function SignInForm({
 
   const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const mfaInputRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const oauthHandledRef = useRef(false);
 
   // Timer countdown for redirecting unregistered user to signup
   useEffect(() => {
@@ -229,36 +236,64 @@ export default function SignInForm({
 
   // Listen for Supabase active session (Google OAuth redirect & recovery link)
   useEffect(() => {
+    const completeSupabaseOAuth = async (session: any) => {
+      if (!session?.user || oauthHandledRef.current) return;
+      oauthHandledRef.current = true;
+      const u = session.user;
+      const cleanEmail = (u.email || "").toLowerCase();
+      const fullName = u.user_metadata?.full_name || u.user_metadata?.name || "";
+
+      if (cleanEmail) {
+        localStorage.setItem("officex_user_email", cleanEmail);
+        sessionStorage.setItem("officex_user_email", cleanEmail);
+        localStorage.setItem("officex_email_verified", "1");
+      }
+      if (u.phone) {
+        localStorage.setItem("officex_user_mobile", u.phone);
+        sessionStorage.setItem("officex_user_mobile", u.phone);
+        localStorage.setItem("officex_phone_verified", "1");
+      }
+      if (fullName) {
+        localStorage.setItem("officex_user_name", fullName);
+        sessionStorage.setItem("officex_user_name", fullName);
+      }
+
+      let oauthSessionData: any = null;
+      if (session.access_token) {
+        try {
+          const oauthRes = await fetch("/api/auth/oauth/session", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({ access_token: session.access_token }),
+          });
+          if (oauthRes.ok) {
+            oauthSessionData = await oauthRes.json();
+          }
+        } catch {}
+      }
+
+      await handleAuthSuccess(
+        cleanEmail || u.phone || identifier,
+        oauthSessionData?.user?.role || "Property Owner & Asset Manager",
+        oauthSessionData?.memberships || [],
+        oauthSessionData?.user?.name || fullName || cleanEmail.split("@")[0] || "Member",
+        {
+          redirectUrl: oauthSessionData?.redirect_url,
+          needsContextChoice: oauthSessionData?.needs_context_choice,
+          tenantAccess: oauthSessionData?.tenant_access,
+          roleKey: oauthSessionData?.user?.role_key || oauthSessionData?.effective_role_key,
+        }
+      );
+    };
+
     const checkSupabaseAuth = async () => {
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) {
-          const u = session.user;
-          const cleanEmail = (u.email || "").toLowerCase();
-          const savedOAuthCtx = (typeof window !== "undefined" && (localStorage.getItem("officex_oauth_context") || sessionStorage.getItem("officex_oauth_context"))) || "";
-
-          if (cleanEmail) {
-            localStorage.setItem("officex_user_email", cleanEmail);
-            sessionStorage.setItem("officex_user_email", cleanEmail);
-            localStorage.setItem("officex_email_verified", "1");
-          }
-          if (u.phone) {
-            localStorage.setItem("officex_user_mobile", u.phone);
-            sessionStorage.setItem("officex_user_mobile", u.phone);
-            localStorage.setItem("officex_phone_verified", "1");
-          }
-          const fullName = u.user_metadata?.full_name || u.user_metadata?.name || "";
-          if (fullName) {
-            localStorage.setItem("officex_user_name", fullName);
-            sessionStorage.setItem("officex_user_name", fullName);
-          }
-
-          await handleAuthSuccess(
-            cleanEmail || u.phone || identifier,
-            "owner",
-            [],
-            fullName || cleanEmail.split("@")[0] || "Member"
-          );
+          await completeSupabaseOAuth(session);
         }
       } catch (e) {
         console.error("Supabase session check error:", e);
@@ -269,31 +304,7 @@ export default function SignInForm({
 
     const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (event === "SIGNED_IN" && session?.user) {
-        const u = session.user;
-        const cleanEmail = (u.email || "").toLowerCase();
-
-        if (cleanEmail) {
-          localStorage.setItem("officex_user_email", cleanEmail);
-          sessionStorage.setItem("officex_user_email", cleanEmail);
-          localStorage.setItem("officex_email_verified", "1");
-        }
-        if (u.phone) {
-          localStorage.setItem("officex_user_mobile", u.phone);
-          sessionStorage.setItem("officex_user_mobile", u.phone);
-          localStorage.setItem("officex_phone_verified", "1");
-        }
-        const fullName = u.user_metadata?.full_name || u.user_metadata?.name || "";
-        if (fullName) {
-          localStorage.setItem("officex_user_name", fullName);
-          sessionStorage.setItem("officex_user_name", fullName);
-        }
-
-        await handleAuthSuccess(
-          cleanEmail || u.phone || identifier,
-          "owner",
-          [],
-          fullName || cleanEmail.split("@")[0] || "Member"
-        );
+        await completeSupabaseOAuth(session);
       } else if (event === "PASSWORD_RECOVERY") {
         setIsRecoveryOpen(true);
         setRecoveryStep(3);
@@ -516,7 +527,13 @@ export default function SignInForm({
         data.user?.identifier || identifier,
         data.user?.role || "Commercial Member",
         data.memberships,
-        data.user?.name || successUserName
+        data.user?.name || successUserName,
+        {
+          redirectUrl: data.redirect_url,
+          needsContextChoice: data.needs_context_choice,
+          tenantAccess: data.tenant_access,
+          roleKey: data.user?.role_key || data.effective_role_key,
+        }
       );
     } catch (err) {
       setError("Connection error during sign-in. Please retry.");
@@ -678,7 +695,13 @@ export default function SignInForm({
         data.user?.identifier || identifier,
         data.user?.role || "Commercial Member",
         data.memberships,
-        data.user?.name || successUserName
+        data.user?.name || successUserName,
+        {
+          redirectUrl: data.redirect_url,
+          needsContextChoice: data.needs_context_choice,
+          tenantAccess: data.tenant_access,
+          roleKey: data.user?.role_key || data.effective_role_key,
+        }
       );
     } catch (err) {
       setError("Failed to verify code. Please check your network.");
@@ -777,7 +800,12 @@ export default function SignInForm({
         data.user?.identifier || identifier,
         data.user?.role || "Commercial Member",
         data.memberships,
-        data.user?.name || successUserName
+        data.user?.name || successUserName,
+        {
+          redirectUrl: data.redirect_url,
+          needsContextChoice: data.needs_context_choice,
+          tenantAccess: data.tenant_access,
+        }
       );
     } catch (err) {
       setError("Failed to verify authenticator code.");
@@ -793,13 +821,24 @@ export default function SignInForm({
     userEmailOrPhone: string,
     roleName: string,
     availableMemberships?: WorkspaceMembership[],
-    userNameParam?: string
+    userNameParam?: string,
+    authOptions?: {
+      redirectUrl?: string | null;
+      needsContextChoice?: boolean;
+      roleKey?: string | null;
+      tenantAccess?: {
+        isTenant?: boolean;
+        isPureTenant?: boolean;
+        primaryOccupant?: { id?: string; occupant_name?: string } | null;
+      } | null;
+    }
   ) => {
     setIsLoading(true);
     setInfoMessage(lang === "hi" ? "सत्यापित किया जा रहा है..." : "Verifying account & active subscription...");
 
     const cleanVal = userEmailOrPhone.trim().toLowerCase();
     const isEmail = cleanVal.includes("@") && !cleanVal.endsWith("@officex.pro");
+    const verifiedRoleKey = normalizeRoleKey(authOptions?.roleKey || roleName || "owner");
 
     if (typeof window !== "undefined") {
       sessionStorage.setItem("officex_session_active", "1");
@@ -807,6 +846,11 @@ export default function SignInForm({
 
       localStorage.setItem("officex_session_active", "1");
       localStorage.setItem("officex_user_role", roleName);
+
+      // Clear any stale delegated/cross-org override from previous sessions
+      localStorage.removeItem("officex_org_id");
+      sessionStorage.removeItem("officex_org_id");
+      document.cookie = "officex_org_id=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT; SameSite=Lax";
 
       let rawName = userNameParam || successUserName;
       if (rawName && /[a-zA-Z]/.test(rawName)) {
@@ -974,8 +1018,115 @@ export default function SignInForm({
       clearAuthCookie("officex_oauth_context");
     }
 
+    const explicitRedirect = initialRedirect || storedRedirect || "";
+    const tenantAccess = authOptions?.tenantAccess;
+    const isPureTenant = Boolean(tenantAccess?.isPureTenant);
+    const hasTenantAccess = Boolean(tenantAccess?.isTenant);
+
+    if (typeof window !== "undefined") {
+      if (isPureTenant || (hasTenantAccess && explicitRedirect.startsWith("/portal"))) {
+        localStorage.setItem("officex_role_key", "tenant");
+        sessionStorage.setItem("officex_role_key", "tenant");
+        localStorage.setItem("officex_user_role", "Tenant Occupant");
+        sessionStorage.setItem("officex_user_role", "Tenant Occupant");
+        document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
+        document.cookie = `officex_user_role=${encodeURIComponent("Tenant Occupant")}; path=/; max-age=604800; SameSite=Lax`;
+        if (tenantAccess?.primaryOccupant?.id) {
+          localStorage.setItem("officex_tenant_occupant_id", tenantAccess.primaryOccupant.id);
+          sessionStorage.setItem("officex_tenant_occupant_id", tenantAccess.primaryOccupant.id);
+          document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(tenantAccess.primaryOccupant.id)}; path=/; max-age=604800; SameSite=Lax`;
+        }
+        if (tenantAccess?.primaryOccupant?.occupant_name) {
+          localStorage.setItem("officex_tenant_name", tenantAccess.primaryOccupant.occupant_name);
+        }
+      } else if (hasTenantAccess && tenantAccess?.primaryOccupant?.id) {
+        const dualRoleKey = isRestrictedDelegatedRole(verifiedRoleKey) ? verifiedRoleKey : "owner";
+        localStorage.setItem("officex_tenant_occupant_id", tenantAccess.primaryOccupant.id);
+        sessionStorage.setItem("officex_tenant_occupant_id", tenantAccess.primaryOccupant.id);
+        document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(tenantAccess.primaryOccupant.id)}; path=/; max-age=604800; SameSite=Lax`;
+        localStorage.setItem("officex_role_key", dualRoleKey);
+        localStorage.setItem("officex_active_portal", dualRoleKey);
+        document.cookie = `officex_role_key=${dualRoleKey}; path=/; max-age=604800; SameSite=Lax`;
+      } else {
+        // Non-tenant users must never carry stale tenant context
+        localStorage.removeItem("officex_tenant_occupant_id");
+        sessionStorage.removeItem("officex_tenant_occupant_id");
+        localStorage.removeItem("officex_tenant_name");
+        document.cookie = "officex_tenant_occupant_id=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT";
+        const effectiveStoredRoleKey = isStrictSuperAdmin
+          ? "super_admin"
+          : (verifiedRoleKey === "tenant" ? "owner" : verifiedRoleKey);
+        localStorage.setItem("officex_role_key", effectiveStoredRoleKey);
+        sessionStorage.setItem("officex_role_key", effectiveStoredRoleKey);
+        localStorage.setItem("officex_active_portal", effectiveStoredRoleKey);
+        sessionStorage.setItem("officex_active_portal", effectiveStoredRoleKey);
+        document.cookie = `officex_role_key=${effectiveStoredRoleKey}; path=/; max-age=604800; SameSite=Lax`;
+      }
+    }
+
+    const activeNonAdminRoleKey = isStrictSuperAdmin
+      ? "super_admin"
+      : (isPureTenant ? "tenant" : verifiedRoleKey);
+    const defaultRoleHome = getRoleHomeDashboard(activeNonAdminRoleKey);
+
+    // Respect explicit deep link redirect first (e.g. ?redirect=/portal or ?redirect=/operate)
+    if (
+      explicitRedirect &&
+      !explicitRedirect.startsWith("/login") &&
+      !explicitRedirect.startsWith("/signup") &&
+      !explicitRedirect.startsWith("/onboarding")
+    ) {
+      if (explicitRedirect.startsWith("/portal") && !hasTenantAccess) {
+        setStep("signed_in_success");
+        setTimeout(() => {
+          window.location.href = defaultRoleHome;
+        }, 300);
+        return;
+      }
+      if (explicitRedirect.startsWith("/portal") && hasTenantAccess && typeof window !== "undefined") {
+        localStorage.setItem("officex_role_key", "tenant");
+        sessionStorage.setItem("officex_role_key", "tenant");
+        document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
+      }
+      const explicitPathOnly = explicitRedirect.split("?")[0];
+      let explicitDest = (explicitRedirect.startsWith("/admin") && !isStrictSuperAdmin)
+        ? defaultRoleHome
+        : explicitRedirect;
+      if (!isStrictSuperAdmin && isRestrictedDelegatedRole(activeNonAdminRoleKey) && !canRoleAccessPath(activeNonAdminRoleKey, explicitPathOnly)) {
+        explicitDest = defaultRoleHome;
+      }
+      setStep("signed_in_success");
+      setTimeout(() => {
+        window.location.href = explicitDest;
+      }, 300);
+      return;
+    }
+
+    // Invited tenants logging in normally via /login see Workspace Chooser:
+    // Tenant Dashboard alongside FM Marketplace, Office Marketplace, and Rent Roll / SaaS tools.
+    if (
+      hasTenantAccess &&
+      availableMemberships &&
+      availableMemberships.length > 1
+    ) {
+      setMemberships(availableMemberships);
+      setSelectedMembershipId(availableMemberships[0].id);
+      setStep("workspace_chooser");
+      setIsLoading(false);
+      return;
+    }
+
+    // Restricted third-party delegated users (PM, FM, Leasing, Auditor) always land on their isolated home console
+    if (!isStrictSuperAdmin && isRestrictedDelegatedRole(activeNonAdminRoleKey)) {
+      setStep("signed_in_success");
+      setTimeout(() => {
+        window.location.href = defaultRoleHome;
+      }, 300);
+      return;
+    }
+
     // Determine target destination
-    const targetCandidate = safeRedirect || storedRedirect || "";
+    const targetCandidate = explicitRedirect || safeRedirect || "";
     const isFromRentRoll =
       storedContext === "rent-roll" ||
       isRentRollContext ||
@@ -1087,23 +1238,54 @@ export default function SignInForm({
   // Handle Workspace Selection (Context Switch)
   // --------------------------------------------------------------------------
   const handleSelectWorkspace = async (membership: WorkspaceMembership) => {
+    const isTenantChoice =
+      membership.roleCode === "TENANT" || membership.workspaceUrl.startsWith("/portal");
+    const roleKeyToStore = isTenantChoice
+      ? "tenant"
+      : membership.roleCode === "ADMIN"
+      ? "super_admin"
+      : membership.roleCode === "PM"
+      ? "property_manager"
+      : membership.roleCode === "FM"
+      ? "facility_manager"
+      : membership.roleCode === "LEASING"
+      ? "leasing_manager"
+      : membership.roleCode === "AUDITOR"
+      ? "auditor"
+      : "owner";
+
     if (typeof window !== "undefined") {
       sessionStorage.setItem("officex_user_role", membership.role);
+      sessionStorage.setItem("officex_role_key", roleKeyToStore);
       sessionStorage.setItem("officex_dashboard", membership.workspaceUrl);
       sessionStorage.setItem("officex_active_portal", membership.workspaceUrl.replace("/", ""));
       sessionStorage.setItem("officex_active_org", membership.orgName);
 
       localStorage.setItem("officex_user_role", membership.role);
+      localStorage.setItem("officex_role_key", roleKeyToStore);
       localStorage.setItem("officex_dashboard", membership.workspaceUrl);
       localStorage.setItem("officex_active_portal", membership.workspaceUrl.replace("/", ""));
       localStorage.setItem("officex_active_org", membership.orgName);
+
+      if (isTenantChoice) {
+        try {
+          const parsedUrl = new URL(membership.workspaceUrl, window.location.origin);
+          const occParam = parsedUrl.searchParams.get("occupant_id");
+          if (occParam) {
+            localStorage.setItem("officex_tenant_occupant_id", occParam);
+            sessionStorage.setItem("officex_tenant_occupant_id", occParam);
+            document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occParam)}; path=/; max-age=604800; SameSite=Lax`;
+          }
+        } catch {}
+      }
 
       if (rememberChoice) {
         localStorage.setItem("officex_default_workspace", membership.id);
       }
 
-      document.cookie = `officex_user_role=${encodeURIComponent(membership.role)}; path=/; max-age=86400; SameSite=Lax`;
-      document.cookie = `officex_dashboard=${encodeURIComponent(membership.workspaceUrl)}; path=/; max-age=86400; SameSite=Lax`;
+      document.cookie = `officex_user_role=${encodeURIComponent(membership.role)}; path=/; max-age=604800; SameSite=Lax`;
+      document.cookie = `officex_role_key=${roleKeyToStore}; path=/; max-age=604800; SameSite=Lax`;
+      document.cookie = `officex_dashboard=${encodeURIComponent(membership.workspaceUrl)}; path=/; max-age=604800; SameSite=Lax`;
     }
 
     try {
@@ -1117,31 +1299,26 @@ export default function SignInForm({
           org_name: membership.orgName
         })
       });
-    } catch (e) {
+    } catch {
       // Non-blocking
     }
 
-    const hasActiveProperty = typeof window !== "undefined" && Boolean(
-      localStorage.getItem("officex_property_id") ||
-      (localStorage.getItem("officex_user_properties") && localStorage.getItem("officex_user_properties") !== "[]")
-    );
-    const isAlreadyOnboarded = typeof window !== "undefined" && (
-      (localStorage.getItem("officex_onboarding_completed") === "1" && hasActiveProperty) ||
-      (sessionStorage.getItem("officex_onboarding_completed") === "1" && hasActiveProperty) ||
-      (document.cookie.includes("officex_onboarding_completed=1") && hasActiveProperty)
-    );
-
-    let destination = "";
-    if (safeRedirect && !safeRedirect.startsWith("/login") && !safeRedirect.startsWith("/signup") && !safeRedirect.startsWith("/onboarding")) {
-      destination = safeRedirect;
-    } else {
-      destination = membership.workspaceUrl || "/dashboard/owner";
+    let destination = membership.workspaceUrl || "/dashboard/owner";
+    if (
+      !isTenantChoice &&
+      initialRedirect &&
+      !initialRedirect.startsWith("/login") &&
+      !initialRedirect.startsWith("/signup") &&
+      !initialRedirect.startsWith("/onboarding") &&
+      (!isRestrictedDelegatedRole(roleKeyToStore) || canRoleAccessPath(roleKeyToStore, initialRedirect.split("?")[0]))
+    ) {
+      destination = initialRedirect;
     }
 
     setStep("signed_in_success");
     setTimeout(() => {
       window.location.href = destination;
-    }, 800);
+    }, 450);
   };
 
   // --------------------------------------------------------------------------
@@ -1434,6 +1611,70 @@ export default function SignInForm({
           {/* ===============================================================
                 AUTHENTICATION CONFIRMED / SIGNED IN SUCCESS
                 =============================================================== */}
+          {step === "workspace_chooser" && (
+            <div className="animate-fadeIn">
+              <div className="mb-5">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-full mb-2">
+                  <Sparkles size={11} />
+                  Choose Destination Workspace
+                </span>
+                <h2 className="text-2xl font-black text-slate-950 tracking-tight">
+                  Where would you like to sign in?
+                </h2>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Select a workspace linked to <strong className="text-slate-900">{successUserName || identifier}</strong>.
+                </p>
+              </div>
+
+              <div className="space-y-3 mb-4 max-h-[52vh] overflow-y-auto pr-0.5">
+                {memberships.map((m) => {
+                  const isTenantCard = m.roleCode === "TENANT";
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleSelectWorkspace(m)}
+                      className={`w-full p-4 rounded-2xl border text-left transition-all cursor-pointer group shadow-2xs ${
+                        isTenantCard
+                          ? "bg-indigo-50/70 border-indigo-200 hover:bg-indigo-50 hover:border-indigo-500"
+                          : "bg-slate-50/80 border-slate-200 hover:bg-white hover:border-[#0F8B7D]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <div
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-white shadow-xs ${
+                              isTenantCard ? "bg-indigo-600" : "bg-[#0F8B7D]"
+                            }`}
+                          >
+                            {isTenantCard ? <Users size={18} /> : <Building2 size={18} />}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-black text-slate-900">
+                                {m.workspaceTitle}
+                              </span>
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${m.badgeColor}`}>
+                                {m.badge}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 mt-0.5 font-medium">
+                              {m.propertyScope}
+                            </p>
+                          </div>
+                        </div>
+                        <ArrowRight
+                          size={16}
+                          className="text-slate-400 group-hover:text-slate-800 group-hover:translate-x-0.5 transition-all shrink-0 mt-2"
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {step === "signed_in_success" && (
             <div className="text-center py-8 animate-fadeIn">
               <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mb-4 shadow-sm">

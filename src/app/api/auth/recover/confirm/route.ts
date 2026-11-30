@@ -3,6 +3,12 @@ import { normalizeIdentifier } from '@/lib/auth-utils';
 import { verifyStoredOtp } from '@/lib/otp-store';
 import { supabase, supabaseAdmin } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
+import { checkRateLimit } from '@/lib/rate-limiter';
+import { hashPassword, validatePasswordStrength } from '@/lib/password-utils';
+import { db } from '@/db';
+import { users } from '@/db/schema';
+import { eq } from 'drizzle-orm';
+import { findSupabaseAuthUserByEmail } from '@/lib/auth-server';
 
 export const revalidate = 0;
 
@@ -11,6 +17,15 @@ export async function POST(request: Request) {
     const csrf = validateCsrf(request);
     if (!csrf.valid) {
       return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
+    }
+
+    const ip = request.headers.get('x-forwarded-for')?.split(',')[0].trim() || '127.0.0.1';
+    const rl = checkRateLimit(`recover_confirm_ip_${ip}`, 15, 60);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Too many recovery attempts. Please wait ${rl.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
     }
 
     const body = await request.json().catch(() => ({}));
@@ -23,25 +38,36 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!code || code.length !== 6) {
+    if (!/^\d{6}$/.test(String(code).trim())) {
       return NextResponse.json(
         { error: 'Enter the valid 6-digit recovery code.' },
         { status: 400 }
       );
     }
 
-    if (!new_password || new_password.length < 10) {
+    if (!new_password || String(new_password).length < 10) {
       return NextResponse.json(
         { error: 'Use at least 10 characters. Avoid common or easily guessed passwords.' },
         { status: 400 }
       );
     }
 
-    const norm = normalizeIdentifier(identifier);
+    const strength = validatePasswordStrength(String(new_password));
+    if (!strength.valid) {
+      return NextResponse.json({ error: strength.message }, { status: 400 });
+    }
 
-    // Verify cryptographic OTP via local store or Supabase
+    const norm = normalizeIdentifier(identifier);
+    const idRl = checkRateLimit(`recover_confirm_id_${norm}`, 8, 60);
+    if (!idRl.allowed) {
+      return NextResponse.json(
+        { error: `Too many recovery attempts for this account. Please wait ${idRl.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
+    }
+
     let isValid = false;
-    const verification = verifyStoredOtp(norm, code);
+    const verification = verifyStoredOtp(norm, String(code).trim());
     if (verification.valid) {
       isValid = true;
     } else {
@@ -49,13 +75,12 @@ export async function POST(request: Request) {
         if (norm.includes('@')) {
           const { data: supaData, error: supaErr } = await supabase.auth.verifyOtp({
             email: norm,
-            token: code,
+            token: String(code).trim(),
             type: 'recovery',
           });
           if (!supaErr && supaData?.session) {
             isValid = true;
-            // Update password in Supabase Auth
-            await supabase.auth.updateUser({ password: new_password });
+            await supabase.auth.updateUser({ password: String(new_password) });
           }
         }
       } catch (e) {
@@ -70,41 +95,47 @@ export async function POST(request: Request) {
       );
     }
 
-    // Persist new password directly in Supabase Auth
-    if (supabaseAdmin && norm.includes('@')) {
+    const hashedPassword = await hashPassword(String(new_password));
+
+    // Sync new bcrypt hash into PostgreSQL users table so local and Supabase auth stay consistent
+    if (norm.includes('@')) {
       try {
-        const { data: usersData } = await supabaseAdmin.auth.admin.listUsers();
-        const targetUser = usersData?.users?.find(
-          (u) => u.email?.toLowerCase() === norm.toLowerCase()
-        );
-        if (targetUser) {
-          await supabaseAdmin.auth.admin.updateUserById(targetUser.id, {
-            password: new_password,
-          });
-          console.log(`[RECOVER CONFIRM] Supabase Auth password successfully updated for ${norm}`);
+        const [existingDb] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.email, norm))
+          .limit(1);
+        if (existingDb) {
+          await db
+            .update(users)
+            .set({ passwordHash: hashedPassword, updatedAt: new Date() })
+            .where(eq(users.id, existingDb.id));
         }
-      } catch (adminErr) {
-        console.warn('[RECOVER CONFIRM] Supabase admin update error:', adminErr);
+      } catch (dbErr) {
+        console.warn('[RECOVER CONFIRM] DB password sync notice:', dbErr);
+      }
+
+      if (supabaseAdmin) {
+        try {
+          const targetUser = await findSupabaseAuthUserByEmail(norm);
+          if (targetUser) {
+            await supabaseAdmin.auth.admin.updateUserById(targetUser.id, {
+              email_confirm: true,
+              password: String(new_password),
+            });
+          }
+        } catch (adminErr) {
+          console.warn('[RECOVER CONFIRM] Supabase admin update error:', adminErr);
+        }
       }
     }
 
-    const response = NextResponse.json({
+    return NextResponse.json({
       success: true,
       message: 'Password has been securely reset. You may now sign in.',
       identifier: norm,
       revoked_other_sessions: revoke_others
     });
-
-    // Set initial session cookie
-    response.cookies.set('officex_auth', '1', {
-      path: '/',
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
-    });
-
-    return response;
   } catch (error) {
     console.error('Error in /api/auth/recover/confirm:', error);
     return NextResponse.json(

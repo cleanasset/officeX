@@ -31,7 +31,7 @@ import {
   Scale,
   Edit,
 } from "lucide-react";
-import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getClientAuthHeaders, isClientSuperAdminSync } from "@/lib/auth-storage";
 import { downloadLeaseContractPdf, LeaseContractPdfData } from "@/lib/pdf/lease-contract-pdf";
 import AgreementEditorModal from "@/components/rent-roll/AgreementEditorModal";
 
@@ -1524,7 +1524,7 @@ export default function PropertyDetailModal({
               }
               if (onPropertyUpdated) onPropertyUpdated();
             }}
-            isAdmin={true}
+            isAdmin={isClientSuperAdminSync()}
           />
         )}
       </div>

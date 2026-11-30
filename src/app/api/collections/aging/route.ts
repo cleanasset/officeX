@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { calculateAgingReport } from "@/lib/rent-roll/payments/aging-service";
 
 export async function GET(req: NextRequest) {
@@ -9,14 +10,21 @@ export async function GET(req: NextRequest) {
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot view aging collections reports" }, { status: 403 });
+    if (["occupant", "tenant", "facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role lacks collections aging access" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const asOfDate = searchParams.get("as_of_date") || undefined;
 
-    const report = await calculateAgingReport(auth.orgId, auth.clientAccountId, asOfDate);
+    const report = await calculateAgingReport(
+      auth.orgId,
+      auth.clientAccountId,
+      asOfDate,
+      scope,
+      auth.isSuperAdmin
+    );
 
     return NextResponse.json({
       success: true,

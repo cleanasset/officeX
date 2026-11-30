@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   AlertTriangle,
   Clock,
@@ -120,7 +121,7 @@ export default function AgeingCollectionsPage() {
       setSubmittingFollowup(true);
       const res = await fetch("/api/collections/followup", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           occupant_id: activeFollowupRow.occupant_id,
           channel: followupChannel,
@@ -146,7 +147,9 @@ export default function AgeingCollectionsPage() {
   const fetchAgingData = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/collections/aging");
+      const res = await fetch("/api/collections/aging", {
+        headers: getClientAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success || json.occupants) {
         setRows(json.occupants || []);
@@ -170,7 +173,7 @@ export default function AgeingCollectionsPage() {
       setSendingNotice(true);
       const res = await fetch("/api/collections/reminder", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           occupant_id: activeDunningRow.occupant_id,
           invoice_id: activeDunningRow.invoice_id || activeDunningRow.invoices?.[0]?.invoice_id,
@@ -210,7 +213,7 @@ export default function AgeingCollectionsPage() {
       setSubmittingWriteOff(true);
       const res = await fetch("/api/collections/writeoff-request", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           occupant_id: activeWriteOffRow.occupant_id,
           contract_code: activeWriteOffRow.contract_code,

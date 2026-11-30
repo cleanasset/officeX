@@ -23,13 +23,17 @@ import {
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import {
+  resolveWorkspaceDelegationScope,
+  resolvePropertyRightsForScope,
+} from "@/lib/rent-roll/delegation-access";
+import {
   addDaysYmd,
   addMonthsYmd,
   normalizeTdsPolicy,
   parseLocalYmd,
   roundInr,
 } from "@/lib/rent-roll/billing/lease-financial-engine";
-import { eq, and, sql, desc, or, ilike, ne } from "drizzle-orm";
+import { eq, and, sql, desc, or, ilike, ne, inArray } from "drizzle-orm";
 
 /**
  * RR-CONT-01: Create Contract (Wizard Steps 1–7)
@@ -44,10 +48,14 @@ export async function POST(req: Request) {
     if (auth.role === "occupant" || auth.role === "tenant") {
       return NextResponse.json({ error: "Forbidden: Tenants cannot create contracts" }, { status: 403 });
     }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
-    const orgId = body.org_id || auth.orgId;
-    let clientAccountId = body.client_account_id || auth.clientAccountId;
+    const matchedDelegatedProp = body.property_id
+      ? scope.delegatedProperties.find((d) => d.propertyId === body.property_id)
+      : undefined;
+    const orgId = body.org_id || matchedDelegatedProp?.ownerOrgId || auth.orgId;
+    let clientAccountId = body.client_account_id || matchedDelegatedProp?.clientAccountId || auth.clientAccountId;
 
     const ensured = await ensureTenantOrgRecord(orgId, clientAccountId, auth.userEmail);
     clientAccountId = ensured.clientAccountId;
@@ -253,9 +261,62 @@ export async function POST(req: Request) {
       );
     }
 
+    const [spaceContext] = await db
+      .select({
+        property_id: property.id,
+        property_org_id: property.org_id,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
+      })
+      .from(space)
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(eq(space.id, finalSpaceId))
+      .limit(1);
+
+    const resolvedPropertyId = spaceContext?.property_id || body.property_id || null;
+    const resolvedPropertyOrgId = spaceContext?.property_org_id || orgId;
+
+    if (
+      !auth.isSuperAdmin &&
+      !scope.canAccessPropertyRecord({
+        recordOrgId: resolvedPropertyOrgId,
+        propertyId: resolvedPropertyId,
+        floorName: spaceContext?.floor_name,
+        spaceName: spaceContext?.space_name,
+      })
+    ) {
+      return NextResponse.json(
+        { error: "Forbidden: Target property or space is outside your authorized scope." },
+        { status: 403 }
+      );
+    }
+
+    const pmRights = resolvePropertyRightsForScope(scope, {
+      propertyId: resolvedPropertyId,
+      recordOrgId: resolvedPropertyOrgId,
+      isSuperAdmin: auth.isSuperAdmin,
+    });
+
+    if (pmRights?.leaseIssuance === "restricted") {
+      return NextResponse.json(
+        { error: "Restricted: Lease Agreement Issuance is disabled by the Property Owner." },
+        { status: 403 }
+      );
+    }
+
+    const effectiveContractStatus =
+      pmRights?.leaseIssuance === "requires_approval"
+        ? "draft"
+        : body.contract_status || "active";
+    const effectiveApprovalStatus =
+      pmRights?.leaseIssuance === "requires_approval"
+        ? "submitted"
+        : body.approval_status || "approved";
+
     const payload = {
       ...body,
-      org_id: orgId,
+      org_id: resolvedPropertyOrgId,
       client_account_id: clientAccountId,
       space_id: finalSpaceId,
       occupant_id: finalOccupantId,
@@ -263,8 +324,8 @@ export async function POST(req: Request) {
       contract_type: body.contract_type || "lease",
       direction: body.direction || "receivable",
       billing_model: normalizedBillingModel,
-      contract_status: body.contract_status || "active",
-      approval_status: body.approval_status || "approved",
+      contract_status: effectiveContractStatus,
+      approval_status: effectiveApprovalStatus,
       is_evergreen: body.is_evergreen ?? false,
       is_template: body.is_template ?? false,
       start_date: body.start_date || new Date().toISOString().split("T")[0],
@@ -770,6 +831,7 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
 
     const status = searchParams.get("status");
@@ -785,7 +847,9 @@ export async function GET(req: Request) {
     const conditions = [
       auth.isSuperAdmin
         ? sql`1=1`
-        : eq(contract.org_id, auth.orgId),
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(contract.org_id, scope.authorizedOrgIds)
+          : eq(contract.org_id, auth.orgId),
       sql`${contract.deleted_at} IS NULL`,
     ];
 
@@ -815,7 +879,7 @@ export async function GET(req: Request) {
       conditions.push(sql`${contract.occupant_id} = ANY(${tenantIds})`);
     }
 
-    if (!auth.isPortfolioRole && auth.clientAccountId) {
+    if (!scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(contract.client_account_id, auth.clientAccountId));
     } else if (searchParams.get("client_account_id")) {
       conditions.push(eq(contract.client_account_id, searchParams.get("client_account_id")!));
@@ -851,25 +915,18 @@ export async function GET(req: Request) {
         occupant_email: occupant.email,
         space_name: space.space_name,
         space_code: space.space_code,
+        floor_name: space.floor_name,
         chargeable_area_sqft: space.chargeable_area_sqft,
         total_seats: building.total_seats,
         building_name: building.building_name,
+        property_id: property.id,
         property_name: property.property_name,
-        base_rent_charge: contractCharge.rate,
       })
       .from(contract)
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .leftJoin(space, eq(contract.space_id, space.id))
       .leftJoin(building, eq(space.building_id, building.id))
       .leftJoin(property, eq(building.property_id, property.id))
-      .leftJoin(
-        contractCharge,
-        and(
-          eq(contractCharge.contract_id, contract.id),
-          eq(contractCharge.component, "base_rent"),
-          sql`${contractCharge.deleted_at} IS NULL`
-        )
-      )
       .where(
         and(
           ...conditions,
@@ -880,6 +937,61 @@ export async function GET(req: Request) {
       .orderBy(desc(contract.created_at))
       .limit(limit)
       .offset(offset);
+
+    const scopedContractsList = contractsList.filter((item: any) => {
+      if (propertyId && item.property_id && item.property_id !== propertyId) return false;
+      if (buildingId && item.space_id && item.contract?.space_id && buildingId && item.contract?.space_id !== spaceId && !item.building_name) return true;
+      return scope.canAccessPropertyRecord({
+        recordOrgId: item.contract?.org_id,
+        propertyId: item.property_id,
+        occupantName: item.occupant_name,
+        floorName: item.floor_name,
+        spaceName: item.space_name,
+      });
+    });
+
+    const scopedIds = scopedContractsList.map((item: any) => item.contract?.id).filter(Boolean) as string[];
+    const rentByContract = new Map<string, number>();
+    const camByContract = new Map<string, number>();
+    const psfByContract = new Map<string, number>();
+
+    if (scopedIds.length > 0) {
+      const chargeRows = await db
+        .select()
+        .from(contractCharge)
+        .where(and(inArray(contractCharge.contract_id, scopedIds), sql`${contractCharge.deleted_at} IS NULL`));
+
+      const areaByContract = new Map<string, number>();
+      for (const item of scopedContractsList) {
+        areaByContract.set(item.contract.id, parseFloat(String(item.chargeable_area_sqft || "0")) || 0);
+      }
+
+      for (const ch of chargeRows) {
+        if (ch.is_included) continue;
+        const rate = parseFloat(String(ch.rate || "0")) || 0;
+        const rawQty = parseFloat(String(ch.quantity_basis || "0")) || 0;
+        const area = areaByContract.get(ch.contract_id) || 0;
+        const basis = (ch.calc_basis || "").toLowerCase();
+        const qty =
+          basis === "per_area" || basis === "per_sqft"
+            ? rawQty > 0 ? rawQty : area > 0 ? area : 1
+            : basis === "fixed" || basis === "lump_sum" || basis === "per_seat" || basis === "per_slot"
+              ? rawQty > 0 ? rawQty : 1
+              : rawQty > 0 ? rawQty : 1;
+        const monthly = ch.rate_period === "year" ? (rate * qty) / 12 : rate * qty;
+
+        const comp = (ch.component || "").toLowerCase();
+        const grp = (ch.invoice_group || "").toLowerCase();
+        if (comp === "base_rent" || grp === "rent") {
+          rentByContract.set(ch.contract_id, (rentByContract.get(ch.contract_id) || 0) + monthly);
+          if (basis === "per_area" || basis === "per_sqft") {
+            psfByContract.set(ch.contract_id, rate);
+          }
+        } else if (comp === "cam" || grp === "cam") {
+          camByContract.set(ch.contract_id, (camByContract.get(ch.contract_id) || 0) + monthly);
+        }
+      }
+    }
 
     // Get total count with matched table joins
     const [countResult] = await db
@@ -896,31 +1008,44 @@ export async function GET(req: Request) {
         )
       );
 
-    const formattedContracts = contractsList.map((item: any) => {
-      let resolvedRent = Number(item.base_rent_charge || (item.contract as any)?.base_rent_rate || 0);
+    const formattedContracts = scopedContractsList.map((item: any) => {
+      let metaObj: Record<string, unknown> = {};
+      if (item.contract?.source_row_id && typeof item.contract.source_row_id === "string" && item.contract.source_row_id.trim().startsWith("{")) {
+        try { metaObj = JSON.parse(item.contract.source_row_id); } catch {}
+      }
+      let resolvedRent = Math.round(rentByContract.get(item.contract.id) || Number((item.contract as any)?.base_rent_rate || 0));
       if (resolvedRent === 0 && item.contract?.remarks) {
         const m = item.contract.remarks.match(/Base Rent:\s*₹?([0-9,]+)/i) || item.contract.remarks.match(/Rent:\s*₹?([0-9,]+)/i);
         if (m && m[1]) {
           resolvedRent = Number(m[1].replace(/,/g, "")) || 0;
         }
       }
+      const resolvedCam = Math.round(camByContract.get(item.contract.id) || 0);
       return {
         ...item.contract,
         ...item,
         contract: item.contract,
+        base_rent_psf: psfByContract.get(item.contract.id) || undefined,
+        monthly_base_rent: resolvedRent,
+        monthly_cam: resolvedCam,
         base_rent_rate: resolvedRent,
         monthly_rent: resolvedRent,
+        escalation_value: Number(metaObj.escalation_pct || 0) || undefined,
+        rcd_date: (typeof metaObj.rcd_date === "string" && metaObj.rcd_date) || item.contract?.commencement_date || item.contract?.start_date,
+        fitout_days: Number(metaObj.fitout_days || 0) || 0,
       };
     });
+
+    const effectiveTotal = scope.hasDelegatedAccess ? formattedContracts.length : Number(countResult?.count || 0);
 
     return NextResponse.json({
       success: true,
       data: formattedContracts,
       pagination: {
-        total: Number(countResult?.count || 0),
+        total: effectiveTotal,
         page,
         limit,
-        totalPages: Math.ceil(Number(countResult?.count || 0) / limit),
+        totalPages: Math.ceil(effectiveTotal / limit),
       },
     });
   } catch (err: any) {

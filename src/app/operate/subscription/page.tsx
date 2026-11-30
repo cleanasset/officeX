@@ -25,9 +25,12 @@ import {
 } from "lucide-react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { SUBSCRIPTION_PLAN_OPTIONS } from "@/components/SubscriptionGate";
+import { usePermission } from "@/lib/rent-roll/use-permission";
 import { initiateRazorpayPayment } from "@/lib/razorpay-client";
 
 export default function SubscriptionAndQuotaPage() {
+  const { homeDashboard, role } = usePermission();
+  const isOwnerOrAdmin = role === "owner" || role === "org_admin" || role === "super_admin";
   const [loading, setLoading] = useState(true);
 
   // Synchronous cache hydration
@@ -380,8 +383,8 @@ export default function SubscriptionAndQuotaPage() {
         {/* Breadcrumb & Header */}
         <div className="pb-4 border-b border-slate-200">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-            <Link href="/dashboard/owner" className="hover:text-slate-800 transition">
-              Portfolio
+            <Link href={homeDashboard} className="hover:text-slate-800 transition">
+              {isOwnerOrAdmin ? "Portfolio" : "Workspace"}
             </Link>
             <span>/</span>
             <span className="text-[#0F8B7D] font-bold">Subscription &amp; Capacity</span>
@@ -714,8 +717,8 @@ export default function SubscriptionAndQuotaPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-            <Link href="/properties/rent-roll" className="hover:text-slate-800 transition">
-              Rent Roll
+            <Link href={homeDashboard} className="hover:text-slate-800 transition">
+              {isOwnerOrAdmin ? "Rent Roll" : "Workspace"}
             </Link>
             <span>/</span>
             <span className="text-[#0F8B7D] font-bold">Subscription &amp; Capacity Quota</span>

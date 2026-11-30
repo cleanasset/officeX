@@ -26,6 +26,7 @@ export async function POST(request: NextRequest) {
     const rawCin = (body.cin || "").trim().toUpperCase();
     const targetType = body.targetType || "organization"; // "organization" | "tenant"
     const orgId = (body.orgId || body.excludeOrgId || request.headers.get("x-org-id") || "").trim();
+    const excludeOccupantId = (body.occupantId || body.excludeOccupantId || "").trim();
 
     // 1. Format Validations
     if (rawPan) {
@@ -191,21 +192,43 @@ export async function POST(request: NextRequest) {
 
     // 3. Tenant / Occupant Checks (Scoped to Landlord Organization)
     if (targetType === "tenant" && orgId) {
-      if (rawPan || rawGstin) {
+      const cleanPhone = rawPhone ? rawPhone.replace(/\D/g, "").slice(-10) : "";
+
+      if (rawPan || rawGstin || (cleanPhone && cleanPhone.length === 10)) {
         const dupConditions: any[] = [];
         if (rawPan) dupConditions.push(sql`UPPER(pan_number) = ${rawPan}`);
         if (rawGstin) dupConditions.push(sql`UPPER(gst_number) = ${rawGstin}`);
+        if (cleanPhone && cleanPhone.length === 10) {
+          dupConditions.push(
+            sql`RIGHT(REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', 'g'), 10) = ${cleanPhone}`
+          );
+        }
 
         try {
           const existingDups = await db.execute(sql`
-            SELECT id, occupant_name, occupant_code FROM occupant
+            SELECT id, occupant_name, occupant_code, phone, pan_number, gst_number FROM occupant
             WHERE org_id = ${orgId}
               AND deleted_at IS NULL
+              ${excludeOccupantId ? sql`AND id != ${excludeOccupantId}` : sql``}
               AND (${sql.join(dupConditions, sql` OR `)})
             LIMIT 1
           `);
           if (existingDups.rows && existingDups.rows.length > 0) {
             const match = existingDups.rows[0] as any;
+            const matchPhone = (match.phone || "").replace(/\D/g, "").slice(-10);
+            const collidedPhone = cleanPhone && matchPhone === cleanPhone;
+
+            if (collidedPhone) {
+              return NextResponse.json(
+                {
+                  valid: false,
+                  field: "phone",
+                  error: `A tenant with mobile number '${rawPhone}' is already registered in your portfolio: '${match.occupant_name}' (${match.occupant_code}). Duplicate mobile numbers are not permitted across tenants.`
+                },
+                { status: 409 }
+              );
+            }
+
             return NextResponse.json(
               {
                 valid: false,

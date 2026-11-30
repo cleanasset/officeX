@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, dispute, occupant } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, desc } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
     const invoiceId = body.invoice_id;
@@ -24,10 +29,28 @@ export async function POST(req: NextRequest) {
     const [inv] = await db
       .select()
       .from(invoice)
-      .where(and(eq(invoice.id, invoiceId), eq(invoice.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(invoice.id, invoiceId),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(invoice.org_id, scope.authorizedOrgIds)
+              : eq(invoice.org_id, auth.orgId)
+        )
+      );
 
     if (!inv) {
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
+    }
+    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && inv.org_id === scope.ownOrgId)) {
+      const accessible = await resolveScopedAccessTargets(scope, false);
+      const allowed = inv.contract_id
+        ? accessible.contractIds.has(inv.contract_id)
+        : Boolean(inv.property_id && accessible.propertyIds.has(inv.property_id));
+      if (!allowed) {
+        return NextResponse.json({ error: "Forbidden: Invoice access denied" }, { status: 403 });
+      }
     }
 
     const counter = Math.floor(1000 + Math.random() * 9000);
@@ -36,7 +59,7 @@ export async function POST(req: NextRequest) {
     const [newDispute] = await db
       .insert(dispute)
       .values({
-        org_id: auth.orgId,
+        org_id: inv.org_id || auth.orgId,
         client_account_id: inv.client_account_id,
         invoice_id: inv.id,
         contract_id: inv.contract_id || null,
@@ -73,12 +96,23 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { searchParams } = new URL(req.url);
     const invoiceId = searchParams.get("invoice_id");
     const status = searchParams.get("status");
 
-    const conditions = [eq(dispute.org_id, auth.orgId)];
+    const conditions = [
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(dispute.org_id, scope.authorizedOrgIds)
+          : eq(dispute.org_id, auth.orgId),
+    ];
     if (invoiceId) {
       conditions.push(eq(dispute.invoice_id, invoiceId));
     }
@@ -86,9 +120,12 @@ export async function GET(req: NextRequest) {
       conditions.push(eq(dispute.dispute_status, status as any));
     }
 
-    let list = await db
+    const rawList = await db
       .select({
         id: dispute.id,
+        org_id: dispute.org_id,
+        contract_id: dispute.contract_id,
+        occupant_id: dispute.occupant_id,
         dispute_code: dispute.dispute_code,
         dispute_type: dispute.dispute_type,
         dispute_reason: dispute.dispute_reason,
@@ -111,31 +148,13 @@ export async function GET(req: NextRequest) {
       .where(and(...conditions))
       .orderBy(desc(dispute.created_at));
 
-    if (list.length === 0 && !invoiceId && (!status || status === "all")) {
-      list = await db
-        .select({
-          id: dispute.id,
-          dispute_code: dispute.dispute_code,
-          dispute_type: dispute.dispute_type,
-          dispute_reason: dispute.dispute_reason,
-          occupant_response: dispute.occupant_response,
-          dispute_status: dispute.dispute_status,
-          resolution: dispute.resolution,
-          resolved_at: dispute.resolved_at,
-          created_at: dispute.created_at,
-          invoice_id: dispute.invoice_id,
-          invoice_number: invoice.invoice_number,
-          invoice_gross_total: invoice.gross_total,
-          invoice_balance_due: invoice.balance_due,
-          invoice_due_date: invoice.due_date,
-          invoice_status: invoice.status,
-          occupant_name: occupant.occupant_name,
+    const list = accessible
+      ? rawList.filter((d) => {
+          if (scope.ownOrgId && d.org_id === scope.ownOrgId) return true;
+          if (d.contract_id && accessible.contractIds.has(d.contract_id)) return true;
+          return Boolean(d.occupant_id && accessible.occupantIds.has(d.occupant_id));
         })
-        .from(dispute)
-        .leftJoin(invoice, eq(dispute.invoice_id, invoice.id))
-        .leftJoin(occupant, eq(dispute.occupant_id, occupant.id))
-        .orderBy(desc(dispute.created_at));
-    }
+      : rawList;
 
     return NextResponse.json({ success: true, count: list.length, data: list });
   } catch (err: any) {
@@ -145,7 +164,11 @@ export async function GET(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
     const { id, dispute_status, resolution, issue_credit_note } = body;
@@ -159,10 +182,28 @@ export async function PATCH(req: NextRequest) {
     const [existing] = await db
       .select()
       .from(dispute)
-      .where(and(eq(dispute.id, id), eq(dispute.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(dispute.id, id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(dispute.org_id, scope.authorizedOrgIds)
+              : eq(dispute.org_id, auth.orgId)
+        )
+      );
 
     if (!existing) {
       return NextResponse.json({ error: "Dispute not found" }, { status: 404 });
+    }
+    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && existing.org_id === scope.ownOrgId)) {
+      const accessible = await resolveScopedAccessTargets(scope, false);
+      const allowed =
+        (existing.contract_id && accessible.contractIds.has(existing.contract_id)) ||
+        (existing.occupant_id && accessible.occupantIds.has(existing.occupant_id));
+      if (!allowed) {
+        return NextResponse.json({ error: "Forbidden: Dispute access denied" }, { status: 403 });
+      }
     }
 
     const [updated] = await db

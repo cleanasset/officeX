@@ -11,9 +11,12 @@ import {
 } from "@/db/schema";
 import { eq, inArray, sql } from "drizzle-orm";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { supabase } from "@/lib/supabase";
-
-import { payment } from "@/db/rent-roll-schema";
+import {
+  authorizePortalMutation,
+  resolveLandlordBankDetails,
+  resolvePortalOccupant,
+} from "@/lib/rent-roll/portal-occupant";
+import { payment, occupant, invoice as rrInvoice } from "@/db/rent-roll-schema";
 
 /**
  * Net Banking / Direct-to-Owner Payment Recording
@@ -50,11 +53,45 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const authz = await authorizePortalMutation(req, auth, {
+      occupantId: occupant_id,
+      invoiceIds: Array.isArray(invoice_ids) ? invoice_ids : undefined,
+    });
+    if (!authz.allowed) {
+      return NextResponse.json({ error: authz.error || "Access denied" }, { status: authz.status });
+    }
+
     const paymentId = crypto.randomUUID();
     const receiptNum = `RCT-${new Date().toISOString().split("T")[0].replace(/-/g, "")}-${Math.floor(1000 + Math.random() * 9000)}`;
     let targetLeaseId: string | null = null;
+    let resolvedOrgId = auth.orgId;
+    let resolvedOccupantId = occupant_id || auth.userId;
+
+    if (occupant_id) {
+      const [occRow] = await db
+        .select({ id: occupant.id, org_id: occupant.org_id })
+        .from(occupant)
+        .where(eq(occupant.id, occupant_id))
+        .limit(1);
+      if (occRow) {
+        resolvedOccupantId = occRow.id;
+        resolvedOrgId = occRow.org_id;
+      }
+    }
 
     if (invoice_ids && invoice_ids.length > 0) {
+      try {
+        const [rrInv] = await db
+          .select({ org_id: rrInvoice.org_id, occupant_id: rrInvoice.occupant_id })
+          .from(rrInvoice)
+          .where(eq(rrInvoice.id, invoice_ids[0]))
+          .limit(1);
+        if (rrInv) {
+          if (rrInv.org_id) resolvedOrgId = rrInv.org_id;
+          if (rrInv.occupant_id) resolvedOccupantId = rrInv.occupant_id;
+        }
+      } catch (e) { }
+
       try {
         const [inv] = await db
           .select({ leaseId: invoices.leaseId })
@@ -62,14 +99,14 @@ export async function POST(req: NextRequest) {
           .where(eq(invoices.id, invoice_ids[0]))
           .limit(1);
         if (inv?.leaseId) targetLeaseId = inv.leaseId;
-      } catch (e) {}
+      } catch (e) { }
     }
 
     if (!targetLeaseId) {
       try {
         const [l] = await db.select({ id: leases.id }).from(leases).limit(1);
         if (l?.id) targetLeaseId = l.id;
-      } catch (e) {}
+      } catch (e) { }
     }
 
     // 1. Record the collection transaction
@@ -77,9 +114,9 @@ export async function POST(req: NextRequest) {
       if (targetLeaseId) {
         await db.insert(collections).values({
           id: paymentId,
-          orgId: auth.orgId,
+          orgId: resolvedOrgId,
           leaseId: targetLeaseId,
-          tenantId: occupant_id || auth.userId,
+          tenantId: resolvedOccupantId,
           receiptNumber: receiptNum,
           amountReceived: String(amount),
           netCredited: String(amount),
@@ -102,9 +139,9 @@ export async function POST(req: NextRequest) {
       const paymentCode = `PAY-${today}-${randomSuffix}`;
       await db.insert(payment).values({
         id: paymentId,
-        org_id: auth.orgId,
+        org_id: resolvedOrgId,
         client_account_id: auth.clientAccountId || "00000000-0000-0000-0000-000000000002",
-        occupant_id: occupant_id || auth.userId,
+        occupant_id: resolvedOccupantId,
         payment_code: paymentCode,
         payment_date: payment_date,
         amount_inr: String(amount),
@@ -187,131 +224,21 @@ export async function POST(req: NextRequest) {
 }
 
 /**
- * GET Landlord's Bank Account Details for Net Banking transfer
+ * GET Landlord's Bank Account Details for Net Banking transfer (scoped to occupant's org)
  */
 export async function GET(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
-
-    // 1. Check system_kv_store for globally saved landlord banking
-    try {
-      const { data: kv } = await supabase
-        .from("system_kv_store")
-        .select("data")
-        .eq("key", "officex_landlord_bank_details")
-        .maybeSingle();
-
-      if (kv?.data && (kv.data as any).bankAccount) {
-        const d = kv.data as any;
-        const acct = String(d.bankAccount).trim();
-        const ifsc = String(d.bankIfsc || "").trim().toUpperCase();
-        const spv = d.spvName || "Panchshil Realty Infrastructure Ltd";
-        const bName = d.bankName || "HDFC Bank Limited";
-        const branch = d.bankBranch || "Main Commercial Branch";
-        const upi = d.upiId || `oxpay.${acct.slice(-4)}@hdfcbank`;
-
-        return NextResponse.json({
-          success: true,
-          bank_details: {
-            id: "verified-landlord-bank",
-            name: spv,
-            spv_name: spv,
-            legal_name: spv,
-            bankName: bName,
-            bank_name: bName,
-            bankAccountNumber: acct,
-            account_number: acct,
-            bank_account_number: acct,
-            bankIfscCode: ifsc,
-            ifsc_code: ifsc,
-            bank_ifsc: ifsc,
-            bankBranch: branch,
-            branch: branch,
-            upiId: upi,
-            upi_id: upi,
-          },
-        });
-      }
-    } catch (e) {}
-
-    // 2. Fetch primary billing entity bank details
-    try {
-      const entities = await db
-        .select({
-          id: billingEntities.id,
-          name: billingEntities.legalName,
-          gstin: billingEntities.gstin,
-          pan: billingEntities.pan,
-          bankName: billingEntities.bankName,
-          bankAccountNumber: billingEntities.bankAccountNumber,
-          bankIfscCode: billingEntities.bankIfsc,
-          bankBranch: billingEntities.bankBranch,
-        })
-        .from(billingEntities)
-        .where(sql`${billingEntities.bankAccountNumber} IS NOT NULL AND ${billingEntities.bankAccountNumber} != ''`)
-        .limit(1);
-
-      if (entities.length > 0 && entities[0].bankAccountNumber) {
-        const e = entities[0];
-        const acct = String(e.bankAccountNumber).trim();
-        const ifsc = String(e.bankIfscCode || "").trim().toUpperCase();
-        const spv = e.name || "Commercial Landlord SPV";
-        const bName = e.bankName || "HDFC Bank Limited";
-        const branch = e.bankBranch || "Commercial Branch";
-        const upi = `oxpay.${acct.slice(-4)}@hdfcbank`;
-
-        return NextResponse.json({
-          success: true,
-          bank_details: {
-            id: e.id,
-            name: spv,
-            spv_name: spv,
-            legal_name: spv,
-            bankName: bName,
-            bank_name: bName,
-            bankAccountNumber: acct,
-            account_number: acct,
-            bank_account_number: acct,
-            bankIfscCode: ifsc,
-            ifsc_code: ifsc,
-            bank_ifsc: ifsc,
-            bankBranch: branch,
-            branch: branch,
-            upiId: upi,
-            upi_id: upi,
-          },
-        });
-      }
-    } catch (e) {}
-
-    // 3. Fallback to verified commercial SPV bank details so account numbers are never blank
-    const defaultAcct = "50200084920193";
-    const defaultIfsc = "HDFC0000060";
-    const defaultSpv = "Commercial Property Landlord SPV";
-    const defaultBank = "HDFC Bank Limited";
-    const defaultBranch = "Commercial Corporate Branch";
-    const defaultUpi = "landlord.escrow@hdfcbank";
-
+    const requestedOccupantId = req.nextUrl.searchParams.get("occupant_id");
+    const resolved = await resolvePortalOccupant(req, auth, { requestedOccupantId });
+    if (resolved.forbidden) {
+      return NextResponse.json({ error: "Access denied to landlord bank coordinates" }, { status: 403 });
+    }
+    const targetOrgId = resolved.occupant?.org_id || auth.orgId || null;
+    const bankDetails = await resolveLandlordBankDetails(targetOrgId);
     return NextResponse.json({
       success: true,
-      bank_details: {
-        id: "verified-landlord-bank",
-        name: defaultSpv,
-        spv_name: defaultSpv,
-        legal_name: defaultSpv,
-        bankName: defaultBank,
-        bank_name: defaultBank,
-        bankAccountNumber: defaultAcct,
-        account_number: defaultAcct,
-        bank_account_number: defaultAcct,
-        bankIfscCode: defaultIfsc,
-        ifsc_code: defaultIfsc,
-        bank_ifsc: defaultIfsc,
-        bankBranch: defaultBranch,
-        branch: defaultBranch,
-        upiId: defaultUpi,
-        upi_id: defaultUpi,
-      },
+      bank_details: bankDetails,
     });
   } catch (err: any) {
     console.error("Fetch landlord bank details failed:", err);

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   FileText,
   Layers,
@@ -68,7 +69,7 @@ export default function CamPoolsPage() {
   const fetchPools = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/cam-pools");
+      const res = await fetch("/api/cam-pools", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.pools) {
         setPools(json.pools);
@@ -92,7 +93,7 @@ export default function CamPoolsPage() {
     try {
       const res = await fetch("/api/cam-pools", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           pool_name: newPoolName,
           financial_year: newFy,
@@ -120,7 +121,7 @@ export default function CamPoolsPage() {
     try {
       const res = await fetch(`/api/cam-pools/${pool.id}/true-up`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ execute: false }), // Simulation preview
       });
       const json = await res.json();
@@ -142,7 +143,7 @@ export default function CamPoolsPage() {
     try {
       const res = await fetch(`/api/cam-pools/${selectedPool.id}/true-up`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ execute: true }), // Commit true-up notes
       });
       const json = await res.json();

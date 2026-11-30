@@ -216,7 +216,7 @@ export default function MasterDataModal({
         <div className="px-6 py-4 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-slate-900 tracking-tight">Master Asset & Tenant Management</h3>
-            <p className="text-xs text-slate-500">Configure Properties, Buildings, Demised Spaces & Occupants (§S-11–14)</p>
+            <p className="text-xs text-slate-500">Configure Properties, Buildings, Demised Spaces & Occupants</p>
           </div>
           <button
             onClick={onClose}
@@ -229,10 +229,10 @@ export default function MasterDataModal({
         {/* Tab Buttons */}
         <div className="flex border-b border-slate-200 px-6 bg-white gap-2 pt-2 text-xs font-semibold">
           {[
-            { id: "property", label: "Properties (§S-11)", icon: Building2 },
-            { id: "building", label: "Buildings (§S-12)", icon: Building },
-            { id: "space", label: "Spaces (§S-13)", icon: Layers },
-            { id: "occupant", label: "Occupants (§S-14)", icon: User },
+            { id: "property", label: "Properties", icon: Building2 },
+            { id: "building", label: "Buildings", icon: Building },
+            { id: "space", label: "Spaces", icon: Layers },
+            { id: "occupant", label: "Occupants", icon: User },
           ].map((tab) => {
             const Icon = tab.icon;
             return (

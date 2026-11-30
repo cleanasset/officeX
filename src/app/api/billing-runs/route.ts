@@ -7,6 +7,7 @@ import {
   building,
   property,
   contractCharge,
+  concession,
   invoice,
   invoice_line,
   seatCounts,
@@ -17,9 +18,27 @@ import {
   billingEntities,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  resolveWorkspaceDelegationScope,
+  resolveScopedAccessTargets,
+  resolvePropertyRightsForScope,
+} from "@/lib/rent-roll/delegation-access";
+import { resolveLandlordBankDetails, parseJsonMeta } from "@/lib/rent-roll/portal-occupant";
+import {
+  addDaysYmd,
+  addMonthsYmd,
+  computeInvoiceDueDateYmd,
+  parseContractFinancialMeta,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 import { getFiscalYear } from "@/lib/rent-roll/jobs/invoice-generation";
+import { ensureLegacyPropertyRecord, ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import { sendInvoiceNotificationEmail } from "@/lib/email-service";
-import { eq, and, sql, desc, or, ne } from "drizzle-orm";
+import {
+  formatIstDateTimeLabel,
+  issueAndNotifyInvoice,
+  queueInvoicesIntoOwnerBuffer,
+} from "@/lib/rent-roll/billing/auto-billing-engine";
+import { eq, and, sql, desc, or, ne, inArray } from "drizzle-orm";
 
 /**
  * S-40 Billing Runs API
@@ -56,6 +75,163 @@ function parsePeriodDates(periodStr?: string | null): { yyyyMm: string; pStart: 
   return { yyyyMm, pStart, pEnd, daysInMonth };
 }
 
+/**
+ * Computes prorated monthly charges for one contract over `[pStart, pEnd]`,
+ * strictly respecting fit-out waivers (`cam_payable_during_fitout`), `rent_step`
+ * escalations, `fixed` vs `per_area` charge basis, and `is_included` flags.
+ */
+async function computeContractPeriodCharges(params: {
+  contractRow: {
+    id: string;
+    start_date: string | null;
+    end_date: string | null;
+    commencement_date: string | null;
+    source_row_id: string | null;
+    area_sqft: string | null;
+  };
+  pStart: string;
+  pEnd: string;
+  daysInMonth: number;
+}) {
+  const { contractRow: c, pStart, pEnd, daysInMonth } = params;
+  const meta = parseContractFinancialMeta(c.source_row_id);
+  const rawMeta = parseJsonMeta(c.source_row_id);
+  const fitoutDays = Number(meta.fitout_days || 0);
+  const escPct = Number(rawMeta.escalation_pct || 0);
+  const escFreq = String(rawMeta.escalation_frequency || "Annual");
+  const area = parseFloat(c.area_sqft || "0") || 0;
+
+  const [charges, fitoutConcs] = await Promise.all([
+    db
+      .select()
+      .from(contractCharge)
+      .where(and(eq(contractCharge.contract_id, c.id), sql`${contractCharge.deleted_at} IS NULL`)),
+    db
+      .select()
+      .from(concession)
+      .where(and(eq(concession.contract_id, c.id), sql`${concession.deleted_at} IS NULL`)),
+  ]);
+
+  let rentStartDate = c.start_date || pStart;
+  if (c.commencement_date && c.commencement_date > rentStartDate) rentStartDate = c.commencement_date;
+  if (meta.rcd_date && meta.rcd_date > rentStartDate) rentStartDate = meta.rcd_date;
+  if (fitoutDays > 0 && c.start_date) {
+    const derivedRcd = addDaysYmd(c.start_date, fitoutDays);
+    if (derivedRcd > rentStartDate) rentStartDate = derivedRcd;
+  }
+  for (const fc of fitoutConcs) {
+    const concType = String(fc.concession_type || "");
+    if (
+      (concType === "rent_free" || concType === "fitout_period" || concType === "fitout") &&
+      fc.end_date
+    ) {
+      const afterConc = addDaysYmd(fc.end_date, 1);
+      if (afterConc > rentStartDate) rentStartDate = afterConc;
+    }
+  }
+
+  let baseRentRaw = 0;
+  let camRaw = 0;
+  let parkingRaw = 0;
+  let meterUtilRaw = 0;
+
+  for (const ch of charges) {
+    if (ch.is_included) continue;
+    if (ch.start_date && ch.start_date > pEnd) continue;
+    if (ch.end_date && ch.end_date < pStart) continue;
+
+    const comp = (ch.component || "").toLowerCase();
+    const grp = (ch.invoice_group || "").toLowerCase();
+    const isRent = comp === "base_rent" || grp === "rent";
+    const isCam = comp === "cam" || grp === "cam";
+    const isParking = comp === "parking" || comp === "parking_slot" || grp === "parking";
+
+    let rate = parseFloat(ch.rate || "0") || 0;
+    const activeSteps = await db
+      .select({ rate: rentStep.rate, step_no: rentStep.step_no })
+      .from(rentStep)
+      .where(
+        and(
+          eq(rentStep.contract_charge_id, ch.id),
+          sql`${rentStep.deleted_at} IS NULL`,
+          sql`${rentStep.effective_date} <= ${pEnd}`
+        )
+      )
+      .orderBy(desc(rentStep.step_no), desc(rentStep.effective_date))
+      .limit(1);
+
+    if (activeSteps.length > 0 && activeSteps[0].rate) {
+      const steppedRate = parseFloat(activeSteps[0].rate);
+      if (steppedRate > 0) rate = steppedRate;
+    } else if (isRent && escPct > 0 && c.start_date) {
+      const cycleMonths =
+        escFreq === "Quarterly"
+          ? 3
+          : escFreq === "Biannual"
+            ? 24
+            : escFreq === "Triennial"
+              ? 36
+              : 12;
+      const anchor = meta.escalation_anchor === "rcd" && rentStartDate ? rentStartDate : c.start_date;
+      let cursor = addMonthsYmd(anchor, cycleMonths);
+      while (cursor && cursor <= pEnd) {
+        rate = rate * (1 + escPct / 100);
+        cursor = addMonthsYmd(cursor, cycleMonths);
+      }
+    }
+
+    const basis = (ch.calc_basis || "").toLowerCase();
+    const rawQty = parseFloat(ch.quantity_basis || "0") || 0;
+    let qty = rawQty > 0 ? rawQty : 1;
+    if (basis === "per_area" || basis === "per_sqft") {
+      qty = rawQty > 0 ? rawQty : area > 0 ? area : 1;
+    } else if (basis === "fixed" || basis === "lump_sum" || basis === "per_slot" || basis === "per_seat" || isParking) {
+      qty = rawQty > 0 ? rawQty : 1;
+    } else if ((isRent || isCam) && rawQty <= 1 && area > 0) {
+      qty = area;
+    }
+
+    const monthly = ch.rate_period === "year" ? (rate * qty) / 12 : rate * qty;
+    if (isRent) baseRentRaw += monthly;
+    else if (isCam) camRaw += monthly;
+    else if (isParking) parkingRaw += monthly;
+    else if (comp === "electricity" || comp === "utility" || grp === "utility") meterUtilRaw += monthly;
+  }
+
+  const leaseStart = c.start_date && c.start_date > pStart ? c.start_date : pStart;
+  const leaseEnd = c.end_date && c.end_date < pEnd ? c.end_date : pEnd;
+  const stDate = new Date(leaseStart + "T00:00:00Z");
+  const enDate = new Date(leaseEnd + "T00:00:00Z");
+  const daysOccupied = Math.max(0, Math.min(daysInMonth, Math.round((enDate.getTime() - stDate.getTime()) / 86400000) + 1));
+  const leaseProration = leaseStart <= leaseEnd ? (daysOccupied >= daysInMonth ? 1 : daysOccupied / daysInMonth) : 0;
+
+  let rentProration = 0;
+  if (rentStartDate <= pEnd && rentStartDate <= leaseEnd) {
+    const activeRentStart = rentStartDate > pStart ? rentStartDate : pStart;
+    const rentSt = new Date(activeRentStart + "T00:00:00Z");
+    const rentEn = new Date(leaseEnd + "T00:00:00Z");
+    const activeRentDays = Math.max(0, Math.min(daysInMonth, Math.round((rentEn.getTime() - rentSt.getTime()) / 86400000) + 1));
+    rentProration = activeRentDays >= daysInMonth ? 1 : activeRentDays / daysInMonth;
+  }
+
+  const baseRentAmt = Math.round(baseRentRaw * rentProration);
+  const camAmt = meta.cam_payable_during_fitout
+    ? Math.round(camRaw * leaseProration)
+    : Math.round(camRaw * rentProration);
+  const parkingAmt = Math.round(parkingRaw * rentProration);
+  const meterUtilAmt = Math.round(meterUtilRaw * leaseProration);
+
+  return {
+    meta,
+    rentStartDate,
+    fitoutWaivedAll: rentStartDate > pEnd,
+    baseRentAmt,
+    camAmt,
+    parkingAmt,
+    meterUtilAmt,
+  };
+}
+
 export async function GET(req: Request) {
   try {
     if (!isAuthenticated(req)) {
@@ -67,82 +243,124 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Forbidden: Tenants cannot access billing run operations" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = !auth.isSuperAdmin ? await resolveScopedAccessTargets(scope, false) : null;
+    const orgFilter = <T,>(col: T) =>
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(col as any, scope.authorizedOrgIds)
+          : eq(col as any, auth.orgId);
+
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || "Oct-2026";
     const propertyId = searchParams.get("property_id");
     const { yyyyMm, pStart, pEnd, daysInMonth } = parsePeriodDates(period);
 
-    // 1. Run Pre-checks (Scoped strictly to this organization: RR-01)
+    const isPropertyAllowed = (propId?: string | null, recOrgId?: string | null) => {
+      if (propertyId && propertyId !== "all" && propId !== propertyId) return false;
+      if (auth.isSuperAdmin) return true;
+      if (scope.ownOrgId && recOrgId === scope.ownOrgId && (!propId || !scope.hasDelegatedAccess)) return true;
+      return scope.canAccessPropertyRecord({ recordOrgId: recOrgId, propertyId: propId });
+    };
+
+    // 1. Run Pre-checks (Scoped strictly to owner org / DB-delegated properties)
     // Pre-check 1: Flex contracts without approved seat count (AL-14)
-    const unapprovedSeatCounts = await db
+    const rawUnapprovedSeatCounts = await db
       .select()
       .from(seatCounts)
       .where(
         and(
-          eq(seatCounts.org_id, auth.orgId),
+          orgFilter(seatCounts.org_id),
           eq(seatCounts.period, period),
           sql`${seatCounts.status} != 'approved'`
         )
       );
+    const unapprovedSeatCounts = rawUnapprovedSeatCounts.filter(
+      (s) =>
+        isPropertyAllowed(s.property_id, s.org_id) &&
+        (!accessible || !s.contract_id || accessible.contractIds.has(s.contract_id))
+    );
 
     // Pre-check 2: Occupants without GSTIN (B2B check)
-    const occupantsNoGstin = await db
-      .select({ id: occupant.id, name: occupant.occupant_name })
+    const rawOccupantsNoGstin = await db
+      .select({ id: occupant.id, name: occupant.occupant_name, org_id: occupant.org_id })
       .from(occupant)
       .where(
         and(
-          eq(occupant.org_id, auth.orgId),
+          orgFilter(occupant.org_id),
           sql`${occupant.deleted_at} IS NULL`,
           or(sql`${occupant.gst_number} IS NULL`, sql`trim(${occupant.gst_number}) = ''`)
         )
       );
+    const occupantsNoGstin = rawOccupantsNoGstin
+      .filter((o) => {
+        if (auth.isSuperAdmin) return true;
+        if (scope.hasDelegatedAccess && !(scope.ownOrgId && o.org_id === scope.ownOrgId)) {
+          return accessible ? accessible.occupantIds.has(o.id) : false;
+        }
+        return true;
+      })
+      .map(({ id, name }) => ({ id, name }));
 
     // Pre-check 3: Active meters without readings for period (AL-15)
-    const allActiveMeters = await db
+    const rawActiveMeters = await db
       .select()
       .from(meters)
       .where(
         and(
-          eq(meters.org_id, auth.orgId),
+          orgFilter(meters.org_id),
           eq(meters.status, "active")
         )
       );
+    const allActiveMeters = rawActiveMeters.filter((m) => isPropertyAllowed(m.property_id, m.org_id));
 
-    const readingsInPeriod = await db
+    const rawReadingsInPeriod = await db
       .select()
       .from(meterReadings)
       .where(
         and(
-          eq(meterReadings.org_id, auth.orgId),
+          orgFilter(meterReadings.org_id),
           eq(meterReadings.period, period)
         )
       );
+    const readingsInPeriod = rawReadingsInPeriod.filter((r) => isPropertyAllowed(r.property_id, r.org_id));
 
     const loggedMeterIds = new Set(readingsInPeriod.map((r) => r.meter_id));
     const missingMetersCount = allActiveMeters.filter((m) => !loggedMeterIds.has(m.id)).length;
 
     // Pre-check 4: Unapplied escalations due on or before period end (AL-04)
-    const unappliedEscalations = await db
-      .select({ id: rentStep.id })
+    const rawUnappliedEscalations = await db
+      .select({ id: rentStep.id, contract_id: contractCharge.contract_id, org_id: rentStep.org_id })
       .from(rentStep)
+      .innerJoin(contractCharge, eq(rentStep.contract_charge_id, contractCharge.id))
       .where(
         and(
-          eq(rentStep.org_id, auth.orgId),
+          orgFilter(rentStep.org_id),
           sql`${rentStep.deleted_at} IS NULL`,
+          sql`${contractCharge.deleted_at} IS NULL`,
           ne(rentStep.status, "applied"),
+          sql`${rentStep.escalation_value}::numeric > 0`,
           sql`${rentStep.effective_date} <= ${pEnd}`
         )
       );
+    const unappliedEscalations = rawUnappliedEscalations.filter(
+      (u) => !accessible || accessible.contractIds.has(u.contract_id)
+    );
 
     // 2. Fetch existing invoices generated for this period
-    const existingInvoices = await db
+    const rawExistingInvoices = await db
       .select({
         id: invoice.id,
         invoice_number: invoice.invoice_number,
         invoice_date: invoice.invoice_date,
         occupant_id: invoice.occupant_id,
         contract_id: invoice.contract_id,
+        org_id: invoice.org_id,
+        property_id: sql<string | null>`COALESCE(${invoice.property_id}, ${property.id})`,
         occupant_name: occupant.occupant_name,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
         gross_total: invoice.gross_total,
         subtotal: invoice.subtotal,
         gst_amount: invoice.gst_amount,
@@ -150,19 +368,37 @@ export async function GET(req: Request) {
       })
       .from(invoice)
       .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
       .where(
         and(
-          eq(invoice.org_id, auth.orgId),
+          orgFilter(invoice.org_id),
           sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${yyyyMm}`
         )
       )
       .orderBy(desc(invoice.created_at));
 
+    const existingInvoices = rawExistingInvoices.filter((inv) => {
+      if (propertyId && propertyId !== "all" && inv.property_id !== propertyId) return false;
+      if (!auth.isSuperAdmin && scope.hasDelegatedAccess && inv.contract_id && accessible) {
+        return accessible.contractIds.has(inv.contract_id);
+      }
+      return scope.canAccessPropertyRecord({
+        recordOrgId: inv.org_id,
+        propertyId: inv.property_id,
+        occupantName: inv.occupant_name,
+        floorName: inv.floor_name,
+        spaceName: inv.space_name,
+      });
+    });
+
     // 3. Fetch active contracts to build the tenant-by-tenant billing verification grid
-    // RR-01: Scoped strictly to auth.orgId
+    // RR-01: Scoped to owned org + verified DB-delegated third-party properties
     // RR-03: Exclude contracts whose start_date is AFTER this billing period or whose end_date has expired
     const contractWhere = [
-      eq(contract.org_id, auth.orgId),
+      orgFilter(contract.org_id),
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.start_date} <= ${pEnd}`,
       or(sql`${contract.end_date} IS NULL`, sql`${contract.end_date} >= ${pStart}`),
@@ -176,20 +412,24 @@ export async function GET(req: Request) {
       contractWhere.push(eq(property.id, propertyId));
     }
 
-    const activeContracts = await db
+    const rawActiveContracts = await db
       .select({
         id: contract.id,
+        org_id: contract.org_id,
+        client_account_id: contract.client_account_id,
         contract_code: contract.contract_code,
         contract_status: contract.contract_status,
         start_date: contract.start_date,
         end_date: contract.end_date,
         commencement_date: contract.commencement_date,
+        source_row_id: contract.source_row_id,
         occupant_id: contract.occupant_id,
         occupant_name: occupant.occupant_name,
         occupant_gst: occupant.gst_number,
         space_id: contract.space_id,
         space_code: space.space_code,
         space_name: space.space_name,
+        floor_name: space.floor_name,
         area_sqft: space.chargeable_area_sqft,
         property_id: property.id,
         property_name: property.property_name,
@@ -203,112 +443,41 @@ export async function GET(req: Request) {
       .where(and(...contractWhere))
       .limit(50);
 
+    const activeContracts = rawActiveContracts.filter((c) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: c.org_id,
+        propertyId: c.property_id,
+        occupantName: c.occupant_name,
+        floorName: c.floor_name,
+        spaceName: c.space_name,
+      })
+    );
+
     const tenantBillings: any[] = [];
     let calculatedTaxable = 0;
     let calculatedGst = 0;
     let calculatedGross = 0;
 
     for (const c of activeContracts) {
-      // RR-03: Double check contract hasn't started yet
       if (c.start_date && c.start_date > pEnd) {
         continue;
       }
 
       const area = parseFloat(c.area_sqft || "0");
-      const charges = await db
-        .select()
-        .from(contractCharge)
-        .where(
-          and(
-            eq(contractCharge.contract_id, c.id),
-            sql`${contractCharge.deleted_at} IS NULL`
-          )
-        );
+      const computed = await computeContractPeriodCharges({
+        contractRow: c,
+        pStart,
+        pEnd,
+        daysInMonth,
+      });
+      const baseRentAmt = computed.baseRentAmt;
+      const camAmt = computed.camAmt;
+      const utilAmt = computed.parkingAmt + computed.meterUtilAmt;
 
-      let baseRentAmt = 0;
-      let camAmt = 0;
-      let utilAmt = 0;
-
-      for (const ch of charges) {
-        // Exclude charges whose start_date is in the future or end_date has expired
-        if (ch.start_date && ch.start_date > pEnd) continue;
-        if (ch.end_date && ch.end_date < pStart) continue;
-
-        let rate = parseFloat(ch.rate || "0");
-        // RR-01: Check active rentStep on or before pEnd
-        const activeSteps = await db
-          .select({ rate: rentStep.rate, step_no: rentStep.step_no })
-          .from(rentStep)
-          .where(
-            and(
-              eq(rentStep.contract_charge_id, ch.id),
-              sql`${rentStep.deleted_at} IS NULL`,
-              sql`${rentStep.effective_date} <= ${pEnd}`
-            )
-          )
-          .orderBy(desc(rentStep.step_no), desc(rentStep.effective_date))
-          .limit(1);
-
-        if (activeSteps.length > 0 && activeSteps[0].rate) {
-          const steppedRate = parseFloat(activeSteps[0].rate);
-          if (steppedRate > 0) {
-            rate = steppedRate;
-          }
-        }
-        // RR-06: If calc_basis is per_area or rate looks like a PSF rate (< 500) and quantity_basis is empty or 1, multiply by area!
-        let qty = parseFloat(ch.quantity_basis || "0");
-        if ((ch.calc_basis as string) === "per_area" || (ch.calc_basis as string) === "per_sqft" || (rate > 0 && rate < 1000 && qty <= 1 && area > 0)) {
-          qty = area;
-        } else if (qty <= 0) {
-          qty = 1;
-        }
-
-        const monthly = ch.rate_period === "year" ? (rate * qty) / 12 : rate * qty;
-        if (ch.component === "base_rent" || ch.invoice_group === "rent") {
-          baseRentAmt += monthly;
-        } else if (ch.component === "cam" || ch.invoice_group === "cam") {
-          camAmt += monthly;
-        } else if (ch.component === "electricity" || ch.component === "utility" || ch.invoice_group === "utility") {
-          utilAmt += monthly;
-        }
-      }
-
-      // Calendar-day proration for leases starting or ending mid-period
-      const leaseStart = c.start_date && c.start_date > pStart ? c.start_date : pStart;
-      const leaseEnd = c.end_date && c.end_date < pEnd ? c.end_date : pEnd;
-      const stDate = new Date(leaseStart + "T00:00:00Z");
-      const enDate = new Date(leaseEnd + "T00:00:00Z");
-      const daysOccupied = Math.max(0, Math.min(daysInMonth, Math.round((enDate.getTime() - stDate.getTime()) / (1000 * 60 * 60 * 24)) + 1));
-      const generalProrationFactor = daysOccupied >= daysInMonth ? 1 : daysOccupied / daysInMonth;
-
-      camAmt = Math.round(camAmt * generalProrationFactor);
-      utilAmt = Math.round(utilAmt * generalProrationFactor);
-
-      // RR-04: Rent-Free Fitout Period & Mid-Month Commencement Proration
-      const rentStartDate = c.commencement_date && c.commencement_date > (c.start_date || pStart)
-        ? c.commencement_date
-        : (c.start_date || pStart);
-
-      if (rentStartDate > pEnd) {
-        // Rent has not yet commenced (100% rent-free fitout in this period)
-        baseRentAmt = 0;
-      } else if (rentStartDate > pStart || (c.end_date && c.end_date < pEnd)) {
-        // Prorate base rent for active rent days
-        const rentSt = new Date(rentStartDate + "T00:00:00Z");
-        const rentEn = new Date((c.end_date && c.end_date < pEnd ? c.end_date : pEnd) + "T00:00:00Z");
-        const activeRentDays = Math.max(0, Math.min(daysInMonth, Math.round((rentEn.getTime() - rentSt.getTime()) / (1000 * 60 * 60 * 24)) + 1));
-        const rentProrationFactor = activeRentDays / daysInMonth;
-        baseRentAmt = Math.round(baseRentAmt * rentProrationFactor);
-      } else {
-        baseRentAmt = Math.round(baseRentAmt);
-      }
-
-      // RR-01/RR-06: NEVER invent fabricated numbers. If no charges entered, amounts remain 0!
       const subtotal = Math.round(baseRentAmt + camAmt + utilAmt);
       const gst = Math.round(subtotal * 0.18);
       const gross = subtotal + gst;
 
-      // Find if an invoice is already generated for this contract
       const matchingInv = existingInvoices.find((inv) => inv.contract_id === c.id);
 
       calculatedTaxable += matchingInv ? Number(matchingInv.subtotal || 0) : subtotal;
@@ -329,6 +498,9 @@ export async function GET(req: Request) {
         contract_rent: baseRentAmt,
         contract_cam: camAmt,
         contract_utility: utilAmt,
+        fitout_waived: computed.fitoutWaivedAll && subtotal === 0,
+        cam_payable_during_fitout: computed.meta.cam_payable_during_fitout,
+        rcd_date: computed.rentStartDate,
         taxable_total: matchingInv ? Number(matchingInv.subtotal) : subtotal,
         gst_total: matchingInv ? Number(matchingInv.gst_amount) : gst,
         gross_total: matchingInv ? Number(matchingInv.gross_total) : gross,
@@ -500,6 +672,53 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Forbidden: Tenants cannot trigger billing runs" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = !auth.isSuperAdmin ? await resolveScopedAccessTargets(scope, false) : null;
+    const orgFilter = <T,>(col: T) =>
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(col as any, scope.authorizedOrgIds)
+          : eq(col as any, auth.orgId);
+
+    const fetchScopedDraftInvoices = async (periodYyyyMm?: string) => {
+      const conds = [orgFilter(invoice.org_id), eq(invoice.status, "draft")];
+      if (periodYyyyMm) {
+        conds.push(sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${periodYyyyMm}`);
+      }
+      const rows = await db
+        .select({
+          inv: invoice,
+          resolved_property_id: sql<string | null>`COALESCE(${invoice.property_id}, ${property.id})`,
+          occupant_name: occupant.occupant_name,
+          floor_name: space.floor_name,
+          space_name: space.space_name,
+        })
+        .from(invoice)
+        .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+        .leftJoin(contract, eq(invoice.contract_id, contract.id))
+        .leftJoin(space, eq(contract.space_id, space.id))
+        .leftJoin(building, eq(space.building_id, building.id))
+        .leftJoin(property, eq(building.property_id, property.id))
+        .where(and(...conds));
+
+      return rows
+        .filter((r) => {
+          if (auth.isSuperAdmin) return true;
+          if (scope.hasDelegatedAccess && accessible && r.inv.contract_id) {
+            return accessible.contractIds.has(r.inv.contract_id);
+          }
+          return scope.canAccessPropertyRecord({
+            recordOrgId: r.inv.org_id,
+            propertyId: r.resolved_property_id,
+            occupantName: r.occupant_name,
+            floorName: r.floor_name,
+            spaceName: r.space_name,
+          });
+        })
+        .map((r) => r.inv);
+    };
+
     const body = await req.json();
 
     const {
@@ -526,147 +745,167 @@ export async function POST(req: Request) {
     const fy = getFiscalYear(new Date());
 
     if (action === "approve") {
-      await db
-        .update(invoice)
-        .set({ status: "issued" })
-        .where(
-          and(
-            eq(invoice.org_id, auth.orgId),
-            eq(invoice.status, "draft")
-          )
-        );
+      const scopedDrafts = await fetchScopedDraftInvoices();
+      for (const d of scopedDrafts) {
+        const pmRights = resolvePropertyRightsForScope(scope, {
+          propertyId: d.property_id,
+          recordOrgId: d.org_id,
+          isSuperAdmin: auth.isSuperAdmin,
+        });
+        if (pmRights?.monthlyInvoicing === "restricted") {
+          return NextResponse.json(
+            { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
+            { status: 403 }
+          );
+        }
+        if (pmRights?.monthlyInvoicing === "draft_only") {
+          return NextResponse.json(
+            { error: "Draft Only: Property Owner approval is required to finalize or issue invoices." },
+            { status: 403 }
+          );
+        }
+      }
+      const draftIds = scopedDrafts.map((d) => d.id);
+      if (draftIds.length > 0) {
+        await db
+          .update(invoice)
+          .set({ status: "issued" })
+          .where(inArray(invoice.id, draftIds));
+      }
       return NextResponse.json({
         success: true,
         message: `Billing run for ${period} approved and ready for dispatch.`,
       });
     }
 
-    // Query primary billing entity for bank coordinates stamped on invoice & emails
+    // Query org-scoped bank details for invoice email remittance block
+    const bankOrgId = scope.delegatedProperties[0]?.ownerOrgId || auth.orgId;
     let primaryBankName = "";
     let primaryBankAcc = "";
     let primaryBankIfsc = "";
     let primaryBeneficiary = "";
     try {
-      const [primaryBe] = await db
-        .select()
-        .from(billingEntities)
-        .where(
-          and(
-            eq(billingEntities.orgId, auth.orgId),
-            eq(billingEntities.isDefault, true)
-          )
-        )
-        .limit(1);
-      if (primaryBe) {
-        primaryBankName = primaryBe.bankName || "";
-        primaryBankAcc = primaryBe.bankAccountNumber || "";
-        primaryBankIfsc = primaryBe.bankIfsc || "";
-        primaryBeneficiary = primaryBe.legalName || "";
+      const orgBank = await resolveLandlordBankDetails(bankOrgId);
+      if (orgBank.configured && orgBank.account_number) {
+        primaryBankName = orgBank.bank_name || "";
+        primaryBankAcc = orgBank.account_number || "";
+        primaryBankIfsc = orgBank.ifsc_code || "";
+        primaryBeneficiary = orgBank.spv_name || "";
       }
     } catch (e) {}
 
     if (action === "issue") {
-      const existingDrafts = await db
-        .select()
-        .from(invoice)
-        .where(
-          and(
-            eq(invoice.org_id, auth.orgId),
-            eq(invoice.status, "draft"),
-            sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${yyyyMm}`
-          )
-        );
+      const isBuffer = dispatch_mode === "buffer";
+      const existingDrafts = await fetchScopedDraftInvoices(yyyyMm);
+
+      for (const d of existingDrafts) {
+        const pmRights = resolvePropertyRightsForScope(scope, {
+          propertyId: d.property_id,
+          recordOrgId: d.org_id,
+          isSuperAdmin: auth.isSuperAdmin,
+        });
+        if (pmRights?.monthlyInvoicing === "restricted") {
+          return NextResponse.json(
+            { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
+            { status: 403 }
+          );
+        }
+        if (pmRights?.monthlyInvoicing === "draft_only") {
+          return NextResponse.json(
+            { error: "Draft Only: Property Owner approval is required before issuing invoices." },
+            { status: 403 }
+          );
+        }
+      }
 
       if (existingDrafts.length > 0) {
-        await db
-          .update(invoice)
-          .set({ status: "issued", sent_at: new Date() })
-          .where(
-            and(
-              eq(invoice.org_id, auth.orgId),
-              eq(invoice.status, "draft"),
-              sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${yyyyMm}`
-            )
-          );
-
-        // Dispatch emails to each tenant
-        for (const d of existingDrafts) {
-          if (d.occupant_id) {
-            try {
-              const [occ] = await db
-                .select({ email: occupant.email, name: occupant.occupant_name })
-                .from(occupant)
-                .where(eq(occupant.id, d.occupant_id));
-              const recipientEmail = occ?.email ? String(occ.email).trim() : "";
-              if (!recipientEmail || !recipientEmail.includes("@")) {
-                continue;
-              }
-              const invoiceDateStr = d.invoice_date ? String(d.invoice_date).split("T")[0] : new Date().toISOString().split("T")[0];
-              const dueDateStr = d.due_date ? String(d.due_date).split("T")[0] : (() => {
-                const dt = new Date(invoiceDateStr);
-                dt.setDate(dt.getDate() + 10);
-                return dt.toISOString().split("T")[0];
-              })();
-              await sendInvoiceNotificationEmail({
-                to: recipientEmail,
-                tenantName: occ?.name || "Commercial Tenant",
-                invoiceNumber: d.invoice_number,
-                grossTotal: d.gross_total,
-                dueDate: dueDateStr,
-                invoiceDate: invoiceDateStr,
-                bankName: primaryBankName,
-                bankAccountNumber: primaryBankAcc,
-                bankIfsc: primaryBankIfsc,
-                beneficiaryName: primaryBeneficiary,
-                portalUrl: `${process.env.NEXT_PUBLIC_APP_URL || "https://www.officex.pro"}/portal/invoices`,
-              }).catch((e) => console.warn("[Email dispatch notice]:", e?.message));
-            } catch (e) {}
-          }
+        if (isBuffer) {
+          const bufRes = await queueInvoicesIntoOwnerBuffer({
+            orgId: existingDrafts[0]?.org_id || bankOrgId,
+            periodMonth: yyyyMm,
+            invoices: existingDrafts.map((d) => ({
+              id: d.id,
+              invoice_number: d.invoice_number,
+              contract_id: d.contract_id,
+              occupant_id: d.occupant_id,
+              gross_total: d.gross_total,
+              subtotal: d.subtotal || 0,
+              gst_amount: d.gst_amount || 0,
+            })),
+            actorUserId: auth.userId,
+          });
+          return NextResponse.json({
+            success: true,
+            message: `✓ ${existingDrafts.length} draft invoice(s) queued in 2-Hour Owner Review Buffer. Auto-dispatch scheduled at ${formatIstDateTimeLabel(new Date(bufRes.releaseAtIso))} unless paused or edited.`,
+            buffer_active: true,
+            buffer_hours: 2,
+            release_at: bufRes.releaseAtIso,
+            owner_notified: true,
+            count: existingDrafts.length,
+          });
         }
 
-        const isBuffer = dispatch_mode === "buffer";
+        for (const d of existingDrafts) {
+          await issueAndNotifyInvoice({ invoiceId: d.id });
+        }
+
         return NextResponse.json({
           success: true,
-          message: isBuffer
-            ? `✓ Invoices generated & queued for dispatch. 2-Hour Review Buffer active. Notice dispatched to Owner via WhatsApp/Email. Invoices will automatically release to tenants in 120 minutes.`
-            : `✓ Invoices issued and immediately dispatched to Tenant Dashboard & Email!`,
-          buffer_active: isBuffer,
-          buffer_hours: isBuffer ? 2 : 0,
+          message: `✓ Invoices issued and immediately dispatched to Tenant Dashboard & Email!`,
+          buffer_active: false,
+          buffer_hours: 0,
           owner_notified: true,
           count: existingDrafts.length,
         });
       }
-      // If no drafts exist yet, proceed below to generate and issue them in one pass!
+      // If no drafts exist yet, proceed below to generate and either queue into 2h buffer or issue immediately!
     }
 
-    const targetStatus = action === "issue" ? "issued" : "draft";
+    if (
+      !auth.isSuperAdmin &&
+      scope.hasDelegatedAccess &&
+      scope.delegatedProperties.every((d) => d.rightsConfig.monthlyInvoicing === "restricted")
+    ) {
+      // Check if user also has non-delegated ownOrg properties before blocking wholesale
+      const ownedProps = scope.ownOrgId
+        ? await db
+            .select({ id: property.id })
+            .from(property)
+            .where(and(eq(property.org_id, scope.ownOrgId), sql`${property.deleted_at} IS NULL`))
+            .limit(1)
+        : [];
+      if (ownedProps.length === 0) {
+        return NextResponse.json(
+          { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
+          { status: 403 }
+        );
+      }
+    }
 
-    // Clean up any stale draft runs for this period
-    const existingDrafts = await db
-      .select({ id: invoice.id })
-      .from(invoice)
-      .where(
-        and(
-          eq(invoice.org_id, auth.orgId),
-          eq(invoice.status, "draft"),
-          sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${yyyyMm}`
-        )
-      );
+    const isBufferDispatch = action === "issue" && dispatch_mode === "buffer";
+    const targetStatus = action === "issue" && !isBufferDispatch ? "issued" : "draft";
+
+    // Clean up any stale draft runs ONLY for authorized/delegated properties for this period
+    const existingDrafts = await fetchScopedDraftInvoices(yyyyMm);
     for (const d of existingDrafts) {
       await db.delete(invoice_line).where(eq(invoice_line.invoice_id, d.id)).catch(() => {});
       await db.delete(invoice).where(eq(invoice.id, d.id)).catch(() => {});
     }
 
     // 1. Fetch active contracts to bill along with property location and occupant GSTIN
-    // RR-01: Scoped strictly to auth.orgId
+    // RR-01: Scoped to owned org + verified DB-delegated third-party properties
     // RR-03: Exclude contracts whose start_date is AFTER this billing period
-    const activeContracts = await db
+    const rawPostContracts = await db
       .select({
         id: contract.id,
+        org_id: contract.org_id,
+        client_account_id: contract.client_account_id,
         contract_code: contract.contract_code,
         start_date: contract.start_date,
         end_date: contract.end_date,
         commencement_date: contract.commencement_date,
+        notice_period_days: contract.notice_period_days,
+        source_row_id: contract.source_row_id,
         occupant_id: contract.occupant_id,
         occupant_name: occupant.occupant_name,
         occupant_email: occupant.email,
@@ -674,6 +913,7 @@ export async function POST(req: Request) {
         deposit_amount_inr: contract.deposit_amount_inr,
         space_id: contract.space_id,
         space_name: space.space_name,
+        floor_name: space.floor_name,
         area_sqft: space.chargeable_area_sqft,
         property_id: property.id,
         property_name: property.property_name,
@@ -686,7 +926,7 @@ export async function POST(req: Request) {
       .leftJoin(property, eq(building.property_id, property.id))
       .where(
         and(
-          eq(contract.org_id, auth.orgId),
+          orgFilter(contract.org_id),
           sql`${contract.deleted_at} IS NULL`,
           sql`${contract.start_date} <= ${pEnd}`,
           or(sql`${contract.end_date} IS NULL`, sql`${contract.end_date} >= ${pStart}`),
@@ -698,6 +938,49 @@ export async function POST(req: Request) {
         )
       )
       .limit(50);
+
+    const scopedContracts = rawPostContracts.filter((c) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: c.org_id,
+        propertyId: c.property_id,
+        occupantName: c.occupant_name,
+        floorName: c.floor_name,
+        spaceName: c.space_name,
+      })
+    );
+
+    const activeContracts = scopedContracts.filter((c) => {
+      const pmRights = resolvePropertyRightsForScope(scope, {
+        propertyId: c.property_id,
+        recordOrgId: c.org_id,
+        isSuperAdmin: auth.isSuperAdmin,
+      });
+      return pmRights?.monthlyInvoicing !== "restricted";
+    });
+
+    if (scopedContracts.length > 0 && activeContracts.length === 0) {
+      return NextResponse.json(
+        { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
+        { status: 403 }
+      );
+    }
+
+    if (action === "issue") {
+      const hasDraftOnly = activeContracts.some((c) => {
+        const pmRights = resolvePropertyRightsForScope(scope, {
+          propertyId: c.property_id,
+          recordOrgId: c.org_id,
+          isSuperAdmin: auth.isSuperAdmin,
+        });
+        return pmRights?.monthlyInvoicing === "draft_only";
+      });
+      if (hasDraftOnly) {
+        return NextResponse.json(
+          { error: "Draft Only: Property Owner approval is required before issuing invoices." },
+          { status: 403 }
+        );
+      }
+    }
 
     const generatedInvoices = [];
     
@@ -749,114 +1032,48 @@ export async function POST(req: Request) {
       const occStateCode = occupantGst.length >= 2 ? occupantGst.slice(0, 2) : propStateCode;
       const isInterState = occStateCode !== propStateCode;
 
-      const area = parseFloat(c.area_sqft || "0");
+      const computed = await computeContractPeriodCharges({
+        contractRow: c,
+        pStart,
+        pEnd,
+        daysInMonth,
+      });
+      const baseRentAmt = computed.baseRentAmt;
+      const camAmt = computed.camAmt;
+      const parkingAmt = computed.parkingAmt;
+      let meterUtilAmt = computed.meterUtilAmt;
 
-      // 1. Fetch real contract charges for this contract
-      const charges = await db
-        .select()
-        .from(contractCharge)
-        .where(
-          and(
-            eq(contractCharge.contract_id, c.id),
-            sql`${contractCharge.deleted_at} IS NULL`
-          )
-        );
-
-      let baseRentAmt = 0;
-      let camAmt = 0;
-      let utilAmt = 0;
-
-      for (const ch of charges) {
-        // Exclude charges whose start_date is in the future or end_date has expired
-        if (ch.start_date && ch.start_date > pEnd) continue;
-        if (ch.end_date && ch.end_date < pStart) continue;
-
-        let rate = parseFloat(ch.rate || "0");
-        // RR-01: Check active rentStep on or before pEnd
-        const activeSteps = await db
-          .select({ rate: rentStep.rate, step_no: rentStep.step_no })
-          .from(rentStep)
-          .where(
-            and(
-              eq(rentStep.contract_charge_id, ch.id),
-              sql`${rentStep.deleted_at} IS NULL`,
-              sql`${rentStep.effective_date} <= ${pEnd}`
-            )
-          )
-          .orderBy(desc(rentStep.step_no), desc(rentStep.effective_date))
-          .limit(1);
-
-        if (activeSteps.length > 0 && activeSteps[0].rate) {
-          const steppedRate = parseFloat(activeSteps[0].rate);
-          if (steppedRate > 0) {
-            rate = steppedRate;
-          }
-        }
-        // RR-06: For CAM or area-based charges, multiply rate by area when quantity basis is empty or 1
-        let qty = parseFloat(ch.quantity_basis || "0");
-        if ((ch.calc_basis as string) === "per_area" || (ch.calc_basis as string) === "per_sqft" || (rate > 0 && rate < 1000 && qty <= 1 && area > 0)) {
-          qty = area;
-        } else if (qty <= 0) {
-          qty = 1;
-        }
-
-        const fullMonthly = ch.rate_period === "year" ? (rate * qty) / 12 : rate * qty;
-        if (ch.component === "base_rent" || ch.invoice_group === "rent") {
-          baseRentAmt += fullMonthly;
-        } else if (ch.component === "cam" || ch.invoice_group === "cam") {
-          camAmt += fullMonthly;
-        } else if (ch.component === "electricity" || ch.component === "utility" || ch.invoice_group === "utility") {
-          utilAmt += fullMonthly;
-        }
+      // RR-08: Real meter readings for utilities scoped to this contract's space (preserve parking charges)
+      const targetOrgId = c.org_id || auth.orgId;
+      const targetClientAccountId = c.client_account_id || auth.clientAccountId;
+      await ensureTenantOrgRecord(targetOrgId, targetClientAccountId);
+      if (c.property_id) {
+        await ensureLegacyPropertyRecord(c.property_id);
       }
-
-      // Calendar-day proration for leases starting or ending mid-period
-      const leaseStart = c.start_date && c.start_date > pStart ? c.start_date : pStart;
-      const leaseEnd = c.end_date && c.end_date < pEnd ? c.end_date : pEnd;
-      const stDate = new Date(leaseStart + "T00:00:00Z");
-      const enDate = new Date(leaseEnd + "T00:00:00Z");
-      const daysOccupied = Math.max(0, Math.min(daysInMonth, Math.round((enDate.getTime() - stDate.getTime()) / (1000 * 60 * 60 * 24)) + 1));
-      const generalProrationFactor = daysOccupied >= daysInMonth ? 1 : daysOccupied / daysInMonth;
-
-      camAmt = Math.round(camAmt * generalProrationFactor);
-      utilAmt = Math.round(utilAmt * generalProrationFactor);
-
-      // RR-04: Rent-Free Fitout Period & Mid-Month Commencement Proration
-      const rentStartDate = c.commencement_date && c.commencement_date > (c.start_date || pStart)
-        ? c.commencement_date
-        : (c.start_date || pStart);
-
-      if (rentStartDate > pEnd) {
-        // Rent has not yet commenced (100% rent-free fitout in this period)
-        baseRentAmt = 0;
-      } else if (rentStartDate > pStart || (c.end_date && c.end_date < pEnd)) {
-        // Prorate base rent for active rent days
-        const rentSt = new Date(rentStartDate + "T00:00:00Z");
-        const rentEn = new Date((c.end_date && c.end_date < pEnd ? c.end_date : pEnd) + "T00:00:00Z");
-        const activeRentDays = Math.max(0, Math.min(daysInMonth, Math.round((rentEn.getTime() - rentSt.getTime()) / (1000 * 60 * 60 * 24)) + 1));
-        const rentProrationFactor = activeRentDays / daysInMonth;
-        baseRentAmt = Math.round(baseRentAmt * rentProrationFactor);
-      } else {
-        baseRentAmt = Math.round(baseRentAmt);
-      }
-
-      // RR-08: Real meter readings for utilities scoped to this contract's space (no cross-tenant leakage!)
       if (c.space_id) {
         const [latestReading] = await db
           .select()
           .from(meterReadings)
           .where(
             and(
-              eq(meterReadings.org_id, auth.orgId),
+              eq(meterReadings.org_id, targetOrgId),
               eq(meterReadings.period, period),
               eq(meterReadings.space_id, c.space_id)
             )
           )
           .limit(1);
         if (latestReading?.amount) {
-          utilAmt = parseFloat(latestReading.amount);
+          meterUtilAmt = parseFloat(latestReading.amount);
         }
       }
+
+      const utilAmt = parkingAmt + meterUtilAmt;
+      const contractDueDate = customDueDate || computeInvoiceDueDateYmd(
+        pStart,
+        computed.meta.payment_terms,
+        c.notice_period_days,
+        computed.meta.cam_payable_during_fitout ? c.start_date : computed.rentStartDate
+      ) || calculatedDueDate;
 
       // Check for user-specified manual adjustments / concessions for this tenant
       const adjustmentObj = adjustments && adjustments[c.id] ? adjustments[c.id] : null;
@@ -864,9 +1081,12 @@ export async function POST(req: Request) {
       const adjReason = adjustmentObj?.reason || "Special rental concession / adjustment";
 
       if (consolidate) {
-        // Consolidated single invoice per contract
-        const invNum = `INV-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
+        // Consolidated single invoice per contract — skip ₹0 empty fit-out periods
         const subtotal = Math.max(0, baseRentAmt + camAmt + utilAmt + adjAmount);
+        if (subtotal <= 0) {
+          continue;
+        }
+        const invNum = `INV-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
         const rentTax = Math.round(baseRentAmt * 0.18);
         const camTax = Math.round(camAmt * 0.18);
         const utilTax = Math.round(utilAmt * 0.18);
@@ -877,14 +1097,15 @@ export async function POST(req: Request) {
         const [createdInv] = await db
           .insert(invoice)
           .values({
-            org_id: auth.orgId,
-            client_account_id: auth.clientAccountId,
+            org_id: targetOrgId,
+            client_account_id: targetClientAccountId,
             contract_id: c.id,
             occupant_id: c.occupant_id,
+            property_id: c.property_id || null,
             invoice_number: invNum,
             fy_year: fy,
             invoice_date: invoice_date,
-            due_date: calculatedDueDate,
+            due_date: contractDueDate,
             period_start: pStart,
             period_end: pEnd,
             base_rent: String(baseRentAmt),
@@ -903,55 +1124,67 @@ export async function POST(req: Request) {
           .returning();
 
         // Line 1: Base Rent
-        await db.insert(invoice_line).values({
-          org_id: auth.orgId,
-          client_account_id: auth.clientAccountId,
-          invoice_id: createdInv.id,
-          description: `Commercial Space Lease Rental (SAC: 997212) - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
-          quantity: "1.00",
-          rate: String(baseRentAmt),
-          amount_inr: String(baseRentAmt),
-          tax_rate_percent: "18.00",
-          tax_amount_inr: String(rentTax),
-          created_by: auth.userId,
-          updated_by: auth.userId,
-        });
+        if (baseRentAmt > 0) {
+          await db.insert(invoice_line).values({
+            org_id: targetOrgId,
+            client_account_id: targetClientAccountId,
+            invoice_id: createdInv.id,
+            description: `Commercial Space Lease Rental (SAC: 997212) - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
+            quantity: "1.00",
+            rate: String(baseRentAmt),
+            amount_inr: String(baseRentAmt),
+            tax_rate_percent: "18.00",
+            tax_amount_inr: String(rentTax),
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          });
+        }
 
         // Line 2: CAM
-        await db.insert(invoice_line).values({
-          org_id: auth.orgId,
-          client_account_id: auth.clientAccountId,
-          invoice_id: createdInv.id,
-          description: `Common Area Maintenance (CAM) & Facilities (SAC: 997221) - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
-          quantity: "1.00",
-          rate: String(camAmt),
-          amount_inr: String(camAmt),
-          tax_rate_percent: "18.00",
-          tax_amount_inr: String(camTax),
-          created_by: auth.userId,
-          updated_by: auth.userId,
-        });
+        if (camAmt > 0) {
+          await db.insert(invoice_line).values({
+            org_id: targetOrgId,
+            client_account_id: targetClientAccountId,
+            invoice_id: createdInv.id,
+            description: `Common Area Maintenance (CAM) & Facilities (SAC: 997221) - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
+            quantity: "1.00",
+            rate: String(camAmt),
+            amount_inr: String(camAmt),
+            tax_rate_percent: "18.00",
+            tax_amount_inr: String(camTax),
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          });
+        }
 
-        // Line 3: Utilities
-        await db.insert(invoice_line).values({
-          org_id: auth.orgId,
-          client_account_id: auth.clientAccountId,
-          invoice_id: createdInv.id,
-          description: `Metered Utilities Recovery (SAC: 9969) - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
-          quantity: "1.00",
-          rate: String(utilAmt),
-          amount_inr: String(utilAmt),
-          tax_rate_percent: "18.00",
-          tax_amount_inr: String(utilTax),
-          created_by: auth.userId,
-          updated_by: auth.userId,
-        });
+        // Line 3: Parking / Metered Utilities
+        if (utilAmt > 0) {
+          const utilLabel =
+            parkingAmt > 0 && meterUtilAmt > 0
+              ? "Parking & Metered Utilities Recovery (SAC: 9967/9969)"
+              : parkingAmt > 0
+                ? "Reserved Parking & Slot Charges (SAC: 9967)"
+                : "Metered Utilities Recovery (SAC: 9969)";
+          await db.insert(invoice_line).values({
+            org_id: targetOrgId,
+            client_account_id: targetClientAccountId,
+            invoice_id: createdInv.id,
+            description: `${utilLabel} - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
+            quantity: "1.00",
+            rate: String(utilAmt),
+            amount_inr: String(utilAmt),
+            tax_rate_percent: "18.00",
+            tax_amount_inr: String(utilTax),
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          });
+        }
 
         // Line 4 (Optional): Manual Concession or Adjustment
         if (adjAmount !== 0) {
           await db.insert(invoice_line).values({
-            org_id: auth.orgId,
-            client_account_id: auth.clientAccountId,
+            org_id: targetOrgId,
+            client_account_id: targetClientAccountId,
             invoice_id: createdInv.id,
             description: `Manual Adjustment / Concession: ${adjReason} (SAC: 997212)`,
             quantity: "1.00",
@@ -974,7 +1207,7 @@ export async function POST(req: Request) {
             propertyName: c.property_name || "Commercial Centre",
             spaceName: c.space_name || "Commercial Space",
             grossTotal: gross,
-            dueDate: calculatedDueDate,
+            dueDate: contractDueDate,
             invoiceDate: invoice_date,
             bankName: primaryBankName,
             bankAccountNumber: primaryBankAcc,
@@ -984,24 +1217,25 @@ export async function POST(req: Request) {
           }).catch((err) => console.warn("[Billing Email Dispatch Notice]:", err?.message));
         }
       } else {
-        // SPLIT INVOICES MODE: Separate invoices for Rent, CAM, and Utility
-        if (include_groups.includes("rent")) {
+        // SPLIT INVOICES MODE: Separate invoices for Rent, CAM, and Utility (skip ₹0 fit-out groups)
+        const finalRent = Math.max(0, baseRentAmt + adjAmount);
+        if (include_groups.includes("rent") && finalRent > 0) {
           const invRentNum = `INV-RENT-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
-          const finalRent = Math.max(0, baseRentAmt + adjAmount);
           const gst = Math.round(finalRent * 0.18);
           const gross = finalRent + gst;
 
           const [rentInv] = await db
             .insert(invoice)
             .values({
-              org_id: auth.orgId,
-              client_account_id: auth.clientAccountId,
+              org_id: targetOrgId,
+              client_account_id: targetClientAccountId,
               contract_id: c.id,
               occupant_id: c.occupant_id,
+              property_id: c.property_id || null,
               invoice_number: invRentNum,
               fy_year: fy,
               invoice_date: invoice_date,
-              due_date: calculatedDueDate,
+              due_date: contractDueDate,
               period_start: pStart,
               period_end: pEnd,
               base_rent: String(finalRent),
@@ -1018,8 +1252,8 @@ export async function POST(req: Request) {
             .returning();
 
           await db.insert(invoice_line).values({
-            org_id: auth.orgId,
-            client_account_id: auth.clientAccountId,
+            org_id: targetOrgId,
+            client_account_id: targetClientAccountId,
             invoice_id: rentInv.id,
             description: `Commercial Space Lease Rental (SAC: 997212) ${adjAmount !== 0 ? `[Adj: ${adjReason}] ` : ""}[POS: ${occStateCode} • ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}]`,
             quantity: "1.00",
@@ -1041,7 +1275,7 @@ export async function POST(req: Request) {
               propertyName: c.property_name || "Commercial Centre",
               spaceName: c.space_name || "Commercial Space",
               grossTotal: gross,
-              dueDate: calculatedDueDate,
+              dueDate: contractDueDate,
               invoiceDate: invoice_date,
               bankName: primaryBankName,
               bankAccountNumber: primaryBankAcc,
@@ -1052,7 +1286,7 @@ export async function POST(req: Request) {
           }
         }
 
-        if (include_groups.includes("cam")) {
+        if (include_groups.includes("cam") && camAmt > 0) {
           const invCamNum = `INV-CAM-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
           const gst = Math.round(camAmt * 0.18);
           const gross = camAmt + gst;
@@ -1060,14 +1294,15 @@ export async function POST(req: Request) {
           const [camInv] = await db
             .insert(invoice)
             .values({
-              org_id: auth.orgId,
-              client_account_id: auth.clientAccountId,
+              org_id: targetOrgId,
+              client_account_id: targetClientAccountId,
               contract_id: c.id,
               occupant_id: c.occupant_id,
+              property_id: c.property_id || null,
               invoice_number: invCamNum,
               fy_year: fy,
               invoice_date: invoice_date,
-              due_date: calculatedDueDate,
+              due_date: contractDueDate,
               period_start: pStart,
               period_end: pEnd,
               cam_charges: String(camAmt),
@@ -1083,8 +1318,8 @@ export async function POST(req: Request) {
             .returning();
 
           await db.insert(invoice_line).values({
-            org_id: auth.orgId,
-            client_account_id: auth.clientAccountId,
+            org_id: targetOrgId,
+            client_account_id: targetClientAccountId,
             invoice_id: camInv.id,
             description: `Common Area Maintenance (CAM) & Operations (SAC: 997221) [POS: ${occStateCode} • ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}]`,
             quantity: "1.00",
@@ -1106,7 +1341,7 @@ export async function POST(req: Request) {
               propertyName: c.property_name || "Commercial Centre",
               spaceName: c.space_name || "Commercial Space",
               grossTotal: gross,
-              dueDate: calculatedDueDate,
+              dueDate: contractDueDate,
               invoiceDate: invoice_date,
               bankName: primaryBankName,
               bankAccountNumber: primaryBankAcc,
@@ -1117,7 +1352,7 @@ export async function POST(req: Request) {
           }
         }
 
-        if (include_groups.includes("electricity")) {
+        if (include_groups.includes("electricity") && utilAmt > 0) {
           const invUtilNum = `INV-UTIL-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
           const gst = Math.round(utilAmt * 0.18);
           const gross = utilAmt + gst;
@@ -1125,14 +1360,15 @@ export async function POST(req: Request) {
           const [utilInv] = await db
             .insert(invoice)
             .values({
-              org_id: auth.orgId,
-              client_account_id: auth.clientAccountId,
+              org_id: targetOrgId,
+              client_account_id: targetClientAccountId,
               contract_id: c.id,
               occupant_id: c.occupant_id,
+              property_id: c.property_id || null,
               invoice_number: invUtilNum,
               fy_year: fy,
               invoice_date: invoice_date,
-              due_date: calculatedDueDate,
+              due_date: contractDueDate,
               period_start: pStart,
               period_end: pEnd,
               utility_charges: String(utilAmt),
@@ -1148,8 +1384,8 @@ export async function POST(req: Request) {
             .returning();
 
           await db.insert(invoice_line).values({
-            org_id: auth.orgId,
-            client_account_id: auth.clientAccountId,
+            org_id: targetOrgId,
+            client_account_id: targetClientAccountId,
             invoice_id: utilInv.id,
             description: `Metered Utilities Recovery (SAC: 9969) [POS: ${occStateCode} • ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}]`,
             quantity: "1.00",
@@ -1171,7 +1407,7 @@ export async function POST(req: Request) {
               propertyName: c.property_name || "Commercial Centre",
               spaceName: c.space_name || "Commercial Space",
               grossTotal: gross,
-              dueDate: calculatedDueDate,
+              dueDate: contractDueDate,
               invoiceDate: invoice_date,
               bankName: primaryBankName,
               bankAccountNumber: primaryBankAcc,
@@ -1184,11 +1420,39 @@ export async function POST(req: Request) {
       }
     }
 
+    if (isBufferDispatch && generatedInvoices.length > 0) {
+      const bufRes = await queueInvoicesIntoOwnerBuffer({
+        orgId: (generatedInvoices[0] as any)?.org_id || bankOrgId,
+        periodMonth: yyyyMm,
+        invoices: generatedInvoices.map((inv: any) => ({
+          id: inv.id,
+          invoice_number: inv.invoice_number,
+          contract_id: inv.contract_id,
+          occupant_id: inv.occupant_id,
+          gross_total: inv.gross_total,
+          subtotal: inv.subtotal || 0,
+          gst_amount: inv.gst_amount || 0,
+        })),
+        actorUserId: auth.userId,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: `✓ Generated ${generatedInvoices.length} draft invoice(s) and queued in 2-Hour Owner Review Buffer. Auto-dispatch scheduled at ${formatIstDateTimeLabel(new Date(bufRes.releaseAtIso))} unless paused.`,
+        buffer_active: true,
+        buffer_hours: 2,
+        release_at: bufRes.releaseAtIso,
+        count: generatedInvoices.length,
+        invoices: generatedInvoices.slice(0, 20),
+      });
+    }
+
     return NextResponse.json({
       success: true,
       message: `Billing run generated ${generatedInvoices.length} invoices across selected groups in ${
         consolidate ? "Consolidated" : "Split Invoices"
       } Mode.`,
+      buffer_active: false,
       count: generatedInvoices.length,
       invoices: generatedInvoices.slice(0, 20),
     });

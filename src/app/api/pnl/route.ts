@@ -1,24 +1,31 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { invoice, expenses, property, camPoolCosts } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { sql, eq, and, desc } from "drizzle-orm";
+import { invoice, expenses, property, camPools, camPoolCosts } from "@/db/schema";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { sql, eq, and } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Owner/Finance role required for Portfolio P&L" }, { status: 403 });
+    }
+
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
     const period = searchParams.get("period") || new Date().toISOString().slice(0, 7); // e.g. "2026-10"
 
-    // 1. Resolve real property details
+    // 1. Resolve real property details strictly scoped to auth.orgId
     let propertyName = "All Portfolio Properties";
     if (propertyId && propertyId !== "all") {
       try {
         const propRec = await db
           .select({ name: property.property_name })
           .from(property)
-          .where(eq(property.id, propertyId))
+          .where(and(eq(property.id, propertyId), eq(property.org_id, auth.orgId)))
           .limit(1);
         if (propRec.length > 0 && propRec[0].name) {
           propertyName = propRec[0].name;
@@ -29,6 +36,7 @@ export async function GET(req: Request) {
         const firstProp = await db
           .select({ name: property.property_name })
           .from(property)
+          .where(eq(property.org_id, auth.orgId))
           .limit(1);
         if (firstProp.length > 0 && firstProp[0].name) {
           propertyName = firstProp[0].name;
@@ -98,7 +106,20 @@ export async function GET(req: Request) {
 
     let realCamCosts: any[] = [];
     try {
-      realCamCosts = await db.select().from(camPoolCosts);
+      realCamCosts = await db
+        .select({
+          category: camPoolCosts.category,
+          actual_cost: camPoolCosts.actual_cost,
+          budget_amount: camPoolCosts.budget_amount,
+        })
+        .from(camPoolCosts)
+        .innerJoin(camPools, eq(camPoolCosts.pool_id, camPools.id))
+        .where(
+          and(
+            eq(camPools.org_id, auth.orgId),
+            propertyId && propertyId !== "all" ? eq(camPools.property_id, propertyId) : undefined
+          )
+        );
     } catch (e) {}
 
     // Group real expenses by category

@@ -13,8 +13,8 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot access owner statements" }, { status: 403 });
+    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Owner/Finance role required for owner statements" }, { status: 403 });
     }
 
     const { searchParams } = new URL(req.url);

@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice, occupant, organization, client_account } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { isTenantAuthorizedForOccupant } from "@/lib/rent-roll/portal-occupant";
 import { generateReceiptHtml } from "@/lib/rent-roll/payments/receipt-generator";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 
 export async function GET(
   req: NextRequest,
@@ -12,11 +13,16 @@ export async function GET(
   try {
     const auth = getAuthContext(req);
     const { id } = await params;
+    const isTenant = auth.role === "occupant" || auth.role === "tenant";
 
     const [pmt] = await db
       .select()
       .from(payment)
-      .where(and(eq(payment.id, id), eq(payment.org_id, auth.orgId)));
+      .where(
+        isTenant
+          ? and(eq(payment.id, id), sql`${payment.deleted_at} IS NULL`)
+          : and(eq(payment.id, id), eq(payment.org_id, auth.orgId), sql`${payment.deleted_at} IS NULL`)
+      );
 
     if (!pmt) {
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });
@@ -27,10 +33,14 @@ export async function GET(
       .from(occupant)
       .where(eq(occupant.id, pmt.occupant_id));
 
+    if (isTenant && (!occ || !isTenantAuthorizedForOccupant(req, auth, occ))) {
+      return NextResponse.json({ error: "Access denied to this payment receipt" }, { status: 403 });
+    }
+
     const [org] = await db
       .select()
       .from(organization)
-      .where(eq(organization.id, auth.orgId));
+      .where(eq(organization.id, pmt.org_id));
 
     let clientName: string | null = null;
     if (pmt.client_account_id) {

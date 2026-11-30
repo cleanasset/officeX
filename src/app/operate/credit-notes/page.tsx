@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   FileText,
   Plus,
@@ -67,7 +68,7 @@ export default function CreditNotesPage() {
   const fetchNotes = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/adjustment-notes");
+      const res = await fetch("/api/adjustment-notes", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success) {
         setNotes(json.notes || []);
@@ -81,7 +82,7 @@ export default function CreditNotesPage() {
 
   const fetchInvoices = async () => {
     try {
-      const res = await fetch("/api/invoices");
+      const res = await fetch("/api/invoices", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.invoices) {
         setInvoices(
@@ -130,7 +131,7 @@ export default function CreditNotesPage() {
     try {
       const res = await fetch("/api/adjustment-notes", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           invoice_id: selectedInvoiceId,
           note_type: noteType,

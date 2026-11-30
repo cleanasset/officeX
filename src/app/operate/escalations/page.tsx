@@ -1,7 +1,11 @@
 "use client";
 
+import { usePermission } from "@/lib/rent-roll/use-permission";
+import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   TrendingUp,
   Calendar,
@@ -57,6 +61,8 @@ interface EscalationItem {
 }
 
 export default function EscalationsCalendarPage() {
+  const { role } = usePermission();
+  const isDelegatedRestricted = isRestrictedDelegatedRole(role);
   const [escalations, setEscalations] = useState<EscalationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [windowFilter, setWindowFilter] = useState("all");
@@ -86,7 +92,9 @@ export default function EscalationsCalendarPage() {
         status: statusFilter,
         search: search.trim(),
       });
-      const res = await fetch(`/api/escalations/calendar?${query.toString()}`);
+      const res = await fetch(`/api/escalations/calendar?${query.toString()}`, {
+        headers: getClientAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success || json.data || json.escalations) {
         setEscalations(json.data || json.escalations || []);
@@ -115,7 +123,7 @@ export default function EscalationsCalendarPage() {
       setApplyingId(esc.id);
       const res = await fetch(`/api/escalations/${esc.id}/apply`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ force_apply: isOverdue }),
       });
       const json = await res.json();
@@ -140,7 +148,7 @@ export default function EscalationsCalendarPage() {
       setBulkApplying(true);
       const res = await fetch("/api/escalations/bulk-apply", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ step_ids: selectedIds }),
       });
       const json = await res.json();
@@ -169,7 +177,7 @@ export default function EscalationsCalendarPage() {
       setSubmittingAudit(true);
       const res = await fetch(`/api/escalations/${postponeModalItem.id}/postpone`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           action: postponeAction,
           new_effective_date: newEffectiveDate,
@@ -255,12 +263,14 @@ export default function EscalationsCalendarPage() {
             <span>Notify occupants 30d before: {notifyTenantAuto ? "ON" : "OFF"}</span>
           </button>
 
-          <Link
-            href="/operate/forecast"
-            className="px-3.5 py-2 sm:px-4 sm:py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition border border-slate-200"
-          >
-            12-Mo Forecast (S-51)
-          </Link>
+          {!isDelegatedRestricted && (
+            <Link
+              href="/operate/forecast"
+              className="px-3.5 py-2 sm:px-4 sm:py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition border border-slate-200"
+            >
+              12-Mo Forecast (S-51)
+            </Link>
+          )}
 
           <button
             onClick={fetchEscalations}

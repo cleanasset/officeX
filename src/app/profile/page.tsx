@@ -66,8 +66,14 @@ export default function UserProfileAndSubscriptionsPage() {
   const [userRole, setUserRole] = useState("Property Owner & Asset Manager");
   const [orgName, setOrgName] = useState("OfficeX Enterprise");
 
-  // Multi-Module Subscription Data
+  // Multi-Module Subscription Data & Verified Tenant Entitlement
   const [subStatus, setSubStatus] = useState<any>(null);
+  const [tenantAccess, setTenantAccess] = useState<{
+    is_tenant: boolean;
+    is_pure_tenant?: boolean;
+    primary_occupant_id: string | null;
+    occupants: Array<{ id: string; occupant_name: string; property_name: string | null }>;
+  } | null>(null);
 
   // Password Update Form State
   const [currentPassword, setCurrentPassword] = useState("");
@@ -131,6 +137,20 @@ export default function UserProfileAndSubscriptionsPage() {
       if (org) setOrgName(org);
 
       fetchSubscription(email);
+
+      if (email) {
+        fetch("/api/users/me")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.tenant_access) {
+              setTenantAccess(d.tenant_access);
+            }
+            if (d?.user?.currentRole) {
+              setUserRole(d.user.currentRole);
+            }
+          })
+          .catch(() => {});
+      }
     }
   }, []);
 
@@ -200,83 +220,20 @@ export default function UserProfileAndSubscriptionsPage() {
 
   if (!mounted) return null;
 
-  // Role resolution
+  // Role resolution (keep all SaaS modules visible to every user, add Tenant card only when server-verified)
   const roleLower = (userRole || "").toLowerCase();
-  const isTenant = roleLower.includes("tenant");
+  const isTenant = Boolean(tenantAccess?.is_tenant) || roleLower.includes("tenant");
   const isSuperAdmin = userEmail === "admin@gmail.com" || userEmail === "medistationlifecare@gmail.com" || subStatus?.isAdmin;
   const isGlobalSubscribed = subStatus?.subscribed || isSuperAdmin;
   const daysLeft = subStatus?.days_remaining ?? (isGlobalSubscribed ? 365 : 0);
-  const activePlanName = isTenant
-    ? (isGlobalSubscribed ? "Corporate Occupant Account" : "Unverified Tenant Account (No Active Lease)")
+  const activePlanName = tenantAccess?.is_pure_tenant
+    ? "Corporate Tenant Account (All Workspaces Open)"
     : isSuperAdmin
     ? "REIT Mega-Portfolio Enterprise"
     : subStatus?.plan_name || (isGlobalSubscribed ? "Commercial Suite" : "No Active Subscription (Free Tier)");
   const licensedSqft = subStatus?.subscribed_sqft
     ? `${Number(subStatus.subscribed_sqft).toLocaleString("en-IN")} Sq.Ft`
     : "Standard Quota";
-
-  // Role-Aware Module Definitions:
-  // 1. Tenants only see modules relevant to Occupants (Invoices, Guest Passes, Helpdesk)
-  // 2. Landlords/Admins see Commercial Asset Management & Building Operations modules
-  const tenantModules: ModuleCardProps[] = [
-    {
-      id: "portal",
-      name: "Corporate Tenant & Occupant Portal",
-      category: "Occupant Workspace",
-      icon: Users,
-      badgeColor: isGlobalSubscribed ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-slate-100 text-slate-600 border-slate-200",
-      planName: isGlobalSubscribed ? "Included with Tenant Account" : "No Active Lease",
-      isSubscribed: isGlobalSubscribed,
-      daysRemaining: isGlobalSubscribed ? (daysLeft > 0 ? daysLeft : 30) : 0,
-      capacityText: isGlobalSubscribed ? "Active Leased Workplace" : "No Demised Space",
-      features: [
-        "Digital Invoices & Downloadable Tax Receipts",
-        "Online UPI & NetBanking Rent Payments",
-        "Billing Reconciliation & Service Dispute Filing",
-        "Company Sub-User Staff Delegations"
-      ],
-      launchUrl: "/portal",
-      upgradeUrl: "/portal"
-    },
-    {
-      id: "visitor",
-      name: "Office Guest Passes & Campus Access",
-      category: "Visitor Experience",
-      icon: ShieldCheck,
-      badgeColor: isGlobalSubscribed ? "bg-indigo-50 text-indigo-800 border-indigo-200" : "bg-slate-100 text-slate-600 border-slate-200",
-      planName: isGlobalSubscribed ? "Included for Occupants" : "Not Active",
-      isSubscribed: isGlobalSubscribed,
-      daysRemaining: isGlobalSubscribed ? (daysLeft > 0 ? daysLeft : 30) : 0,
-      capacityText: isGlobalSubscribed ? "Digital Guest Passes" : "0 Guest Passes",
-      features: [
-        "Instant WhatsApp QR Guest Invitations",
-        "Turnstile & Speed Gate Fast-Track Relays",
-        "Vendor Delivery & Contractor Badges",
-        "Office Visitor Real-Time Log"
-      ],
-      launchUrl: "/vc/dashboard",
-      upgradeUrl: "/visitor-compliance/pricing"
-    },
-    {
-      id: "helpdesk",
-      name: "Facility Helpdesk & Service Tickets",
-      category: "Work Order Dispatch",
-      icon: Headphones,
-      badgeColor: isGlobalSubscribed ? "bg-purple-50 text-purple-800 border-purple-200" : "bg-slate-100 text-slate-600 border-slate-200",
-      planName: isGlobalSubscribed ? "Included for Occupants" : "Not Active",
-      isSubscribed: isGlobalSubscribed,
-      daysRemaining: isGlobalSubscribed ? (daysLeft > 0 ? daysLeft : 30) : 0,
-      capacityText: isGlobalSubscribed ? "Unlimited Maintenance Tickets" : "0 Tickets",
-      features: [
-        "Raise HVAC, Electrical & Cleaning Requests",
-        "Strict SLA Countdown Timers",
-        "Vendor Technician Progress Tracking",
-        "Resolution Feedback & CSAT Ratings"
-      ],
-      launchUrl: "/operate/helpdesk",
-      upgradeUrl: "/pricing"
-    }
-  ];
 
   const landlordModules: ModuleCardProps[] = [
     {
@@ -395,8 +352,35 @@ export default function UserProfileAndSubscriptionsPage() {
     }
   ];
 
-  // Pick module set according to user role
-  const modulesList = isTenant ? tenantModules : landlordModules;
+  // Show all standard OfficeX SaaS modules to everyone as-is;
+  // add Corporate Tenant Portal strictly ONLY when email has an active tenant invite.
+  const tenantPortalCard: ModuleCardProps = {
+    id: "portal",
+    name: "Corporate Tenant & Occupant Portal",
+    category: "Occupant Workspace",
+    icon: Users,
+    badgeColor: "bg-indigo-50 text-indigo-800 border-indigo-200",
+    planName: tenantAccess?.occupants?.[0]?.property_name
+      ? `Active Lease · ${tenantAccess.occupants[0].property_name}`
+      : "Included with Tenant Account",
+    isSubscribed: true,
+    daysRemaining: 365,
+    capacityText: tenantAccess?.occupants?.[0]?.occupant_name || "Active Leased Workplace",
+    features: [
+      "Digital Invoices & Downloadable Tax Receipts",
+      "Online UPI & NetBanking Rent Payments",
+      "Lease Agreement & Fit-Out Schedule",
+      "Billing Reconciliation & Service Dispute Filing"
+    ],
+    launchUrl: tenantAccess?.primary_occupant_id
+      ? `/portal?occupant_id=${encodeURIComponent(tenantAccess.primary_occupant_id)}`
+      : "/portal",
+    upgradeUrl: "/portal"
+  };
+
+  const modulesList = tenantAccess?.is_tenant
+    ? [tenantPortalCard, ...landlordModules]
+    : landlordModules;
 
   const filteredModules = modulesList.filter((m) => {
     if (activeTab === "active") return m.isSubscribed;
@@ -542,13 +526,11 @@ export default function UserProfileAndSubscriptionsPage() {
               <h2 className="text-xl font-black text-slate-900 tracking-tight flex items-center gap-2">
                 <Layers size={20} className="text-[#0F8B7D]" />
                 <span>
-                  {isTenant ? "Your Occupant Services & Desks" : "OfficeX SaaS Modules & Subscriptions"}
+                  OfficeX Workspaces, Marketplaces &amp; Subscriptions
                 </span>
               </h2>
               <p className="text-xs text-slate-500 font-medium mt-0.5">
-                {isTenant
-                  ? "Launch your corporate workspace, invite visitors, or raise maintenance requests below."
-                  : "Subscriptions vary depending on module. You can launch your active tools or subscribe to additional modules below."}
+                Launch your active workspaces or activate additional SaaS modules for your properties below.
               </p>
             </div>
 
@@ -576,19 +558,17 @@ export default function UserProfileAndSubscriptionsPage() {
               >
                 Active ({activeModulesCount})
               </button>
-              {!isTenant && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("available")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    activeTab === "available"
-                      ? "bg-white text-slate-900 shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  Available ({modulesList.length - activeModulesCount})
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setActiveTab("available")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  activeTab === "available"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Available ({modulesList.length - activeModulesCount})
+              </button>
             </div>
           </div>
 
@@ -679,49 +659,6 @@ export default function UserProfileAndSubscriptionsPage() {
               );
             })}
           </div>
-
-          {/* Quick role-view toggle */}
-          {isTenant ? (
-            <div className="p-4 rounded-2xl bg-slate-100/80 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-slate-700">
-                <Building2 size={16} className="text-[#0F8B7D] shrink-0" />
-                <span className="font-semibold">
-                  Do you also manage commercial properties, multi-tenant buildings, or leasing?
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  localStorage.setItem("officex_user_role", "owner");
-                  localStorage.setItem("officex_role", "owner");
-                  setUserRole("Property Owner & Asset Manager");
-                }}
-                className="font-bold text-[#0F8B7D] hover:underline shrink-0 cursor-pointer text-left"
-              >
-                Switch to Property Management Suite &rarr;
-              </button>
-            </div>
-          ) : (
-            <div className="p-4 rounded-2xl bg-slate-100/80 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-slate-700">
-                <Users size={16} className="text-[#0F8B7D] shrink-0" />
-                <span className="font-semibold">
-                  Are you also an occupant or corporate tenant in an OfficeX-managed building?
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  localStorage.setItem("officex_user_role", "tenant");
-                  localStorage.setItem("officex_role", "tenant");
-                  setUserRole("Tenant Occupant");
-                }}
-                className="font-bold text-[#0F8B7D] hover:underline shrink-0 cursor-pointer text-left"
-              >
-                Switch to Tenant Occupant Workspace &rarr;
-              </button>
-            </div>
-          )}
         </section>
 
         {/* Security & Password Change Section */}

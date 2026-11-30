@@ -2,7 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { supabaseAdmin } from "@/lib/supabase";
+import {
+  applyAuthenticatedSessionCookies,
+  extractVerifiedSession,
+  findSupabaseAuthUserByEmail,
+  formatRoleLabel,
+  MASTER_ADMIN_EMAILS,
+  resolveTenantPortalAccess,
+  roleKeyForPgRole,
+} from "@/lib/auth-server";
+import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
 
 export const revalidate = 0;
 
@@ -121,13 +130,13 @@ export const SPEC_ROLES = [
 export async function GET(req: NextRequest) {
   try {
     const cookieHeader = req.headers.get("cookie") || "";
+    const session = extractVerifiedSession(req);
     const emailCookie = cookieHeader
       .split(";")
       .find((c) => c.trim().startsWith("officex_user_email="));
     const headerEmail = req.headers.get("x-user-email");
-    let effectiveEmail = emailCookie
-      ? decodeURIComponent(emailCookie.split("=")[1].trim())
-      : headerEmail || null;
+    let effectiveEmail = session.email
+      || (emailCookie ? decodeURIComponent(emailCookie.split("=")[1].trim()) : headerEmail || null);
 
     // Disallow synthetic @officex.pro or invalid email
     if (effectiveEmail && (effectiveEmail.endsWith("@officex.pro") || !effectiveEmail.includes("@"))) {
@@ -135,11 +144,19 @@ export async function GET(req: NextRequest) {
     }
 
     if (!effectiveEmail) {
+      const publicRoles = SPEC_ROLES.filter((r) => r.key !== "occupant");
       return NextResponse.json({
         success: true,
         user: null,
-        roles: SPEC_ROLES,
-        count: SPEC_ROLES.length,
+        tenant_access: {
+          is_tenant: false,
+          is_pure_tenant: false,
+          has_business_access: false,
+          primary_occupant_id: null,
+          occupants: [],
+        },
+        roles: publicRoles,
+        count: publicRoles.length,
       });
     }
 
@@ -147,74 +164,135 @@ export async function GET(req: NextRequest) {
 
     try {
       const found = await db
-        .select()
+        .select({
+          id: users.id,
+          email: users.email,
+          fullName: users.fullName,
+          role: users.role,
+        })
         .from(users)
         .where(eq(users.email, effectiveEmail.toLowerCase()))
         .limit(1);
       if (found.length > 0) {
         matchedUser = found[0];
       }
-    } catch (dbErr) {
-      // Fallback gracefully
-    }
+    } catch {}
 
     // Try finding via Supabase Admin if not yet in Postgres table
-    if (!matchedUser && supabaseAdmin) {
-      try {
-        const { data: usersData } = await supabaseAdmin.auth.admin.listUsers();
-        if (usersData?.users) {
-          const match = usersData.users.find(
-            (u) => u.email?.toLowerCase().trim() === effectiveEmail?.toLowerCase().trim()
-          );
-          if (match && match.email) {
-            matchedUser = {
-              id: match.id,
-              email: match.email,
-              fullName: match.user_metadata?.full_name || match.user_metadata?.name || match.email.split("@")[0],
-              role: match.user_metadata?.role || "property_manager"
-            };
-          }
-        }
-      } catch (authErr) {
-        // Fallback gracefully
+    if (!matchedUser) {
+      const match = await findSupabaseAuthUserByEmail(effectiveEmail);
+      if (match && match.email) {
+        matchedUser = {
+          id: match.id,
+          email: match.email,
+          fullName: match.user_metadata?.full_name || match.user_metadata?.name || match.email.split("@")[0],
+          role: match.user_metadata?.role || "property_manager"
+        };
       }
     }
 
-    if (!matchedUser) {
+    const tenantAccess = await resolveTenantPortalAccess(effectiveEmail);
+    // Normal users who are NOT invited active occupants never see the Tenant role option
+    const visibleRoles = tenantAccess.isTenant
+      ? SPEC_ROLES
+      : SPEC_ROLES.filter((r) => r.key !== "occupant");
+
+    if (!matchedUser && !tenantAccess.isTenant) {
       return NextResponse.json({
         success: true,
         user: null,
-        roles: SPEC_ROLES,
-        count: SPEC_ROLES.length,
+        tenant_access: {
+          is_tenant: false,
+          is_pure_tenant: false,
+          has_business_access: true,
+          primary_occupant_id: null,
+          occupants: [],
+        },
+        roles: visibleRoles,
+        count: visibleRoles.length,
       });
     }
 
-    const email = matchedUser.email;
-    let fullName = (matchedUser.fullName || "").trim();
+    const email = matchedUser?.email || effectiveEmail.toLowerCase();
+    let fullName = (matchedUser?.fullName || tenantAccess.primaryOccupant?.occupant_name || "").trim();
     if (!fullName || !/[a-zA-Z]/.test(fullName)) {
       fullName = email.split("@")[0] || "User";
     }
 
-
+    const dbRoleRaw = matchedUser?.role || (tenantAccess.isTenant ? "tenant_admin" : "owner");
+    const resolvedRoleKey = tenantAccess.isPureTenant
+      ? "tenant"
+      : roleKeyForPgRole(dbRoleRaw);
 
     const currentStoredRole = cookieHeader
       .split(";")
       .find((c) => c.trim().startsWith("officex_user_role="));
-    const activeRoleLabel = currentStoredRole
-      ? decodeURIComponent(currentStoredRole.split("=")[1].trim())
-      : (matchedUser.role || "Owner / Client Principal");
+    const currentStoredRoleKey = cookieHeader
+      .split(";")
+      .find((c) => c.trim().startsWith("officex_role_key="))
+      ?.split("=")[1]
+      ?.trim();
+    const isRestrictedPgUser =
+      isRestrictedDelegatedRole(resolvedRoleKey) && !MASTER_ADMIN_EMAILS.has(email);
 
-    return NextResponse.json({
+    const activeRoleLabel = tenantAccess.isPureTenant
+      ? "Tenant Occupant"
+      : isRestrictedPgUser
+      ? formatRoleLabel(dbRoleRaw)
+      : currentStoredRole
+      ? decodeURIComponent(currentStoredRole.split("=")[1].trim())
+      : matchedUser?.role
+      ? formatRoleLabel(matchedUser.role)
+      : "Property Owner & Asset Manager";
+
+    const res = NextResponse.json({
       success: true,
       user: {
-        id: matchedUser.id || "usr_session_default",
-        email: email,
-        fullName: fullName,
+        id: matchedUser?.id || tenantAccess.primaryOccupant?.id || "usr_session_default",
+        email,
+        fullName,
         currentRole: activeRoleLabel,
+        dbRole: dbRoleRaw,
+        roleKey: resolvedRoleKey,
+        isAdmin: !isRestrictedPgUser && MASTER_ADMIN_EMAILS.has(email),
       },
-      roles: SPEC_ROLES,
-      count: SPEC_ROLES.length,
+      tenant_access: {
+        is_tenant: tenantAccess.isTenant,
+        is_pure_tenant: tenantAccess.isPureTenant,
+        has_business_access: tenantAccess.hasBusinessAccess,
+        primary_occupant_id: tenantAccess.primaryOccupant?.id || null,
+        occupants: tenantAccess.occupants,
+      },
+      roles: visibleRoles,
+      count: visibleRoles.length,
     });
+
+    // Self-heal stale cookies/tokens when an authenticated browser session belongs to a
+    // restricted delegated Postgres account whose client role_key cookie is out of sync.
+    const hasVerifiableBrowserSession =
+      session.authenticated ||
+      Boolean(req.headers.get("authorization")) ||
+      (Boolean(emailCookie) &&
+        (cookieHeader.includes("officex_auth=1") || cookieHeader.includes("officex_session_active=1")));
+    if (
+      hasVerifiableBrowserSession &&
+      isRestrictedPgUser &&
+      resolvedRoleKey !== "tenant" &&
+      (!session.signed ||
+        session.roleKey !== resolvedRoleKey ||
+        currentStoredRoleKey !== resolvedRoleKey ||
+        cookieHeader.includes("officex_admin=1"))
+    ) {
+      applyAuthenticatedSessionCookies(res, {
+        email,
+        userRole: activeRoleLabel,
+        roleKey: resolvedRoleKey,
+        isSuperAdmin: false,
+        occupantId: tenantAccess.primaryOccupant?.id || null,
+      });
+    }
+
+    return res;
   } catch (error: any) {
     console.error("Error in GET /api/users/me:", error);
     return NextResponse.json(

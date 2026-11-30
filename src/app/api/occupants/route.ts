@@ -3,7 +3,8 @@ import { db } from "@/db";
 import { occupant } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc, or, ilike } from "drizzle-orm";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, desc, or, ilike, inArray } from "drizzle-orm";
 
 /**
  * RR-CONT-12, §S-14: Occupants CRUD
@@ -16,12 +17,17 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const status = searchParams.get("status");
     const query = searchParams.get("query");
 
     const conditions = [
-      eq(occupant.org_id, auth.orgId),
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(occupant.org_id, scope.authorizedOrgIds)
+          : eq(occupant.org_id, auth.orgId),
       sql`${occupant.deleted_at} IS NULL`,
     ];
 
@@ -46,13 +52,22 @@ export async function GET(req: Request) {
       );
     }
 
-    const list = await db
+    const rawList = await db
       .select()
       .from(occupant)
       .where(and(...conditions))
       .orderBy(desc(occupant.created_at));
 
-    return NextResponse.json({ success: true, data: list });
+    let list = rawList;
+    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && auth.role !== "occupant" && auth.role !== "tenant") {
+      const accessible = await resolveScopedAccessTargets(scope, false);
+      list = rawList.filter((o) => {
+        if (scope.ownOrgId && o.org_id === scope.ownOrgId) return true;
+        return accessible.occupantIds.has(o.id);
+      });
+    }
+
+    return NextResponse.json({ success: true, data: list, occupants: list });
   } catch (err: any) {
     return NextResponse.json({ error: "Failed to fetch occupants", message: err.message }, { status: 500 });
   }
@@ -88,16 +103,23 @@ export async function POST(req: Request) {
 
     const panToTest = (body.pan_number || body.pan || "").trim().toUpperCase();
     const gstToTest = (body.gst_number || body.gstin || "").trim().toUpperCase();
+    const phoneToTest = (body.phone || body.contact_phone || "").trim();
+    const cleanPhone = phoneToTest ? phoneToTest.replace(/\D/g, "").slice(-10) : "";
 
-    // Enforce Corporate Tax Identifier Uniqueness
-    if (panToTest || gstToTest) {
+    // Enforce Corporate Tax Identifier & Mobile Phone Uniqueness
+    if (panToTest || gstToTest || (cleanPhone && cleanPhone.length === 10)) {
       const dupConditions: any[] = [];
       if (panToTest) dupConditions.push(sql`UPPER(pan_number) = ${panToTest}`);
       if (gstToTest) dupConditions.push(sql`UPPER(gst_number) = ${gstToTest}`);
+      if (cleanPhone && cleanPhone.length === 10) {
+        dupConditions.push(
+          sql`RIGHT(REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', 'g'), 10) = ${cleanPhone}`
+        );
+      }
 
       try {
         const existingDups = await db.execute(sql`
-          SELECT id, occupant_name, occupant_code FROM occupant
+          SELECT id, occupant_name, occupant_code, phone, pan_number, gst_number FROM occupant
           WHERE org_id = ${payload.org_id}
             AND deleted_at IS NULL
             AND (${sql.join(dupConditions, sql` OR `)})
@@ -105,6 +127,16 @@ export async function POST(req: Request) {
         `);
         if (existingDups.rows && existingDups.rows.length > 0) {
           const match = existingDups.rows[0] as any;
+          const matchPhone = (match.phone || "").replace(/\D/g, "").slice(-10);
+          const collidedPhone = cleanPhone && matchPhone === cleanPhone;
+          if (collidedPhone) {
+            return NextResponse.json(
+              {
+                error: `A tenant with mobile number '${phoneToTest}' is already registered: '${match.occupant_name}' (${match.occupant_code}). Duplicate mobile numbers are not permitted across tenants.`,
+              },
+              { status: 409 }
+            );
+          }
           return NextResponse.json(
             {
               error: `A tenant with the same ${panToTest ? `PAN (${panToTest})` : `GSTIN (${gstToTest})`} already exists: '${match.occupant_name}' (${match.occupant_code}). Duplicate tax identifiers are not permitted.`,

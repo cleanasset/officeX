@@ -92,10 +92,12 @@ export async function GET(request: NextRequest) {
           depositAmountInr: contract.deposit_amount_inr,
           depositStatus: contract.deposit_status,
           remarks: contract.remarks,
+          sourceRowId: contract.source_row_id,
           approvalStatus: contract.approval_status,
           occupantId: contract.occupant_id,
           spaceId: contract.space_id,
           orgId: contract.org_id,
+          version: contract.version,
           createdAt: contract.created_at,
         })
         .from(contract)
@@ -270,6 +272,21 @@ export async function GET(request: NextRequest) {
           docCount = Number(docRes?.count || 0);
         } catch {}
 
+        let contractMeta: any = {};
+        if (c.sourceRowId && typeof c.sourceRowId === "string" && c.sourceRowId.trim().startsWith("{")) {
+          try {
+            contractMeta = JSON.parse(c.sourceRowId);
+          } catch {}
+        }
+
+        let agreementRevision: any = null;
+        if (c.remarks && typeof c.remarks === "string" && c.remarks.trim().startsWith("{")) {
+          try {
+            const parsedRemarks = JSON.parse(c.remarks);
+            agreementRevision = parsedRemarks?.agreement_revision || null;
+          } catch {}
+        }
+
         return {
           ...c,
           occupantName: occName,
@@ -287,6 +304,15 @@ export async function GET(request: NextRequest) {
           parkingAmount: monthlyParking,
           totalMonthlyRent: monthlyBaseRent + monthlyCam + monthlyParking,
           docCount,
+          fitoutDays: Number(contractMeta.fitout_days || 0) || 0,
+          rcdDate: contractMeta.rcd_date || c.commencementDate || c.startDate || null,
+          camPayableDuringFitout: contractMeta.cam_payable_during_fitout === true,
+          lockInMonths: contractMeta.lock_in_months !== undefined ? Number(contractMeta.lock_in_months) : (c.lockInPeriodDays ? Math.round(Number(c.lockInPeriodDays) / 30) : 0),
+          lockInEndDate: contractMeta.lock_in_end_date || null,
+          escalationPct: Number(contractMeta.escalation_pct || 0) || 0,
+          escalationFrequency: contractMeta.escalation_frequency || "Annual",
+          agreementRevision,
+          hasPendingRevision: agreementRevision?.status === "pending_admin_approval",
         };
       })
     );
@@ -425,10 +451,42 @@ export async function GET(request: NextRequest) {
       };
     });
 
+    const contractRevisions = enrichedContracts
+      .filter((c) => c.agreementRevision && c.agreementRevision.status && c.agreementRevision.status !== "none")
+      .map((c) => ({
+        contractId: c.id,
+        contractCode: c.contractCode,
+        contractStatus: c.contractStatus,
+        occupantName: c.occupantName,
+        occupantEmail: c.occupantEmail,
+        propertyName: c.propertyName,
+        unitNumber: c.unitNumber,
+        areaSqft: c.areaSqft,
+        baseRent: c.baseRent,
+        camAmount: c.camAmount,
+        currentTerms: {
+          startDate: c.startDate,
+          endDate: c.endDate,
+          commencementDate: c.rcdDate || c.commencementDate || c.startDate,
+          fitoutDays: c.fitoutDays || 0,
+          camPayableDuringFitout: Boolean(c.camPayableDuringFitout),
+          lockInMonths: c.lockInMonths || 0,
+          noticePeriodDays: c.noticePeriodDays || 90,
+          escalationPct: c.escalationPct || 0,
+          escalationFrequency: c.escalationFrequency || "Annual",
+        },
+        revision: c.agreementRevision,
+      }));
+
+    const pendingContractRevisionsCount = contractRevisions.filter(
+      (r) => r.revision?.status === "pending_admin_approval"
+    ).length;
+
     return NextResponse.json({
       success: true,
       properties: propRows,
       contracts: enrichedContracts,
+      contractRevisions,
       tenants: tenantList,
       delegations: delegationList,
       invoices: invoiceList,
@@ -440,6 +498,7 @@ export async function GET(request: NextRequest) {
         rejectedProperties: rejectedCount,
         totalContracts: contractRows.length,
         activeLeases: contractRows.filter((c) => c.contractStatus === "active").length,
+        pendingContractRevisions: pendingContractRevisionsCount,
         totalTenants: tenantList.length,
         totalDelegations: delegationList.length,
         totalOrganizations: orgRows.length,

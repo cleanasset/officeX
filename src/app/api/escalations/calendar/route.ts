@@ -1,8 +1,14 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { rentStep, contract, contractCharge, space, occupant, building, property } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, asc } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import {
+  getTodayYmdIst,
+  roundInr,
+  signedDiffDaysYmd,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+import { eq, and, sql, asc, inArray } from "drizzle-orm";
 
 /**
  * RR-CONT-07, §S-25: Escalations Calendar & Apply API
@@ -13,22 +19,33 @@ import { eq, and, sql, asc } from "drizzle-orm";
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const windowFilter = searchParams.get("window") || "all"; // "90d" | "180d" | "365d" | "all"
     const statusFilter = searchParams.get("status") || "all"; // "due" | "scheduled" | "applied" | "overdue" | "all"
     const search = searchParams.get("search")?.toLowerCase();
 
     const conditions = [
-      eq(rentStep.org_id, auth.orgId),
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(rentStep.org_id, scope.authorizedOrgIds)
+          : eq(rentStep.org_id, auth.orgId),
       sql`${rentStep.deleted_at} IS NULL`,
+      sql`${contract.deleted_at} IS NULL`,
+      sql`${contract.contract_status} != 'terminated'`,
     ];
 
-    if (!auth.isPortfolioRole && auth.clientAccountId) {
+    if (!scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(rentStep.client_account_id, auth.clientAccountId));
     }
 
-    const steps = await db
+    const rawSteps = await db
       .select({
         step: rentStep,
         contract: contract,
@@ -46,35 +63,88 @@ export async function GET(req: Request) {
       .leftJoin(property, eq(building.property_id, property.id))
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(and(...conditions))
-      .orderBy(asc(rentStep.effective_date));
+      .orderBy(asc(rentStep.step_no), asc(rentStep.effective_date));
 
-    const todayStr = new Date().toISOString().split("T")[0];
-    const todayMs = new Date(todayStr).getTime();
+    const scopedSteps = rawSteps.filter((s) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: s.contract?.org_id,
+        propertyId: s.property?.id,
+        occupantName: s.occupant?.occupant_name,
+        floorName: s.space?.floor_name,
+        spaceName: s.space?.space_name,
+      })
+    );
+
+    const todayStr = getTodayYmdIst();
 
     let totalDue90dCount = 0;
     let totalDue90dUplift = 0;
     let totalOverdueAl04Count = 0;
     let totalAppliedCount = 0;
 
-    const allEvents = steps.map((s) => {
-      const oldRate = s.charge?.rate ? parseFloat(s.charge.rate) : 0;
-      const stepRate = parseFloat(s.step.rate || "0");
-      let calculatedNewRate = stepRate;
+    // Seed baseline rate per charge before iterating positive escalation steps
+    const prevRateByCharge = new Map<string, number>();
+    for (const s of scopedSteps) {
+      if (s.charge?.id && !prevRateByCharge.has(s.charge.id)) {
+        const baseline =
+          Number(s.step.escalation_value || 0) <= 0 && Number(s.step.rate || 0) > 0
+            ? parseFloat(s.step.rate!)
+            : parseFloat(s.charge.rate || "0") || 0;
+        prevRateByCharge.set(s.charge.id, baseline);
+      }
+    }
 
-      let pctValue = 5;
+    // Filter out initial step_no=1 / 0% baseline rows so calendar reflects genuine escalations
+    const positiveSteps = scopedSteps.filter((s) => {
+      const escVal = Number(s.step.escalation_value || 0);
+      return escVal > 0 || (s.step.step_no || 1) > 1;
+    });
+
+    positiveSteps.sort((a, b) =>
+      String(a.step.effective_date || "").localeCompare(String(b.step.effective_date || ""))
+    );
+
+    const allEvents = positiveSteps.map((s) => {
+      const chargeId = s.charge?.id || s.step.contract_charge_id;
+      const chargeRate = s.charge?.rate ? parseFloat(s.charge.rate) : 0;
+      const oldRate = prevRateByCharge.get(chargeId) ?? chargeRate;
+      const storedStepRate = parseFloat(s.step.rate || "0") || 0;
+      let calculatedNewRate = storedStepRate;
+
+      let pctValue = s.step.escalation_value ? parseFloat(s.step.escalation_value) : 0;
       if (s.step.escalation_type === "percentage") {
-        pctValue = s.step.escalation_value ? parseFloat(s.step.escalation_value) : 5;
-        calculatedNewRate = oldRate * (1 + pctValue / 100);
+        if (storedStepRate > 0) {
+          calculatedNewRate = storedStepRate;
+          if (pctValue <= 0 && oldRate > 0) {
+            pctValue = Math.round(((storedStepRate - oldRate) / oldRate) * 10000) / 100;
+          }
+        } else {
+          calculatedNewRate = roundInr(oldRate * (1 + pctValue / 100));
+        }
       } else if (s.step.escalation_type === "fixed_amount") {
         const increment = s.step.escalation_value ? parseFloat(s.step.escalation_value) : 0;
-        calculatedNewRate = oldRate + increment;
+        calculatedNewRate = storedStepRate > 0 ? storedStepRate : roundInr(oldRate + increment);
         pctValue = oldRate > 0 ? Math.round(((calculatedNewRate - oldRate) / oldRate) * 1000) / 10 : 0;
       }
 
-      const area = parseFloat(s.space?.chargeable_area_sqft || s.charge?.quantity_basis || "1");
+      if (calculatedNewRate > 0) {
+        prevRateByCharge.set(chargeId, calculatedNewRate);
+      }
+
+      const basis = (s.charge?.calc_basis || "").toLowerCase();
+      const rawQty = parseFloat(s.charge?.quantity_basis || "0") || 0;
+      const spArea = parseFloat(s.space?.chargeable_area_sqft || "0") || 0;
+      const qtyMultiplier =
+        basis === "fixed" || basis === "lump_sum"
+          ? rawQty > 0 ? rawQty : 1
+          : rawQty > 0
+            ? rawQty
+            : spArea > 0
+              ? spArea
+              : 1;
+
       const effectiveDateStr = s.step.effective_date;
-      const effectiveMs = new Date(effectiveDateStr).getTime();
-      const daysUntilEffective = Math.round((effectiveMs - todayMs) / (1000 * 60 * 60 * 24));
+      const daysUntilEffective = signedDiffDaysYmd(todayStr, effectiveDateStr) ?? 0;
 
       // Determine computed status:
       // §S-25: A step becomes "Due" 30 days before effective date.
@@ -90,8 +160,8 @@ export async function GET(req: Request) {
         computedStatus = "upcoming";
       }
 
-      const oldMonthlyRent = Math.round(oldRate * area);
-      const newMonthlyRent = Math.round(calculatedNewRate * area);
+      const oldMonthlyRent = Math.round(oldRate * qtyMultiplier);
+      const newMonthlyRent = Math.round(calculatedNewRate * qtyMultiplier);
       const monthlyUpliftInr = Math.max(0, newMonthlyRent - oldMonthlyRent); // Formula D-09
 
       // Tally summary KPI metrics
@@ -107,17 +177,19 @@ export async function GET(req: Request) {
         }
       }
 
+      const cycleMonths = Number(s.step.cycle_months || 12);
       const chargeName = s.charge?.component ? s.charge.component.replace("_", " ").toUpperCase() + " (SAC: 997212)" : "Base Rent (SAC: 997212)";
 
       return {
         id: s.step.id,
         contract_id: s.contract?.id,
         contract_code: s.contract?.contract_code || "CTR-UNKNOWN",
+        property_id: s.property?.id || null,
         property_name: s.property?.property_name || "Commercial Complex",
         space_id: s.space?.id,
         space_name: s.space?.space_name || "Suite Space",
         space_code: s.space?.space_code || "SP-01",
-        chargeable_area: area,
+        chargeable_area: spArea || qtyMultiplier,
         occupant_id: s.occupant?.id,
         occupant_name: s.occupant?.occupant_name || "Enterprise Tenant",
         component: s.charge?.component || "base_rent",
@@ -127,19 +199,19 @@ export async function GET(req: Request) {
         escalation_type: s.step.escalation_type,
         escalation_value: s.step.escalation_value,
         escalation_pct: pctValue,
-        current_rate_psf: oldRate,
+        current_rate_psf: Math.round(oldRate * 100) / 100,
         new_rate_psf: Math.round(calculatedNewRate * 100) / 100,
         current_monthly_rent: oldMonthlyRent,
         new_monthly_rent: newMonthlyRent,
-        old_rent: oldRate,
+        old_rent: Math.round(oldRate * 100) / 100,
         new_rent: Math.round(calculatedNewRate * 100) / 100,
         monthly_uplift_inr: monthlyUpliftInr,
         status: computedStatus,
         db_status: s.step.status,
         applied_at: s.step.applied_at?.toISOString(),
         applied_by: s.step.applied_by,
-        source_clause: "15% every 3 years compounding",
-        notice_template_al03t: `${chargeName} for ${s.contract?.contract_code} (${s.occupant?.occupant_name}) rises ${pctValue}% on ${effectiveDateStr}: ₹${oldRate} → ₹${Math.round(calculatedNewRate * 100) / 100} (+₹${monthlyUpliftInr.toLocaleString("en-IN")}/month).`,
+        source_clause: `${pctValue}% every ${cycleMonths} months compounding`,
+        notice_template_al03t: `${chargeName} for ${s.contract?.contract_code} (${s.occupant?.occupant_name}) rises ${pctValue}% on ${effectiveDateStr}: ₹${Math.round(oldRate * 100) / 100} → ₹${Math.round(calculatedNewRate * 100) / 100} (+₹${monthlyUpliftInr.toLocaleString("en-IN")}/month).`,
       };
     });
 

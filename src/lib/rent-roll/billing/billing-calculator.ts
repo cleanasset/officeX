@@ -82,6 +82,7 @@ export interface BillingCalculationParams {
   billing_model: "area" | "seats" | "fixed" | "hybrid";
   leased_area_sqft?: number;
   number_of_seats?: number;
+  cam_payable_during_fitout?: boolean;
   charges: ContractChargeInput[];
   rent_steps?: RentStepInput[];
   concessions?: ConcessionInput[];
@@ -243,9 +244,17 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
       continue;
     }
 
-    // Check charge date validity against current billing period
+    // Check charge date validity & active sub-window against current billing period
     if (ch.start_date && ch.start_date > periodEnd) continue;
     if (ch.end_date && ch.end_date < periodStart) continue;
+
+    const lineStart = ch.start_date && ch.start_date > periodStart ? ch.start_date : periodStart;
+    const lineEnd = ch.end_date && ch.end_date < periodEnd ? ch.end_date : periodEnd;
+    if (lineStart > lineEnd) continue;
+
+    const lineActiveDays = getOverlapDays(lineStart, lineEnd, lineStart, lineEnd);
+    if (lineActiveDays <= 0) continue;
+    const lineProrationFactor = lineActiveDays / daysInMonth;
 
     // Check if overridden
     const override = params.override_charges?.find(
@@ -288,30 +297,32 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
     let unproratedAmount = 0;
 
     // Model & Basis Specific Formula Selection
-    if (ch.calc_basis === "per_sqft" || ch.calc_basis === "per_area" || (params.billing_model === "area" && ch.invoice_group === "rent")) {
+    const normalizedBasis = (ch.calc_basis || "").toLowerCase();
+    const isExplicitFixed = normalizedBasis === "fixed" || normalizedBasis === "lump_sum";
+    if (normalizedBasis === "per_sqft" || normalizedBasis === "per_area" || (!isExplicitFixed && !normalizedBasis && params.billing_model === "area" && ch.invoice_group === "rent")) {
       // Formula F-11 to F-15: Area-based billing
       quantity = ch.quantity_basis ? Number(ch.quantity_basis) : areaSqft;
       unproratedAmount = monthlyRate * quantity;
       appliedFormula = appliedFormula === "F-01" ? "F-11 (Area Sqft)" : `${appliedFormula} + F-11`;
-    } else if (ch.calc_basis === "per_seat" || (params.billing_model === "seats" && ch.invoice_group === "rent")) {
+    } else if (normalizedBasis === "per_seat" || (!isExplicitFixed && !normalizedBasis && params.billing_model === "seats" && ch.invoice_group === "rent")) {
       // Formula F-16 to F-20: Seat-based flex billing
       quantity = ch.quantity_basis ? Number(ch.quantity_basis) : seatsCount;
       unproratedAmount = monthlyRate * quantity;
       appliedFormula = appliedFormula === "F-01" ? "F-16 (Seat Billing)" : `${appliedFormula} + F-16`;
-    } else if (ch.calc_basis === "percentage_of_rent") {
+    } else if (normalizedBasis === "percentage_of_rent") {
       // Percentage of base rent
       unproratedAmount = (baseRentTotal * monthlyRate) / 100;
       quantity = 1;
       appliedFormula = "F-15 (% of Rent)";
     } else {
-      // Formula F-01: Fixed Amount
+      // Formula F-01: Fixed Amount / Per-Slot
       quantity = ch.quantity_basis ? Number(ch.quantity_basis) : 1;
       unproratedAmount = monthlyRate * quantity;
-      appliedFormula = appliedFormula === "F-01" ? "F-01 (Base Rent)" : appliedFormula;
+      appliedFormula = appliedFormula === "F-01" ? "F-01 (Fixed)" : appliedFormula;
     }
 
-    // Apply Proration: Formula F-22
-    let lineAmount = round2(unproratedAmount * prorationFactor);
+    // Apply Proration: Formula F-22 (scoped to charge's active days in this billing month)
+    let lineAmount = round2(unproratedAmount * lineProrationFactor);
 
     if (override) {
       lineAmount = round2(override.custom_amount);
@@ -319,38 +330,56 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
     }
 
     // Calculate isolated escalation variance
-    const unescalatedAmount = round2((baseMonthlyRate * quantity) * prorationFactor);
+    const unescalatedAmount = round2((baseMonthlyRate * quantity) * lineProrationFactor);
     escalationAmt = Math.max(0, round2(lineAmount - unescalatedAmount));
 
-    // Concession Deduction Check (Formula F-23)
+    // Concession & Fit-out Deduction Check (Formula F-23)
     let lineConcession = 0;
-    if (params.concessions && params.concessions.length > 0 && ch.invoice_group === "rent") {
+    const chGroupLower = (ch.invoice_group || "rent").toLowerCase();
+    const chCompLower = (ch.component || "").toLowerCase();
+    const isRentLine = chGroupLower === "rent" || chCompLower === "base_rent";
+    const isCamLine = chGroupLower === "cam" || chCompLower === "cam";
+    const isParkingLine = chGroupLower === "parking" || chCompLower === "parking" || chCompLower === "parking_slot";
+
+    if (params.concessions && params.concessions.length > 0) {
       for (const conc of params.concessions) {
-        const overlap = getOverlapDays(periodStart, periodEnd, conc.start_date, conc.end_date);
-        if (overlap > 0) {
-          const concRatio = overlap / daysInPeriod;
-          if (
-            conc.concession_type === "rent_free" ||
-            conc.concession_type === "fitout_period" ||
-            conc.concession_type === "fitout_contribution"
-          ) {
-            // 100% rent relief for overlapping days
-            lineConcession += round2(lineAmount * concRatio);
-            appliedFormula += " + F-23 (Rent Free)";
-          } else if (
-            conc.concession_type === "discount_percentage" ||
-            conc.concession_type === "discount_pct"
-          ) {
-            const discVal = (Number(conc.concession_value) || 0) / 100;
-            lineConcession += round2(lineAmount * concRatio * discVal);
-            appliedFormula += ` + F-23 (${conc.concession_value}% Disc)`;
-          } else if (
-            conc.concession_type === "fixed_deduction" ||
-            conc.concession_type === "discount_amount"
-          ) {
-            lineConcession += round2(Number(conc.concession_value) || 0);
-            appliedFormula += " + F-23 (Fixed Deduction)";
-          }
+        const overlap = getOverlapDays(lineStart, lineEnd, conc.start_date, conc.end_date);
+        if (overlap <= 0) continue;
+
+        const isFitoutConc =
+          conc.concession_type === "fitout_period" ||
+          ((conc.concession_type === "rent_free" || conc.concession_type === "fitout") &&
+            (conc.description || "").toLowerCase().includes("fit-out"));
+        const camWaivedForFitout = isCamLine && isFitoutConc && params.cam_payable_during_fitout === false;
+        const parkingWaivedForFitout = isParkingLine && isFitoutConc;
+
+        if (!isRentLine && !camWaivedForFitout && !parkingWaivedForFitout) {
+          continue;
+        }
+
+        const concRatio = lineActiveDays > 0 ? overlap / lineActiveDays : 0;
+        if (
+          conc.concession_type === "rent_free" ||
+          conc.concession_type === "fitout_period" ||
+          conc.concession_type === "fitout" ||
+          conc.concession_type === "fitout_contribution"
+        ) {
+          // 100% relief for overlapping fit-out / rent-free days
+          lineConcession += round2(lineAmount * concRatio);
+          appliedFormula += camWaivedForFitout ? " + F-23 (Fit-out CAM Waived)" : " + F-23 (Rent Free)";
+        } else if (
+          isRentLine &&
+          (conc.concession_type === "discount_percentage" || conc.concession_type === "discount_pct")
+        ) {
+          const discVal = (Number(conc.concession_value) || 0) / 100;
+          lineConcession += round2(lineAmount * concRatio * discVal);
+          appliedFormula += ` + F-23 (${conc.concession_value}% Disc)`;
+        } else if (
+          isRentLine &&
+          (conc.concession_type === "fixed_deduction" || conc.concession_type === "discount_amount")
+        ) {
+          lineConcession += round2(Number(conc.concession_value) || 0);
+          appliedFormula += " + F-23 (Fixed Deduction)";
         }
       }
     }

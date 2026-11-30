@@ -1,53 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { dispute, invoice, occupant } from "@/db/rent-roll-schema";
+import { dispute, invoice } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc, or, ilike } from "drizzle-orm";
+import { authorizePortalMutation, resolvePortalOccupant } from "@/lib/rent-roll/portal-occupant";
+import { eq, and, sql, desc } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
     const requestedOccupantId = searchParams.get("occupant_id");
-    const isTenant = auth.role === "occupant" || auth.role === "tenant";
 
-    let occupantId = requestedOccupantId;
-
-    if (isTenant) {
-      // Find occupant record belonging strictly to this tenant
-      const [myOcc] = await db
-        .select({ id: occupant.id })
-        .from(occupant)
-        .where(
-          and(
-            eq(occupant.org_id, auth.orgId),
-            or(
-              eq(occupant.id, auth.userId),
-              auth.userEmail ? ilike(occupant.email, auth.userEmail) : sql`FALSE`
-            )!,
-            sql`${occupant.deleted_at} IS NULL`
-          )
-        )
-        .limit(1);
-
-      if (!myOcc) {
-        return NextResponse.json({ success: true, disputes: [] });
-      }
-
-      if (requestedOccupantId && requestedOccupantId !== myOcc.id) {
-        return NextResponse.json({ error: "Access denied to requested disputes" }, { status: 403 });
-      }
-      occupantId = myOcc.id;
-    } else {
-      if (!occupantId) {
-        const [firstOcc] = await db
-          .select({ id: occupant.id })
-          .from(occupant)
-          .where(and(eq(occupant.org_id, auth.orgId), sql`${occupant.deleted_at} IS NULL`))
-          .limit(1);
-        occupantId = firstOcc?.id;
-      }
+    const resolved = await resolvePortalOccupant(req, auth, {
+      requestedOccupantId,
+    });
+    if (resolved.forbidden) {
+      return NextResponse.json({ error: "Access denied to requested disputes" }, { status: 403 });
     }
+    const occupantId = resolved.occupantId;
 
     if (!occupantId) {
       return NextResponse.json({ success: true, disputes: [] });
@@ -116,6 +86,14 @@ export async function POST(req: NextRequest) {
         { error: "Description must be at least 20 characters detailing the discrepancy (§T-05)." },
         { status: 400 }
       );
+    }
+
+    const authz = await authorizePortalMutation(req, auth, {
+      occupantId: occupant_id,
+      invoiceIds: [invoice_id],
+    });
+    if (!authz.allowed) {
+      return NextResponse.json({ error: authz.error || "Access denied" }, { status: authz.status });
     }
 
     // Verify invoice

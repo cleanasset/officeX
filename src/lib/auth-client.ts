@@ -67,6 +67,11 @@ export function getLogoutRedirect(currentPath?: string): string {
   if (typeof window === "undefined" && !currentPath) return "/operate/rent-roll";
   const path = currentPath || (typeof window !== "undefined" ? window.location.pathname : "") || "/";
 
+  // 0. Corporate Tenant Portal (/portal)
+  if (path.startsWith("/portal")) {
+    return "/login";
+  }
+
   // 1. Rent Roll Dashboard (/properties/rent-roll, /dashboard/rent-roll, /operate/rent-roll, etc.)
   if (
     path.includes("rent-roll") ||
@@ -116,6 +121,54 @@ export function getLogoutRedirect(currentPath?: string): string {
 
   // 7. If currently on a public page, stay on that exact page!
   return path || "/";
+}
+
+/**
+ * Computes the OfficeX landing/hub URL when exiting a dashboard without logging out of OfficeX.
+ */
+export function getExitDashboardRedirect(currentPath?: string): string {
+  const rawPath =
+    currentPath ||
+    (typeof window !== "undefined" ? window.location.pathname : "") ||
+    "/";
+  const path = rawPath.toLowerCase();
+
+  if (path.startsWith("/portal") || path.startsWith("/tenant")) {
+    return "/";
+  }
+  if (
+    path.includes("rent-roll") ||
+    path.startsWith("/properties") ||
+    path.startsWith("/contracts") ||
+    path.startsWith("/approvals")
+  ) {
+    return "/operate/rent-roll";
+  }
+  if (path.startsWith("/dashboard/pm") || path.startsWith("/vendor") || path.includes("fm-marketplace")) {
+    return "/fm-marketplace";
+  }
+  if (path.startsWith("/vc")) {
+    return "/operate/visitors";
+  }
+  if (
+    path.startsWith("/dashboard") ||
+    path.startsWith("/operate") ||
+    path.startsWith("/reporting") ||
+    path.startsWith("/settings") ||
+    path.startsWith("/admin")
+  ) {
+    return "/dashboard";
+  }
+  return "/";
+}
+
+/**
+ * Exits only the active dashboard and returns to OfficeX without clearing the user's OfficeX session.
+ */
+export function exitDashboardToOfficeX(currentPath?: string, explicitDestination?: string) {
+  if (typeof window === "undefined") return;
+  const target = explicitDestination || getExitDashboardRedirect(currentPath || window.location.pathname);
+  window.location.href = target;
 }
 
 export async function performClientLogout(redirectTo?: string) {
@@ -174,6 +227,8 @@ export async function performClientLogout(redirectTo?: string) {
       'officex_auth',
       'officex_session_active',
       'officex_user_role',
+      'officex_role_key',
+      'officex_role',
       'officex_user_email',
       'officex_user_name',
       'officex_user_mobile',
@@ -181,7 +236,10 @@ export async function performClientLogout(redirectTo?: string) {
       'officex_subscription',
       'officex_active_portal',
       'officex_dashboard',
-      'officex_trusted_device'
+      'officex_trusted_device',
+      'officex_tenant_occupant_id',
+      'officex_tenant_id',
+      'officex_tenant_name',
     ];
 
     cookieNames.forEach((name) => {

@@ -2,29 +2,100 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { space, building, property, contract, occupant, contractCharge } from "@/db/schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc, asc } from "drizzle-orm";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, desc, asc, inArray } from "drizzle-orm";
 
 export const revalidate = 0;
+
+const isUuid = (val?: string | null): boolean =>
+  Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val));
 
 export async function GET(req: Request) {
   try {
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
     const buildingId = searchParams.get("building_id");
 
-    // 1. Fetch available properties and buildings for filtering
-    const propertiesList = await db
+    const validAuthorizedOrgIds = scope.authorizedOrgIds.filter(isUuid);
+
+    // 1. Fetch available properties scoped by organization and delegation
+    const propConditions = [
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : validAuthorizedOrgIds.length > 0
+          ? inArray(property.org_id, validAuthorizedOrgIds)
+          : isUuid(auth.orgId)
+            ? eq(property.org_id, auth.orgId)
+            : sql`1=1`,
+      sql`${property.deleted_at} IS NULL`,
+    ];
+
+    const rawProps = await db
       .select({
         id: property.id,
         name: property.property_name,
         code: property.property_code,
+        orgId: property.org_id,
+        spaceCount: sql<number>`(
+          SELECT count(*)::int
+          FROM space s
+          JOIN building b ON s.building_id = b.id
+          WHERE b.property_id = property.id
+            AND s.deleted_at IS NULL
+            AND b.deleted_at IS NULL
+        )`,
       })
       .from(property)
-      .where(sql`${property.deleted_at} IS NULL`)
-      .limit(20);
+      .where(and(...propConditions))
+      .orderBy(
+        desc(sql`(
+          SELECT count(*)::int
+          FROM space s
+          JOIN building b ON s.building_id = b.id
+          WHERE b.property_id = property.id
+            AND s.deleted_at IS NULL
+            AND b.deleted_at IS NULL
+        )`),
+        asc(property.property_name)
+      );
 
-    const targetPropId = propertyId || (propertiesList.length > 0 ? propertiesList[0].id : null);
+    const scopedProps = rawProps.filter((p) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: p.orgId,
+        propertyId: p.id,
+      })
+    );
+
+    // Deduplicate properties by normalized name, prioritizing ones with active spaces
+    const seenNames = new Set<string>();
+    const propertiesList: Array<{ id: string; name: string; code: string; spaceCount: number }> = [];
+    for (const p of scopedProps) {
+      const norm = (p.name || "").trim().toLowerCase();
+      if (!norm || seenNames.has(norm)) continue;
+      seenNames.add(norm);
+      propertiesList.push({
+        id: p.id,
+        name: p.name,
+        code: p.code,
+        spaceCount: p.spaceCount,
+      });
+    }
+
+    let targetPropId: string | null = null;
+    if (propertyId && propertyId !== "all") {
+      const exactMatch = scopedProps.find((p) => p.id === propertyId);
+      if (exactMatch) {
+        const richProp = propertiesList.find(
+          (p) => (p.name || "").trim().toLowerCase() === (exactMatch.name || "").trim().toLowerCase()
+        );
+        targetPropId = richProp ? richProp.id : exactMatch.id;
+      }
+    }
+    if (!targetPropId && propertiesList.length > 0) {
+      targetPropId = propertiesList[0].id;
+    }
 
     const buildingsList = targetPropId
       ? await db
@@ -33,16 +104,36 @@ export async function GET(req: Request) {
             name: building.building_name,
             code: building.building_code,
             property_id: building.property_id,
+            spaceCount: sql<number>`(
+              SELECT count(*)::int
+              FROM space s
+              WHERE s.building_id = building.id
+                AND s.deleted_at IS NULL
+            )`,
           })
           .from(building)
           .where(and(eq(building.property_id, targetPropId), sql`${building.deleted_at} IS NULL`))
+          .orderBy(
+            desc(sql`(
+              SELECT count(*)::int
+              FROM space s
+              WHERE s.building_id = building.id
+                AND s.deleted_at IS NULL
+            )`),
+            asc(building.building_name)
+          )
       : [];
 
-    const targetBldgId = buildingId || (buildingsList.length > 0 ? buildingsList[0].id : null);
+    const targetBldgId =
+      buildingId && buildingId !== "all" && buildingsList.some((b) => b.id === buildingId)
+        ? buildingId
+        : buildingsList.length > 0
+          ? buildingsList[0].id
+          : null;
 
     // 2. Query spaces with joined active contract & occupant
     const spaceConditions = [sql`${space.deleted_at} IS NULL`];
-    if (targetBldgId) {
+    if (targetBldgId && targetBldgId !== "all") {
       spaceConditions.push(eq(space.building_id, targetBldgId));
     } else if (targetPropId) {
       spaceConditions.push(eq(building.property_id, targetPropId));
@@ -90,7 +181,7 @@ export async function GET(req: Request) {
       .where(and(...spaceConditions))
       .orderBy(desc(space.floor_name), asc(space.space_code));
 
-    // Use database spaces directly (zero mock data)
+    // Direct database spaces
     const spacesData = rawSpaces;
 
     // 3. Group spaces by floor
@@ -119,7 +210,6 @@ export async function GET(req: Request) {
         floorTotalArea += area;
         totalBuildingArea += area;
 
-        // Rate directly from contract charge
         const ratePsf = u.base_rate ? parseFloat(u.base_rate) : (u.occupant_name ? 200 : 0);
         const monthlyRent = ratePsf * area;
 
@@ -193,6 +283,7 @@ export async function GET(req: Request) {
       },
     });
   } catch (err: any) {
+    console.error("[Stacking API Error]", err);
     return NextResponse.json({ error: "Failed to generate stacking plan", message: err.message }, { status: 500 });
   }
 }

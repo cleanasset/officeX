@@ -67,10 +67,10 @@ import {
 import PropertyHierarchyModal, {
   HierarchyTab,
 } from "@/components/rent-roll/PropertyHierarchyModal";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 
-// Production Deployed Domain Fallback
-const DEPLOYED_BASE_URL =
-  process.env.NEXT_PUBLIC_APP_URL || "https://office-x-cleanassets-projects.vercel.app";
+// Canonical Production Domain (https://www.officex.pro)
+const DEPLOYED_BASE_URL = getCanonicalAppUrl();
 
 function CompleteProfileContent() {
   const router = useRouter();
@@ -738,7 +738,7 @@ function CompleteProfileContent() {
   } | null>(null);
 
   const getCustomManagerActivationLink = () => {
-    const origin = typeof window !== "undefined" && window.location.origin ? window.location.origin : DEPLOYED_BASE_URL.replace(/\/+$/, "");
+    const origin = getCanonicalAppUrl();
     const roleKey = customMgrType === "user_pm_or_admin" ? customMgrUserRole : customMgrType;
     const propTitle = propForm.property_name.trim() || "Commercial Property";
     const ownerTitle = companyName.trim() || brandName.trim() || "Commercial Asset Owner";
@@ -1067,8 +1067,7 @@ function CompleteProfileContent() {
       if (json.success) {
         setGeneratedInviteLink(json.data.inviteLink);
       } else {
-        const origin = (typeof window !== "undefined" && window.location.origin) ? window.location.origin : DEPLOYED_BASE_URL.replace(/\/+$/, "");
-        setGeneratedInviteLink(`${origin}/invite?role=${role}`);
+        setGeneratedInviteLink(`${getCanonicalAppUrl()}/invite?role=${role}`);
       }
 
       if (typeof window !== "undefined") {
@@ -1100,8 +1099,7 @@ function CompleteProfileContent() {
         }
       }
     } catch {
-      const origin = (typeof window !== "undefined" && window.location.origin) ? window.location.origin : DEPLOYED_BASE_URL.replace(/\/+$/, "");
-      setGeneratedInviteLink(`${origin}/invite?role=${role}`);
+      setGeneratedInviteLink(`${getCanonicalAppUrl()}/invite?role=${role}`);
     } finally {
       setInviteLoading(false);
     }
@@ -1456,10 +1454,7 @@ function CompleteProfileContent() {
       ]);
 
       // Generate Tenant Portal Invite Link
-      const origin =
-        typeof window !== "undefined" && window.location.origin
-          ? window.location.origin
-          : DEPLOYED_BASE_URL;
+      const origin = getCanonicalAppUrl();
       const targetProp =
         registeredProperties.find((p) => p.id === selectedPropertyForTenant)?.property_name ||
         propForm.property_name ||
@@ -2096,7 +2091,7 @@ function CompleteProfileContent() {
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-[11px] font-bold text-slate-700 shrink-0">Activation Link Dispatched:</span>
                     <span className="font-mono text-xs text-teal-800 truncate select-all">
-                      {generatedInviteLink || `${(typeof window !== "undefined" && window.location.origin) ? window.location.origin : DEPLOYED_BASE_URL}/invite?role=property_manager&mgr=${encodeURIComponent(managerData.name)}&invite=act_${Date.now()}`}
+                      {generatedInviteLink || `${getCanonicalAppUrl()}/invite?role=property_manager&mgr=${encodeURIComponent(managerData.name)}&invite=act_${Date.now()}`}
                     </span>
                   </div>
                   <button
@@ -4361,7 +4356,7 @@ function CompleteProfileContent() {
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                         {(enrolledTenants.length > 0 ? enrolledTenants : tenantsList.map((t) => ({ ...t, floorLabels: "Demised Unit", spaceUnit: "Suite 101", areaSqft: 5000, contractSaved: false }))).map((t: any) => {
                           const isCurrent = contractForm.occupant_id === t.id;
-                          const tOrigin = typeof window !== "undefined" && window.location.origin ? window.location.origin : DEPLOYED_BASE_URL;
+                          const tOrigin = getCanonicalAppUrl();
                           const tProp = registeredProperties.find((p) => p.id === selectedPropertyForTenant)?.property_name || propForm.property_name || "Commercial Centre";
                           const tOwner = companyName || brandName || "Commercial Property Owner";
                           const tLink = t.inviteLink || `${tOrigin}/invite?role=tenant&mgr=${encodeURIComponent(t.name)}&prop=${encodeURIComponent(tProp)}&owner=${encodeURIComponent(tOwner)}&floor=${encodeURIComponent(t.floorLabels || "Demised Unit")}`;

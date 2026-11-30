@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { getAuthCookie } from "@/lib/auth-storage";
+import { isRestrictedDelegatedRole, normalizeRoleKey } from "@/lib/rent-roll/permissions";
 import { 
   Building, Layers, DollarSign, ShieldCheck, ClipboardList, 
   AlertTriangle, Calendar, Activity, MapPin, Users, HelpCircle, 
@@ -17,6 +19,36 @@ interface NavItem {
 }
 
 const roleBottomTabs: Record<string, NavItem[]> = {
+  property_manager: [
+    { label: "Console", href: "/dashboard/pm", icon: ClipboardList },
+    { label: "Registry", href: "/properties/registry", icon: Building },
+    { label: "Leases", href: "/contracts", icon: FileText },
+    { label: "Invoices", href: "/operate/invoices", icon: DollarSign }
+  ],
+  facility_manager: [
+    { label: "Command", href: "/dashboard/fm", icon: ClipboardList },
+    { label: "Meters", href: "/operate/meters", icon: Activity },
+    { label: "CAM Pools", href: "/operate/cam-pools", icon: Sparkles },
+    { label: "Helpdesk", href: "/ops/helpdesk", icon: AlertTriangle }
+  ],
+  finance_manager: [
+    { label: "Finance", href: "/dashboard/finance", icon: BarChart3 },
+    { label: "Invoices", href: "/operate/invoices", icon: DollarSign },
+    { label: "Collections", href: "/operate/collections", icon: AlertTriangle },
+    { label: "Approvals", href: "/approvals", icon: ShieldCheck }
+  ],
+  leasing_manager: [
+    { label: "Leasing", href: "/dashboard/leasing", icon: TrendingUp },
+    { label: "Contracts", href: "/contracts", icon: FileText },
+    { label: "Renewals", href: "/operate/renewals", icon: Calendar },
+    { label: "Registry", href: "/properties/registry", icon: Building }
+  ],
+  auditor: [
+    { label: "MIS", href: "/reporting/mis", icon: BarChart3 },
+    { label: "Invoices", href: "/operate/invoices", icon: DollarSign },
+    { label: "Collections", href: "/operate/collections", icon: AlertTriangle },
+    { label: "Exceptions", href: "/operate/exceptions", icon: ShieldCheck }
+  ],
   dashboard: [
     { label: "Portfolio", href: "/dashboard/owner", icon: Layers },
     { label: "Rent Roll", href: "/properties/rent-roll?tab=rentroll", icon: DollarSign },
@@ -98,33 +130,47 @@ const roleBottomTabs: Record<string, NavItem[]> = {
 };
 
 export default function MobileBottomNav() {
-  const pathname = usePathname();
+  const pathname = usePathname() || "";
   const [selectedPortal, setSelectedPortal] = useState<string>("properties");
+  const [lockedDelegatedRole, setLockedDelegatedRole] = useState<string | null>(null);
 
-  const matched = Object.keys(roleBottomTabs).find(key => 
+  const matched = Object.keys(roleBottomTabs).find(key =>
     pathname === `/${key}` || pathname.startsWith(`/${key}/`)
   );
-  const activePortal = matched || selectedPortal || "properties";
 
   useEffect(() => {
-    if (matched) {
-      setSelectedPortal(matched);
-      try {
-        localStorage.setItem("officex_active_portal", matched);
-      } catch (e) {
-        // ignore
+    try {
+      const rawRole =
+        getAuthCookie("officex_role_key") ||
+        localStorage.getItem("officex_role_key") ||
+        sessionStorage.getItem("officex_role_key") ||
+        localStorage.getItem("officex_active_portal") ||
+        "";
+      const rk = rawRole ? normalizeRoleKey(rawRole) : "";
+      if (rk && isRestrictedDelegatedRole(rk) && roleBottomTabs[rk]) {
+        setLockedDelegatedRole(rk);
+        setSelectedPortal(rk);
+        return;
       }
-    } else {
-      try {
+      setLockedDelegatedRole(null);
+
+      if (matched) {
+        setSelectedPortal(matched);
+      } else {
         const saved = localStorage.getItem("officex_active_portal");
         if (saved && roleBottomTabs[saved]) {
           setSelectedPortal(saved);
         }
-      } catch (e) {
-        // ignore
       }
+    } catch {
+      // ignore
     }
   }, [pathname, matched]);
+
+  const activePortal =
+    lockedDelegatedRole && roleBottomTabs[lockedDelegatedRole]
+      ? lockedDelegatedRole
+      : matched || selectedPortal || "properties";
 
   const tabs = roleBottomTabs[activePortal] || roleBottomTabs.properties;
 

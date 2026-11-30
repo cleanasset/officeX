@@ -218,11 +218,11 @@ interface ExpiryBucket {
           </div>
 
           <Link
-            href="/properties/rent-roll"
+            href="/operate/stacking"
             className="px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold shadow-2xs transition-colors flex items-center gap-1.5"
           >
             <Layers size={14} />
-            <span>Vacancy List (§S-10)</span>
+            <span>Vacancy Stacking Plan</span>
           </Link>
 
           <button
@@ -263,7 +263,7 @@ interface ExpiryBucket {
               <span>New Deal Enquiry (§4.7A)</span>
             </button>
             <Link
-              href="/properties/rent-roll"
+              href="/properties/registry"
               className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition"
             >
               View Units
@@ -338,7 +338,7 @@ interface ExpiryBucket {
             </p>
           </div>
           <Link
-            href="/properties/rent-roll?tab=escalations"
+            href="/operate/renewals"
             className="text-xs font-bold text-[#0F8B7D] hover:underline"
           >
             Renewal Register →

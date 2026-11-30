@@ -4,9 +4,17 @@ import {
   contract,
   depositTransactions,
   invoice,
+  space,
+  building,
+  property,
+  occupant,
 } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  resolveWorkspaceDelegationScope,
+  resolvePropertyRightsForScope,
+} from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 /**
  * S-47 Deposit Transactions API
@@ -14,7 +22,14 @@ import { eq } from "drizzle-orm";
  */
 export async function POST(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
     const {
@@ -45,15 +60,49 @@ export async function POST(req: Request) {
       );
     }
 
-    // 1. Fetch current contract details
-    const [c] = await db
-      .select()
+    // 1. Fetch current contract details with property & tenant scope
+    const [cRow] = await db
+      .select({
+        contract: contract,
+        property_id: property.id,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
+        occupant_name: occupant.occupant_name,
+      })
       .from(contract)
-      .where(eq(contract.id, contract_id))
+      .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(
+        and(
+          eq(contract.id, contract_id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(contract.org_id, scope.authorizedOrgIds)
+              : eq(contract.org_id, auth.orgId),
+          sql`${contract.deleted_at} IS NULL`
+        )
+      )
       .limit(1);
 
-    if (!c) {
+    if (!cRow) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
+
+    const c = cRow.contract;
+    if (
+      !auth.isSuperAdmin &&
+      !scope.canAccessPropertyRecord({
+        recordOrgId: c.org_id,
+        propertyId: cRow.property_id,
+        occupantName: cRow.occupant_name,
+        floorName: cRow.floor_name,
+        spaceName: cRow.space_name,
+      })
+    ) {
+      return NextResponse.json({ error: "Forbidden: Contract access denied" }, { status: 403 });
     }
 
     const currentHeld = Number(c.deposit_amount_inr) || 0;
@@ -165,7 +214,14 @@ export async function POST(req: Request) {
  */
 export async function PUT(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
     const { transaction_id, action, notes } = body;
 
@@ -176,14 +232,78 @@ export async function PUT(req: Request) {
       );
     }
 
-    const [tx] = await db
-      .select()
+    const [txRow] = await db
+      .select({
+        tx: depositTransactions,
+        property_id: property.id,
+        contract_org_id: contract.org_id,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
+        occupant_name: occupant.occupant_name,
+      })
       .from(depositTransactions)
-      .where(eq(depositTransactions.id, transaction_id))
+      .leftJoin(contract, eq(depositTransactions.contractId, contract.id))
+      .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(
+        and(
+          eq(depositTransactions.id, transaction_id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(depositTransactions.orgId, scope.authorizedOrgIds)
+              : eq(depositTransactions.orgId, auth.orgId)
+        )
+      )
       .limit(1);
 
-    if (!tx) {
+    if (!txRow) {
       return NextResponse.json({ error: "Transaction not found" }, { status: 404 });
+    }
+
+    const tx = txRow.tx;
+    if (
+      !auth.isSuperAdmin &&
+      !scope.canAccessPropertyRecord({
+        recordOrgId: txRow.contract_org_id || tx.orgId,
+        propertyId: txRow.property_id,
+        occupantName: txRow.occupant_name,
+        floorName: txRow.floor_name,
+        spaceName: txRow.space_name,
+      })
+    ) {
+      return NextResponse.json({ error: "Forbidden: Transaction access denied" }, { status: 403 });
+    }
+
+    if (
+      action === "approve" &&
+      (tx.transactionType === "refund" || tx.transactionType === "forfeiture")
+    ) {
+      const pmRights = resolvePropertyRightsForScope(scope, {
+        propertyId: txRow.property_id,
+        recordOrgId: txRow.contract_org_id || tx.orgId,
+        isSuperAdmin: auth.isSuperAdmin,
+      });
+
+      if (pmRights) {
+        if (pmRights.depositRefunds === "requires_approval") {
+          return NextResponse.json(
+            { error: "Requires Owner Sign-off: Security deposit refunds must be approved by the Property Owner." },
+            { status: 403 }
+          );
+        }
+        const txAmount = Number(tx.amount) || 0;
+        if (pmRights.depositRefunds === "under_50k" && txAmount >= 50000) {
+          return NextResponse.json(
+            {
+              error: `Refund of ₹${txAmount.toLocaleString("en-IN")} exceeds your ₹50,000 delegated limit. Property Owner sign-off required.`,
+            },
+            { status: 403 }
+          );
+        }
+      }
     }
 
     const newStatus = action === "approve" ? "approved" : "rejected";

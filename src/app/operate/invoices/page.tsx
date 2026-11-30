@@ -27,6 +27,8 @@ import {
   TrendingDown
 } from "lucide-react";
 import InvoiceDetailModal from "@/components/rent-roll/InvoiceDetailModal";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePermission } from "@/lib/rent-roll/use-permission";
 
 interface InvoiceItem {
   id: string;
@@ -52,9 +54,16 @@ interface InvoiceItem {
   space_name: string;
   contract_code: string;
   billing_model: string;
+  auto_dispatch?: {
+    queued: boolean;
+    paused: boolean;
+    releaseAtIso: string | null;
+  } | null;
 }
 
 export default function InvoiceListPage() {
+  const { homeDashboard, role } = usePermission();
+  const isOwnerOrAdmin = role === "owner" || role === "org_admin" || role === "super_admin";
   const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
   const [kpis, setKpis] = useState({
     total_invoiced_inr: 0,
@@ -67,7 +76,9 @@ export default function InvoiceListPage() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const [monthFilter, setMonthFilter] = useState("2026-10");
+  const [monthFilter, setMonthFilter] = useState(() =>
+    new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7)
+  );
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchMessage, setBatchMessage] = useState<string | null>(null);
 
@@ -87,7 +98,9 @@ export default function InvoiceListPage() {
       if (monthFilter) params.set("month", monthFilter);
       if (searchTerm) params.set("search", searchTerm);
 
-      const res = await fetch(`/api/invoices?${params.toString()}`);
+      const res = await fetch(`/api/invoices?${params.toString()}`, {
+        headers: getClientAuthHeaders(),
+      });
       if (res.ok) {
         const json = await res.json();
         setInvoices(json.invoices || []);
@@ -111,7 +124,7 @@ export default function InvoiceListPage() {
       setBatchMessage(null);
       const res = await fetch("/api/invoices", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ billing_month: monthFilter }),
       });
       const json = await res.json();
@@ -135,7 +148,7 @@ export default function InvoiceListPage() {
     try {
       const res = await fetch(`/api/invoices/${id}/approve`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ approval_comment: "Approved via S-12 list action" }),
       });
       if (res.ok) {
@@ -146,14 +159,46 @@ export default function InvoiceListPage() {
     }
   };
 
+  const handleToggleAutoDispatch = async (id: string, pause: boolean, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const res = await fetch(`/api/invoices/${id}`, {
+        method: "PATCH",
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_dispatch_action: pause ? "pause" : "resume" }),
+      });
+      if (res.ok) {
+        setBatchMessage(
+          pause
+            ? "Auto-dispatch paused. Draft will remain pending until resumed or manually approved."
+            : "Auto-dispatch resumed for draft invoice."
+        );
+        await fetchInvoices();
+      }
+    } catch (err) {
+      console.error("Auto-dispatch toggle failed:", err);
+    }
+  };
+
   const openInvoiceDetail = (id: string) => {
     setSelectedInvoiceId(id);
     setIsDetailOpen(true);
   };
 
-  const statusBadge = (status: string) => {
+  const statusBadge = (status: string, autoDispatch?: InvoiceItem["auto_dispatch"]) => {
     switch (status) {
       case "draft":
+        if (autoDispatch?.queued) {
+          return autoDispatch.paused ? (
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-300">
+              Auto-Send Paused
+            </span>
+          ) : (
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-100 text-indigo-800 border border-indigo-300">
+              Auto-Send Queued (2h)
+            </span>
+          );
+        }
         return <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-300">Draft (Pending)</span>;
       case "issued":
         return <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-100 text-blue-800 border border-blue-300">Issued</span>;
@@ -176,12 +221,14 @@ export default function InvoiceListPage() {
       <div className="bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex items-center gap-2 text-xs text-slate-500 mb-2">
-            <Link href="/dashboard/owner" className="inline-flex items-center gap-1.5 hover:text-teal-700 font-semibold transition">
+            <Link href={homeDashboard} className="inline-flex items-center gap-1.5 hover:text-teal-700 font-semibold transition">
               <ArrowLeft className="w-3.5 h-3.5" />
-              Owner Dashboard
+              {isOwnerOrAdmin ? "Owner Dashboard" : "Workspace Dashboard"}
             </Link>
             <ChevronRight className="w-3.5 h-3.5" />
-            <Link href="/properties/rent-roll" className="hover:text-teal-700 transition">Rent Roll Register</Link>
+            <Link href={isOwnerOrAdmin ? "/properties/rent-roll" : "/contracts"} className="hover:text-teal-700 transition">
+              {isOwnerOrAdmin ? "Rent Roll Register" : "Active Leases"}
+            </Link>
             <ChevronRight className="w-3.5 h-3.5" />
             <span className="text-slate-900 font-bold">Invoices &amp; Billing Hub</span>
           </div>
@@ -400,7 +447,7 @@ export default function InvoiceListPage() {
                         {inv.property_name || "Commercial Center"} · {inv.space_name}
                       </p>
                     </div>
-                    <div className="shrink-0">{statusBadge(inv.status)}</div>
+                    <div className="shrink-0">{statusBadge(inv.status, inv.auto_dispatch)}</div>
                   </div>
 
                   <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between">
@@ -422,12 +469,21 @@ export default function InvoiceListPage() {
                         <Printer className="w-4 h-4" />
                       </a>
 
+                      {inv.status === "draft" && inv.auto_dispatch?.queued && (
+                        <button
+                          onClick={(e) => handleToggleAutoDispatch(inv.id, !inv.auto_dispatch?.paused, e)}
+                          className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold transition"
+                        >
+                          {inv.auto_dispatch.paused ? "Resume Auto" : "Pause"}
+                        </button>
+                      )}
+
                       {inv.status === "draft" && (
                         <button
                           onClick={(e) => handleQuickApprove(inv.id, e)}
                           className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow-xs transition"
                         >
-                          Approve
+                          Send Now
                         </button>
                       )}
                     </div>
@@ -511,7 +567,7 @@ export default function InvoiceListPage() {
                         {inv.due_date}
                       </td>
                       <td className="py-3.5 px-4 text-center">
-                        {statusBadge(inv.status)}
+                        {statusBadge(inv.status, inv.auto_dispatch)}
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
@@ -525,13 +581,23 @@ export default function InvoiceListPage() {
                             <Printer className="w-3.5 h-3.5" />
                           </a>
 
+                          {inv.status === "draft" && inv.auto_dispatch?.queued && (
+                            <button
+                              onClick={(e) => handleToggleAutoDispatch(inv.id, !inv.auto_dispatch?.paused, e)}
+                              className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[11px] font-semibold transition"
+                              title={inv.auto_dispatch.paused ? "Resume Automatic Dispatch" : "Pause Automatic Dispatch During 2h Buffer"}
+                            >
+                              {inv.auto_dispatch.paused ? "Resume Auto" : "Pause Auto"}
+                            </button>
+                          )}
+
                           {inv.status === "draft" && (
                             <button
                               onClick={(e) => handleQuickApprove(inv.id, e)}
                               className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-semibold transition"
-                              title="Approve Draft Invoice"
+                              title="Approve & Send Invoice Now"
                             >
-                              Approve
+                              {inv.auto_dispatch?.queued ? "Send Now" : "Approve"}
                             </button>
                           )}
                           <button

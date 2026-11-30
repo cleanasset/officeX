@@ -6,7 +6,8 @@ import {
   invoice,
 } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, asc } from "drizzle-orm";
+import { authorizePortalMutation } from "@/lib/rent-roll/portal-occupant";
+import { eq, and, sql, asc, inArray } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
@@ -21,15 +22,23 @@ export async function POST(req: NextRequest) {
       payment_mode = "bank_transfer",
     } = body;
 
-    if (!invoice_ids || !invoice_ids.length || !amount_inr) {
-      return NextResponse.json({ error: "Missing required payment fields" }, { status: 400 });
+    if (!invoice_ids || !Array.isArray(invoice_ids) || !invoice_ids.length || !Number(amount_inr) || Number(amount_inr) <= 0) {
+      return NextResponse.json({ error: "Missing or invalid required payment fields" }, { status: 400 });
+    }
+
+    const authz = await authorizePortalMutation(req, auth, {
+      occupantId: occupant_id,
+      invoiceIds: invoice_ids,
+    });
+    if (!authz.allowed) {
+      return NextResponse.json({ error: authz.error || "Access denied" }, { status: authz.status });
     }
 
     // 1. Fetch invoices to allocate to (sorted by due_date ascending for oldest-first rule)
     const targetInvoices = await db
       .select()
       .from(invoice)
-      .where(sql`${invoice.id} IN ${invoice_ids}`)
+      .where(inArray(invoice.id, invoice_ids))
       .orderBy(asc(invoice.due_date));
 
     if (!targetInvoices.length) {

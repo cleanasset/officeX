@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { space, building, property, occupant, contract } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
@@ -37,14 +38,29 @@ const meterReadingsStore: Record<string, MeterReadingRecord[]> = {};
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || "Oct-2026";
     const propertyId = searchParams.get("property_id");
 
-    const orgKey = auth.orgId || "default-org";
-    let readings = meterReadingsStore[orgKey] || [];
-    readings = readings.filter((r) => r.period === period);
+    const orgKeys = scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId];
+    let readings = orgKeys.flatMap((k) => meterReadingsStore[k] || []);
+    readings = readings.filter((r) => {
+      if (r.period !== period) return false;
+      if (auth.isSuperAdmin || r.orgId === scope.ownOrgId) return true;
+      return scope.delegatedProperties.some(
+        (d) =>
+          d.ownerOrgId === r.orgId &&
+          d.propertyName.trim().toLowerCase() === r.propertyName.trim().toLowerCase()
+      );
+    });
 
     // RR-08: NEVER invent or auto-generate fake meter readings.
     // Return empty list until readings are actually captured or uploaded.
@@ -75,7 +91,13 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
     const orgKey = auth.orgId || "default-org";
 

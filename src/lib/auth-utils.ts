@@ -8,6 +8,7 @@
 export const ALLOWED_REDIRECT_PREFIXES = [
   '/',
   '/dashboard',
+  '/portal',
   '/properties',
   '/property',
   '/tenant',
@@ -165,7 +166,7 @@ export interface WorkspaceMembership {
   orgId: string;
   orgName: string;
   role: string;
-  roleCode: 'OWNER' | 'PM' | 'LEASING' | 'FM' | 'VENDOR' | 'TENANT' | 'ADMIN' | 'AUDITOR';
+  roleCode: 'OWNER' | 'PM' | 'LEASING' | 'FM' | 'VENDOR' | 'TENANT' | 'ADMIN' | 'AUDITOR' | 'MARKETPLACE' | 'FM_MARKETPLACE' | 'OPERATE';
   workspaceTitle: string;
   workspaceUrl: string;
   propertyScope: string;

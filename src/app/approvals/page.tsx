@@ -300,7 +300,7 @@ export default function ApprovalsInboxPage() {
   const handleContractRejectConfirm = async () => {
     if (!selectedContract) return;
     if (!rejectionReason.trim()) {
-      setAlertMessage({ type: "error", text: "A rejection reason is mandatory (§S-06)." });
+      setAlertMessage({ type: "error", text: "A rejection reason is mandatory." });
       return;
     }
 
@@ -438,7 +438,7 @@ export default function ApprovalsInboxPage() {
   const handleInvoiceRejectConfirm = async () => {
     if (!selectedInvoice) return;
     if (!invoiceRejectionReason.trim()) {
-      setAlertMessage({ type: "error", text: "Reason for rejection is required (§S-06)." });
+      setAlertMessage({ type: "error", text: "Reason for rejection is required." });
       return;
     }
 

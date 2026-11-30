@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import ContractDetailDrawer from "@/components/rent-roll/ContractDetailDrawer";
 import DocumentViewerModal from "@/components/rent-roll/DocumentViewerModal";
 import Image from "next/image";
-import { getClientUserEmail } from "@/lib/auth-storage";
+import { getClientAuthHeaders, getClientUserEmail } from "@/lib/auth-storage";
 import { 
   TrendingUp, AlertTriangle, CheckCircle, Clock, 
   Search, Filter, Shield, ShieldCheck, X, FileText, Check, Store, Sparkles, 
@@ -167,6 +167,7 @@ function SuperAdminDashboardContent() {
     | "overview"
     | "properties"
     | "pending_deletions"
+    | "contract_revisions"
     | "contracts"
     | "tenants"
     | "delegations"
@@ -415,6 +416,11 @@ function SuperAdminDashboardContent() {
 
   const [saasProperties, setSaasProperties] = useState<any[]>([]);
   const [saasContracts, setSaasContracts] = useState<any[]>([]);
+  const [saasRevisions, setSaasRevisions] = useState<any[]>([]);
+  const [revisionFilter, setRevisionFilter] = useState<"pending" | "all">("pending");
+  const [revisionActionLoadingId, setRevisionActionLoadingId] = useState<string | null>(null);
+  const [rejectingRevisionId, setRejectingRevisionId] = useState<string | null>(null);
+  const [rejectReasonText, setRejectReasonText] = useState<string>("");
   const [saasTenants, setSaasTenants] = useState<any[]>([]);
   const [saasDelegations, setSaasDelegations] = useState<any[]>([]);
   const [saasInvoices, setSaasInvoices] = useState<any[]>([]);
@@ -742,11 +748,15 @@ function SuperAdminDashboardContent() {
   async function loadSaasData() {
     setSaasLoading(true);
     try {
-      const res = await fetch("/api/admin/saas");
+      const res = await fetch("/api/admin/saas", {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+      });
       const data = await res.json();
       if (data.success) {
         setSaasProperties(data.properties || []);
         setSaasContracts(data.contracts || []);
+        setSaasRevisions(data.contractRevisions || []);
         setSaasTenants(data.tenants || []);
         setSaasDelegations(data.delegations || []);
         setSaasInvoices(data.invoices || []);
@@ -757,6 +767,46 @@ function SuperAdminDashboardContent() {
       console.error("Failed to load SaaS data:", e);
     } finally {
       setSaasLoading(false);
+    }
+  }
+
+  async function handleContractRevisionDecision(
+    contractId: string,
+    action: "approve" | "reject",
+    rejectionReason?: string
+  ) {
+    setRevisionActionLoadingId(contractId);
+    try {
+      const res = await fetch(`/api/contracts/${contractId}/agreement-revision`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        credentials: "include",
+        body: JSON.stringify({
+          action,
+          rejectionReason:
+            action === "reject"
+              ? (rejectionReason || "").trim() || "Rejected by OfficeX Super Admin"
+              : undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast(
+          data.message ||
+            (action === "approve"
+              ? "✓ Contract amendment approved and schedules recalculated!"
+              : "Contract amendment rejected.")
+        );
+        setRejectingRevisionId(null);
+        setRejectReasonText("");
+        await loadSaasData();
+      } else {
+        showToast(data.error || "Failed to process contract amendment", "error");
+      }
+    } catch (e: any) {
+      showToast(e?.message || "Network error processing contract amendment", "error");
+    } finally {
+      setRevisionActionLoadingId(null);
     }
   }
 
@@ -1094,6 +1144,36 @@ function SuperAdminDashboardContent() {
               <div className="text-[11px] text-teal-700 font-semibold mt-1">Est. GTV {stats.platformMonthlyGtv}/mo</div>
             </div>
           </div>
+
+          {/* Pending Contract Amendment Alert on Overview */}
+          {saasRevisions.filter((r) => r.revision?.status === "pending_admin_approval").length > 0 && (
+            <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                  <Clock size={18} />
+                </div>
+                <div>
+                  <h4 className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                    {saasRevisions.filter((r) => r.revision?.status === "pending_admin_approval").length} Pending Contract Amendment Request(s)
+                  </h4>
+                  <p className="text-xs text-amber-900/80 mt-0.5">
+                    Property owners submitted lease date / fit-out / term updates awaiting Super Admin approval before Rent Roll &amp; billing recalculate.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedSaasModule("rent_roll");
+                  setSaasSubTab("contract_revisions");
+                  setActiveTab("saas");
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold transition cursor-pointer shrink-0"
+              >
+                Review Contract Amendments →
+              </button>
+            </div>
+          )}
 
           {/* Quick Shortcuts */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -3053,6 +3133,7 @@ function SuperAdminDashboardContent() {
                   { id: "overview", label: "Rent Roll Overview", icon: Layers },
                   { id: "properties", label: "Properties & Floor Demarcation", icon: Building2 },
                   { id: "pending_deletions", label: "Deletion & Security Approvals", icon: AlertTriangle },
+                  { id: "contract_revisions", label: "Contract Amendments", icon: Clock },
                   { id: "contracts", label: "Active Lease Contracts", icon: FileText },
                   { id: "tenants", label: "Tenant Directory & KYC", icon: Users },
                   { id: "delegations", label: "Property Delegations", icon: Briefcase },
@@ -3093,6 +3174,7 @@ function SuperAdminDashboardContent() {
                   { id: "overview", label: "Master Suite & Packages", icon: Layers },
                   { id: "properties", label: "Properties & Verification", icon: Building2 },
                   { id: "pending_deletions", label: "Deletion & Security Approvals", icon: AlertTriangle },
+                  { id: "contract_revisions", label: "Contract Amendments", icon: Clock },
                   { id: "contracts", label: "Active Lease Contracts", icon: FileText },
                   { id: "tenants", label: "Tenant Directory & KYC", icon: Users },
                   { id: "delegations", label: "Property Delegations", icon: Briefcase },
@@ -3101,10 +3183,19 @@ function SuperAdminDashboardContent() {
                 ];
               }
 
+              const pendingRevisionsCount = saasRevisions.filter(
+                (r) => r.revision?.status === "pending_admin_approval"
+              ).length;
+
               return moduleTabs.map((tab) => {
                 const TabIcon = tab.icon;
                 const isActive = saasSubTab === tab.id;
-                const pendingCount = tab.id === "pending_deletions" ? saasProperties.filter((p) => p.pendingDeletion).length : 0;
+                const pendingCount =
+                  tab.id === "pending_deletions"
+                    ? saasProperties.filter((p) => p.pendingDeletion).length
+                    : tab.id === "contract_revisions"
+                      ? pendingRevisionsCount
+                      : 0;
                 return (
                   <button
                     key={tab.id}
@@ -3595,6 +3686,263 @@ function SuperAdminDashboardContent() {
             );
           })()}
 
+          {/* CONTRACT DATE & TERM AMENDMENTS APPROVAL QUEUE */}
+          {saasSubTab === "contract_revisions" && (() => {
+            const pendingOnly = saasRevisions.filter(
+              (r) => r.revision?.status === "pending_admin_approval"
+            );
+            const visibleRevisions =
+              revisionFilter === "pending" ? pendingOnly : saasRevisions;
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-amber-50/70 border border-amber-200 rounded-2xl p-4">
+                  <div>
+                    <h3 className="text-sm font-black text-amber-950 flex items-center gap-2">
+                      <Clock size={16} className="text-amber-700" />
+                      <span>Contract Date &amp; Term Amendments Governance</span>
+                    </h3>
+                    <p className="text-xs text-amber-900/80 mt-0.5">
+                      Review owner-submitted lease date, fit-out period, and commercial changes. Approving atomically recalculates fit-out concessions, charges, escalation steps, and Tenant Portal schedules.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setRevisionFilter("pending")}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        revisionFilter === "pending"
+                          ? "bg-amber-700 text-white shadow-xs"
+                          : "bg-white border border-amber-200 text-amber-900"
+                      }`}
+                    >
+                      Pending ({pendingOnly.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRevisionFilter("all")}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        revisionFilter === "all"
+                          ? "bg-slate-900 text-white shadow-xs"
+                          : "bg-white border border-slate-200 text-slate-700"
+                      }`}
+                    >
+                      All History ({saasRevisions.length})
+                    </button>
+                  </div>
+                </div>
+
+                {visibleRevisions.length === 0 ? (
+                  <div className="p-12 text-center border border-slate-200 rounded-2xl bg-slate-50/50 space-y-2">
+                    <CheckCircle className="w-10 h-10 text-emerald-500 mx-auto" />
+                    <h4 className="text-sm font-bold text-slate-800">
+                      {revisionFilter === "pending"
+                        ? "No Pending Contract Amendment Requests"
+                        : "No Contract Revisions Recorded Yet"}
+                    </h4>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      All saved commercial lease contracts are up to date and verified.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {visibleRevisions.map((item: any) => {
+                      const rev = item.revision || {};
+                      const prev = rev.previousTerms || item.currentTerms || {};
+                      const propTerms = rev.proposedTerms || {};
+                      const isPending = rev.status === "pending_admin_approval";
+                      const isActing = revisionActionLoadingId === item.contractId;
+
+                      const oldStart = prev.start_date ?? prev.startDate ?? item.currentTerms?.startDate ?? "—";
+                      const oldEnd = prev.end_date ?? prev.endDate ?? item.currentTerms?.endDate ?? "—";
+                      const oldRcd = prev.commencement_date ?? prev.commencementDate ?? item.currentTerms?.commencementDate ?? oldStart;
+                      const oldFitout = prev.fitout_days ?? prev.fitoutDays ?? item.currentTerms?.fitoutDays ?? 0;
+                      const oldCam = prev.cam_payable_during_fitout ?? prev.camPayableDuringFitout ?? item.currentTerms?.camPayableDuringFitout ?? false;
+                      const oldLockIn = prev.lock_in_months ?? prev.lockInMonths ?? item.currentTerms?.lockInMonths ?? 0;
+                      const oldEscPct = prev.escalation_pct ?? prev.escalationPct ?? item.currentTerms?.escalationPct ?? 0;
+
+                      const newStart = propTerms.start_date ?? rev.startDate ?? oldStart;
+                      const newEnd = propTerms.end_date ?? rev.endDate ?? oldEnd;
+                      const newRcd = propTerms.commencement_date ?? rev.commencementDate ?? oldRcd;
+                      const newFitout = propTerms.fitout_days ?? rev.fitoutPeriodDays ?? oldFitout;
+                      const newCam = propTerms.cam_payable_during_fitout ?? rev.camPayableDuringFitout ?? oldCam;
+                      const newLockIn = propTerms.lock_in_months ?? rev.lockInMonths ?? oldLockIn;
+                      const newEscPct = propTerms.escalation_pct ?? rev.escalationPct ?? oldEscPct;
+
+                      return (
+                        <div
+                          key={item.contractId}
+                          className={`rounded-2xl border p-5 space-y-4 bg-white shadow-2xs ${
+                            isPending ? "border-amber-300 ring-1 ring-amber-200/60" : "border-slate-200"
+                          }`}
+                        >
+                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono font-black text-sm text-teal-800">
+                                  {item.contractCode}
+                                </span>
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                                    isPending
+                                      ? "bg-amber-100 text-amber-900 border border-amber-300"
+                                      : rev.status === "approved"
+                                        ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                                        : "bg-rose-100 text-rose-800 border border-rose-200"
+                                  }`}
+                                >
+                                  {rev.status === "pending_admin_approval"
+                                    ? "Pending Admin Approval"
+                                    : rev.status}
+                                </span>
+                                <span className="text-xs font-bold text-slate-800">
+                                  {item.occupantName} · {item.propertyName} ({item.unitNumber || "Unit"})
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-1">
+                                Submitted by <strong className="text-slate-700">{rev.submittedBy || "Owner"}</strong> on{" "}
+                                {rev.submittedAt ? new Date(rev.submittedAt).toLocaleString("en-IN") : "—"} · Reason:{" "}
+                                <span className="italic text-slate-700">&ldquo;{rev.summaryNotes || "Contract amendment"}&rdquo;</span>
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                              <a
+                                href={`/api/contracts/${item.contractId}/pdf?preview=true&admin=1`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-1"
+                              >
+                                <Eye size={13} />
+                                <span>Preview Revised PDF</span>
+                              </a>
+                            </div>
+                          </div>
+
+                          {/* Old vs New Comparison Grid */}
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                              <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                                Before (Previous Contract Terms)
+                              </span>
+                              <div className="flex justify-between">
+                                <span className="text-slate-500">Lease Term:</span>
+                                <span className="font-mono font-semibold text-slate-800">{oldStart} → {oldEnd}</span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span className="text-slate-500">Fit-out / RCD:</span>
+                                <span className="font-mono font-semibold text-slate-800">{oldFitout}d free · Billing starts {oldRcd}</span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span className="text-slate-500">CAM in Fit-out / Lock-in / Esc:</span>
+                                <span className="font-mono text-slate-700">
+                                  {oldCam ? "CAM Billed" : "CAM Waived"} · {oldLockIn}M · {oldEscPct}%
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200 space-y-1.5">
+                              <span className="text-[10px] font-black uppercase tracking-wider text-teal-800 block">
+                                After (Proposed Amendment + Recalculation)
+                              </span>
+                              <div className="flex justify-between">
+                                <span className="text-teal-900/70">Lease Term:</span>
+                                <span className={`font-mono font-bold ${newStart !== oldStart || newEnd !== oldEnd ? "text-indigo-800 underline" : "text-slate-800"}`}>
+                                  {newStart} → {newEnd}
+                                </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span className="text-teal-900/70">Fit-out / RCD:</span>
+                                <span className={`font-mono font-bold ${newFitout !== oldFitout || newRcd !== oldRcd ? "text-indigo-800 underline" : "text-slate-800"}`}>
+                                  {newFitout}d free · Billing starts {newRcd}
+                                </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span className="text-teal-900/70">CAM in Fit-out / Lock-in / Esc:</span>
+                                <span className="font-mono font-semibold text-teal-950">
+                                  {newCam ? "CAM Billed" : "CAM Waived"} · {newLockIn}M · {newEscPct}%
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {isPending ? (
+                            <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-slate-100">
+                              {rejectingRevisionId === item.contractId ? (
+                                <div className="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={rejectReasonText}
+                                    onChange={(e) => setRejectReasonText(e.target.value)}
+                                    placeholder="Optional rejection reason for Owner..."
+                                    className="flex-1 px-3 py-1.5 text-xs border border-rose-300 rounded-xl outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isActing}
+                                    onClick={() => handleContractRevisionDecision(item.contractId, "reject", rejectReasonText)}
+                                    className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                                  >
+                                    Confirm Reject
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRejectingRevisionId(null);
+                                      setRejectReasonText("");
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl border border-slate-300 text-slate-600 text-xs font-bold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <span className="text-[11px] text-slate-500">
+                                    Approving syncs Rent Roll, Fit-out Concessions, Escalation Steps, Charge Windows &amp; Tenant Portal.
+                                  </span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={isActing}
+                                      onClick={() => {
+                                        setRejectingRevisionId(item.contractId);
+                                        setRejectReasonText("");
+                                      }}
+                                      className="px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                                    >
+                                      Reject
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isActing}
+                                      onClick={() => handleContractRevisionDecision(item.contractId, "approve")}
+                                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <CheckCircle size={14} />
+                                      <span>{isActing ? "Recalculating..." : "Approve & Recalculate Contract"}</span>
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+                              Reviewed by <strong>{rev.reviewedBy || "Super Admin"}</strong> on{" "}
+                              {rev.reviewedAt ? new Date(rev.reviewedAt).toLocaleString("en-IN") : "—"}
+                              {rev.rejectionReason ? ` · Reason: ${rev.rejectionReason}` : ""}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* 1. SAAS PROPERTIES & VERIFICATION */}
           {saasSubTab === "properties" && (
             <div className="space-y-4">
@@ -3834,6 +4182,15 @@ function SuperAdminDashboardContent() {
                           }`}>
                             {c.contractStatus || "active"}
                           </span>
+                          {c.hasPendingRevision && (
+                            <button
+                              type="button"
+                              onClick={() => setSaasSubTab("contract_revisions")}
+                              className="mt-1 block px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200 transition cursor-pointer"
+                            >
+                              Amendment Pending →
+                            </button>
+                          )}
                         </td>
                         <td className="p-3 text-right">
                           <button

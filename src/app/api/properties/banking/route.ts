@@ -1,31 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { billingEntities } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { supabase } from "@/lib/supabase";
 import { eq, desc } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Owner/Finance role required for banking settings" }, { status: 403 });
+    }
 
-    // 1. Check system_kv_store for globally saved landlord banking
-    try {
-      const { data: kv } = await supabase
-        .from("system_kv_store")
-        .select("data")
-        .eq("key", "officex_landlord_bank_details")
-        .maybeSingle();
-
-      if (kv?.data && (kv.data as any).bankAccount) {
-        return NextResponse.json({
-          success: true,
-          bank_details: kv.data,
-        });
-      }
-    } catch (e) {}
-
-    // 2. Check billing_entities
+    // 1. Check billing_entities strictly scoped to auth.orgId
     try {
       const [be] = await db
         .select()
@@ -38,12 +28,28 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({
           success: true,
           bank_details: {
-            spvName: be.legalName,
-            bankName: be.bankName,
+            spvName: be.legalName || be.tradeName || "",
+            bankName: be.bankName || "",
             bankAccount: be.bankAccountNumber,
-            bankIfsc: be.bankIfsc,
-            bankBranch: be.bankBranch,
+            bankIfsc: be.bankIfsc || "",
+            bankBranch: be.bankBranch || "",
           },
+        });
+      }
+    } catch (e) {}
+
+    // 2. Check org-scoped system_kv_store entry (never global across orgs)
+    try {
+      const { data: kv } = await supabase
+        .from("system_kv_store")
+        .select("data")
+        .eq("key", `officex_landlord_bank_details_${auth.orgId}`)
+        .maybeSingle();
+
+      if (kv?.data && (kv.data as any).bankAccount) {
+        return NextResponse.json({
+          success: true,
+          bank_details: kv.data,
         });
       }
     } catch (e) {}
@@ -59,43 +65,55 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
-    const body = await req.json();
+    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can modify banking details" }, { status: 403 });
+    }
 
-    const {
-      spvName = "Panchshil Realty Infrastructure Ltd",
-      bankName = "HDFC Bank Commercial Escrow",
-      bankAccount = "",
-      bankIfsc = "",
-      bankBranch = "Main Commercial Branch",
-    } = body;
+    const body = await req.json();
+    const spvName = String(body.spvName || "").trim();
+    const bankName = String(body.bankName || "").trim();
+    const bankAccount = String(body.bankAccount || "").trim();
+    const bankIfsc = String(body.bankIfsc || "").trim().toUpperCase();
+    const bankBranch = String(body.bankBranch || "").trim();
+
+    if (!bankAccount || !bankIfsc) {
+      return NextResponse.json(
+        { error: "Bank account number and IFSC code are required" },
+        { status: 400 }
+      );
+    }
 
     const bankPayload = {
-      spvName,
+      orgId: auth.orgId,
+      spvName: spvName || "Landlord SPV",
       bankName,
       bankAccount,
-      bankIfsc: bankIfsc?.toUpperCase(),
+      bankIfsc,
       bankBranch,
       updatedAt: new Date().toISOString(),
     };
 
-    // 1. Persist to system_kv_store for universal multi-tenant availability
+    // 1. Persist strictly scoped to auth.orgId in system_kv_store
     try {
       await supabase
         .from("system_kv_store")
         .upsert(
           {
-            key: "officex_landlord_bank_details",
+            key: `officex_landlord_bank_details_${auth.orgId}`,
             data: bankPayload,
             updated_at: new Date().toISOString(),
           },
           { onConflict: "key" }
         );
     } catch (e) {
-      console.warn("KV store save failed:", e);
+      console.warn("Org KV store bank save failed:", e);
     }
 
-    // 2. Persist/Upsert to billing_entities
+    // 2. Persist/Upsert to billing_entities scoped to auth.orgId
     try {
       const [existing] = await db
         .select()
@@ -107,27 +125,27 @@ export async function POST(req: NextRequest) {
         await db
           .update(billingEntities)
           .set({
-            legalName: spvName,
-            bankName: bankName,
+            ...(spvName ? { legalName: spvName } : {}),
+            bankName,
             bankAccountNumber: bankAccount,
-            bankIfsc: bankIfsc?.toUpperCase(),
-            bankBranch: bankBranch,
+            bankIfsc,
+            ...(bankBranch ? { bankBranch } : {}),
             updatedAt: new Date(),
           })
           .where(eq(billingEntities.id, existing.id));
       } else {
         await db.insert(billingEntities).values({
           orgId: auth.orgId,
-          legalName: spvName,
-          tradeName: spvName,
-          pan: "AABCP5544J",
-          gstin: "27AABCP5544J1ZK",
-          stateCode: "27",
-          registeredAddress: "Kharadi, Knowledge Park, Pune, Maharashtra 411014",
-          bankName: bankName,
+          legalName: spvName || "Landlord SPV",
+          tradeName: spvName || "Landlord SPV",
+          pan: String(body.pan || ""),
+          gstin: String(body.gstin || ""),
+          stateCode: String(body.stateCode || ""),
+          registeredAddress: String(body.registeredAddress || ""),
+          bankName,
           bankAccountNumber: bankAccount,
-          bankIfsc: bankIfsc?.toUpperCase(),
-          bankBranch: bankBranch,
+          bankIfsc,
+          bankBranch: bankBranch || null,
           isDefault: true,
         });
       }
@@ -137,7 +155,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      message: "Landlord bank details saved to master registry.",
+      message: "Landlord bank details saved cleanly for your organization.",
       bank_details: bankPayload,
     });
   } catch (err: any) {

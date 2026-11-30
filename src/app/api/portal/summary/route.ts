@@ -8,11 +8,23 @@ import {
   property,
   invoice,
   dispute,
+  contract_charge,
+  rent_step,
+  concession,
 } from "@/db/rent-roll-schema";
-import { billingEntities } from "@/db/schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import {
+  extractContractFinancialSnapshot,
+  getPortalCookieOccupantId,
+  isTenantAuthorizedForOccupant,
+  resolveLandlordBankDetails,
+} from "@/lib/rent-roll/portal-occupant";
+import {
+  addDaysYmd,
+  getTodayYmdIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 import { supabase } from "@/lib/supabase";
-import { eq, and, sql, desc, or, inArray, ilike } from "drizzle-orm";
+import { eq, and, sql, desc, asc, or, inArray, ilike } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
@@ -24,17 +36,32 @@ export async function GET(req: NextRequest) {
     const requestedEmail = searchParams.get("email");
     const requestedProp = searchParams.get("prop") || searchParams.get("property_name");
     const isTenant = auth.role === "occupant" || auth.role === "tenant";
+    const cleanEmail =
+      auth.userEmail &&
+      auth.userEmail !== "operations@management.com" &&
+      auth.userEmail !== "tenant-portal@occupant.local"
+        ? auth.userEmail.trim()
+        : "";
+    const cleanEmailLower = cleanEmail.toLowerCase();
+    const cookieOccId = getPortalCookieOccupantId(req);
+    const targetOccId = requestedOccupantId || cookieOccId;
 
     // 1. Find active occupants/tenancies with property metadata across the commercial portfolio
     const occConditions = [sql`${occupant.deleted_at} IS NULL`];
-    if (auth.orgId) {
-      occConditions.push(eq(occupant.org_id, auth.orgId));
-    }
-    if (isTenant && auth.userEmail) {
+    if (isTenant) {
       occConditions.push(
         or(
-          ilike(occupant.email, auth.userEmail),
-          eq(occupant.id, auth.userId)
+          targetOccId ? eq(occupant.id, targetOccId) : sql`FALSE`,
+          cleanEmail ? ilike(occupant.email, cleanEmail) : sql`FALSE`,
+          auth.userId ? eq(occupant.id, auth.userId) : sql`FALSE`
+        )!
+      );
+    } else {
+      occConditions.push(
+        or(
+          cleanEmail ? ilike(occupant.email, cleanEmail) : sql`FALSE`,
+          requestedOccupantId && auth.orgId ? eq(occupant.org_id, auth.orgId) : sql`FALSE`,
+          auth.isSuperAdmin ? sql`TRUE` : sql`FALSE`
         )!
       );
     }
@@ -147,19 +174,21 @@ export async function GET(req: NextRequest) {
     if (isTenant) {
       if (requestedOccupantId) {
         currentOccupant = allOccupants.find((o) => o.id === requestedOccupantId);
-        if (!currentOccupant) {
+        if (!currentOccupant || !isTenantAuthorizedForOccupant(req, auth, currentOccupant)) {
           return NextResponse.json({ error: "Access denied to requested occupant record" }, { status: 403 });
         }
       } else {
+        const cookieMatch = cookieOccId ? allOccupants.find((o) => o.id === cookieOccId) : null;
         currentOccupant =
-          (auth.userEmail ? allOccupants.find((o) => o.email?.toLowerCase().trim() === auth.userEmail!.toLowerCase().trim()) : null) ||
+          (cookieMatch && isTenantAuthorizedForOccupant(req, auth, cookieMatch) ? cookieMatch : null) ||
+          (cleanEmailLower ? allOccupants.find((o) => o.email?.toLowerCase().trim() === cleanEmailLower) : null) ||
           allOccupants[0] ||
           null;
       }
     } else {
       if (requestedOccupantId) {
         currentOccupant = allOccupants.find((o) => o.id === requestedOccupantId);
-        if (!currentOccupant) {
+        if (!currentOccupant && (auth.orgId || cleanEmail || auth.isSuperAdmin)) {
           const [directOcc] = await db
             .select({
               id: occupant.id,
@@ -182,7 +211,20 @@ export async function GET(req: NextRequest) {
             .leftJoin(space, eq(contract.space_id, space.id))
             .leftJoin(building, eq(space.building_id, building.id))
             .leftJoin(property, eq(building.property_id, property.id))
-            .where(and(eq(occupant.id, requestedOccupantId), sql`${occupant.deleted_at} IS NULL`));
+            .where(
+              and(
+                eq(occupant.id, requestedOccupantId),
+                ...(auth.isSuperAdmin
+                  ? []
+                  : [
+                      or(
+                        auth.orgId ? eq(occupant.org_id, auth.orgId) : sql`FALSE`,
+                        cleanEmail ? ilike(occupant.email, cleanEmail) : sql`FALSE`
+                      )!,
+                    ]),
+                sql`${occupant.deleted_at} IS NULL`
+              )
+            );
           if (directOcc) currentOccupant = directOcc;
         }
 
@@ -203,30 +245,59 @@ export async function GET(req: NextRequest) {
         );
       }
 
-      // Default for landlord/admin: pick first occupant (already sorted by invoice and lease priority)
+      // Resolve by verified tenant email (for dual-role or non-tenant cookies) or allow Super Admin preview
       if (!currentOccupant && allOccupants.length > 0) {
-        currentOccupant = allOccupants[0];
+        currentOccupant =
+          (cleanEmailLower ? allOccupants.find((o) => o.email?.toLowerCase().trim() === cleanEmailLower) : null) ||
+          (auth.isSuperAdmin ? allOccupants[0] : null);
       }
     }
 
     if (!currentOccupant) {
-      // Find if any properties were deleted recently
-      const [lastDeleted] = await db
-        .select({ name: property.property_name })
-        .from(property)
-        .where(sql`${property.deleted_at} IS NOT NULL`)
-        .orderBy(desc(property.deleted_at))
-        .limit(1);
+      // Only return 410 Property Deleted if caller specifically queried an occupant/org with deleted property
+      if (requestedOccupantId || (auth.orgId && !isTenant)) {
+        const deletedConds = [sql`${property.deleted_at} IS NOT NULL`];
+        if (auth.orgId && !auth.isSuperAdmin) {
+          deletedConds.push(eq(property.org_id, auth.orgId));
+        }
+        const [lastDeleted] = await db
+          .select({ name: property.property_name })
+          .from(property)
+          .where(and(...deletedConds))
+          .orderBy(desc(property.deleted_at))
+          .limit(1);
+
+        if (requestedOccupantId && lastDeleted) {
+          return NextResponse.json(
+            {
+              success: false,
+              property_deleted: true,
+              account_deactivated: true,
+              property_name: lastDeleted.name || "Commercial Property",
+              message: `The property owner has deleted or decommissioned this commercial property. Associated leases and your tenant portal session have been deactivated.`,
+            },
+            { status: 410 }
+          );
+        }
+      }
 
       return NextResponse.json(
         {
-          success: false,
-          property_deleted: true,
-          account_deactivated: true,
-          property_name: lastDeleted?.name || "Commercial Property",
-          message: `The property owner has deleted or decommissioned this commercial property. Associated leases and your tenant portal session have been deactivated.`,
+          success: true,
+          no_tenant_linked: true,
+          occupant: null,
+          contracts: [],
+          recent_invoices: [],
+          reminders: [],
+          summary: {
+            total_outstanding_inr: 0,
+            overdue_count: 0,
+            next_due_date: null,
+            active_contracts_count: 0,
+            open_disputes_count: 0,
+          },
         },
-        { status: 410 }
+        { status: 200 }
       );
     }
 
@@ -267,12 +338,16 @@ export async function GET(req: NextRequest) {
     const matchingOccupantIds = Array.from(new Set([currentOccupant.id, ...matchingOccRows.map((r) => r.id)]));
 
     // 2. Fetch Active Contracts for this occupant
-    const contracts = await db
+    const rawContracts = await db
       .select({
         contract_id: contract.id,
         contract_code: contract.contract_code,
         start_date: contract.start_date,
         end_date: contract.end_date,
+        commencement_date: contract.commencement_date,
+        lock_in_period_days: contract.lock_in_period_days,
+        deposit_status: contract.deposit_status,
+        source_row_id: contract.source_row_id,
         status: contract.contract_status,
         deposit_held: contract.deposit_amount_inr,
         notice_period_days: contract.notice_period_days,
@@ -282,6 +357,8 @@ export async function GET(req: NextRequest) {
         carpet_area_sqft: space.carpet_area_sqft,
         building_name: building.building_name,
         property_name: property.property_name,
+        property_city: property.city,
+        property_state: property.state,
       })
       .from(contract)
       .leftJoin(space, and(eq(contract.space_id, space.id), sql`${space.deleted_at} IS NULL`))
@@ -293,7 +370,78 @@ export async function GET(req: NextRequest) {
           sql`${contract.deleted_at} IS NULL`,
           sql`${contract.contract_status} != 'terminated'`
         )
-      );
+      )
+      .orderBy(desc(contract.start_date));
+
+    const activeContractIds = rawContracts.map((c) => c.contract_id);
+    const contractChargesAll = activeContractIds.length
+      ? await db
+          .select()
+          .from(contract_charge)
+          .where(
+            and(
+              inArray(contract_charge.contract_id, activeContractIds),
+              sql`${contract_charge.deleted_at} IS NULL`
+            )
+          )
+      : [];
+    const chargeIdsAll = contractChargesAll.map((ch) => ch.id);
+    const contractStepsAll = chargeIdsAll.length
+      ? await db
+          .select()
+          .from(rent_step)
+          .where(
+            and(
+              inArray(rent_step.contract_charge_id, chargeIdsAll),
+              sql`${rent_step.deleted_at} IS NULL`
+            )
+          )
+          .orderBy(asc(rent_step.step_no))
+      : [];
+    const contractConcessionsAll = activeContractIds.length
+      ? await db
+          .select()
+          .from(concession)
+          .where(
+            and(
+              inArray(concession.contract_id, activeContractIds),
+              sql`${concession.deleted_at} IS NULL`
+            )
+          )
+      : [];
+
+    const contracts = rawContracts.map((c) => {
+      const cCharges = contractChargesAll.filter((ch) => ch.contract_id === c.contract_id);
+      const cChargeIds = new Set(cCharges.map((ch) => ch.id));
+      const cSteps = contractStepsAll.filter((st) => st.contract_charge_id && cChargeIds.has(st.contract_charge_id));
+      const cConcs = contractConcessionsAll.filter((co) => co.contract_id === c.contract_id);
+      const areaSqft = Number(c.chargeable_area_sqft || c.carpet_area_sqft || 0);
+      const snap = extractContractFinancialSnapshot({
+        contractRow: c,
+        spaceAreaSqft: areaSqft,
+        charges: cCharges,
+        rentSteps: cSteps,
+        concessions: cConcs,
+      });
+      return {
+        ...c,
+        monthly_base_rent_inr: snap.monthly_base_rent_inr,
+        monthly_cam_inr: snap.monthly_cam_inr,
+        escalation_pct: snap.escalation_pct,
+        escalation_percent: snap.escalation_pct,
+        escalation_frequency: snap.escalation_frequency,
+        next_escalation: snap.next_escalation,
+        lock_in_months: snap.lock_in_months,
+        lock_in_end_date: snap.lock_in_end_date,
+        fitout_days: snap.fitout_days,
+        fitout_start_date: snap.fitout_start_date,
+        fitout_end_date: snap.fitout_end_date,
+        rcd_date: snap.rcd_date,
+        cam_payable_during_fitout: snap.cam_payable_during_fitout,
+        is_fitout_active: snap.is_fitout_active,
+        billing_entity_name: snap.billing_entity_name,
+      };
+    });
 
     // If no active contracts exist, check if the tenant's property was decommissioned
     if (contracts.length === 0) {
@@ -350,9 +498,9 @@ export async function GET(req: NextRequest) {
       )
       .orderBy(desc(invoice.invoice_date));
 
-    // 4. Calculate Financial KPIs
-    const todayStr = new Date().toISOString().split("T")[0];
-    const in7Days = new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0];
+    // 4. Calculate Financial KPIs (IST calendar dates)
+    const todayStr = getTodayYmdIst();
+    const in7Days = addDaysYmd(todayStr, 7);
 
     let totalOutstanding = 0;
     let overdueCount = 0;
@@ -475,117 +623,40 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    notices.push({
-      id: "notice-escalation",
-      type: "info",
-      title: "Scheduled Escalation Notice",
-      description: "Annual contractual rate revision is scheduled per lease terms. View your contract covenants for details.",
-      link: "/portal/contract",
-    });
+    const primaryContract = contracts[0] || null;
+    if (primaryContract?.is_fitout_active) {
+      notices.push({
+        id: "notice-fitout",
+        type: "info",
+        title: "Rent-Free Fit-out Period Active",
+        description: `Fit-out window active (${primaryContract.fitout_start_date} to ${primaryContract.fitout_end_date}). ${primaryContract.cam_payable_during_fitout ? "CAM charges apply during fit-out." : "Base rent and CAM are waived during fit-out."} Billing begins ${primaryContract.rcd_date || primaryContract.start_date}.`,
+        link: "/portal/contract",
+      });
+    }
+
+    if (primaryContract && Number(primaryContract.escalation_pct || 0) > 0) {
+      notices.push({
+        id: "notice-escalation",
+        type: "info",
+        title: "Scheduled Escalation Notice",
+        description: `${primaryContract.escalation_frequency || "Annual"} contractual rate revision (+${primaryContract.escalation_pct}%) is scheduled per lease terms.${primaryContract.next_escalation?.effective_date ? ` Next effective: ${primaryContract.next_escalation.effective_date}.` : ""}`,
+        link: "/portal/contract",
+      });
+    }
 
     notices.push({
       id: "notice-insurance",
       type: "info",
       title: "Annual Compliance Verification",
-      description: "Please upload your updated Tenant Fire & Public Liability Insurance certificate for FY 2026-27.",
+      description: "Please upload your updated Tenant Fire & Public Liability Insurance certificate when required by building management.",
       link: "/portal/documents",
     });
 
-    // Query official landlord SPV bank coordinates (for corporate wire remittance)
-    let landlordBank: any = null;
-    try {
-      // 1. Check if landlord bank coordinates are in system_kv_store
-      const { data: kv } = await supabase
-        .from("system_kv_store")
-        .select("data")
-        .eq("key", "officex_landlord_bank_details")
-        .maybeSingle();
-
-      if (kv?.data && (kv.data as any).bankAccount) {
-        const d = kv.data as any;
-        landlordBank = {
-          spv_name: d.spvName || "Panchshil Realty Infrastructure Ltd",
-          beneficiary_name: d.spvName || "Panchshil Realty Infrastructure Ltd",
-          name: d.spvName || "Panchshil Realty Infrastructure Ltd",
-          bank_name: d.bankName || "HDFC Bank Limited",
-          bankName: d.bankName || "HDFC Bank Limited",
-          account_number: d.bankAccount,
-          bank_account_number: d.bankAccount,
-          bankAccountNumber: d.bankAccount,
-          ifsc_code: d.bankIfsc || "HDFC0000060",
-          bank_ifsc: d.bankIfsc || "HDFC0000060",
-          bankIfscCode: d.bankIfsc || "HDFC0000060",
-          branch: d.bankBranch || "Knowledge Park Commercial Branch, Pune",
-          bankBranch: d.bankBranch || "Knowledge Park Commercial Branch, Pune",
-          upi_id: d.upiId || `oxpay.${String(d.bankAccount).slice(-4)}@hdfcbank`,
-        };
-      } else {
-        // 2. Query billingEntities (first check tenant's org, or any org)
-        const beList = await db
-          .select()
-          .from(billingEntities)
-          .where(sql`${billingEntities.bankAccountNumber} IS NOT NULL AND ${billingEntities.bankAccountNumber} != ''`)
-          .orderBy(desc(billingEntities.isDefault), desc(billingEntities.createdAt))
-          .limit(1);
-
-        if (beList.length > 0 && beList[0].bankAccountNumber) {
-          const be = beList[0];
-          landlordBank = {
-            spv_name: be.legalName || be.tradeName || "Commercial Landlord SPV",
-            beneficiary_name: be.legalName || be.tradeName || "Commercial Landlord SPV",
-            name: be.legalName || be.tradeName || "Commercial Landlord SPV",
-            bank_name: be.bankName || "HDFC Bank Limited",
-            bankName: be.bankName || "HDFC Bank Limited",
-            account_number: be.bankAccountNumber,
-            bank_account_number: be.bankAccountNumber,
-            bankAccountNumber: be.bankAccountNumber,
-            ifsc_code: be.bankIfsc || "HDFC0000060",
-            bank_ifsc: be.bankIfsc || "HDFC0000060",
-            bankIfscCode: be.bankIfsc || "HDFC0000060",
-            branch: be.bankBranch || "Commercial Branch",
-            bankBranch: be.bankBranch || "Commercial Branch",
-            upi_id: `oxpay.${String(be.bankAccountNumber).slice(-4)}@hdfcbank`,
-          };
-        }
-      }
-
-      if (!landlordBank) {
-        landlordBank = {
-          spv_name: "Panchshil Realty Infrastructure Ltd",
-          beneficiary_name: "Panchshil Realty Infrastructure Ltd",
-          name: "Panchshil Realty Infrastructure Ltd",
-          bank_name: "HDFC Bank Limited",
-          bankName: "HDFC Bank Limited",
-          account_number: "50200084920193",
-          bank_account_number: "50200084920193",
-          bankAccountNumber: "50200084920193",
-          ifsc_code: "HDFC0000060",
-          bank_ifsc: "HDFC0000060",
-          bankIfscCode: "HDFC0000060",
-          branch: "Knowledge Park Commercial Branch, Pune",
-          bankBranch: "Knowledge Park Commercial Branch, Pune",
-          upi_id: "panchshil.escrow@hdfcbank",
-        };
-      }
-    } catch (e) {
-      // Non-blocking fallback
-      landlordBank = {
-        spv_name: "Panchshil Realty Infrastructure Ltd",
-        beneficiary_name: "Panchshil Realty Infrastructure Ltd",
-        name: "Panchshil Realty Infrastructure Ltd",
-        bank_name: "HDFC Bank Limited",
-        bankName: "HDFC Bank Limited",
-        account_number: "50200084920193",
-        bank_account_number: "50200084920193",
-        bankAccountNumber: "50200084920193",
-        ifsc_code: "HDFC0000060",
-        bank_ifsc: "HDFC0000060",
-        bankIfscCode: "HDFC0000060",
-        branch: "Knowledge Park Commercial Branch, Pune",
-        bankBranch: "Knowledge Park Commercial Branch, Pune",
-        upi_id: "panchshil.escrow@hdfcbank",
-      };
-    }
+    // Query official landlord SPV bank coordinates strictly scoped to this occupant's org
+    const landlordBank = await resolveLandlordBankDetails(
+      currentOccupant.org_id,
+      primaryContract?.billing_entity_name || null
+    );
 
     let isOwnerSubscribed = false;
     try {
@@ -627,13 +698,13 @@ export async function GET(req: NextRequest) {
       landlord_bank_details: landlordBank,
       summary: {
           total_outstanding_inr: Math.round(totalOutstanding * 100) / 100,
-          next_due_date: nextDueDate || todayStr,
+          next_due_date: nextDueDate || null,
           overdue_count: overdueCount,
           overdue_amount_inr: Math.round(overdueAmount * 100) / 100,
           due_7_days_count: due7Count,
           due_7_days_amount_inr: Math.round(due7Amount * 100) / 100,
           current_cycle_amount_inr: unpaidInvoices.length > 0 ? Number(unpaidInvoices[0].gross_total || totalOutstanding) : 0,
-          current_cycle_due_date: nextDueDate || "2026-10-31",
+          current_cycle_due_date: nextDueDate || null,
           security_deposit_held_inr: Number(contracts[0]?.deposit_held || 0),
           breakdown: unpaidInvoices.length > 0 ? {
             base_rent_inr: Number(unpaidInvoices[0].base_rent || 0),

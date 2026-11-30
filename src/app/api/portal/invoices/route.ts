@@ -8,8 +8,14 @@ import {
   space,
   building,
   property,
+  dispute,
 } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import {
+  getSiblingOccupantIds,
+  isTenantAuthorizedForOccupant,
+  resolvePortalOccupant,
+} from "@/lib/rent-roll/portal-occupant";
 import { eq, and, sql, desc, inArray, or, ilike } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
@@ -52,53 +58,27 @@ export async function GET(req: NextRequest) {
         );
       }
 
-      // Security check: Verify tenant boundary
-      const isOwner = Boolean(auth.orgId && specOcc.org_id === auth.orgId);
-      const isTenantSelf = Boolean(auth.userEmail && specOcc.email && specOcc.email.toLowerCase() === auth.userEmail.toLowerCase());
-      if (auth.isAuthenticated && !auth.isSuperAdmin && !isOwner && !isTenantSelf) {
+      // Security check: Verify tenant boundary across org / email / accepted-invite cookie
+      if (!isTenantAuthorizedForOccupant(req, auth, specOcc)) {
         return NextResponse.json({ error: "Access denied to this tenant's invoices" }, { status: 403 });
       }
     }
 
-    // 1. Determine occupant - strictly scoped to user or verified requested ID
-    let occupantId = requestedOccupantId;
-    if (!occupantId && auth.userEmail) {
-      const [userOcc] = await db
-        .select({ id: occupant.id })
-        .from(occupant)
-        .where(
-          and(
-            ilike(occupant.email, auth.userEmail.trim()),
-            sql`${occupant.deleted_at} IS NULL`
-          )
-        )
-        .limit(1);
-      occupantId = userOcc?.id;
+    // 1. Determine occupant - strictly scoped to user, invite cookie, or verified requested ID
+    let occupantId = requestedOccupantId || null;
+    if (!occupantId) {
+      const resolved = await resolvePortalOccupant(req, auth);
+      if (resolved.forbidden) {
+        return NextResponse.json({ error: "Access denied to this tenant's invoices" }, { status: 403 });
+      }
+      occupantId = resolved.occupantId;
     }
 
     if (!occupantId) {
       return NextResponse.json({ success: true, invoices: [] });
     }
 
-    // Find occupant record and all sibling IDs sharing the same company name
-    const [occRecord] = await db
-      .select({ id: occupant.id, occupant_name: occupant.occupant_name })
-      .from(occupant)
-      .where(eq(occupant.id, occupantId));
-
-    let allOccIds = [occupantId];
-    if (occRecord?.occupant_name) {
-      const matchingOccs = await db
-        .select({ id: occupant.id })
-        .from(occupant)
-        .where(
-          and(
-            ilike(occupant.occupant_name, occRecord.occupant_name.trim()),
-            sql`${occupant.deleted_at} IS NULL`
-          )
-        );
-      allOccIds = Array.from(new Set([occupantId, ...matchingOccs.map((m) => m.id)]));
-    }
+    const allOccIds = await getSiblingOccupantIds(occupantId);
 
     // Get all contract IDs for this occupant
     const occContracts = await db
@@ -132,6 +112,8 @@ export async function GET(req: NextRequest) {
         contract_code: contract.contract_code,
         space_name: space.space_name,
         property_name: property.property_name,
+        property_city: property.city,
+        property_state: property.state,
       })
       .from(invoice)
       .leftJoin(contract, eq(invoice.contract_id, contract.id))
@@ -158,19 +140,36 @@ export async function GET(req: NextRequest) {
       return inv.status !== "draft" && inv.status !== "void" && inv.status !== "cancelled";
     });
 
-    // 4. Attach line items for each invoice
+    // 4. Attach line items & active disputes for each invoice
     const invoiceIds = filtered.map((i) => i.id);
     let allLines: any[] = [];
+    const disputedInvoiceIds = new Set<string>();
     if (invoiceIds.length > 0) {
       allLines = await db
         .select()
         .from(invoice_line)
         .where(
           and(
-            sql`${invoice_line.invoice_id} IN ${invoiceIds}`,
+            inArray(invoice_line.invoice_id, invoiceIds),
             sql`${invoice_line.deleted_at} IS NULL`
           )
         );
+      try {
+        const activeDisputes = await db
+          .select({ invoice_id: dispute.invoice_id, status: dispute.dispute_status })
+          .from(dispute)
+          .where(
+            and(
+              inArray(dispute.invoice_id, invoiceIds),
+              sql`${dispute.deleted_at} IS NULL`
+            )
+          );
+        for (const d of activeDisputes) {
+          if (d.invoice_id && d.status !== "resolved" && d.status !== "rejected") {
+            disputedInvoiceIds.add(d.invoice_id);
+          }
+        }
+      } catch (e) {}
     }
 
     const linesByInvoice: Record<string, any[]> = {};
@@ -181,7 +180,7 @@ export async function GET(req: NextRequest) {
 
     const invoicesWithLines = filtered.map((inv) => ({
       ...inv,
-      dispute_status: "none",
+      dispute_status: disputedInvoiceIds.has(inv.id) ? "under_dispute" : "none",
       line_items: linesByInvoice[inv.id] || [],
     }));
 

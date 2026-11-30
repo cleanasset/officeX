@@ -4,13 +4,17 @@ export const revalidate = 0;
 
 const COOKIES_TO_CLEAR = [
   'officex_auth',
+  'officex_session_token',
   'officex_session_active',
   'officex_user_role',
+  'officex_role_key',
+  'officex_role',
   'officex_user_email',
   'officex_user_name',
   'officex_user_mobile',
   'officex_user_phone',
   'officex_subscription',
+  'officex_owner_subscribed',
   'officex_active_portal',
   'officex_dashboard',
   'officex_trusted_device',

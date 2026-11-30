@@ -1,16 +1,22 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { clientAccounts, managementMandates, billingEntities } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 export const revalidate = 0;
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
-    // 1. Fetch client accounts
+    // 1. Fetch client accounts strictly scoped to auth.orgId
     let clients: any[] = [];
     try {
       clients = await db
@@ -22,12 +28,13 @@ export async function GET(req: Request) {
       // Schema fallback if table empty
     }
 
-    // Zero mock prefeeded data: strictly use database client accounts
-
-    // 2. Fetch mandates
+    // 2. Fetch mandates strictly scoped to auth.orgId
     let mandatesList: any[] = [];
     try {
-      mandatesList = await db.select().from(managementMandates);
+      mandatesList = await db
+        .select()
+        .from(managementMandates)
+        .where(eq(managementMandates.orgId, auth.orgId));
     } catch (e) {}
 
     const formatted = clients.map((c) => {
@@ -74,7 +81,13 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
 
     const {
@@ -113,7 +126,10 @@ export async function POST(req: Request) {
           clientAccountId: inserted.id,
           mandateName: `Mandate - ${inserted.name}`,
           feeModel: "pct_collections",
-          feeRate: String(fee_rate_pct || 4.0),
+          feeRate:
+            fee_rate_pct !== undefined && fee_rate_pct !== null && fee_rate_pct !== ""
+              ? String(fee_rate_pct)
+              : "0",
           settlementType: settlement_type || "direct_to_owner",
           startDate: start_date || "2026-10-01",
           endDate: end_date || "2027-09-30",

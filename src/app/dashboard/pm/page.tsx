@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ClipboardList,
   Plus,
@@ -31,7 +32,13 @@ import {
   X
 } from "lucide-react";
 import PropertyHierarchyModal from "@/components/rent-roll/PropertyHierarchyModal";
+import AgreementEditorModal from "@/components/rent-roll/AgreementEditorModal";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import {
+  addDaysYmd,
+  formatDisplayDateInr,
+  getTodayYmdIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 
 type TaskCategory =
   | "contract_approval"
@@ -42,6 +49,7 @@ type TaskCategory =
 
 interface TaskItem {
   id: string;
+  stepId?: string;
   category: TaskCategory;
   categoryLabel: string;
   priority: "HIGH" | "MEDIUM" | "LOW";
@@ -62,7 +70,28 @@ interface TaskItem {
   isCompleted?: boolean;
 }
 
+interface DelegatedLeaseScheduleRow {
+  id: string;
+  contractCode: string;
+  propertyId: string;
+  propertyName: string;
+  occupantName: string;
+  spaceName: string;
+  startDate: string;
+  rcdDate: string;
+  endDate: string;
+  fitoutDays: number;
+  lockInEndDate: string | null;
+  nextEscalationDate: string | null;
+  escalationSummary: string;
+  monthlyBaseRent: number;
+  camMonthlyInr: number;
+  daysToExpiry: number;
+  status: string;
+}
+
 export default function PropertyManagerDashboardPage() {
+  const router = useRouter();
   const [selectedProperty, setSelectedProperty] = useState("all");
   const [propertiesList, setPropertiesList] = useState<any[]>([]);
   const [filterPriority, setFilterPriority] = useState<"all" | "HIGH" | "MEDIUM" | "LOW">("all");
@@ -75,38 +104,44 @@ export default function PropertyManagerDashboardPage() {
   const [actionSuccessMessage, setActionSuccessMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const todayStr = new Date().toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  const todayStr = formatDisplayDateInr(getTodayYmdIst());
 
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [leaseScheduleRows, setLeaseScheduleRows] = useState<DelegatedLeaseScheduleRow[]>([]);
   const [contractsCount, setContractsCount] = useState<number | null>(null);
+  const [amendModalTarget, setAmendModalTarget] = useState<{
+    contractId: string;
+    contractCode: string;
+    tenantName: string;
+    propertyName: string;
+  } | null>(null);
   const [pmScope, setPmScope] = useState<{
     scope: "whole_property" | "specific_tenants";
     managedTenantNames: string[];
     managedFloors: (string | number)[];
   } | null>(null);
 
-  useEffect(() => {
+  const loadPmWorkspace = useCallback(async () => {
     const authHeaders = getClientAuthHeaders();
+    const todayIst = getTodayYmdIst();
+    setLoading(true);
 
-    // Determine Management Scope (§Role-Based Rights)
+    // Determine initial client scope (overridden authoritatively by DB property delegation metadata below)
     let scopeType: "whole_property" | "specific_tenants" = "whole_property";
     let managedTenants: string[] = [];
     let managedFloorsList: (number | string)[] = [];
+    let urlPropParam = "";
 
     if (typeof window !== "undefined") {
       const urlParams = new URLSearchParams(window.location.search);
       const urlScope = urlParams.get("scope");
       const urlTenants = urlParams.get("tenants");
       const urlFloors = urlParams.get("floors");
-      const propParam = urlParams.get("prop");
+      urlPropParam = urlParams.get("prop") || "";
 
       const storedAssignments = JSON.parse(localStorage.getItem("officex_property_assignments") || "{}");
-      const activePropKey = propParam || localStorage.getItem("officex_active_property") || "";
-      const assignInfo = storedAssignments[activePropKey] || Object.values(storedAssignments)[0] as any;
+      const activePropKey = urlPropParam || localStorage.getItem("officex_active_property") || "";
+      const assignInfo = storedAssignments[activePropKey] || (Object.values(storedAssignments)[0] as any);
 
       if (urlScope === "specific_tenants" || assignInfo?.scope === "specific_tenants") {
         scopeType = "specific_tenants";
@@ -118,7 +153,52 @@ export default function PropertyManagerDashboardPage() {
         if (urlFloors) {
           managedFloorsList = urlFloors.split(",").map((s) => s.trim()).filter(Boolean);
         } else if (Array.isArray(assignInfo?.managedFloors)) {
-          managedFloorsList = assignInfo.managedFloors.map((s: any) => String(s).trim()).filter(Boolean);
+          managedFloorsList = assignInfo.managedFloors.map((s: unknown) => String(s).trim()).filter(Boolean);
+        }
+      }
+    }
+
+    try {
+      const [propsRes, contractsRes, regRes, escRes] = await Promise.all([
+        fetch("/api/rent-roll/properties", { headers: authHeaders }).catch(() => null),
+        fetch("/api/contracts", { headers: authHeaders }).catch(() => null),
+        fetch("/api/rent-roll/register?view=contracted", { headers: authHeaders }).catch(() => null),
+        fetch("/api/escalations/calendar", { headers: authHeaders }).catch(() => null),
+      ]);
+
+      let propsDataList: any[] = [];
+      if (propsRes && propsRes.ok) {
+        const data = await propsRes.json().catch(() => ({}));
+        propsDataList = Array.isArray(data.data)
+          ? data.data
+          : Array.isArray(data)
+            ? data
+            : data.properties || [];
+        setPropertiesList(propsDataList);
+
+        const dbDelegated = propsDataList.find((p: any) => p.is_delegated || p.has_delegated_manager);
+        if (dbDelegated && dbDelegated.delegation_scope === "specific_tenants") {
+          scopeType = "specific_tenants";
+          if (Array.isArray(dbDelegated.managed_tenant_names) && dbDelegated.managed_tenant_names.length > 0) {
+            managedTenants = dbDelegated.managed_tenant_names;
+          }
+          if (Array.isArray(dbDelegated.managed_floors) && dbDelegated.managed_floors.length > 0) {
+            managedFloorsList = dbDelegated.managed_floors;
+          }
+        }
+        if (dbDelegated?.spv_name && typeof window !== "undefined") {
+          localStorage.setItem("officex_brand_name", dbDelegated.spv_name);
+        }
+        if (propsDataList.length > 0 && typeof window !== "undefined") {
+          const curSaved = localStorage.getItem("officex_selected_property") || localStorage.getItem("officex_active_property");
+          if (curSaved && curSaved !== "all") {
+            const exists = propsDataList.some((p: any) => p.id === curSaved || (p.property_name && p.property_name.toLowerCase().trim() === curSaved.toLowerCase().trim()));
+            if (!exists) {
+              setSelectedProperty("all");
+              localStorage.setItem("officex_selected_property", "all");
+              localStorage.setItem("officex_selected_property_name", "All Properties");
+            }
+          }
         }
       }
 
@@ -127,38 +207,71 @@ export default function PropertyManagerDashboardPage() {
         managedTenantNames: managedTenants,
         managedFloors: managedFloorsList,
       });
-    }
 
-    fetch("/api/rent-roll/properties", { headers: authHeaders })
-      .then((res) => res.json())
-      .then((data) => {
-        const list = Array.isArray(data.data)
-          ? data.data
-          : Array.isArray(data)
-          ? data
-          : data.properties || [];
-        setPropertiesList(list);
-        if (list.length > 0 && typeof window !== "undefined") {
-          const curSaved = localStorage.getItem("officex_selected_property") || localStorage.getItem("officex_active_property");
-          if (curSaved && curSaved !== "all") {
-            const exists = list.some((p: any) => p.id === curSaved || (p.property_name && p.property_name.toLowerCase().trim() === curSaved.toLowerCase().trim()));
-            if (!exists) {
-              setSelectedProperty("all");
-              localStorage.setItem("officex_selected_property", "all");
-              localStorage.setItem("officex_selected_property_name", "All Properties");
-            }
+      const registerRows: any[] = [];
+      if (regRes && regRes.ok) {
+        const regJson = await regRes.json().catch(() => ({}));
+        if (Array.isArray(regJson.rows)) {
+          for (const r of regJson.rows) {
+            if (r.type === "contract") registerRows.push(r);
           }
         }
-      })
-      .catch(() => {});
+      }
 
-    // Fetch live contracts to generate real-time PM operational tasks
-    fetch("/api/contracts", { headers: authHeaders })
-      .then((res) => res.json())
-      .then((data) => {
+      const scheduleRows: DelegatedLeaseScheduleRow[] = registerRows.map((r: any) => ({
+        id: String(r.id).length > 36 ? String(r.id).slice(0, 36) : String(r.id),
+        contractCode: r.contract_code || "LEAS",
+        propertyId: r.property_id || "",
+        propertyName: r.property_name || "Commercial Complex",
+        occupantName: r.occupant_name || "Tenant",
+        spaceName: r.space_name || r.space_code || "Unit",
+        startDate: r.start_date || "",
+        rcdDate: r.rcd_date || r.commencement_date || r.start_date || "",
+        endDate: r.end_date || "",
+        fitoutDays: Number(r.fitout_days || 0),
+        lockInEndDate: r.lock_in_end_date || null,
+        nextEscalationDate: r.next_escalation_date || null,
+        escalationSummary: r.escalation_summary || "—",
+        monthlyBaseRent: Number(r.monthly_base_rent || 0),
+        camMonthlyInr: Number(r.cam_monthly_inr || 0),
+        daysToExpiry: Number(r.days_to_expiry || 0),
+        status: r.status || "active",
+      }));
+      setLeaseScheduleRows(scheduleRows);
+
+      const escEvents: any[] = [];
+      if (escRes && escRes.ok) {
+        const escJson = await escRes.json().catch(() => ({}));
+        if (Array.isArray(escJson.escalations)) {
+          escEvents.push(...escJson.escalations);
+        }
+      }
+
+      const generatedTasks: TaskItem[] = [];
+      const delegatedProp = typeof window !== "undefined"
+        ? (urlPropParam || localStorage.getItem("officex_active_property") || "")
+        : "";
+
+      const matchesPmScopeFilter = (propName: string, occName: string, spaceName: string) => {
+        if (delegatedProp && delegatedProp !== "all" && propName && !propName.toLowerCase().includes(delegatedProp.toLowerCase().trim())) {
+          return false;
+        }
+        if (scopeType === "specific_tenants" && managedTenants.length > 0) {
+          const occMatch = managedTenants.some(
+            (t) => occName.toLowerCase().includes(t) || t.includes(occName.toLowerCase())
+          );
+          const flMatch =
+            managedFloorsList.length > 0 &&
+            managedFloorsList.some((f) => spaceName.toLowerCase().includes(`floor ${f}`) || spaceName.toLowerCase().includes(`f${f}`) || spaceName.toLowerCase().includes(String(f).toLowerCase()));
+          if (!occMatch && !flMatch) return false;
+        }
+        return true;
+      };
+
+      if (contractsRes && contractsRes.ok) {
+        const data = await contractsRes.json().catch(() => ({}));
         const contracts = Array.isArray(data.data) ? data.data : [];
         setContractsCount(contracts.length);
-        const generatedTasks: TaskItem[] = [];
 
         contracts.forEach((c: any) => {
           const occName = c.occupant_name || c.tenant_name || "Tenant";
@@ -167,26 +280,7 @@ export default function PropertyManagerDashboardPage() {
           const rentVal = Number(c.base_rent_rate || c.contract?.base_rent_rate || 0);
           const depVal = Number(c.deposit_amount_inr || c.contract?.deposit_amount_inr || 0);
 
-          // If delegated to a specific property, strictly isolate tasks to that property
-          const delegatedProp = typeof window !== "undefined"
-            ? (new URLSearchParams(window.location.search).get("prop") || localStorage.getItem("officex_active_property") || "")
-            : "";
-          if (delegatedProp && delegatedProp !== "all" && c.property_name && !c.property_name.toLowerCase().includes(delegatedProp.toLowerCase().trim())) {
-            return; // Strictly isolate: skip contracts from other properties!
-          }
-
-          // If PM role is scoped to specific tenants, enforce tenant isolation
-          if (scopeType === "specific_tenants" && managedTenants.length > 0) {
-            const occMatch = managedTenants.some(
-              (t) => occName.toLowerCase().includes(t) || t.includes(occName.toLowerCase())
-            );
-            const flMatch =
-              managedFloorsList.length > 0 &&
-              managedFloorsList.some((f) => spaceName.toLowerCase().includes(`floor ${f}`) || spaceName.toLowerCase().includes(`f${f}`));
-            if (!occMatch && !flMatch) {
-              return; // Skip tasks outside delegated tenant scope
-            }
-          }
+          if (!matchesPmScopeFilter(propName, occName, spaceName)) return;
 
           // 1. Pending Landlord Lease Approval (PM has no approval authority)
           if (c.approval_status === "pending" || c.contract_status === "submitted") {
@@ -196,13 +290,13 @@ export default function PropertyManagerDashboardPage() {
               categoryLabel: "Awaiting Landlord Sign-Off",
               priority: "MEDIUM",
               title: `Lease Awaiting Owner Approval: ${occName}`,
-              info: `Contract ${c.contract_code || "LEAS"} is submitted to Landlord. Base Rent: ₹${rentVal.toLocaleString()}/mo. Managing entity cannot approve.`,
+              info: `Contract ${c.contract_code || "LEAS"} is submitted to Landlord. Base Rent: ₹${rentVal.toLocaleString("en-IN")}/mo. Managing entity cannot approve.`,
               property: propName,
               propertyId: c.property_id || c.propertyId,
               occupantSpace: `${occName} · ${spaceName}`,
-              dueDate: c.start_date || todayStr,
+              dueDate: c.start_date || todayIst,
               dueStatus: "today",
-              financialDetail: `₹${rentVal.toLocaleString()}/mo`,
+              financialDetail: `₹${rentVal.toLocaleString("en-IN")}/mo`,
               actions: {
                 primaryText: "View Status",
                 secondaryText: "Ping Landlord",
@@ -212,19 +306,20 @@ export default function PropertyManagerDashboardPage() {
           }
 
           // 2. Pending Security Deposit Collection
-          if (depVal > 0 && c.deposit_status !== "collected") {
+          if (depVal > 0 && c.deposit_status !== "collected" && c.deposit_status !== "held") {
             generatedTasks.push({
               id: `dep_${c.id}`,
               category: "deposit_collection",
               categoryLabel: "Security Deposit",
               priority: "HIGH",
               title: `Collect Security Deposit: ${occName}`,
-              info: `Interest-free refundable security deposit of ₹${depVal.toLocaleString()} due for ${c.contract_code || "LEAS"}`,
+              info: `Interest-free refundable security deposit of ₹${depVal.toLocaleString("en-IN")} due for ${c.contract_code || "LEAS"}`,
               property: propName,
+              propertyId: c.property_id || c.propertyId,
               occupantSpace: `${occName} · ${spaceName}`,
-              dueDate: c.start_date || todayStr,
+              dueDate: c.start_date || todayIst,
               dueStatus: "today",
-              financialDetail: `₹${depVal.toLocaleString()}`,
+              financialDetail: `₹${depVal.toLocaleString("en-IN")}`,
               actions: {
                 primaryText: "Record Payment",
                 secondaryText: "Send Reminder",
@@ -232,33 +327,45 @@ export default function PropertyManagerDashboardPage() {
               },
             });
           }
+        });
+      }
 
-          // 3. Active Lease Escalation or Renewal
-          if (c.has_escalation || Number(c.escalation_value || 0) > 0) {
-            generatedTasks.push({
-              id: `esc_${c.id}`,
-              category: "escalation_due",
-              categoryLabel: "Escalation Due",
-              priority: "MEDIUM",
-              title: `Rent Step-Up (${c.escalation_value || 5}%): ${occName}`,
-              info: `Annual rent escalation scheduled for ${spaceName} under lease ${c.contract_code || "LEAS"}`,
-              property: propName,
-              occupantSpace: `${occName} · ${spaceName}`,
-              dueDate: c.end_date || todayStr,
-              dueStatus: "future",
-              financialDetail: `+${c.escalation_value || 5}%`,
-              actions: {
-                primaryText: "Apply Escalation",
-                secondaryText: "Postpone",
-                tertiaryText: "View Timeline",
-              },
-            });
-          }
+      // 3. Real scheduled / due / overdue rent_step escalations from /api/escalations/calendar
+      escEvents
+        .filter((ev) => ev.status !== "applied" && matchesPmScopeFilter(ev.property_name || "", ev.occupant_name || "", ev.space_name || ""))
+        .slice(0, 20)
+        .forEach((ev) => {
+          const daysLeft = Number(ev.days_until_effective ?? 0);
+          generatedTasks.push({
+            id: `esc_${ev.id}`,
+            stepId: ev.id,
+            category: "escalation_due",
+            categoryLabel: daysLeft <= 0 ? "Overdue Escalation (AL-04)" : "Scheduled Escalation",
+            priority: daysLeft <= 0 ? "HIGH" : daysLeft <= 30 ? "MEDIUM" : "LOW",
+            title: `Rent Step-Up (+${ev.escalation_pct}%): ${ev.occupant_name}`,
+            info: `${ev.charge_name} rises on ${formatDisplayDateInr(ev.effective_date)} (+₹${Number(ev.monthly_uplift_inr || 0).toLocaleString("en-IN")}/mo) under ${ev.contract_code}.`,
+            property: ev.property_name || "Commercial Complex",
+            propertyId: ev.property_id || undefined,
+            occupantSpace: `${ev.occupant_name} · ${ev.space_name}`,
+            dueDate: ev.effective_date || todayIst,
+            dueStatus: daysLeft <= 0 ? "overdue" : daysLeft <= 30 ? "today" : "future",
+            financialDetail: `+${ev.escalation_pct}% (+₹${Number(ev.monthly_uplift_inr || 0).toLocaleString("en-IN")}/mo)`,
+            actions: {
+              primaryText: "Apply Escalation",
+              secondaryText: "Postpone",
+              tertiaryText: "View Timeline",
+            },
+          });
         });
 
-        setTasks(generatedTasks);
-      })
-      .catch(() => {});
+      setTasks(generatedTasks);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadPmWorkspace());
 
     if (typeof window !== "undefined") {
       const urlParams = new URLSearchParams(window.location.search);
@@ -272,13 +379,16 @@ export default function PropertyManagerDashboardPage() {
         localStorage.setItem("officex_role_key", "property_manager");
         localStorage.setItem("officex_user_role", "Property Manager / Centre Manager");
       }
+      const savedScope =
+        propParam ||
+        localStorage.getItem("officex_selected_property") ||
+        localStorage.getItem("officex_active_property");
       if (propParam) {
-        setSelectedProperty(propParam);
         localStorage.setItem("officex_active_property", propParam);
       }
-
-      const savedScope = localStorage.getItem("officex_selected_property") || localStorage.getItem("officex_active_property");
-      if (savedScope) setSelectedProperty(savedScope);
+      if (savedScope) {
+        Promise.resolve().then(() => setSelectedProperty(savedScope));
+      }
 
       const handlePropertyUpdate = (e: any) => {
         if (e.detail?.propertyId) {
@@ -288,24 +398,39 @@ export default function PropertyManagerDashboardPage() {
       window.addEventListener("officex-property-change", handlePropertyUpdate);
       return () => window.removeEventListener("officex-property-change", handlePropertyUpdate);
     }
-  }, []);
+  }, [loadPmWorkspace]);
 
-  const handleTaskAction = (taskId: string, actionType: "primary" | "secondary" | "tertiary") => {
+  const handleTaskAction = async (taskId: string, actionType: "primary" | "secondary" | "tertiary") => {
     const t = tasks.find((item) => item.id === taskId);
     if (!t) return;
+    const authHeaders = { "Content-Type": "application/json", ...getClientAuthHeaders() };
 
     if (actionType === "primary") {
       if (t.category === "contract_approval") {
-        showFeedback("This lease is awaiting sign-off by the Property Owner. Managing entities cannot approve or sign contracts.");
+        showFeedback("This lease is awaiting sign-off by the Property Owner / OfficeX Admin. Managing entities cannot approve or sign contracts.");
         return;
       }
-      if (t.category === "escalation_due") {
-        setTasks((prev) => prev.map((item) => (item.id === taskId ? { ...item, isCompleted: true } : item)));
-        showFeedback(`Escalation applied for ${t.title}. Contract rent stepped.`);
+      if (t.category === "escalation_due" && t.stepId) {
+        try {
+          const res = await fetch(`/api/escalations/${t.stepId}/apply`, {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({ force_apply: true, override_reason: "Applied by Delegated Property Manager" }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (res.ok && json.success) {
+            showFeedback(json.message || `Escalation applied for ${t.title}. Contract rent stepped.`);
+            await loadPmWorkspace();
+          } else {
+            showFeedback(json.error || "Could not apply escalation step.");
+          }
+        } catch {
+          showFeedback("Network error applying escalation.");
+        }
         return;
       }
       if (t.category === "deposit_collection" || t.category === "overdue_payment") {
-        window.location.href = "/properties/rent-roll?tab=collections";
+        router.push(t.category === "deposit_collection" ? "/operate/payments" : "/operate/collections");
         return;
       }
       if (t.category === "document_expiry") {
@@ -325,15 +450,35 @@ export default function PropertyManagerDashboardPage() {
         showFeedback("Reminder sent to Property Owner to review and approve lease terms.");
         return;
       }
-      if (t.actions.secondaryText === "Postpone") {
-        showFeedback(`Escalation postponed by 14 days.`);
+      if (t.actions.secondaryText === "Postpone" && t.stepId) {
+        const nextEffDate = addDaysYmd(t.dueDate, 14) || addDaysYmd(getTodayYmdIst(), 14);
+        try {
+          const res = await fetch(`/api/escalations/${t.stepId}/postpone`, {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({
+              action: "postpone",
+              new_effective_date: nextEffDate,
+              reason: "Escalation deferred 14 days via PM Operational Console",
+            }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (res.ok && json.success) {
+            showFeedback(json.message || `Escalation postponed to ${formatDisplayDateInr(nextEffDate)}.`);
+            await loadPmWorkspace();
+          } else {
+            showFeedback(json.error || "Failed to postpone escalation.");
+          }
+        } catch {
+          showFeedback("Network error postponing escalation.");
+        }
         return;
       }
     }
 
     if (actionType === "tertiary") {
       if (t.actions.tertiaryText === "View Details" || t.actions.tertiaryText === "View Timeline") {
-        window.location.href = "/properties/rent-roll";
+        router.push(t.category === "escalation_due" ? "/operate/escalations" : "/contracts");
         return;
       }
     }
@@ -374,8 +519,8 @@ export default function PropertyManagerDashboardPage() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
         <div>
           <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 uppercase tracking-wider">
-              §S-03 Today Queue
+            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase tracking-wider">
+              Daily Action Queue
             </span>
             <span className="text-xs text-slate-500 font-medium">
               Property Manager Operational Console
@@ -520,7 +665,7 @@ export default function PropertyManagerDashboardPage() {
 
               <div className="flex items-center gap-2 shrink-0">
                 <Link
-                  href="/billing"
+                  href="/operate/billing-runs"
                   className="px-3 py-1.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7266] text-white text-xs font-bold transition shadow-xs flex items-center gap-1.5"
                 >
                   <Receipt size={13} />
@@ -534,11 +679,11 @@ export default function PropertyManagerDashboardPage() {
                   <span>Invoices Register</span>
                 </Link>
                 <Link
-                  href="/properties/rent-roll"
+                  href="/contracts"
                   className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition flex items-center gap-1.5"
                 >
                   <Layers size={13} />
-                  <span>Full Rent Roll</span>
+                  <span>Active Leases</span>
                 </Link>
               </div>
             </div>
@@ -616,10 +761,10 @@ export default function PropertyManagerDashboardPage() {
               <span>Add First Lease (§S-21)</span>
             </button>
             <Link
-              href="/properties/rent-roll"
+              href="/contracts"
               className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition"
             >
-              Import Rent Roll
+              View Leases Register
             </Link>
           </div>
         </div>
@@ -651,6 +796,87 @@ export default function PropertyManagerDashboardPage() {
           <span className="text-[10px] text-emerald-600 font-medium mt-0.5 block">Next 7–30 days</span>
         </div>
       </div>
+
+      {/* Live Synced Delegated Lease Terms & Dates Schedule */}
+      {leaseScheduleRows.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/60">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Delegated Lease Terms &amp; Recalculated Schedule</h2>
+              <p className="text-xs text-slate-500">Live synchronized dates, fit-out, lock-in, escalation &amp; monthly charges</p>
+            </div>
+            <span className="text-xs font-semibold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-lg border border-teal-200">
+              Admin-Governed Schedule ({leaseScheduleRows.length})
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] tracking-wider">
+                  <th className="py-2.5 px-4">Tenant / Unit</th>
+                  <th className="py-2.5 px-4">Start &rarr; Expiry</th>
+                  <th className="py-2.5 px-4">Fit-out &amp; RCD</th>
+                  <th className="py-2.5 px-4">Lock-in End</th>
+                  <th className="py-2.5 px-4">Next Escalation</th>
+                  <th className="py-2.5 px-4 text-right">Monthly Base / CAM</th>
+                  <th className="py-2.5 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {leaseScheduleRows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4">
+                      <div className="font-bold text-slate-900">{row.occupantName}</div>
+                      <div className="text-[11px] text-slate-500">{row.propertyName} · {row.spaceName}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-800">
+                        {formatDisplayDateInr(row.startDate)} &rarr; {formatDisplayDateInr(row.endDate)}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {row.daysToExpiry > 0 ? `${row.daysToExpiry} days remaining` : "Expired / Holdover"} · {row.status}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-800">{row.fitoutDays} days</div>
+                      <div className="text-[10px] text-slate-500">RCD: {formatDisplayDateInr(row.rcdDate)}</div>
+                    </td>
+                    <td className="py-3 px-4 font-medium text-slate-700">
+                      {row.lockInEndDate ? formatDisplayDateInr(row.lockInEndDate) : "No Lock-in"}
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-800">
+                        {row.nextEscalationDate ? formatDisplayDateInr(row.nextEscalationDate) : "—"}
+                      </div>
+                      <div className="text-[10px] text-slate-500">{row.escalationSummary}</div>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="font-bold text-slate-900">₹{row.monthlyBaseRent.toLocaleString("en-IN")}</div>
+                      <div className="text-[10px] text-slate-500">CAM: ₹{row.camMonthlyInr.toLocaleString("en-IN")}</div>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAmendModalTarget({
+                            contractId: row.id,
+                            contractCode: row.contractCode,
+                            tenantName: row.occupantName,
+                            propertyName: row.propertyName,
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-bold text-[11px] transition cursor-pointer"
+                      >
+                        Propose Date Edit
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Task Queue Container */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
@@ -797,7 +1023,7 @@ export default function PropertyManagerDashboardPage() {
 
           <div className="flex items-center gap-2.5">
             <Link
-              href="/billing"
+              href="/operate/billing-runs"
               className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5"
             >
               <Receipt className="w-3.5 h-3.5" />
@@ -805,7 +1031,7 @@ export default function PropertyManagerDashboardPage() {
             </Link>
 
             <Link
-              href="/properties/rent-roll?tab=collections"
+              href="/operate/collections"
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5"
             >
               <DollarSign className="w-3.5 h-3.5" />
@@ -833,15 +1059,32 @@ export default function PropertyManagerDashboardPage() {
             </button>
 
             <button
-              onClick={() => showFeedback("Task queue synchronized with latest live triggers.")}
-              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
+              onClick={() => {
+                void loadPmWorkspace();
+                showFeedback("Task queue and lease schedule synchronized with live database.");
+              }}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               Refresh
             </button>
           </div>
         </div>
       </div>
+
+      {/* Propose Date/Term Amendment Modal (strictly submits for OfficeX Super Admin Approval) */}
+      <AgreementEditorModal
+        contractId={amendModalTarget?.contractId || null}
+        contractCode={amendModalTarget?.contractCode}
+        tenantName={amendModalTarget?.tenantName}
+        propertyName={amendModalTarget?.propertyName}
+        isOpen={Boolean(amendModalTarget)}
+        onClose={() => setAmendModalTarget(null)}
+        onSuccess={() => {
+          void loadPmWorkspace();
+        }}
+        isAdmin={false}
+      />
 
       {/* Unified Commercial Hierarchy, Tenant & Lease Setup */}
       <PropertyHierarchyModal
@@ -850,6 +1093,7 @@ export default function PropertyManagerDashboardPage() {
         onClose={() => setWizardOpen(false)}
         onSuccess={() => {
           setWizardOpen(false);
+          void loadPmWorkspace();
           showFeedback("New draft contract created successfully.");
         }}
       />
@@ -950,7 +1194,7 @@ export default function PropertyManagerDashboardPage() {
                   try {
                     const res = await fetch("/api/rent-roll/reminders", {
                       method: "POST",
-                      headers: { "Content-Type": "application/json" },
+                      headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
                       body: JSON.stringify({
                         target_name: reminderTarget || "Occupant",
                         property_name: activeProp?.property_name || "Commercial Centre",

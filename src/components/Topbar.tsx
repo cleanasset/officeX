@@ -29,11 +29,17 @@ import {
   Landmark,
   User
 } from "lucide-react";
-import { performClientLogout, getLogoutRedirect } from "@/lib/auth-client";
+import { exitDashboardToOfficeX } from "@/lib/auth-client";
 import OwnerStatementModal from "@/components/rent-roll/OwnerStatementModal";
 import PropertySelector from "@/components/PropertySelector";
 import ModuleChooserModal from "@/components/dashboard/ModuleChooserModal";
-import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getAuthCookie, getClientAuthHeaders } from "@/lib/auth-storage";
+import {
+  canRoleAccessPath,
+  getRoleHomeDashboard,
+  isRestrictedDelegatedRole,
+  normalizeRoleKey,
+} from "@/lib/rent-roll/permissions";
 
 const AVAILABLE_ROLES = [
   { key: "owner", label: "Owner / Landlord", sub: "Portfolio, Rent Roll & NOI", route: "/dashboard/owner", icon: Building2 },
@@ -95,13 +101,17 @@ export default function Topbar() {
   const isAlreadyOnDashboard = pathname.startsWith("/dashboard");
 
   const commercialDestinations = [
+    { name: "PM Operations Console", type: "Dashboard", location: "/dashboard/pm", description: "Delegated properties, leases & receivables" },
+    { name: "Space & Building Registry", type: "Registry", location: "/properties/registry", description: "Buildings, floors, suites & occupancy" },
+    { name: "Active Leases & Contracts", type: "Contracts", location: "/contracts", description: "Delegated lease master & renewals" },
+    { name: "Expiry & Renewals", type: "Renewals", location: "/operate/renewals", description: "Upcoming expirations & notice pipeline" },
     { name: "Rent Roll Register", type: "Register", location: "/properties/rent-roll", description: "All active leases, units & contracts" },
     { name: "Contracts & Expiry Pipeline", type: "Contracts", location: "/properties/rent-roll?tab=contracts", description: "Active agreements & upcoming renewals" },
     { name: "Tenants & Occupiers", type: "Tenants", location: "/properties/rent-roll?tab=tenants", description: "Occupant directory & KYC records" },
     { name: "Invoices & Billing Runs", type: "Billing", location: "/operate/invoices", description: "Monthly rent rolls & tax invoices" },
     { name: "Collections & Aging Ledger", type: "Finance", location: "/operate/collections", description: "Overdue ageing & PTP follow-ups" },
     { name: "Escalation Calendar", type: "Lease", location: "/operate/escalations", description: "Annual step-up rate adjustments" },
-    { name: "Utility Sub-Meters", type: "Operations", location: "/settings/meters", description: "Electric & water sub-meter logs" },
+    { name: "Utility Sub-Meters", type: "Operations", location: "/operate/meters", description: "Electric & water sub-meter logs" },
     { name: "CAM Pools & True-Up", type: "Operations", location: "/operate/cam-pools", description: "Common area maintenance reconciliations" },
     { name: "Approvals & Maker-Checker", type: "Governance", location: "/approvals", description: "Pending sign-offs & thresholds" }
   ];
@@ -111,7 +121,11 @@ export default function Topbar() {
     if (typeof window !== "undefined") {
       let storedName = localStorage.getItem("officex_user_name") || sessionStorage.getItem("officex_user_name");
       let storedEmail = localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email");
-      const storedRoleKey = localStorage.getItem("officex_role_key") || sessionStorage.getItem("officex_role_key");
+      const storedRoleKey =
+        getAuthCookie("officex_role_key") ||
+        localStorage.getItem("officex_role_key") ||
+        sessionStorage.getItem("officex_role_key") ||
+        localStorage.getItem("officex_active_portal");
 
       // Strictly purge any legacy synthetic subscriber or @officex.pro email
       if (storedEmail && (storedEmail.includes("officex.pro") || storedEmail.includes("subscriber@officex.in") || storedEmail.includes("google-subscriber") || !storedEmail.includes("@"))) {
@@ -138,8 +152,15 @@ export default function Topbar() {
         setUserName(storedName);
       }
       if (storedEmail) setUserEmail(storedEmail);
-      if (storedRoleKey && AVAILABLE_ROLES.some((r) => r.key === storedRoleKey)) {
-        setCurrentRoleKey(storedRoleKey);
+      if (storedRoleKey) {
+        const normKey = normalizeRoleKey(storedRoleKey);
+        if (AVAILABLE_ROLES.some((r) => r.key === storedRoleKey)) {
+          setCurrentRoleKey(storedRoleKey);
+        } else if (AVAILABLE_ROLES.some((r) => r.key === normKey)) {
+          setCurrentRoleKey(normKey);
+        } else {
+          setCurrentRoleKey(normKey);
+        }
       }
 
       const globalSub =
@@ -164,6 +185,13 @@ export default function Topbar() {
             setUserName(data.user.fullName);
             localStorage.setItem("officex_user_name", data.user.fullName);
           }
+          if (data.user.dbRole) {
+            const serverRoleKey = normalizeRoleKey(data.user.dbRole);
+            if (isRestrictedDelegatedRole(serverRoleKey) && serverRoleKey !== "tenant") {
+              setCurrentRoleKey(serverRoleKey);
+              localStorage.setItem("officex_role_key", serverRoleKey);
+            }
+          }
         } else if (!data?.user) {
           if (typeof window !== "undefined" && !localStorage.getItem("officex_user_email")) {
             setUserEmail("");
@@ -175,9 +203,13 @@ export default function Topbar() {
   }, [pathname]);
 
   useEffect(() => {
+    const activeNormRole = normalizeRoleKey(currentRoleKey);
+    const roleFiltered = commercialDestinations.filter((d) =>
+      canRoleAccessPath(activeNormRole, d.location.split("?")[0])
+    );
     if (searchQuery.trim().length > 0) {
       const q = searchQuery.toLowerCase();
-      const filtered = commercialDestinations.filter(
+      const filtered = roleFiltered.filter(
         (d) =>
           d.name.toLowerCase().includes(q) ||
           d.type.toLowerCase().includes(q) ||
@@ -190,7 +222,7 @@ export default function Topbar() {
       setSuggestions([]);
       setIsDropdownOpen(false);
     }
-  }, [searchQuery]);
+  }, [searchQuery, currentRoleKey]);
 
   // Fetch live notifications from API and sync with local event bus
   const fetchLiveNotifications = async (force = false) => {
@@ -303,13 +335,25 @@ export default function Topbar() {
     e.preventDefault();
     if (!searchQuery.trim()) return;
     setIsDropdownOpen(false);
+    const rk = normalizeRoleKey(currentRoleKey);
+    if (isRestrictedDelegatedRole(rk)) {
+      if (rk === "property_manager" || rk === "leasing_manager") {
+        router.push(`/contracts?search=${encodeURIComponent(searchQuery.trim())}`);
+      } else {
+        router.push(getRoleHomeDashboard(rk));
+      }
+      return;
+    }
     router.push(`/properties/rent-roll?search=${encodeURIComponent(searchQuery.trim())}`);
   };
 
   const handleSelectSuggestion = (dest: any) => {
     setIsDropdownOpen(false);
-    if (dest.location) {
+    const rk = normalizeRoleKey(currentRoleKey);
+    if (dest.location && canRoleAccessPath(rk, dest.location.split("?")[0])) {
       router.push(dest.location);
+    } else if (isRestrictedDelegatedRole(rk)) {
+      router.push(getRoleHomeDashboard(rk));
     } else {
       router.push(`/properties/rent-roll?search=${encodeURIComponent(dest.name)}`);
     }
@@ -364,9 +408,10 @@ export default function Topbar() {
     }
   };
 
-  // Sign out handler
-  const handleSignOut = async () => {
-    await performClientLogout(getLogoutRedirect(pathname));
+  // Exit dashboard handler (keeps OfficeX session active)
+  const handleExitDashboard = () => {
+    setIsProfileMenuOpen(false);
+    exitDashboardToOfficeX(pathname);
   };
 
   const activeRole = AVAILABLE_ROLES.find((r) => r.key === currentRoleKey) || AVAILABLE_ROLES[0];
@@ -433,7 +478,12 @@ export default function Topbar() {
                 Modules &amp; Registers
               </div>
               <div className="flex flex-col max-h-64 overflow-y-auto divide-y divide-slate-50">
-                {(suggestions.length > 0 ? suggestions : commercialDestinations.slice(0, 5)).map((item, idx) => (
+                {(suggestions.length > 0
+                  ? suggestions
+                  : commercialDestinations
+                      .filter((d) => canRoleAccessPath(normalizeRoleKey(currentRoleKey), d.location.split("?")[0]))
+                      .slice(0, 5)
+                ).map((item, idx) => (
                   <button
                     key={idx}
                     type="button"
@@ -620,13 +670,17 @@ export default function Topbar() {
                     type="button"
                     onClick={() => {
                       setIsProfileMenuOpen(false);
-                      router.push("/dashboard/owner");
+                      router.push(getRoleHomeDashboard(normalizeRoleKey(currentRoleKey)));
                     }}
                     className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 cursor-pointer"
                   >
                     <Layers size={15} className="text-teal-600 shrink-0" />
                     <div className="flex flex-col">
-                      <span className="font-bold text-slate-900">Portfolio Dashboard</span>
+                      <span className="font-bold text-slate-900">
+                        {isRestrictedDelegatedRole(normalizeRoleKey(currentRoleKey))
+                          ? "Workspace Dashboard"
+                          : "Portfolio Dashboard"}
+                      </span>
                       <span className="text-[10px] text-slate-400 font-normal">Return to main overview</span>
                     </div>
                   </button>
@@ -649,30 +703,33 @@ export default function Topbar() {
                   </div>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsProfileMenuOpen(false);
-                    router.push("/settings");
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 cursor-pointer"
-                >
-                  <Settings size={15} className="text-slate-600 shrink-0" />
-                  <div className="flex flex-col">
-                    <span className="font-bold text-slate-900">Company &amp; Billing Settings</span>
-                    <span className="text-[10px] text-slate-400 font-normal">
-                      Your Brand, SPVs, GSTIN &amp; Tax Rules
-                    </span>
-                  </div>
-                </button>
+                {!isRestrictedDelegatedRole(normalizeRoleKey(currentRoleKey)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsProfileMenuOpen(false);
+                      router.push("/settings");
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Settings size={15} className="text-slate-600 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-bold text-slate-900">Company &amp; Billing Settings</span>
+                      <span className="text-[10px] text-slate-400 font-normal">
+                        Your Brand, SPVs, GSTIN &amp; Tax Rules
+                      </span>
+                    </div>
+                  </button>
+                )}
 
                 <button
                   type="button"
-                  onClick={handleSignOut}
-                  className="w-full px-3 py-2 text-left text-xs font-bold text-red-600 hover:bg-red-50 rounded-xl flex items-center gap-2.5 cursor-pointer border-t border-slate-100 mt-1"
+                  onClick={handleExitDashboard}
+                  className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 rounded-xl flex items-center gap-2.5 cursor-pointer border-t border-slate-100 mt-1"
+                  title="Exit dashboard and return to OfficeX without signing out"
                 >
                   <LogOut size={15} className="shrink-0" />
-                  <span>Sign Out</span>
+                  <span>Exit Dashboard</span>
                 </button>
               </div>
             </div>

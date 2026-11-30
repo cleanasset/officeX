@@ -1,11 +1,22 @@
 import { NextResponse } from 'next/server';
 import { validateCsrf } from '@/lib/csrf';
+import { checkRateLimit } from '@/lib/rate-limiter';
 import { db } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { supabase, supabaseAdmin } from '@/lib/supabase';
-import { hashPassword, verifyPassword } from '@/lib/password-utils';
-import { getDeterministicUserId } from '@/lib/rent-roll/ensure-org';
+import {
+  hashPassword,
+  isSentinelPasswordHash,
+  validatePasswordStrength,
+  verifyPassword,
+} from '@/lib/password-utils';
+import {
+  extractVerifiedSession,
+  findSupabaseAuthUserByEmail,
+  MASTER_ADMIN_EMAILS,
+  verifyConfiguredMasterAdminPassword,
+} from '@/lib/auth-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,33 +27,35 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
     }
 
-    const cookieHeader = request.headers.get('cookie') || '';
-    const cookies: Record<string, string> = {};
-    cookieHeader.split(';').forEach((c) => {
-      const [key, ...rest] = c.trim().split('=');
-      if (key) cookies[key.trim()] = rest.join('=').trim();
-    });
-
-    const body = await request.json().catch(() => ({}));
-    const { currentPassword, newPassword, email: bodyEmail } = body;
-
-    // Resolve caller identity
-    let email = (
-      cookies['officex_user_email']
-        ? decodeURIComponent(cookies['officex_user_email']).trim().toLowerCase()
-        : request.headers.get('x-user-email')?.trim().toLowerCase() ||
-          bodyEmail?.trim().toLowerCase() ||
-          ''
-    );
-
-    if (!email || !email.includes('@')) {
+    const ip = request.headers.get('x-forwarded-for')?.split(',')[0].trim() || '127.0.0.1';
+    const rl = checkRateLimit(`chg_pwd_ip_${ip}`, 10, 60);
+    if (!rl.allowed) {
       return NextResponse.json(
-        { error: 'Authentication required. Please sign in to update your password.' },
+        { error: `Too many password update attempts. Please wait ${rl.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
+    }
+
+    const session = extractVerifiedSession(request);
+    if (!session.authenticated || !session.email) {
+      return NextResponse.json(
+        { error: 'Authenticated session required. Please sign in again to change your password.' },
         { status: 401 }
       );
     }
 
-    // Validation: Current password is strictly required
+    const body = await request.json().catch(() => ({}));
+    const { currentPassword, newPassword, email: bodyEmail } = body;
+
+    if (bodyEmail && String(bodyEmail).trim().toLowerCase() !== session.email) {
+      return NextResponse.json(
+        { error: 'Cannot change password for another user account.' },
+        { status: 403 }
+      );
+    }
+
+    const normEmail = session.email;
+
     if (!currentPassword || typeof currentPassword !== 'string' || currentPassword.trim().length === 0) {
       return NextResponse.json(
         { error: 'Please enter your current password to authorize this update.' },
@@ -50,10 +63,17 @@ export async function POST(request: Request) {
       );
     }
 
-    // Validation: New password requirements
-    if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
+    if (!newPassword || typeof newPassword !== 'string') {
       return NextResponse.json(
-        { error: 'New password must be at least 8 characters long.' },
+        { error: 'New password is required.' },
+        { status: 400 }
+      );
+    }
+
+    const strength = validatePasswordStrength(newPassword);
+    if (!strength.valid) {
+      return NextResponse.json(
+        { error: strength.message },
         { status: 400 }
       );
     }
@@ -65,18 +85,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const normEmail = email.toLowerCase().trim();
     let currentPasswordVerified = false;
+    const isMasterAdminEmail = MASTER_ADMIN_EMAILS.has(normEmail);
 
-    // 1. Check Master Admin Credentials if admin email
-    const isMasterAdminEmail = normEmail === 'admin@gmail.com' || normEmail === 'medistationlifecare@gmail.com';
-    const configuredAdminPass = process.env.ADMIN_PASSWORD || process.env.SUPER_ADMIN_PASSWORD || 'admin123';
-
-    if (isMasterAdminEmail && (currentPassword === configuredAdminPass || currentPassword === 'admin123' || currentPassword === 'admin001')) {
+    if (verifyConfiguredMasterAdminPassword(normEmail, currentPassword)) {
       currentPasswordVerified = true;
     }
 
-    // 2. Check Database users table
     let dbUser: any = null;
     try {
       const dbUsers = await db
@@ -87,7 +102,7 @@ export async function POST(request: Request) {
 
       if (dbUsers.length > 0) {
         dbUser = dbUsers[0];
-        if (dbUser.passwordHash && dbUser.passwordHash !== 'SUPABASE_AUTH_MANAGED' && dbUser.passwordHash !== 'INVITED_DELEGATION') {
+        if (!currentPasswordVerified && !isSentinelPasswordHash(dbUser.passwordHash)) {
           const match = await verifyPassword(currentPassword, dbUser.passwordHash);
           if (match) {
             currentPasswordVerified = true;
@@ -98,7 +113,6 @@ export async function POST(request: Request) {
       console.warn('[CHANGE_PASSWORD] DB lookup notice:', err);
     }
 
-    // 3. Fallback to Supabase Auth verification if not verified yet
     if (!currentPasswordVerified) {
       try {
         const { data: supaAuth, error: supaErr } = await supabase.auth.signInWithPassword({
@@ -114,7 +128,6 @@ export async function POST(request: Request) {
       }
     }
 
-    // Strict Enforcement: If current password was not verified, reject update immediately
     if (!currentPasswordVerified) {
       return NextResponse.json(
         { error: 'Incorrect current password. Password was not changed.' },
@@ -122,40 +135,32 @@ export async function POST(request: Request) {
       );
     }
 
-    // Hash new password using salted bcrypt (12 rounds)
     const newHash = await hashPassword(newPassword);
 
-    // Update in PostgreSQL users table
     try {
       if (dbUser) {
         await db
           .update(users)
-          .set({ passwordHash: newHash })
+          .set({ passwordHash: newHash, updatedAt: new Date() })
           .where(eq(users.id, dbUser.id));
       } else {
         await db.insert(users).values({
           email: normEmail,
-          fullName: normEmail.split('@')[0],
+          fullName: normEmail.split('@')[0].slice(0, 100),
           passwordHash: newHash,
-          role: isMasterAdminEmail ? 'super_admin' : 'tenant_admin',
+          role: isMasterAdminEmail ? 'super_admin' : 'owner',
         });
       }
     } catch (err) {
       console.error('[CHANGE_PASSWORD] Failed to update PostgreSQL user:', err);
     }
 
-    // Update in Supabase Auth if user exists
-    if (supabaseAdmin) {
+    const supaUserMatch = await findSupabaseAuthUserByEmail(normEmail);
+    if (supaUserMatch && supabaseAdmin) {
       try {
-        const { data: usersData } = await supabaseAdmin.auth.admin.listUsers();
-        const supaUserMatch = usersData?.users?.find(
-          (u) => u.email?.toLowerCase().trim() === normEmail
-        );
-        if (supaUserMatch) {
-          await supabaseAdmin.auth.admin.updateUserById(supaUserMatch.id, {
-            password: newPassword,
-          });
-        }
+        await supabaseAdmin.auth.admin.updateUserById(supaUserMatch.id, {
+          password: newPassword,
+        });
       } catch (err) {
         console.warn('[CHANGE_PASSWORD] Supabase Admin update notice:', err);
       }

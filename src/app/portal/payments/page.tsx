@@ -51,22 +51,11 @@ export default function TenantPaymentsPage() {
       const storedBrand = localStorage.getItem("officex_brand_name") || "";
       const storedCompany = localStorage.getItem("officex_company_name") || localStorage.getItem("officex_property_spv") || "";
       const storedTenant = localStorage.getItem("officex_tenant_name") || "";
-      const storedBankAcc = localStorage.getItem("officex_bank_account") || "";
-      const storedBankName = localStorage.getItem("officex_bank_name") || "";
-      const storedBankIfsc = localStorage.getItem("officex_bank_ifsc") || "";
 
       if (storedLogo) setBrandLogo(storedLogo);
       if (storedBrand) setBrandName(storedBrand);
       if (storedCompany) setCompanyName(storedCompany);
       if (storedTenant) setTenantDisplayName(storedTenant);
-      if (storedBankAcc) {
-        setLandlordBank({
-          bank_name: storedBankName || "HDFC Bank",
-          account_number: storedBankAcc,
-          ifsc_code: storedBankIfsc,
-          spv_name: storedCompany || storedBrand,
-        });
-      }
     }
 
     loadPayments();
@@ -82,7 +71,11 @@ export default function TenantPaymentsPage() {
 
   async function loadPortalBank() {
     try {
-      const res = await fetch("/api/portal/summary");
+      const authHeaders = getClientAuthHeaders();
+      const sp = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const savedOccId = sp?.get("occupant_id") || (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "");
+      const url = savedOccId ? `/api/portal/summary?occupant_id=${encodeURIComponent(savedOccId)}` : "/api/portal/summary";
+      const res = await fetch(url, { headers: authHeaders });
       if (res.ok) {
         const json = await res.json();
         if (json.landlord_bank_details?.account_number) {
@@ -96,8 +89,9 @@ export default function TenantPaymentsPage() {
     try {
       setLoading(true);
       const authHeaders = getClientAuthHeaders();
-      const savedOccId = typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "";
-      const url = savedOccId ? `/api/payments?occupant_id=${savedOccId}` : `/api/payments`;
+      const sp = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const savedOccId = sp?.get("occupant_id") || (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "");
+      const url = savedOccId ? `/api/payments?occupant_id=${encodeURIComponent(savedOccId)}` : `/api/payments`;
       const res = await fetch(url, { headers: authHeaders });
       const json = await res.json();
       if (json.success) {
@@ -387,7 +381,7 @@ export default function TenantPaymentsPage() {
               <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
                 <span className="text-slate-500 font-semibold">Transaction / UTR Reference:</span>
                 <span className="font-mono font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200">
-                  {selectedReceipt.payment_ref || "NEFT-HDFC-992817"}
+                  {selectedReceipt.payment_ref || "—"}
                 </span>
               </div>
 
@@ -399,13 +393,15 @@ export default function TenantPaymentsPage() {
               <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
                 <span className="text-slate-500 font-semibold">Remitted Into Account:</span>
                 <span className="font-mono font-bold text-slate-900">
-                  {landlordBank?.bank_name || "Commercial Bank"} · A/c {landlordBank?.account_number || "50200088991234"}
+                  {landlordBank?.account_number
+                    ? `${landlordBank?.bank_name || "Beneficiary Bank"} · A/c ${landlordBank.account_number}`
+                    : "Designated Landlord Escrow Account"}
                 </span>
               </div>
 
               <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
                 <span className="text-slate-500 font-semibold">Payment Date:</span>
-                <span className="font-bold text-slate-800">{selectedReceipt.payment_date || "21-Oct-2026"}</span>
+                <span className="font-bold text-slate-800">{selectedReceipt.payment_date ? String(selectedReceipt.payment_date).split("T")[0] : "—"}</span>
               </div>
 
               <div className="flex justify-between items-center py-1">

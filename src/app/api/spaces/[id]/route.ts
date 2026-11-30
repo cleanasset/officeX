@@ -1,24 +1,51 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { space } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { space, building, property } from "@/db/schema";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql } from "drizzle-orm";
+
+async function findAuthorizedSpace(req: Request, id: string) {
+  const auth = getAuthContext(req);
+  const scope = await resolveWorkspaceDelegationScope(auth);
+
+  const [row] = await db
+    .select({
+      space: space,
+      property_id: property.id,
+      property_name: property.property_name,
+    })
+    .from(space)
+    .leftJoin(building, eq(space.building_id, building.id))
+    .leftJoin(property, eq(building.property_id, property.id))
+    .where(and(eq(space.id, id), sql`${space.deleted_at} IS NULL`))
+    .limit(1);
+
+  if (!row) return { auth, scope, row: null };
+  const allowed = scope.canAccessPropertyRecord({
+    recordOrgId: row.space.org_id,
+    propertyId: row.property_id,
+    floorName: row.space.floor_name,
+    spaceName: row.space.space_name,
+  });
+  return { auth, scope, row: allowed ? row.space : null, forbidden: !allowed };
+}
 
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = getAuthContext(req);
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const { id } = await params;
-
-    const [sp] = await db
-      .select()
-      .from(space)
-      .where(and(eq(space.id, id), eq(space.org_id, auth.orgId), sql`${space.deleted_at} IS NULL`));
-
-    if (!sp) return NextResponse.json({ error: "Space not found" }, { status: 404 });
-    return NextResponse.json({ success: true, data: sp });
+    const access = await findAuthorizedSpace(req, id);
+    if (access.forbidden) {
+      return NextResponse.json({ error: "Forbidden: Cross-organization space access denied" }, { status: 403 });
+    }
+    if (!access.row) return NextResponse.json({ error: "Space not found" }, { status: 404 });
+    return NextResponse.json({ success: true, data: access.row });
   } catch (err: any) {
     return NextResponse.json({ error: "Failed to fetch space", message: err.message }, { status: 500 });
   }
@@ -29,8 +56,16 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = getAuthContext(req);
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const { id } = await params;
+    const access = await findAuthorizedSpace(req, id);
+    if (access.forbidden || ["occupant", "tenant", "auditor", "leasing_manager"].includes(access.auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (!access.row) return NextResponse.json({ error: "Space not found" }, { status: 404 });
+
     const body = await req.json();
 
     const [updated] = await db
@@ -43,10 +78,10 @@ export async function PATCH(
             ? String(body.carpet_area_sqft)
             : null,
         occupancy_status: body.occupancy_status,
-        updated_by: auth.userId,
+        updated_by: access.auth.userId,
         updated_at: new Date(),
       })
-      .where(and(eq(space.id, id), eq(space.org_id, auth.orgId)))
+      .where(and(eq(space.id, id), eq(space.org_id, access.row.org_id)))
       .returning();
 
     return NextResponse.json({ success: true, data: updated });
@@ -60,13 +95,20 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = getAuthContext(req);
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const { id } = await params;
+    const access = await findAuthorizedSpace(req, id);
+    if (access.forbidden || ["occupant", "tenant", "auditor", "leasing_manager"].includes(access.auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (!access.row) return NextResponse.json({ error: "Space not found" }, { status: 404 });
 
     await db
       .update(space)
-      .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(space.id, id), eq(space.org_id, auth.orgId)));
+      .set({ deleted_at: new Date(), updated_by: access.auth.userId })
+      .where(and(eq(space.id, id), eq(space.org_id, access.row.org_id)));
 
     return NextResponse.json({ success: true, message: "Space deleted successfully" });
   } catch (err: any) {

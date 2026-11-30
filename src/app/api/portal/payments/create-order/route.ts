@@ -2,23 +2,32 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { and, sql } from "drizzle-orm";
+import { authorizePortalMutation } from "@/lib/rent-roll/portal-occupant";
+import { inArray } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
     const body = await req.json();
-    const { invoice_ids, pay_amount_inr } = body;
+    const { invoice_ids, pay_amount_inr, occupant_id } = body;
 
     if (!invoice_ids || !Array.isArray(invoice_ids) || invoice_ids.length === 0) {
       return NextResponse.json({ error: "No invoices selected for payment" }, { status: 400 });
+    }
+
+    const authz = await authorizePortalMutation(req, auth, {
+      occupantId: occupant_id,
+      invoiceIds: invoice_ids,
+    });
+    if (!authz.allowed) {
+      return NextResponse.json({ error: authz.error || "Access denied" }, { status: authz.status });
     }
 
     // 1. Fetch invoices
     const selectedInvoices = await db
       .select()
       .from(invoice)
-      .where(sql`${invoice.id} IN ${invoice_ids}`);
+      .where(inArray(invoice.id, invoice_ids));
 
     if (!selectedInvoices.length) {
       return NextResponse.json({ error: "Selected invoices not found" }, { status: 404 });

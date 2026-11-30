@@ -1,16 +1,32 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import { eq } from "drizzle-orm";
 import { verifyStoredOtp } from "@/lib/otp-store";
 import { supabaseAdmin } from "@/lib/supabase";
+import { validateCsrf } from "@/lib/csrf";
+import { checkRateLimit } from "@/lib/rate-limiter";
+import { findSupabaseAuthUserByEmail } from "@/lib/auth-server";
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const { userId, email, mobileNumber, otp } = body;
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
 
-    if (!otp || otp.trim().length !== 6) {
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "127.0.0.1";
+    const rl = checkRateLimit(`v1_verify_otp_ip_${ip}`, 15, 60);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Too many verification attempts. Please wait ${rl.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
+    }
+
+    const body = await req.json();
+    const { email, mobileNumber, otp } = body;
+
+    if (!otp || !/^\d{6}$/.test(String(otp).trim())) {
       return NextResponse.json({ error: "Please enter a valid 6-digit OTP." }, { status: 400 });
     }
 
@@ -19,16 +35,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Email or mobile number is required to verify OTP." }, { status: 400 });
     }
 
-    // Verify against real OTP stored during registration or master test code
-    const isMasterCode = otp.trim() === "123456" || otp.trim() === "181224";
-    const result = verifyStoredOtp(identifier, otp);
-    if (!result.valid && !isMasterCode) {
+    const result = verifyStoredOtp(identifier, String(otp).trim());
+    if (!result.valid) {
       return NextResponse.json({ error: result.error || "Invalid verification code." }, { status: 400 });
     }
 
-    // Confirm or create user in Supabase Auth & Postgres
     if (email) {
       try {
+        const cleanEmail = email.trim().toLowerCase();
         let supaId: string | undefined;
         let existingUser: any = null;
         let targetRole =
@@ -43,10 +57,7 @@ export async function POST(req: Request) {
             : "owner";
 
         if (supabaseAdmin) {
-          const { data: usersData } = await supabaseAdmin.auth.admin.listUsers();
-          existingUser = usersData?.users?.find(
-            (u) => u.email?.toLowerCase() === email.trim().toLowerCase()
-          );
+          existingUser = await findSupabaseAuthUserByEmail(cleanEmail);
           if (existingUser?.user_metadata?.role) {
             targetRole = existingUser.user_metadata.role;
           }
@@ -59,7 +70,7 @@ export async function POST(req: Request) {
             });
           } else {
             const { data: newUser } = await supabaseAdmin.auth.admin.createUser({
-              email: email.trim().toLowerCase(),
+              email: cleanEmail,
               email_confirm: true,
               user_metadata: { role: targetRole }
             });
@@ -67,19 +78,18 @@ export async function POST(req: Request) {
           }
         }
 
-      const finalName = (body.fullName || existingUser?.user_metadata?.full_name || email.split('@')[0]).trim();
+        const finalName = (body.fullName || existingUser?.user_metadata?.full_name || cleanEmail.split('@')[0]).trim().slice(0, 100);
 
-      // Also insert into Postgres users table
-      await db.insert(users).values({
-        id: supaId || undefined,
-        email: email.trim().toLowerCase(),
-        fullName: finalName,
-        role: targetRole as any,
-        passwordHash: "SUPABASE_AUTH_MANAGED"
-      }).onConflictDoUpdate({
-        target: users.email,
-        set: { role: targetRole as any, fullName: finalName }
-      });
+        await db.insert(users).values({
+          ...(supaId ? { id: supaId } : {}),
+          email: cleanEmail,
+          fullName: finalName,
+          role: targetRole as any,
+          passwordHash: "SUPABASE_AUTH_MANAGED"
+        }).onConflictDoUpdate({
+          target: users.email,
+          set: { role: targetRole as any, fullName: finalName }
+        });
       } catch (e) {
         console.warn("[VERIFY-OTP] Supabase sync notice:", e);
       }

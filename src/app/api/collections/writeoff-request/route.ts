@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, task } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { eq, and, inArray, sql } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
     const invoiceId = body.invoice_id;
@@ -19,10 +24,28 @@ export async function POST(req: NextRequest) {
     const [inv] = await db
       .select()
       .from(invoice)
-      .where(and(eq(invoice.id, invoiceId), eq(invoice.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(invoice.id, invoiceId),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(invoice.org_id, scope.authorizedOrgIds)
+              : eq(invoice.org_id, auth.orgId)
+        )
+      );
 
     if (!inv) {
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
+    }
+    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && inv.org_id === scope.ownOrgId)) {
+      const accessible = await resolveScopedAccessTargets(scope, false);
+      if (inv.contract_id && !accessible.contractIds.has(inv.contract_id)) {
+        return NextResponse.json({ error: "Forbidden: Invoice access denied" }, { status: 403 });
+      }
+      if (!inv.contract_id && inv.property_id && !accessible.propertyIds.has(inv.property_id)) {
+        return NextResponse.json({ error: "Forbidden: Invoice access denied" }, { status: 403 });
+      }
     }
 
     if (parseFloat(inv.balance_due) <= 0) {
@@ -33,7 +56,7 @@ export async function POST(req: NextRequest) {
     const [approvalTask] = await db
       .insert(task)
       .values({
-        org_id: auth.orgId,
+        org_id: inv.org_id || auth.orgId,
         client_account_id: inv.client_account_id,
         contract_id: inv.contract_id || null,
         title: `Write-Off Approval Request: Invoice ${inv.invoice_number}`,

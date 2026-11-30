@@ -3,7 +3,9 @@ import React, { useState, useEffect, Suspense } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { isUserSubscribedSync } from "@/lib/auth-storage";
+import { getAuthCookie, getClientAuthHeaders, isUserSubscribedSync, setAuthCookie } from "@/lib/auth-storage";
+import { exitDashboardToOfficeX } from "@/lib/auth-client";
+import { canRoleAccessPath, isRestrictedDelegatedRole, normalizeRoleKey } from "@/lib/rent-roll/permissions";
 import {
   Building,
   TrendingUp,
@@ -135,13 +137,13 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
     { name: "Rent Escalations", href: "/operate/escalations", icon: TrendingUp },
     { name: "Invoices & Billing", href: "/operate/invoices", icon: DollarSign, section: "Rent & Collections" },
     { name: "Collections & Aging", href: "/operate/collections", icon: AlertTriangle },
-    { name: "Utility Meters", href: "/properties/rent-roll?tab=meter-readings", icon: Zap }
+    { name: "Utility Meters", href: "/operate/meters", icon: Zap }
   ],
 
   // FACILITY MANAGER (§3.6, §S-03 FM)
   facility_manager: [
     { name: "FM Command Centre", href: "/dashboard/fm", icon: ClipboardList, section: "Operations" },
-    { name: "Utility Meter Readings", href: "/properties/rent-roll?tab=meter-readings", icon: Zap },
+    { name: "Utility Meter Readings", href: "/operate/meters", icon: Zap },
     { name: "CAM Pools & True-Up", href: "/operate/cam-pools", icon: Sparkles },
     { name: "Helpdesk & Work Orders", href: "/ops/helpdesk", icon: AlertTriangle },
     { name: "52-Week PPM Calendar", href: "/ops/ppm", icon: Calendar },
@@ -379,6 +381,7 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
         { name: "Rent Roll Overview", href: "/admin?tab=saas&module=rent_roll&sub=overview", tabKey: "overview", icon: Layers },
         { name: "Properties & Demarcated Units", href: "/admin?tab=saas&module=rent_roll&sub=properties", tabKey: "properties", icon: Building },
         { name: "Active Lease Contracts", href: "/admin?tab=saas&module=rent_roll&sub=contracts", tabKey: "contracts", icon: FileText },
+        { name: "Contract Date & Term Amendments", href: "/admin?tab=saas&module=rent_roll&sub=contract_revisions", tabKey: "contract_revisions", icon: Clock },
         { name: "Tenant Directory & KYC", href: "/admin?tab=saas&module=rent_roll&sub=tenants", tabKey: "tenants", icon: Users },
         { name: "Property Delegations", href: "/admin?tab=saas&module=rent_roll&sub=delegations", tabKey: "delegations", icon: Briefcase },
         { name: "Pending Property Deletions", href: "/admin?tab=saas&module=rent_roll&sub=pending_deletions", tabKey: "pending_deletions", icon: AlertTriangle },
@@ -531,6 +534,7 @@ function SidebarInner() {
   const activeTabParam = searchParams.get("tab") || "rentroll";
 
   const [isMounted, setIsMounted] = useState(false);
+  const [isRoleResolved, setIsRoleResolved] = useState(false);
   const [daysRemaining, setDaysRemaining] = useState<number>(30);
   const [isSubscribed, setIsSubscribed] = useState<boolean>(true);
   const [isOpen, setIsOpen] = useState(false);
@@ -543,7 +547,9 @@ function SidebarInner() {
   const [hasBankSetup, setHasBankSetup] = useState<boolean>(true);
   const [expandedSubMenus, setExpandedSubMenus] = useState<Record<string, boolean>>({ "Rent Roll & Financials": true });
 
-  // Synchronously compute active portal from URL first
+  // Synchronously compute explicit portal ONLY for role-dedicated URLs;
+  // shared modules (/properties/registry, /contracts, /operate/invoices, /operate/renewals,
+  // /operate/escalations, /operate/collections, /operate/meters, etc.) preserve the caller's role!
   const findPortalKey = (path: string): string | undefined => {
     if (path === "/dashboard/owner" || path.startsWith("/dashboard/owner/")) return "owner";
     if (path === "/dashboard/pm" || path.startsWith("/dashboard/pm/")) return "property_manager";
@@ -557,21 +563,87 @@ function SidebarInner() {
     if (path.startsWith("/vendor")) return "vendor";
     if (path.startsWith("/admin")) return "admin";
     if (path.startsWith("/public")) return "public";
-    if (path.startsWith("/settings/delegation")) return "owner";
+    if (
+      path === "/properties" ||
+      path.startsWith("/properties/rent-roll") ||
+      path.startsWith("/operate/owner-statements") ||
+      path.startsWith("/operate/pnl") ||
+      path.startsWith("/operate/forecast") ||
+      path.startsWith("/operate/mis") ||
+      path.startsWith("/operate/snapshots") ||
+      path.startsWith("/operate/exceptions") ||
+      path === "/settings" ||
+      path.startsWith("/settings/organisation") ||
+      path.startsWith("/settings/delegation") ||
+      path.startsWith("/settings/billing")
+    ) {
+      return "owner";
+    }
     return undefined;
   };
 
   const matchedFromPath = findPortalKey(pathname);
-  // Strictly honor selectedRole from user session (e.g. property_manager, facility_manager, tenant)
-  const isDelegatedSession =
-    selectedRole === "property_manager" ||
-    selectedRole === "facility_manager" ||
-    selectedRole === "finance_manager" ||
-    selectedRole === "tenant";
-  const currentPortalKey = isDelegatedSession
-    ? selectedRole
-    : (matchedFromPath || (selectedRole === "properties" ? "owner" : selectedRole) || "owner");
+  const normalizedSelectedRole = normalizeRoleKey(selectedRole);
+  // Honor delegated business sessions across shared modules (/properties/registry, /contracts, /operate/*)
+  // and lock restricted roles inside their assigned sidebar permanently.
+  const isDelegatedSession = isRestrictedDelegatedRole(normalizedSelectedRole);
+  const currentPortalKey =
+    matchedFromPath === "tenant"
+      ? "tenant"
+      : isDelegatedSession
+      ? normalizedSelectedRole
+      : matchedFromPath ||
+        (selectedRole === "tenant" || selectedRole === "properties" ? "owner" : normalizedSelectedRole) ||
+        "owner";
   const isAdminPortal = pathname.startsWith("/admin") || currentPortalKey === "admin";
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const storedRoleRaw =
+      getAuthCookie("officex_role_key") ||
+      localStorage.getItem("officex_role_key") ||
+      sessionStorage.getItem("officex_role_key") ||
+      localStorage.getItem("officex_active_portal") ||
+      "";
+    const storedNormalized = normalizeRoleKey(storedRoleRaw);
+    const hasLockedDelegatedRole = Boolean(storedRoleRaw) && isRestrictedDelegatedRole(storedNormalized);
+
+    if (pathname.startsWith("/dashboard/pm")) {
+      setSelectedRole("property_manager");
+      localStorage.setItem("officex_active_portal", "property_manager");
+      localStorage.setItem("officex_role_key", "property_manager");
+      setAuthCookie("officex_role_key", "property_manager", 604800);
+      setIsRoleResolved(true);
+    } else if (pathname.startsWith("/dashboard/fm") || pathname.startsWith("/ops")) {
+      setSelectedRole("facility_manager");
+      localStorage.setItem("officex_active_portal", "facility_manager");
+      localStorage.setItem("officex_role_key", "facility_manager");
+      setAuthCookie("officex_role_key", "facility_manager", 604800);
+      setIsRoleResolved(true);
+    } else if (pathname.startsWith("/dashboard/leasing") && (!hasLockedDelegatedRole || storedNormalized === "leasing_manager")) {
+      setSelectedRole("leasing_manager");
+      localStorage.setItem("officex_active_portal", "leasing_manager");
+      localStorage.setItem("officex_role_key", "leasing_manager");
+      setAuthCookie("officex_role_key", "leasing_manager", 604800);
+      setIsRoleResolved(true);
+    } else if (pathname.startsWith("/dashboard/finance") && (!hasLockedDelegatedRole || storedNormalized === "finance_manager")) {
+      setSelectedRole("finance_manager");
+      localStorage.setItem("officex_active_portal", "finance_manager");
+      localStorage.setItem("officex_role_key", "finance_manager");
+      setAuthCookie("officex_role_key", "finance_manager", 604800);
+      setIsRoleResolved(true);
+    } else if (pathname.startsWith("/dashboard/owner") && !hasLockedDelegatedRole) {
+      setSelectedRole("owner");
+      localStorage.setItem("officex_active_portal", "owner");
+      localStorage.setItem("officex_role_key", "owner");
+      setAuthCookie("officex_role_key", "owner", 604800);
+      setIsRoleResolved(true);
+    } else if (hasLockedDelegatedRole) {
+      setSelectedRole(storedNormalized);
+      localStorage.setItem("officex_active_portal", storedNormalized);
+      setIsRoleResolved(true);
+    }
+  }, [pathname]);
 
   useEffect(() => {
     setIsMounted(true);
@@ -591,28 +663,55 @@ function SidebarInner() {
         setUserName(storedName);
       }
 
-      fetch("/api/users/me")
+      const authHeaders = getClientAuthHeaders();
+      fetch("/api/users/me", { headers: authHeaders })
         .then((r) => r.json())
         .then((d) => {
           if (d?.user?.fullName && /[a-zA-Z]/.test(d.user.fullName)) {
             setUserName(d.user.fullName);
             localStorage.setItem("officex_user_name", d.user.fullName);
           }
+          const rawDbRole = d?.user?.roleKey || d?.user?.dbRole;
+          if (rawDbRole) {
+            const serverRoleKey = normalizeRoleKey(rawDbRole);
+            if (isRestrictedDelegatedRole(serverRoleKey) && serverRoleKey !== "tenant") {
+              setSelectedRole(serverRoleKey);
+              localStorage.setItem("officex_role_key", serverRoleKey);
+              sessionStorage.setItem("officex_role_key", serverRoleKey);
+              localStorage.setItem("officex_active_portal", serverRoleKey);
+              setAuthCookie("officex_role_key", serverRoleKey, 604800);
+              window.dispatchEvent(new CustomEvent("officex-role-change", { detail: { roleKey: serverRoleKey } }));
+            }
+          }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setIsRoleResolved(true));
 
       const storedEmail = localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email");
       if (storedEmail) setUserEmail(storedEmail);
 
-      const storedRoleKey = localStorage.getItem("officex_role_key") || sessionStorage.getItem("officex_role_key");
-      const normalizedRole = (storedRoleKey === "properties" || !storedRoleKey) ? "owner" : storedRoleKey;
+      const storedRoleKey =
+        getAuthCookie("officex_role_key") ||
+        localStorage.getItem("officex_role_key") ||
+        sessionStorage.getItem("officex_role_key");
+      const rawRole = (storedRoleKey === "properties" || !storedRoleKey) ? "owner" : normalizeRoleKey(storedRoleKey);
+      const normalizedRole =
+        rawRole === "tenant" && !pathname.startsWith("/portal") && !pathname.startsWith("/tenant")
+          ? "owner"
+          : rawRole;
       if (normalizedRole && (roleHomes[normalizedRole] || roleSpecificMenus[normalizedRole])) {
         setSelectedRole(normalizedRole);
+        setIsRoleResolved(true);
       } else {
         const saved = localStorage.getItem("officex_active_portal");
-        const normalizedSaved = (saved === "properties" || !saved) ? "owner" : saved;
+        const rawSaved = (saved === "properties" || !saved) ? "owner" : normalizeRoleKey(saved);
+        const normalizedSaved =
+          rawSaved === "tenant" && !pathname.startsWith("/portal") && !pathname.startsWith("/tenant")
+            ? "owner"
+            : rawSaved;
         if (normalizedSaved && (roleHomes[normalizedSaved] || roleSpecificMenus[normalizedSaved])) {
           setSelectedRole(normalizedSaved);
+          setIsRoleResolved(true);
         }
       }
 
@@ -634,7 +733,7 @@ function SidebarInner() {
       if (isAdmin) {
         setIsSubscribed(true);
       } else if (userEmail) {
-        fetch('/api/subscription/status', { headers: { 'x-user-email': userEmail } })
+        fetch('/api/subscription/status', { headers: { ...getClientAuthHeaders(), 'x-user-email': userEmail } })
           .then((r) => r.json())
           .then((d) => {
             if (d?.subscribed && d.plan !== "none" && d.plan !== "free") {
@@ -718,7 +817,15 @@ function SidebarInner() {
 
   useEffect(() => {
     setIsOpen(false);
-    if (matchedFromPath) {
+    const storedRoleRaw =
+      typeof window !== "undefined"
+        ? getAuthCookie("officex_role_key") ||
+          localStorage.getItem("officex_role_key") ||
+          sessionStorage.getItem("officex_role_key") ||
+          ""
+        : "";
+    const lockedDelegated = Boolean(storedRoleRaw) && isRestrictedDelegatedRole(normalizeRoleKey(storedRoleRaw));
+    if (matchedFromPath && (!lockedDelegated || matchedFromPath !== "owner")) {
       setSelectedRole(matchedFromPath);
       try {
         localStorage.setItem("officex_active_portal", matchedFromPath);
@@ -809,7 +916,16 @@ function SidebarInner() {
 
         {/* Clean, Role-Isolated Navigation (Left Panel Fixed, Scrollbar Hidden) */}
         <nav className="flex-1 px-3 py-2 flex flex-col gap-1 overflow-y-auto [::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-          {activeMenu.map((item, idx) => {
+          {(!isMounted || !isRoleResolved) && (!matchedFromPath || matchedFromPath === "owner") ? (
+            <div className="space-y-2 py-2 px-1 animate-pulse" aria-hidden="true">
+              <div className="h-3 w-24 bg-slate-200 rounded" />
+              <div className="h-8 w-full bg-slate-100 rounded-xl" />
+              <div className="h-8 w-full bg-slate-100 rounded-xl" />
+              <div className="h-8 w-full bg-slate-100 rounded-xl" />
+              <div className="h-8 w-full bg-slate-100 rounded-xl" />
+            </div>
+          ) : (
+          activeMenu.map((item, idx) => {
             const hasSubItems = Boolean(item.subItems && item.subItems.length > 0);
             const itemPath = item.href.split("?")[0];
             const itemQuery = item.href.split("?")[1] || "";
@@ -1036,18 +1152,25 @@ function SidebarInner() {
                 )}
               </React.Fragment>
             );
-          })}
+          })
+          )}
         </nav>
 
         {/* Bottom Minimal Footer */}
-        <div className="px-4 py-3 border-t border-gray-100 flex items-center justify-between text-gray-400 text-xs bg-slate-50/50">
+        <div className="px-4 py-3 border-t border-gray-100 flex items-center justify-between text-gray-500 text-xs bg-slate-50/50">
           <Link href="/support" className="flex items-center gap-1.5 hover:text-gray-700 transition-colors">
             <HelpCircle size={14} />
             <span>Help &amp; Support</span>
           </Link>
-          <Link href="/login" title="Logout" className="hover:text-rose-600 p-1 rounded-md transition-colors">
-            <LogOut size={14} />
-          </Link>
+          <button
+            type="button"
+            onClick={() => exitDashboardToOfficeX(pathname)}
+            title="Exit Dashboard (stay signed in to OfficeX)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition-colors cursor-pointer"
+          >
+            <LogOut size={13} />
+            <span>Exit</span>
+          </button>
         </div>
       </div>
 

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { exitDashboardToOfficeX } from "@/lib/auth-client";
 import {
   LayoutDashboard,
   Users,
@@ -430,6 +431,16 @@ export default function VisitorComplianceLayout({
             <span className="font-semibold text-slate-200 hidden md:inline">Commercial Pass</span>
             <span className="text-[10px] bg-blue-500/20 text-blue-400 font-bold px-1.5 py-0.5 rounded">₹999</span>
           </Link>
+
+          <button
+            type="button"
+            onClick={() => exitDashboardToOfficeX(pathname)}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/30 text-rose-300 text-xs font-bold transition-all cursor-pointer"
+            title="Exit Visitor & Compliance Dashboard (stay signed in to OfficeX)"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Exit Dashboard</span>
+          </button>
         </div>
       </header>
 
@@ -485,10 +496,18 @@ export default function VisitorComplianceLayout({
             ))}
           </div>
 
-          {/* Bottom Sidebar Collapse Toggle */}
-          <div className="p-3 border-t border-slate-800/70 flex items-center justify-between">
+          {/* Bottom Sidebar Exit & Collapse Toggle */}
+          <div className="p-3 border-t border-slate-800/70 flex items-center justify-between gap-2">
             {!sidebarCollapsed && (
-              <div className="text-[11px] text-slate-500 font-mono">OFFICEX VC v1.0</div>
+              <button
+                type="button"
+                onClick={() => exitDashboardToOfficeX(pathname)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/30 text-rose-300 text-[11px] font-bold transition-colors cursor-pointer"
+                title="Exit Dashboard"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Exit Dashboard</span>
+              </button>
             )}
             <button
               type="button"

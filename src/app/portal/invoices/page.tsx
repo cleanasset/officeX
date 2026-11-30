@@ -84,13 +84,21 @@ function TenantInvoicesContent() {
   // Net Banking / Direct Bank Transfer State (§T-02 / §T-03)
   const [netBankingModalOpen, setNetBankingModalOpen] = useState(false);
   const [gatewayNotConnectedModalOpen, setGatewayNotConnectedModalOpen] = useState(false);
+  const [fitoutInfo, setFitoutInfo] = useState<{
+    is_fitout_active?: boolean;
+    fitout_start_date?: string | null;
+    fitout_end_date?: string | null;
+    rcd_date?: string | null;
+    cam_payable_during_fitout?: boolean;
+  } | null>(null);
   const [landlordBankDetails, setLandlordBankDetails] = useState<any>({
-    name: "Commercial Property Landlord SPV",
-    bankName: "HDFC Bank Limited",
-    bankAccountNumber: "50200084920193",
-    bankIfscCode: "HDFC0000060",
-    bankBranch: "Commercial Corporate Branch",
-    upiId: "landlord.escrow@hdfcbank",
+    configured: false,
+    name: "",
+    bankName: "",
+    bankAccountNumber: "",
+    bankIfscCode: "",
+    bankBranch: "",
+    upiId: "",
   });
   const [utrNumber, setUtrNumber] = useState("");
   const [remittingBank, setRemittingBank] = useState("");
@@ -149,20 +157,45 @@ function TenantInvoicesContent() {
     return () => window.removeEventListener("occupantChanged", handleOccChange);
   }, [filterTab]);
 
+  function getActiveOccupantId(): string {
+    const urlOccId = searchParams.get("occupant_id") || "";
+    if (urlOccId && typeof window !== "undefined") {
+      localStorage.setItem("officex_tenant_occupant_id", urlOccId);
+      return urlOccId;
+    }
+    return typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "";
+  }
+
   async function loadInvoices() {
     try {
       setLoading(true);
-      const urlOccId = searchParams.get("occupant_id") || "";
-      const savedOccId = urlOccId || (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "");
-      if (urlOccId && typeof window !== "undefined") {
-        localStorage.setItem("officex_tenant_occupant_id", urlOccId);
-      }
-      const url = savedOccId
-        ? `/api/portal/invoices?status=${filterTab}&occupant_id=${encodeURIComponent(savedOccId)}`
-        : `/api/portal/invoices?status=${filterTab}`;
+      const savedOccId = getActiveOccupantId();
+      const occQuery = savedOccId ? `&occupant_id=${encodeURIComponent(savedOccId)}` : "";
+      const summaryUrl = savedOccId
+        ? `/api/portal/summary?occupant_id=${encodeURIComponent(savedOccId)}`
+        : `/api/portal/summary`;
+      const url = `/api/portal/invoices?status=${filterTab}${occQuery}`;
       const authHeaders = getClientAuthHeaders();
-      const res = await fetch(url, { headers: authHeaders });
+      const [res, summaryRes] = await Promise.all([
+        fetch(url, { headers: authHeaders }),
+        fetch(summaryUrl, { headers: authHeaders }).catch(() => null),
+      ]);
       const json = await res.json().catch(() => ({}));
+      const summaryJson = summaryRes ? await summaryRes.json().catch(() => null) : null;
+      if (summaryJson?.success) {
+        const c0 = Array.isArray(summaryJson.contracts) ? summaryJson.contracts[0] : null;
+        setFitoutInfo(
+          c0
+            ? {
+                is_fitout_active: Boolean(c0.is_fitout_active),
+                fitout_start_date: c0.fitout_start_date || null,
+                fitout_end_date: c0.fitout_end_date || null,
+                rcd_date: c0.rcd_date || null,
+                cam_payable_during_fitout: Boolean(c0.cam_payable_during_fitout),
+              }
+            : null
+        );
+      }
 
       if (res.status === 410 || json.property_deleted || json.account_deactivated) {
         if (typeof window !== "undefined") {
@@ -267,13 +300,17 @@ function TenantInvoicesContent() {
     try {
       setIsProcessingPayment(true);
 
+      const occId = getActiveOccupantId();
+      const authHeaders = getClientAuthHeaders();
+
       // 1. Create order
       const orderRes = await fetch("/api/portal/payments/create-order", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           invoice_ids: Array.from(selectedIds),
           pay_amount_inr: finalPayAmount,
+          ...(occId ? { occupant_id: occId } : {}),
         }),
       });
       const orderJson = await orderRes.json();
@@ -290,13 +327,14 @@ function TenantInvoicesContent() {
           // 3. Verify on server and auto-allocate
           const verifyRes = await fetch("/api/portal/payments/verify", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...authHeaders },
             body: JSON.stringify({
               razorpay_payment_id: res.razorpay_payment_id,
               order_id: res.razorpay_order_id,
               invoice_ids: Array.from(selectedIds),
               amount_inr: finalPayAmount,
               payment_mode: "online",
+              ...(occId ? { occupant_id: occId } : {}),
             }),
           });
           const verifyJson = await verifyRes.json();
@@ -335,14 +373,16 @@ function TenantInvoicesContent() {
 
     try {
       setSubmittingDispute(true);
+      const occId = getActiveOccupantId();
       const res = await fetch("/api/portal/disputes", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           invoice_id: disputeInvoice.id,
           reason_code: disputeReason,
           disputed_amount: disputedAmount || disputeInvoice.balance_due,
           description: disputeDescription,
+          ...(occId ? { occupant_id: occId } : {}),
         }),
       });
       const json = await res.json();
@@ -366,65 +406,60 @@ function TenantInvoicesContent() {
     }
   }
 
-  // Load Landlord's Bank Account for Direct Transfer
+  // Load Landlord's Bank Account for Direct Transfer (strictly scoped to occupant's landlord org)
   async function fetchLandlordBankDetails() {
     try {
-      const res = await fetch("/api/portal/payments/netbanking");
+      const occId = getActiveOccupantId();
+      const bankUrl = occId
+        ? `/api/portal/payments/netbanking?occupant_id=${encodeURIComponent(occId)}`
+        : "/api/portal/payments/netbanking";
+      const res = await fetch(bankUrl, { headers: getClientAuthHeaders() });
       if (res.ok) {
         const json = await res.json();
         const bd = json.bank_details;
-        const acct = bd?.bankAccountNumber || bd?.account_number || bd?.bank_account_number;
-        if (acct) {
+        const acct = bd?.bankAccountNumber || bd?.account_number || bd?.bank_account_number || "";
+        if (bd?.configured && acct) {
           setLandlordBankDetails({
-            name: bd.name || bd.spv_name || bd.legal_name || "Commercial Property Landlord SPV",
-            bankName: bd.bankName || bd.bank_name || "HDFC Bank Limited",
+            configured: true,
+            name: bd.name || bd.spv_name || bd.beneficiary_name || bd.legal_name || "Beneficiary SPV",
+            bankName: bd.bankName || bd.bank_name || "",
             bankAccountNumber: acct,
-            bankIfscCode: bd.bankIfscCode || bd.ifsc_code || bd.bank_ifsc || "HDFC0000060",
-            bankBranch: bd.bankBranch || bd.branch || "Commercial Corporate Branch",
-            upiId: bd.upiId || bd.upi_id || `oxpay.${String(acct).slice(-4)}@hdfcbank`,
+            bankIfscCode: bd.bankIfscCode || bd.ifsc_code || bd.bank_ifsc || "",
+            bankBranch: bd.bankBranch || bd.branch || "",
+            upiId: bd.upiId || bd.upi_id || "",
           });
           return;
         }
-      }
-
-      const storedBankAcc = typeof window !== "undefined" ? localStorage.getItem("officex_bank_account") : "";
-      const storedBankIfsc = typeof window !== "undefined" ? localStorage.getItem("officex_bank_ifsc") : "";
-      const storedBankName = typeof window !== "undefined" ? localStorage.getItem("officex_bank_name") : "";
-      const storedSpv =
-        typeof window !== "undefined"
-          ? localStorage.getItem("officex_bank_beneficiary") ||
-            localStorage.getItem("officex_property_spv") ||
-            localStorage.getItem("officex_company_name")
-          : "";
-
-      if (storedBankAcc && storedBankIfsc) {
         setLandlordBankDetails({
-          name: storedSpv || "Commercial Property Landlord SPV",
-          bankName: storedBankName || "HDFC Bank Limited",
-          bankAccountNumber: storedBankAcc,
-          bankIfscCode: storedBankIfsc,
-          bankBranch:
-            typeof window !== "undefined"
-              ? localStorage.getItem("officex_bank_branch") || "Commercial Corporate Branch"
-              : "Commercial Corporate Branch",
+          configured: false,
+          name: bd?.spv_name || bd?.name || "",
+          bankName: "",
+          bankAccountNumber: "",
+          bankIfscCode: "",
+          bankBranch: "",
+          upiId: "",
         });
-      } else {
-        setLandlordBankDetails({
-          name: "Commercial Property Landlord SPV",
-          bankName: "HDFC Bank Limited",
-          bankAccountNumber: "50200084920193",
-          bankIfscCode: "HDFC0000060",
-          bankBranch: "Commercial Corporate Branch",
-        });
+        return;
       }
+      setLandlordBankDetails({
+        configured: false,
+        name: "",
+        bankName: "",
+        bankAccountNumber: "",
+        bankIfscCode: "",
+        bankBranch: "",
+        upiId: "",
+      });
     } catch (e) {
       console.error("Failed to load landlord bank details:", e);
       setLandlordBankDetails({
-        name: "Commercial Property Landlord SPV",
-        bankName: "HDFC Bank Limited",
-        bankAccountNumber: "50200084920193",
-        bankIfscCode: "HDFC0000060",
-        bankBranch: "Commercial Corporate Branch",
+        configured: false,
+        name: "",
+        bankName: "",
+        bankAccountNumber: "",
+        bankIfscCode: "",
+        bankBranch: "",
+        upiId: "",
       });
     }
   }
@@ -446,9 +481,10 @@ function TenantInvoicesContent() {
 
     try {
       setSubmittingTransfer(true);
+      const occId = getActiveOccupantId();
       const res = await fetch("/api/portal/payments/netbanking", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           amount: finalPayAmount,
           reference_id: utrNumber.trim(),
@@ -457,6 +493,7 @@ function TenantInvoicesContent() {
           bank_name: remittingBank,
           invoice_ids: Array.from(selectedIds),
           notes: transferNotes,
+          ...(occId ? { occupant_id: occId } : {}),
         }),
       });
 
@@ -576,8 +613,21 @@ function TenantInvoicesContent() {
             <tbody className="divide-y divide-slate-100 font-medium">
               {displayedInvoices.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400 font-bold">
-                    No invoices match the selected filter.
+                  <td colSpan={8} className="py-12 px-6 text-center">
+                    {fitoutInfo?.is_fitout_active && filterTab !== "paid" ? (
+                      <div className="max-w-md mx-auto space-y-1.5">
+                        <p className="text-sm font-black text-indigo-700">
+                          Rent-Free Fit-out Period Active
+                        </p>
+                        <p className="text-xs font-medium text-slate-500">
+                          Fit-out window: {fitoutInfo.fitout_start_date || "Commencement"} to {fitoutInfo.fitout_end_date || "RCD"} · Rent billing starts{" "}
+                          <strong className="text-slate-700">{fitoutInfo.rcd_date || "on Rent Commencement"}</strong>
+                          {fitoutInfo.cam_payable_during_fitout ? " (CAM billed separately if applicable)." : "."}
+                        </p>
+                      </div>
+                    ) : (
+                      <span className="text-slate-400 font-bold">No invoices match the selected filter.</span>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -616,11 +666,11 @@ function TenantInvoicesContent() {
                       </td>
 
                       <td className="py-3.5 px-4 text-slate-700 font-semibold">
-                        {inv.period_start ? new Date(inv.period_start).toLocaleDateString("en-IN", { month: "short", year: "numeric" }) : "Oct 2026"}
+                        {inv.period_start ? new Date(inv.period_start).toLocaleDateString("en-IN", { month: "short", year: "numeric" }) : "—"}
                       </td>
 
                       <td className="py-3.5 px-4 text-slate-700 font-semibold">
-                        {inv.due_date ? new Date(inv.due_date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "10 Nov 2026"}
+                        {inv.due_date ? new Date(inv.due_date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—"}
                       </td>
 
                       <td className="py-3.5 px-4 text-right font-bold text-slate-800">
@@ -848,10 +898,10 @@ function TenantInvoicesContent() {
                   {selectedInvoice.invoice_number}
                 </div>
                 <div className="text-[11px] text-slate-600 font-medium">
-                  Issue Date: <strong className="text-slate-900">{selectedInvoice.invoice_date || "21-Oct-2026"}</strong>
+                  Issue Date: <strong className="text-slate-900">{selectedInvoice.invoice_date ? String(selectedInvoice.invoice_date).split("T")[0] : "—"}</strong>
                 </div>
                 <div className="text-[11px] text-indigo-700 font-bold">
-                  Due Date: <strong>{selectedInvoice.due_date ? String(selectedInvoice.due_date).split("T")[0] : "31-Oct-2026"}</strong> (10-Day Advance Notice)
+                  Due Date: <strong>{selectedInvoice.due_date ? String(selectedInvoice.due_date).split("T")[0] : "—"}</strong>
                 </div>
               </div>
             </div>
@@ -867,7 +917,7 @@ function TenantInvoicesContent() {
                   {selectedInvoice.property_name ? `${selectedInvoice.property_name} Premises` : "Commercial Property Asset"}
                 </p>
                 <p className="text-[11px] text-slate-600 font-medium">
-                  State: <strong>Gujarat (Code: 24)</strong> · Place of Supply: Gujarat
+                  Place of Supply: <strong>{(selectedInvoice as any).property_state || (selectedInvoice as any).property_city || "As per Lease Jurisdiction"}</strong>
                 </p>
               </div>
 
@@ -880,7 +930,7 @@ function TenantInvoicesContent() {
                   Demised Space: {selectedInvoice.space_name || "Demised Premises"}{selectedInvoice.property_name ? `, ${selectedInvoice.property_name}` : ""}
                 </p>
                 <p className="text-[11px] text-slate-600 font-medium">
-                  Contract: <strong>{selectedInvoice.contract_code || "LEAS-11886"}</strong> · Period: <strong>{selectedInvoice.period_start} to {selectedInvoice.period_end}</strong>
+                  Contract: <strong>{selectedInvoice.contract_code || "—"}</strong> · Period: <strong>{selectedInvoice.period_start || "—"} to {selectedInvoice.period_end || "—"}</strong>
                 </p>
               </div>
             </div>
@@ -1231,80 +1281,95 @@ function TenantInvoicesContent() {
                   <Landmark size={14} className="text-[#0F8B7D]" />
                   Beneficiary (Landlord) Bank Account
                 </span>
-                <span className="text-[10px] font-bold text-teal-700 bg-teal-100/70 px-2 py-0.5 rounded-full">
-                  Verified SPV Account
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${landlordBankDetails?.bankAccountNumber ? "text-teal-700 bg-teal-100/70" : "text-amber-800 bg-amber-100"}`}>
+                  {landlordBankDetails?.bankAccountNumber ? "Verified SPV Account" : "Pending Owner Setup"}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="bg-white/80 p-2.5 rounded-xl border border-teal-100">
-                  <span className="text-[10px] font-bold text-slate-400 block">Account Name / Beneficiary</span>
-                  <div className="flex items-center justify-between gap-1 mt-0.5">
-                    <span className="font-bold text-slate-900 truncate">
-                      {landlordBankDetails?.name || landlordBankDetails?.spv_name || landlordBankDetails?.legal_name || "Panchshil Realty Infrastructure Ltd"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(landlordBankDetails?.name || landlordBankDetails?.spv_name || "Panchshil Realty Infrastructure Ltd", "name")}
-                      className="p-1 text-slate-400 hover:text-teal-700"
-                      title="Copy"
-                    >
-                      {copiedField === "name" ? <Check size={12} className="text-teal-700" /> : <Copy size={12} />}
-                    </button>
+              {landlordBankDetails?.bankAccountNumber ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="bg-white/80 p-2.5 rounded-xl border border-teal-100">
+                    <span className="text-[10px] font-bold text-slate-400 block">Account Name / Beneficiary</span>
+                    <div className="flex items-center justify-between gap-1 mt-0.5">
+                      <span className="font-bold text-slate-900 truncate">
+                        {landlordBankDetails?.name || landlordBankDetails?.spv_name || landlordBankDetails?.legal_name || "Beneficiary SPV"}
+                      </span>
+                      {(landlordBankDetails?.name || landlordBankDetails?.spv_name || landlordBankDetails?.legal_name) && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(landlordBankDetails.name || landlordBankDetails.spv_name || landlordBankDetails.legal_name, "name")}
+                          className="p-1 text-slate-400 hover:text-teal-700"
+                          title="Copy"
+                        >
+                          {copiedField === "name" ? <Check size={12} className="text-teal-700" /> : <Copy size={12} />}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                <div className="bg-white/80 p-2.5 rounded-xl border border-teal-100">
-                  <span className="text-[10px] font-bold text-slate-400 block">Bank Name</span>
-                  <div className="flex items-center justify-between gap-1 mt-0.5">
-                    <span className="font-bold text-slate-900 truncate">
-                      {landlordBankDetails?.bankName || landlordBankDetails?.bank_name || "HDFC Bank Limited"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(landlordBankDetails?.bankName || landlordBankDetails?.bank_name || "HDFC Bank Limited", "bankName")}
-                      className="p-1 text-slate-400 hover:text-teal-700"
-                      title="Copy"
-                    >
-                      {copiedField === "bankName" ? <Check size={12} className="text-teal-700" /> : <Copy size={12} />}
-                    </button>
+                  <div className="bg-white/80 p-2.5 rounded-xl border border-teal-100">
+                    <span className="text-[10px] font-bold text-slate-400 block">Bank Name</span>
+                    <div className="flex items-center justify-between gap-1 mt-0.5">
+                      <span className="font-bold text-slate-900 truncate">
+                        {landlordBankDetails?.bankName || landlordBankDetails?.bank_name || "—"}
+                      </span>
+                      {(landlordBankDetails?.bankName || landlordBankDetails?.bank_name) && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(landlordBankDetails.bankName || landlordBankDetails.bank_name, "bankName")}
+                          className="p-1 text-slate-400 hover:text-teal-700"
+                          title="Copy"
+                        >
+                          {copiedField === "bankName" ? <Check size={12} className="text-teal-700" /> : <Copy size={12} />}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                <div className="bg-white/80 p-2.5 rounded-xl border border-teal-100">
-                  <span className="text-[10px] font-bold text-slate-400 block">Account Number</span>
-                  <div className="flex items-center justify-between gap-1 mt-0.5">
-                    <span className="font-mono font-black text-slate-900 text-sm tracking-wider">
-                      {landlordBankDetails?.bankAccountNumber || landlordBankDetails?.account_number || "50200084920193"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(landlordBankDetails?.bankAccountNumber || landlordBankDetails?.account_number || "50200084920193", "account")}
-                      className="p-1 text-slate-400 hover:text-teal-700"
-                      title="Copy"
-                    >
-                      {copiedField === "account" ? <Check size={12} className="text-teal-700" /> : <Copy size={12} />}
-                    </button>
+                  <div className="bg-white/80 p-2.5 rounded-xl border border-teal-100">
+                    <span className="text-[10px] font-bold text-slate-400 block">Account Number</span>
+                    <div className="flex items-center justify-between gap-1 mt-0.5">
+                      <span className="font-mono font-black text-slate-900 text-sm tracking-wider">
+                        {landlordBankDetails?.bankAccountNumber || landlordBankDetails?.account_number}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(landlordBankDetails.bankAccountNumber || landlordBankDetails.account_number, "account")}
+                        className="p-1 text-slate-400 hover:text-teal-700"
+                        title="Copy"
+                      >
+                        {copiedField === "account" ? <Check size={12} className="text-teal-700" /> : <Copy size={12} />}
+                      </button>
+                    </div>
                   </div>
-                </div>
 
-                <div className="bg-white/80 p-2.5 rounded-xl border border-teal-100">
-                  <span className="text-[10px] font-bold text-slate-400 block">IFSC Code</span>
-                  <div className="flex items-center justify-between gap-1 mt-0.5">
-                    <span className="font-mono font-black text-teal-800 text-sm tracking-wider">
-                      {landlordBankDetails?.bankIfscCode || landlordBankDetails?.ifsc_code || "HDFC0000060"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(landlordBankDetails?.bankIfscCode || landlordBankDetails?.ifsc_code || "HDFC0000060", "ifsc")}
-                      className="p-1 text-slate-400 hover:text-teal-700"
-                      title="Copy"
-                    >
-                      {copiedField === "ifsc" ? <Check size={12} className="text-teal-700" /> : <Copy size={12} />}
-                    </button>
+                  <div className="bg-white/80 p-2.5 rounded-xl border border-teal-100">
+                    <span className="text-[10px] font-bold text-slate-400 block">IFSC Code</span>
+                    <div className="flex items-center justify-between gap-1 mt-0.5">
+                      <span className="font-mono font-black text-teal-800 text-sm tracking-wider">
+                        {landlordBankDetails?.bankIfscCode || landlordBankDetails?.ifsc_code || "—"}
+                      </span>
+                      {(landlordBankDetails?.bankIfscCode || landlordBankDetails?.ifsc_code) && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(landlordBankDetails.bankIfscCode || landlordBankDetails.ifsc_code, "ifsc")}
+                          className="p-1 text-slate-400 hover:text-teal-700"
+                          title="Copy"
+                        >
+                          {copiedField === "ifsc" ? <Check size={12} className="text-teal-700" /> : <Copy size={12} />}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium space-y-1">
+                  <p className="font-bold">Beneficiary bank account details pending setup by Property Owner</p>
+                  <p className="text-[11px] text-amber-800">
+                    Direct NEFT/RTGS bank details have not been configured for this property SPV yet. Please use Online Gateway or contact Asset Management.
+                  </p>
+                </div>
+              )}
 
               {landlordBankDetails?.upiId && (
                 <div className="flex items-center justify-between bg-white/90 px-3 py-2 rounded-xl border border-teal-100 text-xs">
@@ -1358,7 +1423,7 @@ function TenantInvoicesContent() {
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g. HDFC000192837482"
+                    placeholder="e.g. UTR / Bank Reference Number"
                     value={utrNumber}
                     onChange={(e) => setUtrNumber(e.target.value)}
                     className="w-full p-2.5 rounded-xl bg-white border border-slate-300 font-mono font-bold text-slate-900 outline-none focus:border-teal-600 focus:ring-1 focus:ring-teal-600"
@@ -1397,7 +1462,7 @@ function TenantInvoicesContent() {
                   <label className="font-bold text-slate-700 block mb-1">Remarks / Note (Optional)</label>
                   <input
                     type="text"
-                    placeholder="e.g. Rent for Oct 2026"
+                    placeholder="e.g. Monthly lease rent & CAM transfer"
                     value={transferNotes}
                     onChange={(e) => setTransferNotes(e.target.value)}
                     className="w-full p-2.5 rounded-xl bg-white border border-slate-300 font-bold text-slate-800 outline-none focus:border-teal-600"

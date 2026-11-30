@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { occupant } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql } from "drizzle-orm";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 export async function GET(
   req: Request,
@@ -14,12 +15,23 @@ export async function GET(
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
 
     const [occ] = await db
       .select()
       .from(occupant)
-      .where(and(eq(occupant.id, id), eq(occupant.org_id, auth.orgId), sql`${occupant.deleted_at} IS NULL`));
+      .where(
+        and(
+          eq(occupant.id, id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(occupant.org_id, scope.authorizedOrgIds)
+              : eq(occupant.org_id, auth.orgId),
+          sql`${occupant.deleted_at} IS NULL`
+        )
+      );
 
     if (!occ) return NextResponse.json({ error: "Occupant not found" }, { status: 404 });
 
@@ -27,6 +39,11 @@ export async function GET(
     if (auth.role === "occupant" || auth.role === "tenant") {
       const isSelf = occ.id === auth.userId || Boolean(auth.userEmail && occ.email && occ.email.toLowerCase() === auth.userEmail.toLowerCase());
       if (!isSelf) {
+        return NextResponse.json({ error: "Access denied to this occupant profile" }, { status: 403 });
+      }
+    } else if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && occ.org_id === scope.ownOrgId)) {
+      const accessible = await resolveScopedAccessTargets(scope, false);
+      if (!accessible.occupantIds.has(occ.id)) {
         return NextResponse.json({ error: "Access denied to this occupant profile" }, { status: 403 });
       }
     }
@@ -47,13 +64,24 @@ export async function PATCH(
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const body = await req.json();
 
     const [existing] = await db
       .select()
       .from(occupant)
-      .where(and(eq(occupant.id, id), eq(occupant.org_id, auth.orgId), sql`${occupant.deleted_at} IS NULL`));
+      .where(
+        and(
+          eq(occupant.id, id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(occupant.org_id, scope.authorizedOrgIds)
+              : eq(occupant.org_id, auth.orgId),
+          sql`${occupant.deleted_at} IS NULL`
+        )
+      );
 
     if (!existing) {
       return NextResponse.json({ error: "Occupant not found" }, { status: 404 });
@@ -64,6 +92,11 @@ export async function PATCH(
       const isSelf = existing.id === auth.userId || Boolean(auth.userEmail && existing.email && existing.email.toLowerCase() === auth.userEmail.toLowerCase());
       if (!isSelf) {
         return NextResponse.json({ error: "Access denied: Tenants cannot modify other occupant profiles" }, { status: 403 });
+      }
+    } else if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && existing.org_id === scope.ownOrgId)) {
+      const accessible = await resolveScopedAccessTargets(scope, false);
+      if (!accessible.occupantIds.has(existing.id)) {
+        return NextResponse.json({ error: "Access denied to this occupant profile" }, { status: 403 });
       }
     }
 
@@ -77,7 +110,33 @@ export async function PATCH(
     if (body.state !== undefined) updateFields.state = body.state;
     if (body.postal_code !== undefined) updateFields.postal_code = body.postal_code;
     if (body.email !== undefined) updateFields.email = body.email;
-    if (body.phone !== undefined) updateFields.phone = body.phone;
+    if (body.phone !== undefined) {
+      updateFields.phone = body.phone;
+      const cleanPhone = body.phone ? String(body.phone).replace(/\D/g, "").slice(-10) : "";
+      if (cleanPhone.length === 10) {
+        const existingPhone = await db
+          .select({ id: occupant.id, name: occupant.occupant_name, code: occupant.occupant_code, phone: occupant.phone })
+          .from(occupant)
+          .where(
+            and(
+              eq(occupant.org_id, auth.orgId),
+              sql`${occupant.id} != ${id}`,
+              sql`${occupant.deleted_at} IS NULL`,
+              sql`RIGHT(REGEXP_REPLACE(COALESCE(${occupant.phone}, ''), '[^0-9]', 'g'), 10) = ${cleanPhone}`
+            )
+          )
+          .limit(1);
+
+        if (existingPhone.length > 0) {
+          return NextResponse.json(
+            {
+              error: `Mobile number '${body.phone}' is already registered to another tenant: '${existingPhone[0].name}' (${existingPhone[0].code}). Duplicate mobile numbers are not permitted across tenants.`,
+            },
+            { status: 409 }
+          );
+        }
+      }
+    }
 
     // Landlord / Management only fields
     if (!isTenant) {

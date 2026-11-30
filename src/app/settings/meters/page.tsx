@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   SlidersHorizontal,
   Gauge,
@@ -61,7 +62,9 @@ export default function MetersAndTariffsPage() {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`/api/meters?property_id=${selectedProperty}`);
+      const res = await fetch(`/api/meters?property_id=${selectedProperty}`, {
+        headers: getClientAuthHeaders(),
+      });
       if (res.ok) {
         const json = await res.json();
         setData(json);
@@ -89,7 +92,7 @@ export default function MetersAndTariffsPage() {
       setSubmitting(true);
       const res = await fetch("/api/meters", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "create_meter",
           property_id: meterPropId,
@@ -128,7 +131,7 @@ export default function MetersAndTariffsPage() {
       setSubmitting(true);
       const res = await fetch("/api/meters", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "create_tariff",
           property_id: tariffPropId,
@@ -172,8 +175,8 @@ export default function MetersAndTariffsPage() {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-5">
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-cyan-400 uppercase">
-              <Link href="/operations/meters" className="hover:underline flex items-center gap-1">
-                <ArrowLeft className="w-3.5 h-3.5" /> Operations
+              <Link href="/operate/meters" className="hover:underline flex items-center gap-1">
+                <ArrowLeft className="w-3.5 h-3.5" /> Utility Meters
               </Link>
               <span>•</span>
               <span className="bg-cyan-500/10 text-cyan-400 px-2 py-0.5 rounded border border-cyan-500/20">

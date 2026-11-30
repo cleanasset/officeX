@@ -2,9 +2,27 @@
  * Password Hashing & Verification Utilities
  * Uses bcryptjs for portable password hashing (pure JS, works on Vercel/Edge).
  */
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 
 const SALT_ROUNDS = 12;
+
+export const SENTINEL_PASSWORD_HASHES = new Set([
+  'SUPABASE_AUTH_MANAGED',
+  'INVITED_DELEGATION',
+  'GOOGLE_OAUTH_MANAGED',
+]);
+
+/**
+ * Returns true when `storedHash` is a placeholder marker rather than a bcrypt hash.
+ */
+export function isSentinelPasswordHash(storedHash?: string | null): boolean {
+  if (!storedHash || typeof storedHash !== 'string') return true;
+  const trimmed = storedHash.trim();
+  if (!trimmed) return true;
+  if (SENTINEL_PASSWORD_HASHES.has(trimmed)) return true;
+  return !isBcryptHash(trimmed);
+}
 
 /**
  * Hash a plain-text password using bcrypt with 12 salt rounds.
@@ -14,22 +32,29 @@ export async function hashPassword(plainText: string): Promise<string> {
 }
 
 /**
- * Compare a plain-text password against a stored hash.
- * Returns true if they match.
+ * Compare a plain-text password strictly against a stored bcrypt hash.
+ * Non-bcrypt or sentinel placeholder strings always fail verification.
  */
 export async function verifyPassword(plainText: string, storedHash: string): Promise<boolean> {
-  // If the stored value looks like a bcrypt hash, use bcrypt.compare
-  if (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) {
-    return bcrypt.compare(plainText, storedHash);
+  if (!plainText || !storedHash || !isBcryptHash(storedHash)) {
+    return false;
   }
-
-  // Legacy: plain-text comparison for migration period
-  // (existing users who haven't been rehashed yet)
-  return storedHash === plainText;
+  return bcrypt.compare(plainText, storedHash);
 }
 
 /**
- * Check if a stored hash is already bcrypt-hashed (vs plain text).
+ * Constant-time string equality check for sensitive secrets (e.g. env tokens).
+ */
+export function timingSafeEqualStr(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Check if a stored hash is already bcrypt-hashed.
  */
 export function isBcryptHash(hash: string): boolean {
   return hash.startsWith('$2a$') || hash.startsWith('$2b$') || hash.startsWith('$2y$');
@@ -53,4 +78,3 @@ export function validatePasswordStrength(password: string): { valid: boolean; me
   }
   return { valid: true };
 }
-

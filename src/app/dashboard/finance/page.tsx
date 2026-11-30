@@ -276,7 +276,7 @@ export default function FinanceDashboardPage() {
         <div>
           <div className="flex items-center gap-2">
             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200 uppercase tracking-wider">
-              §S-05 Wireframe Spec
+              Finance & Receivables
             </span>
             <span className="text-xs text-slate-500 font-medium">
               Finance & Accounts Receivable Console
@@ -310,7 +310,7 @@ export default function FinanceDashboardPage() {
             className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5"
           >
             <Receipt className="w-3.5 h-3.5" />
-            <span>Invoices Register (§S-12)</span>
+            <span>Invoices Register</span>
           </Link>
         </div>
       </div>

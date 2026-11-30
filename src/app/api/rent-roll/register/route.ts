@@ -12,7 +12,16 @@ import {
 } from "@/db/schema";
 import { invoice, rent_step } from "@/db/rent-roll-schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc, or, ilike, lte, gte } from "drizzle-orm";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import {
+  addDaysYmd,
+  addMonthsYmd,
+  getTodayYmdIst,
+  parseContractFinancialMeta,
+  signedDiffDaysYmd,
+  syncContractLockIn,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+import { eq, and, sql, desc, or, inArray } from "drizzle-orm";
 
 function parseFloorInfo(s: any): { floor: number; floor_name: string } {
   const raw = String(s?.floor_name || s?.space_name || "").trim();
@@ -67,32 +76,38 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Forbidden: Tenants cannot access the master Rent Roll register" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
 
-    const asOfDateStr = searchParams.get("as_of_date") || new Date().toISOString().split("T")[0];
+    const asOfDateStr = searchParams.get("as_of_date") || getTodayYmdIst();
     const viewType = searchParams.get("view") || "current"; // current | contracted | forecast
     const propertyId = searchParams.get("property_id");
     const buildingId = searchParams.get("building_id");
     const spaceType = searchParams.get("space_type");
     const occupantId = searchParams.get("occupant_id");
     const expiryWindowMonths = searchParams.get("expiry_window"); // 1 | 3 | 6 | 12
-    const clientAccountId = searchParams.get("client_account_id") || (!auth.isPortfolioRole ? auth.clientAccountId : null);
+    const clientAccountId =
+      searchParams.get("client_account_id") ||
+      (!scope.hasDelegatedAccess && !auth.isPortfolioRole ? auth.clientAccountId : null);
 
     // Role-based financial masking (§3.3 & §7.3)
     const isLeasing = auth.role === "leasing_manager" || (auth.role as string) === "leasing";
-    const isSuperAdmin = auth.role === "super_admin" || auth.userEmail === "admin@gmail.com" || auth.userEmail === "admin@officex.pro";
-    const effectiveOrgId = auth.orgId;
+    const orgFilter = auth.isSuperAdmin
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(space.org_id, scope.authorizedOrgIds)
+        : eq(space.org_id, auth.orgId);
 
-    // 1. Fetch all spaces for the organization (and property/building/client filters)
+    // 1. Fetch all spaces for owned + delegated properties (and property/building/client filters)
     const spaceConditions = [
-      eq(space.org_id, effectiveOrgId),
+      orgFilter,
       sql`${space.deleted_at} IS NULL`,
     ];
     if (clientAccountId) spaceConditions.push(eq(space.client_account_id, clientAccountId));
     if (buildingId) spaceConditions.push(eq(space.building_id, buildingId));
     if (spaceType) spaceConditions.push(eq(space.space_type, spaceType as any));
 
-    const spacesList = await db
+    const rawSpacesList = await db
       .select({
         space: space,
         building: building,
@@ -109,6 +124,15 @@ export async function GET(req: Request) {
         )
       );
 
+    const spacesList = rawSpacesList.filter((s) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: s.space.org_id,
+        propertyId: s.property?.id,
+        floorName: s.space.floor_name,
+        spaceName: s.space.space_name,
+      })
+    );
+
     const propertyFilteredSpaces = (propertyId && propertyId !== "all"
       ? spacesList.filter((s) => s.property?.id === propertyId || (s.property?.property_name && s.property.property_name.toLowerCase() === propertyId.toLowerCase()))
       : spacesList).filter((s) => {
@@ -118,16 +142,21 @@ export async function GET(req: Request) {
         return true;
       });
 
-    // 2. Fetch contracts covering org (and client filter)
+    // 2. Fetch contracts covering owned org + DB-delegated third-party properties
+    const contractOrgFilter = auth.isSuperAdmin
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(contract.org_id, scope.authorizedOrgIds)
+        : eq(contract.org_id, auth.orgId);
     const contractConditions = [
-      eq(contract.org_id, effectiveOrgId),
+      contractOrgFilter,
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} != 'terminated'`,
     ];
     if (clientAccountId) contractConditions.push(eq(contract.client_account_id, clientAccountId));
     if (occupantId) contractConditions.push(eq(contract.occupant_id, occupantId));
 
-    const allContracts = await db
+    const rawContracts = await db
       .select({
         contract: contract,
         occupant: occupant,
@@ -149,6 +178,16 @@ export async function GET(req: Request) {
         )
       );
 
+    const allContracts = rawContracts.filter((c) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: c.contract.org_id,
+        propertyId: c.property?.id,
+        occupantName: c.occupant?.occupant_name,
+        floorName: c.space?.floor_name,
+        spaceName: c.space?.space_name,
+      })
+    );
+
     // Multi-space contract linking from contract_space
     const multiSpaces = await db
       .select({
@@ -156,7 +195,13 @@ export async function GET(req: Request) {
         spaceId: contractSpace.space_id,
       })
       .from(contractSpace)
-      .where(eq(contractSpace.org_id, effectiveOrgId));
+      .where(
+        auth.isSuperAdmin
+          ? sql`1=1`
+          : scope.authorizedOrgIds.length > 0
+            ? inArray(contractSpace.org_id, scope.authorizedOrgIds)
+            : eq(contractSpace.org_id, auth.orgId)
+      );
 
     const contractMultiSpaceIdsMap: Record<string, string[]> = {};
     for (const ms of multiSpaces) {
@@ -168,16 +213,30 @@ export async function GET(req: Request) {
 
     const spaceMap = new Map(spacesList.map((s) => [s.space.id, s]));
 
+    // Map primary + multi-space chargeable area per contract for accurate per_area charge fallbacks
+    const contractAreaLookup: Record<string, number> = {};
+    for (const c of allContracts) {
+      const linked = Array.from(
+        new Set([c.contract.space_id, ...(contractMultiSpaceIdsMap[c.contract.id] || [])].filter(Boolean) as string[])
+      );
+      const areaSum = linked.reduce((acc, spId) => {
+        const spObj = spaceMap.get(spId);
+        return acc + (spObj?.space.chargeable_area_sqft ? parseFloat(spObj.space.chargeable_area_sqft) : 0);
+      }, 0);
+      contractAreaLookup[c.contract.id] =
+        areaSum > 0 ? areaSum : c.space?.chargeable_area_sqft ? parseFloat(c.space.chargeable_area_sqft) : 0;
+    }
+
     // 3. Fetch steps to apply active escalations as-of date AND upcoming escalations
+    const stepOrgFilter = auth.isSuperAdmin
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(rent_step.org_id, scope.authorizedOrgIds)
+        : eq(rent_step.org_id, auth.orgId);
     const stepsList = await db
       .select()
       .from(rent_step)
-      .where(
-        and(
-          eq(rent_step.org_id, effectiveOrgId),
-          sql`${rent_step.deleted_at} IS NULL`
-        )
-      )
+      .where(and(stepOrgFilter, sql`${rent_step.deleted_at} IS NULL`))
       .orderBy(desc(rent_step.step_no), desc(rent_step.effective_date));
 
     // Map active stepped rates effective on or before asOfDateStr
@@ -194,15 +253,15 @@ export async function GET(req: Request) {
     }
 
     // 4. Fetch active charges for contracts (Base Rent vs CAM vs Utilities)
+    const chargeOrgFilter = auth.isSuperAdmin
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(contractCharge.org_id, scope.authorizedOrgIds)
+        : eq(contractCharge.org_id, auth.orgId);
     const allCharges = await db
       .select()
       .from(contractCharge)
-      .where(
-        and(
-          eq(contractCharge.org_id, effectiveOrgId),
-          sql`${contractCharge.deleted_at} IS NULL`
-        )
-      );
+      .where(and(chargeOrgFilter, sql`${contractCharge.deleted_at} IS NULL`));
 
     const contractBaseRentMap: Record<string, number> = {};
     const contractCamMap: Record<string, number> = {};
@@ -210,25 +269,44 @@ export async function GET(req: Request) {
     const contractRateMap: Record<string, number> = {};
 
     for (const ch of allCharges) {
+      if (ch.is_included) continue;
       const rate = activeStepRateMap[ch.id] !== undefined ? activeStepRateMap[ch.id] : parseFloat(ch.rate || "0");
-      let qty = parseFloat(ch.quantity_basis || "1");
+      const basis = (ch.calc_basis || "").toLowerCase();
+      const rawQty = parseFloat(ch.quantity_basis || "0") || 0;
+      const cArea = contractAreaLookup[ch.contract_id] || 0;
+      const isRentComp = ch.component === "base_rent" || ch.invoice_group === "rent";
+      const isCamComp = ch.component === "cam" || ch.invoice_group === "cam";
+
+      let qty = rawQty > 0 ? rawQty : 1;
+      if (basis === "per_area" || basis === "per_sqft") {
+        qty = rawQty > 0 ? rawQty : cArea > 0 ? cArea : 1;
+      } else if (basis === "fixed" || basis === "lump_sum" || basis === "per_slot" || basis === "per_seat") {
+        qty = rawQty > 0 ? rawQty : 1;
+      } else if ((isRentComp || isCamComp) && rawQty <= 1 && cArea > 0 && rate > 0 && rate < 500) {
+        qty = cArea;
+      }
+
       const monthly = ch.rate_period === "year" ? (rate * qty) / 12 : rate * qty;
 
-      if (ch.component === "base_rent" || ch.invoice_group === "rent") {
+      if (isRentComp) {
         contractBaseRentMap[ch.contract_id] = (contractBaseRentMap[ch.contract_id] || 0) + monthly;
-        if (ch.calc_basis === "per_area" || (!ch.calc_basis && rate < 1000)) {
+        if (basis === "per_area" || basis === "per_sqft" || (!ch.calc_basis && rate < 1000)) {
           contractRateMap[ch.contract_id] = rate;
         }
-      } else if (ch.component === "cam" || ch.invoice_group === "cam") {
-        // RR-06: Store CAM rate or monthly total
+      } else if (isCamComp) {
         contractCamMap[ch.contract_id] = (contractCamMap[ch.contract_id] || 0) + monthly;
-        if ((ch.calc_basis as string) === "per_area" || (ch.calc_basis as string) === "per_sqft" || (!ch.calc_basis && rate > 0 && rate < 500 && qty <= 1)) {
+        if (basis === "per_area" || basis === "per_sqft" || (!ch.calc_basis && rate > 0 && rate < 500 && qty <= 1)) {
           contractCamRateMap[ch.contract_id] = rate;
         }
       }
     }
 
     // 4. Fetch Outstanding Invoices & Arrears (Exclude cancelled, terminated, and deleted property invoices)
+    const invOrgFilter = auth.isSuperAdmin
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(invoice.org_id, scope.authorizedOrgIds)
+        : eq(invoice.org_id, auth.orgId);
     const unpaidInvoices = await db
       .select({
         contract_id: invoice.contract_id,
@@ -243,7 +321,7 @@ export async function GET(req: Request) {
       .leftJoin(property, or(eq(invoice.property_id, property.id), eq(building.property_id, property.id)))
       .where(
         and(
-          eq(invoice.org_id, auth.orgId),
+          invOrgFilter,
           sql`${invoice.status} IN ('issued', 'partially_paid', 'overdue')`,
           sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`,
           sql`(${contract.id} IS NULL OR (${contract.deleted_at} IS NULL AND ${contract.contract_status} != 'terminated'))`
@@ -263,8 +341,7 @@ export async function GET(req: Request) {
       }
     }
 
-    // 5. Upcoming escalations mapping (from stepsList)
-    // Map charges to contract
+    // 5. Upcoming positive escalations mapping (skip Step 1 0% baseline rows)
     const chargeContractMap: Record<string, string> = {};
     for (const ch of allCharges) {
       chargeContractMap[ch.id] = ch.contract_id;
@@ -272,12 +349,13 @@ export async function GET(req: Request) {
 
     const contractNextEscalationMap: Record<string, { date: string; summary: string; uplift: number }> = {};
     for (const step of stepsList) {
+      const uplift = parseFloat(step.escalation_value || "0") || 0;
+      if (uplift <= 0) continue; // Ignore Step 1 initial-rate row (0% increase)
       const contractId = chargeContractMap[step.contract_charge_id];
       if (!contractId) continue;
       const stepDate = step.effective_date;
       if (stepDate && stepDate >= asOfDateStr) {
         if (!contractNextEscalationMap[contractId] || stepDate < contractNextEscalationMap[contractId].date) {
-          const uplift = parseFloat(step.escalation_value || "0");
           const type = step.escalation_type === "percentage" ? `${uplift}%` : `₹${uplift}/sqft`;
           const cycle = step.cycle_months ? `${step.cycle_months}m` : "12m";
           contractNextEscalationMap[contractId] = {
@@ -289,10 +367,9 @@ export async function GET(req: Request) {
       }
     }
 
-    // 6. Classify contracts as-of date
+    // 6. Classify contracts as-of date using timezone-safe YYYY-MM-DD calendar arithmetic
     const rows: any[] = [];
     const occupiedSpaceIds = new Set<string>();
-    const asOfDateObj = new Date(asOfDateStr);
 
     for (const c of allContracts) {
       const start = c.contract.start_date;
@@ -300,10 +377,10 @@ export async function GET(req: Request) {
       const status = c.contract.contract_status;
 
       let effectiveStatus = status;
-      let isFuture = start > asOfDateStr;
-      let isExpired = end < asOfDateStr;
+      const isFuture = Boolean(start && start > asOfDateStr);
+      const isExpired = Boolean(end && end < asOfDateStr);
 
-      if (isFuture && status !== "active") {
+      if (isFuture && status !== "notice_served" && status !== "holding_over") {
         effectiveStatus = "future";
       } else if (isExpired && status !== "holding_over") {
         effectiveStatus = "expired";
@@ -311,17 +388,15 @@ export async function GET(req: Request) {
 
       // Check Expiry Window Filter if specified
       if (expiryWindowMonths) {
-        const months = parseInt(expiryWindowMonths);
-        const maxExp = new Date(asOfDateObj);
-        maxExp.setMonth(maxExp.getMonth() + months);
-        const cEnd = new Date(end);
-        if (cEnd < asOfDateObj || cEnd > maxExp) continue;
+        const months = parseInt(expiryWindowMonths, 10);
+        const maxExpYmd = addMonthsYmd(asOfDateStr, months);
+        if (!end || end < asOfDateStr || (maxExpYmd && end > maxExpYmd)) continue;
       }
 
       // Determine inclusion based on View Type (RR-18: Future leases excluded from "current" view)
       let include = false;
       if (viewType === "current") {
-        include = status === "active" || (["notice_served", "holding_over"].includes(effectiveStatus) && !isFuture);
+        include = (!isFuture && status === "active") || (["notice_served", "holding_over"].includes(effectiveStatus) && !isFuture);
       } else if (viewType === "contracted") {
         include = ["active", "notice_served", "holding_over", "future"].includes(effectiveStatus) || status === "active";
       } else if (viewType === "forecast") {
@@ -345,17 +420,32 @@ export async function GET(req: Request) {
         const monthlyBase = contractBaseRentMap[c.contract.id] || parseFloat((c.contract as any)?.base_rent_rate || "0") || 0;
         const currentRate = contractRateMap[c.contract.id] || (totalContractArea > 0 ? monthlyBase / totalContractArea : 0);
 
-        // Days to expiry calculation
-        const endDateObj = new Date(end);
-        const daysToExpiry = Math.ceil((endDateObj.getTime() - asOfDateObj.getTime()) / (1000 * 60 * 60 * 24));
+        // Exact calendar days to expiry (timezone-safe IST/YYYY-MM-DD)
+        const daysToExpiry = end ? (signedDiffDaysYmd(asOfDateStr, end) ?? 0) : 0;
 
-        // Lock-in & Notice (RR-37)
-        let lockInEnd = (c.contract as any)?.lock_in_end_date || null;
-        if (!lockInEnd && c.contract.lock_in_period_days && c.contract.start_date) {
-          const st = new Date(c.contract.start_date);
-          st.setDate(st.getDate() + c.contract.lock_in_period_days);
-          lockInEnd = st.toISOString().split("T")[0];
-        }
+        // Lock-in, Fit-out, RCD, & Notice (synced cleanly with Lease Financial Engine + Tenant Portal)
+        const finMeta = parseContractFinancialMeta(c.contract.source_row_id);
+        const fitoutDays = Math.max(0, Number(finMeta.fitout_days || 0));
+        const rcdDate =
+          finMeta.rcd_date ||
+          c.contract.commencement_date ||
+          (fitoutDays > 0 && c.contract.start_date ? addDaysYmd(c.contract.start_date, fitoutDays) : c.contract.start_date);
+        const rawLockMonths =
+          finMeta.lock_in_months !== undefined && finMeta.lock_in_months !== null
+            ? Number(finMeta.lock_in_months) || 0
+            : c.contract.lock_in_period_days
+              ? Math.round(Number(c.contract.lock_in_period_days) / 30)
+              : 0;
+        const syncedLock = syncContractLockIn({
+          startDate: c.contract.start_date,
+          endDate: c.contract.end_date,
+          fitoutDays,
+          lockInCommencement: (finMeta as { lock_in_commencement?: "handover" | "rcd" }).lock_in_commencement || "handover",
+          currentLockInMonths: rawLockMonths,
+          explicitZero: rawLockMonths === 0,
+        });
+        const lockInEnd = finMeta.lock_in_end_date || syncedLock.lockInEndDate || null;
+
         const noticeMonths = c.contract.notice_period_days
           ? Math.round(c.contract.notice_period_days / 30)
           : ((c.contract as any)?.notice_period_months || 3);
@@ -365,10 +455,10 @@ export async function GET(req: Request) {
         const rawArrears = arrearsData?.total || 0;
         const hasArrears = rawArrears > 0;
 
-        // Aging bucket
+        // Aging bucket using signed YYYY-MM-DD day diff
         let agingBucket = "Current";
         if (arrearsData?.oldestDueDate) {
-          const daysOverdue = Math.floor((asOfDateObj.getTime() - new Date(arrearsData.oldestDueDate).getTime()) / 86400000);
+          const daysOverdue = signedDiffDaysYmd(arrearsData.oldestDueDate.slice(0, 10), asOfDateStr) ?? 0;
           if (daysOverdue > 90) agingBucket = "90+ Days";
           else if (daysOverdue > 60) agingBucket = "61-90 Days";
           else if (daysOverdue > 30) agingBucket = "31-60 Days";
@@ -457,6 +547,10 @@ export async function GET(req: Request) {
             start_date: c.contract.start_date,
             end_date: c.contract.end_date,
             expiry_date: c.contract.end_date,
+            commencement_date: rcdDate,
+            rcd_date: rcdDate,
+            fitout_days: fitoutDays,
+            cam_payable_during_fitout: finMeta.cam_payable_during_fitout === true,
             days_to_expiry: daysToExpiry,
             lock_in_end_date: lockInEnd,
             notice_period_months: noticeMonths,
@@ -547,7 +641,7 @@ export async function GET(req: Request) {
     // 8. In Forecast View: Include Deals weighted by probability (amber italic rows)
     let totalWeightedPipelineRent = 0;
 
-    if (viewType === "forecast") {
+    if (viewType === "forecast" && !scope.hasDelegatedAccess) {
       const dealConditions = [
         eq(deal.org_id, auth.orgId),
         sql`${deal.deleted_at} IS NULL`,

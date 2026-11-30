@@ -7,8 +7,9 @@ import Image from "next/image";
 import { Lock, ShieldCheck, CheckCircle, CheckCircle2, ArrowRight, ArrowLeft, Sparkles, LogOut, CreditCard, Loader2, Tag, X, Gift, Building2, User, Check, Receipt, Zap, ClipboardList, Layers, ChevronRight } from "lucide-react";
 import { initiateRazorpayPayment } from "@/lib/razorpay-client";
 import { supabase } from "@/lib/supabase";
-import { isAuthenticated, getCookie, performClientLogout, getLogoutRedirect } from "@/lib/auth-client";
-import { getClientUserEmail, isUserSubscribedSync } from "@/lib/auth-storage";
+import { isAuthenticated, getCookie, exitDashboardToOfficeX } from "@/lib/auth-client";
+import { getClientUserEmail, isUserSubscribedSync, getClientAuthHeaders, getAuthCookie } from "@/lib/auth-storage";
+import { getRoleHomeDashboard, isRestrictedDelegatedRole, normalizeRoleKey } from "@/lib/rent-roll/permissions";
 import { CountryPhoneInput } from "@/components/ui/CountryPhoneInput";
 import { useUniversalPortfolioSqft } from "@/lib/portfolio-area";
 
@@ -391,7 +392,13 @@ export default function SubscriptionGate({
       } else if (email) {
         // Query server-side subscription database - authoritative check
         try {
-          const res = await fetch('/api/subscription/status', { headers: { 'x-user-email': email } });
+          const res = await fetch('/api/subscription/status', {
+            headers: {
+              ...getClientAuthHeaders(),
+              'x-user-email': email,
+            },
+            cache: 'no-store',
+          });
           if (res.ok) {
             const data = await res.json();
             if (data?.subscribed && data.plan !== "none" && data.plan !== "free") {
@@ -490,7 +497,15 @@ export default function SubscriptionGate({
       setIsPaymentProcessing(false);
       setPaymentToast(`🎉 100% Free Access to ${selectedPlan.name} Activated! Routing to workspace...`);
       setTimeout(() => {
-        router.push("/properties/rent-roll");
+        const rk = normalizeRoleKey(
+          getAuthCookie("officex_role_key") ||
+            localStorage.getItem("officex_role_key") ||
+            sessionStorage.getItem("officex_role_key") ||
+            localStorage.getItem("officex_active_portal") ||
+            "owner"
+        );
+        const dest = isRestrictedDelegatedRole(rk) ? getRoleHomeDashboard(rk) : "/properties/rent-roll";
+        router.push(dest);
       }, 400);
       return;
     }
@@ -533,7 +548,15 @@ export default function SubscriptionGate({
           setIsSubscribed(true);
           setPaymentToast(`Subscription to ${selectedPlan.name} activated! Routing to workspace...`);
           setTimeout(() => {
-            router.push("/properties/rent-roll");
+            const rk = normalizeRoleKey(
+              getAuthCookie("officex_role_key") ||
+                localStorage.getItem("officex_role_key") ||
+                sessionStorage.getItem("officex_role_key") ||
+                localStorage.getItem("officex_active_portal") ||
+                "owner"
+            );
+            const dest = isRestrictedDelegatedRole(rk) ? getRoleHomeDashboard(rk) : "/properties/rent-roll";
+            router.push(dest);
           }, 400);
         },
         onFailure: (error) => {
@@ -552,8 +575,8 @@ export default function SubscriptionGate({
     }
   };
 
-  const handleLogout = async () => {
-    await performClientLogout(getLogoutRedirect(pathname));
+  const handleExitDashboard = () => {
+    exitDashboardToOfficeX(pathname);
   };
 
   if (isChecking) {
@@ -569,6 +592,14 @@ export default function SubscriptionGate({
 
   // Paywall Modal if logged in but not subscribed
   if (!isSubscribed) {
+    const rawGateRole =
+      (typeof window !== "undefined" && (getCookie("officex_role_key") || localStorage.getItem("officex_role_key") || localStorage.getItem("officex_active_portal"))) ||
+      userRole ||
+      "owner";
+    const gateRoleKey = normalizeRoleKey(rawGateRole);
+    const gateHomeHref =
+      gateRoleKey === "owner" ? (fallbackLandingPage || "/dashboard/owner") : getRoleHomeDashboard(gateRoleKey);
+
     return (
       <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans">
         {/* Payment Toast */}
@@ -593,22 +624,22 @@ export default function SubscriptionGate({
             {isLoggedIn ? (
               <div className="flex items-center gap-2">
                 <Link
-                  href="/dashboard/owner"
+                  href={gateHomeHref}
                   className="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0D7B6C] font-extrabold text-xs flex items-center gap-1.5 transition-colors cursor-pointer border border-teal-200"
                 >
                   <ArrowLeft size={13} />
                   <span>Workspace Dashboard</span>
                 </Link>
                 <button
-                  onClick={handleLogout}
-                  className="text-xs font-bold text-slate-400 hover:text-red-500 flex items-center gap-1 transition-colors cursor-pointer ml-1"
-                  title="Sign Out"
+                  onClick={handleExitDashboard}
+                  className="text-xs font-bold text-slate-400 hover:text-rose-600 flex items-center gap-1 transition-colors cursor-pointer ml-1"
+                  title="Exit Dashboard (stay signed in to OfficeX)"
                 >
                   <LogOut size={13} />
-                  <span className="hidden sm:inline">Sign Out</span>
+                  <span className="hidden sm:inline">Exit Dashboard</span>
                 </button>
                 <Link
-                  href="/dashboard/owner"
+                  href={gateHomeHref}
                   className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-colors cursor-pointer ml-1"
                   title="Close"
                 >
@@ -624,7 +655,7 @@ export default function SubscriptionGate({
                   <span>Existing Subscriber Sign In →</span>
                 </Link>
                 <Link
-                  href="/dashboard/owner"
+                  href={gateHomeHref}
                   className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-colors cursor-pointer ml-1"
                   title="Close"
                 >
@@ -1251,7 +1282,7 @@ export default function SubscriptionGate({
           <div className="text-center max-w-2xl mx-auto mb-6 sm:mb-8">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-500/10 border border-teal-500/20 text-teal-300 text-xs font-bold uppercase tracking-wider mb-2.5">
               <Sparkles size={13} />
-              <span>Specification Protocol · §S-01 Workspace &amp; Role Selection</span>
+              <span>Workspace &amp; Role Setup</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
               Who is managing this commercial portfolio?

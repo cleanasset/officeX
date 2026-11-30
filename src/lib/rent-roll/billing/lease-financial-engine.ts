@@ -61,6 +61,45 @@ export function addMonthsYmd(ymd: string, monthsToAdd: number): string {
   return formatYmd(targetYear, targetMonth, targetDay);
 }
 
+export function getTodayYmdIst(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Returns current IST billing period label in `MMM-YYYY` format (e.g. `Nov-2026`). */
+export function getCurrentBillingPeriodLabelIst(): string {
+  const parts = parseLocalYmd(getTodayYmdIst());
+  const y = parts?.year ?? new Date().getFullYear();
+  const m = parts?.month ?? new Date().getMonth() + 1;
+  return `${SHORT_MONTHS[Math.max(0, Math.min(11, m - 1))]}-${y}`;
+}
+
+/** Builds a clean selector list of `MMM-YYYY` billing periods around the active IST month. */
+export function getBillingPeriodOptionsIst(monthsBack = 3, monthsForward = 2): string[] {
+  const anchorYmd = `${getTodayYmdIst().slice(0, 7)}-01`;
+  const options: string[] = [];
+  for (let offset = monthsForward; offset >= -monthsBack; offset--) {
+    const shifted = parseLocalYmd(addMonthsYmd(anchorYmd, offset));
+    if (!shifted) continue;
+    options.push(`${SHORT_MONTHS[shifted.month - 1]}-${shifted.year}`);
+  }
+  return Array.from(new Set(options));
+}
+
+/**
+ * Computes exact signed calendar day difference (`toYmd - fromYmd`) using UTC midnight
+ * on validated YYYY-MM-DD strings so IST / browser timezones never cause ±1 day drift.
+ */
+export function signedDiffDaysYmd(fromYmd?: string | null, toYmd?: string | null): number | null {
+  const f = parseLocalYmd(fromYmd);
+  const t = parseLocalYmd(toYmd);
+  if (!f || !t) return null;
+  const fMs = Date.UTC(f.year, f.month - 1, f.day);
+  const tMs = Date.UTC(t.year, t.month - 1, t.day);
+  return Math.round((tMs - fMs) / 86400000);
+}
+
 export function diffDaysInclusiveYmd(startYmd: string, endYmd: string): number {
   const s = parseLocalYmd(startYmd);
   const e = parseLocalYmd(endYmd);
@@ -498,35 +537,45 @@ export function parseContractFinancialMeta(raw?: string | null): PersistedContra
 export function computeInvoiceDueDateYmd(
   periodStartYmd: string,
   paymentTerms?: string | null,
-  fallbackNoticeDays?: number | null
+  fallbackNoticeDays?: number | null,
+  effectiveBillingStartYmd?: string | null
 ): string {
   const parts = parseLocalYmd(periodStartYmd);
   if (!parts) return periodStartYmd;
 
   const terms = (paymentTerms || "").toLowerCase();
   const maxMonthDay = daysInYearMonth(parts.year, parts.month);
+  const floorYmd =
+    effectiveBillingStartYmd && parseLocalYmd(effectiveBillingStartYmd) && effectiveBillingStartYmd > periodStartYmd
+      ? effectiveBillingStartYmd
+      : periodStartYmd;
+
+  const resolveDayOfMonthOrGrace = (targetDay: number, graceDaysFromMidMonthFloor: number): string => {
+    const nominal = formatYmd(parts.year, parts.month, Math.min(targetDay, maxMonthDay));
+    return nominal >= floorYmd ? nominal : addDaysYmd(floorYmd, graceDaysFromMidMonthFloor);
+  };
 
   if (terms.includes("1st") || terms.includes("1 of") || terms.includes("advance")) {
-    return formatYmd(parts.year, parts.month, Math.min(1, maxMonthDay));
+    return resolveDayOfMonthOrGrace(1, 5);
   }
   if (terms.includes("5th")) {
-    return formatYmd(parts.year, parts.month, Math.min(5, maxMonthDay));
+    return resolveDayOfMonthOrGrace(5, 5);
   }
   if (terms.includes("7th")) {
-    return formatYmd(parts.year, parts.month, Math.min(7, maxMonthDay));
+    return resolveDayOfMonthOrGrace(7, 7);
   }
   if (terms.includes("10th")) {
-    return formatYmd(parts.year, parts.month, Math.min(10, maxMonthDay));
+    return resolveDayOfMonthOrGrace(10, 10);
   }
   if (terms.includes("net 30") || terms.includes("30 days")) {
-    return addDaysYmd(periodStartYmd, 30);
+    return addDaysYmd(floorYmd, 30);
   }
   if (terms.includes("net 15") || terms.includes("15 days")) {
-    return addDaysYmd(periodStartYmd, 15);
+    return addDaysYmd(floorYmd, 15);
   }
 
   const dueDays = fallbackNoticeDays ? Math.min(30, Math.max(7, fallbackNoticeDays)) : 15;
-  return addDaysYmd(periodStartYmd, dueDays);
+  return addDaysYmd(floorYmd, dueDays);
 }
 
 /**

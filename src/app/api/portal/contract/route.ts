@@ -7,9 +7,16 @@ import {
   building,
   property,
   contract_charge,
+  rent_step,
+  concession,
 } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc, ilike, inArray, or } from "drizzle-orm";
+import {
+  extractContractFinancialSnapshot,
+  getSiblingOccupantIds,
+  resolvePortalOccupant,
+} from "@/lib/rent-roll/portal-occupant";
+import { eq, and, sql, desc, asc, inArray } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
@@ -17,85 +24,21 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const requestedOccupantId = searchParams.get("occupant_id");
     const requestedEmail = searchParams.get("email");
-    const requestedProp = searchParams.get("prop");
 
-    const isTenant = auth.role === "occupant" || auth.role === "tenant";
-    let occupantId = requestedOccupantId;
-
-    if (isTenant) {
-      // Find occupant record belonging strictly to this tenant
-      const [myOcc] = await db
-        .select({ id: occupant.id })
-        .from(occupant)
-        .where(
-          and(
-            eq(occupant.org_id, auth.orgId),
-            or(
-              eq(occupant.id, auth.userId),
-              auth.userEmail ? ilike(occupant.email, auth.userEmail) : sql`FALSE`
-            )!,
-            sql`${occupant.deleted_at} IS NULL`
-          )
-        )
-        .limit(1);
-
-      if (!myOcc) {
-        return NextResponse.json({ success: true, contract: null });
-      }
-
-      if (requestedOccupantId && requestedOccupantId !== myOcc.id) {
-        return NextResponse.json({ error: "Access denied to requested contract" }, { status: 403 });
-      }
-      occupantId = myOcc.id;
-    } else {
-      if (!occupantId && requestedEmail) {
-        const [occByEmail] = await db
-          .select({ id: occupant.id })
-          .from(occupant)
-          .where(
-            and(
-              eq(occupant.org_id, auth.orgId),
-              ilike(occupant.email, requestedEmail.trim()),
-              sql`${occupant.deleted_at} IS NULL`
-            )
-          )
-          .limit(1);
-        if (occByEmail) occupantId = occByEmail.id;
-      }
-
-      if (!occupantId && auth.orgId) {
-        const [firstOcc] = await db
-          .select({ id: occupant.id })
-          .from(occupant)
-          .where(and(eq(occupant.org_id, auth.orgId), sql`${occupant.deleted_at} IS NULL`))
-          .limit(1);
-        occupantId = firstOcc?.id;
-      }
+    const resolved = await resolvePortalOccupant(req, auth, {
+      requestedOccupantId,
+      requestedEmail,
+    });
+    if (resolved.forbidden) {
+      return NextResponse.json({ error: "Access denied to requested contract" }, { status: 403 });
     }
+    const occupantId = resolved.occupantId;
 
     if (!occupantId) {
       return NextResponse.json({ success: true, contract: null });
     }
 
-    // Find all matching occupant IDs sharing same company name
-    const [occRecord] = await db
-      .select({ id: occupant.id, occupant_name: occupant.occupant_name })
-      .from(occupant)
-      .where(eq(occupant.id, occupantId));
-
-    let allOccIds = [occupantId];
-    if (occRecord?.occupant_name) {
-      const matchingOccs = await db
-        .select({ id: occupant.id })
-        .from(occupant)
-        .where(
-          and(
-            ilike(occupant.occupant_name, occRecord.occupant_name.trim()),
-            sql`${occupant.deleted_at} IS NULL`
-          )
-        );
-      allOccIds = Array.from(new Set([occupantId, ...matchingOccs.map((m) => m.id)]));
-    }
+    const allOccIds = await getSiblingOccupantIds(occupantId);
 
     // 1. Fetch occupant active contract
     const [activeContract] = await db
@@ -104,11 +47,15 @@ export async function GET(req: NextRequest) {
         contract_code: contract.contract_code,
         start_date: contract.start_date,
         end_date: contract.end_date,
+        commencement_date: contract.commencement_date,
         renewal_date: contract.renewal_date,
         notice_period_days: contract.notice_period_days,
+        lock_in_period_days: contract.lock_in_period_days,
         deposit_amount_inr: contract.deposit_amount_inr,
+        deposit_status: contract.deposit_status,
         contract_status: contract.contract_status,
         billing_model: contract.billing_model,
+        source_row_id: contract.source_row_id,
         space_name: space.space_name,
         space_code: space.space_code,
         floor_name: space.floor_name,
@@ -118,6 +65,7 @@ export async function GET(req: NextRequest) {
         property_name: property.property_name,
         property_address: property.address,
         property_city: property.city,
+        property_state: property.state,
       })
       .from(contract)
       .leftJoin(space, eq(contract.space_id, space.id))
@@ -126,7 +74,8 @@ export async function GET(req: NextRequest) {
       .where(
         and(
           inArray(contract.occupant_id, allOccIds),
-          sql`${contract.deleted_at} IS NULL`
+          sql`${contract.deleted_at} IS NULL`,
+          sql`${contract.contract_status} != 'terminated'`
         )
       )
       .orderBy(desc(contract.start_date))
@@ -136,14 +85,17 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: true, contract: null });
     }
 
-    // 2. Fetch charges with "Included" indicator
+    // 2. Fetch charges, rent steps, and fit-out concessions for accurate calculations
     const charges = await db
       .select({
         id: contract_charge.id,
         component: contract_charge.component,
         calc_basis: contract_charge.calc_basis,
         rate: contract_charge.rate,
+        rate_period: contract_charge.rate_period,
+        quantity_basis: contract_charge.quantity_basis,
         is_included: contract_charge.is_included,
+        invoice_group: contract_charge.invoice_group,
       })
       .from(contract_charge)
       .where(
@@ -153,27 +105,75 @@ export async function GET(req: NextRequest) {
         )
       );
 
+    const chargeIds = charges.map((c) => c.id);
+    const steps = chargeIds.length
+      ? await db
+          .select({
+            contract_charge_id: rent_step.contract_charge_id,
+            step_no: rent_step.step_no,
+            effective_date: rent_step.effective_date,
+            escalation_value: rent_step.escalation_value,
+            cycle_months: rent_step.cycle_months,
+            status: rent_step.status,
+          })
+          .from(rent_step)
+          .where(
+            and(
+              inArray(rent_step.contract_charge_id, chargeIds),
+              sql`${rent_step.deleted_at} IS NULL`
+            )
+          )
+          .orderBy(asc(rent_step.step_no))
+      : [];
+
+    const concessions = await db
+      .select({
+        concession_type: concession.concession_type,
+        start_date: concession.start_date,
+        end_date: concession.end_date,
+      })
+      .from(concession)
+      .where(
+        and(
+          eq(concession.contract_id, activeContract.id),
+          sql`${concession.deleted_at} IS NULL`
+        )
+      );
+
+    const areaSqft = Number(activeContract.chargeable_area_sqft || activeContract.carpet_area_sqft || 0);
+    const snapshot = extractContractFinancialSnapshot({
+      contractRow: activeContract,
+      spaceAreaSqft: areaSqft,
+      charges,
+      rentSteps: steps,
+      concessions,
+    });
+
     return NextResponse.json({
       success: true,
       contract: {
         ...activeContract,
         status: activeContract.contract_status,
-        monthly_base_rent_inr: charges[0]?.rate || "0",
-        charges: charges.length
-          ? charges.map((ch) => ({
-              charge_type_code: ch.component,
-              calc_basis: ch.calc_basis,
-              rate: ch.rate,
-              is_included: ch.is_included,
-            }))
-          : [
-              { charge_type_code: "BASE_RENT", calc_basis: "per_area", rate: "125.00", is_included: false },
-              { charge_type_code: "CAM_OPERATIONAL", calc_basis: "per_area", rate: "18.50", is_included: false },
-              { charge_type_code: "PARKING_SLOTS", calc_basis: "fixed", rate: "0.00", is_included: true },
-            ],
-        next_escalation: {
-          effective_date: activeContract.renewal_date || "2027-04-01",
-          escalation_value: "5.0",
+        expiry_date: activeContract.end_date,
+        rcd_date: snapshot.rcd_date,
+        tenure_months: snapshot.tenure_months,
+        tenure_label: snapshot.tenure_label,
+        lock_in_months: snapshot.lock_in_months,
+        lock_in_end_date: snapshot.lock_in_end_date,
+        notice_period_months: snapshot.notice_period_months,
+        monthly_base_rent_inr: snapshot.monthly_base_rent_inr,
+        monthly_cam_inr: snapshot.monthly_cam_inr,
+        charges: snapshot.normalized_charges,
+        next_escalation: snapshot.next_escalation,
+        escalation_pct: snapshot.escalation_pct,
+        escalation_frequency: snapshot.escalation_frequency,
+        fitout: {
+          days: snapshot.fitout_days,
+          start_date: snapshot.fitout_start_date,
+          end_date: snapshot.fitout_end_date,
+          rcd_date: snapshot.rcd_date,
+          cam_payable_during_fitout: snapshot.cam_payable_during_fitout,
+          is_active: snapshot.is_fitout_active,
         },
       },
     });

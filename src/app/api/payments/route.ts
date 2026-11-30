@@ -1,28 +1,61 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice, occupant } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, desc, isNull, sql } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import {
+  getSiblingOccupantIds,
+  resolvePortalOccupant,
+} from "@/lib/rent-roll/portal-occupant";
+import { eq, and, desc, isNull, inArray, sql } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
 
     const occupantId = searchParams.get("occupant_id");
     const status = searchParams.get("status");
     const isMatched = searchParams.get("is_matched");
+    const isTenant = auth.role === "occupant" || auth.role === "tenant";
 
-    const conditions = [
-      eq(payment.org_id, auth.orgId),
-      isNull(payment.deleted_at),
-    ];
+    const conditions = [isNull(payment.deleted_at)];
+    let accessible: Awaited<ReturnType<typeof resolveScopedAccessTargets>> | null = null;
 
-    if (auth.clientAccountId && auth.clientAccountId !== "all") {
-      conditions.push(eq(payment.client_account_id, auth.clientAccountId));
-    }
-    if (occupantId) {
-      conditions.push(eq(payment.occupant_id, occupantId));
+    if (isTenant) {
+      const resolved = await resolvePortalOccupant(req, auth, {
+        requestedOccupantId: occupantId,
+      });
+      if (resolved.forbidden) {
+        return NextResponse.json({ error: "Access denied to tenant payments" }, { status: 403 });
+      }
+      if (!resolved.occupantId) {
+        return NextResponse.json({ success: true, payments: [] });
+      }
+      const allOccIds = await getSiblingOccupantIds(resolved.occupantId);
+      conditions.push(inArray(payment.occupant_id, allOccIds));
+    } else {
+      conditions.push(
+        auth.isSuperAdmin
+          ? sql`1=1`
+          : scope.authorizedOrgIds.length > 0
+            ? inArray(payment.org_id, scope.authorizedOrgIds)
+            : eq(payment.org_id, auth.orgId)
+      );
+      if (!scope.hasDelegatedAccess && !auth.isSuperAdmin && auth.clientAccountId && auth.clientAccountId !== "all") {
+        conditions.push(eq(payment.client_account_id, auth.clientAccountId));
+      }
+      if (occupantId) {
+        conditions.push(eq(payment.occupant_id, occupantId));
+      }
+      if (!auth.isSuperAdmin && scope.hasDelegatedAccess) {
+        accessible = await resolveScopedAccessTargets(scope, false);
+      }
     }
     if (status) {
       conditions.push(eq(payment.payment_status, status as any));
@@ -31,9 +64,10 @@ export async function GET(req: NextRequest) {
       conditions.push(eq(payment.is_matched, isMatched === "true"));
     }
 
-    const rawPayments = await db
+    const fetchedPayments = await db
       .select({
         id: payment.id,
+        org_id: payment.org_id,
         payment_code: payment.payment_code,
         payment_date: payment.payment_date,
         amount_inr: payment.amount_inr,
@@ -56,6 +90,14 @@ export async function GET(req: NextRequest) {
       .where(and(...conditions))
       .orderBy(desc(payment.payment_date), desc(payment.created_at))
       .limit(100);
+
+    const rawPayments = accessible
+      ? fetchedPayments.filter((p) => {
+          if (scope.ownOrgId && p.org_id === scope.ownOrgId) return true;
+          if (p.contract_id && accessible!.contractIds.has(p.contract_id)) return true;
+          return accessible!.occupantIds.has(p.occupant_id);
+        })
+      : fetchedPayments;
 
     // Fetch allocations for all returned payments
     const paymentIds = rawPayments.map((p) => p.id);
@@ -154,7 +196,19 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot record payments" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = scope.hasDelegatedAccess || !auth.isSuperAdmin
+      ? await resolveScopedAccessTargets(scope, auth.isSuperAdmin)
+      : null;
+
     const body = await req.json();
 
     if (!body.occupant_id) {
@@ -172,13 +226,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let targetOrgId = auth.orgId;
+    if (!auth.isSuperAdmin) {
+      if (accessible && !accessible.occupantIds.has(body.occupant_id)) {
+        const [ownOcc] = await db
+          .select({ org_id: occupant.org_id })
+          .from(occupant)
+          .where(and(eq(occupant.id, body.occupant_id), eq(occupant.org_id, auth.orgId)))
+          .limit(1);
+        if (!ownOcc) {
+          return NextResponse.json({ error: "Forbidden: Occupant access denied" }, { status: 403 });
+        }
+      } else if (accessible) {
+        targetOrgId = accessible.occupantOwnerOrgMap.get(body.occupant_id) || auth.orgId;
+      }
+      if (body.contract_id && accessible && !accessible.contractIds.has(body.contract_id)) {
+        return NextResponse.json({ error: "Forbidden: Contract access denied" }, { status: 403 });
+      }
+    }
+
     // Duplicate check (UX Spec §S-43 #4 / Table 173): duplicate reference + amount
     const duplicate = await db
       .select({ id: payment.id })
       .from(payment)
       .where(
         and(
-          eq(payment.org_id, auth.orgId),
+          eq(payment.org_id, targetOrgId),
           eq(payment.payment_ref, paymentRef),
           sql`ABS(CAST(${payment.amount_inr} AS numeric) - ${amountNum}) < 0.01`,
           isNull(payment.deleted_at)
@@ -219,9 +292,9 @@ export async function POST(req: NextRequest) {
     const [newPayment] = await db
       .insert(payment)
       .values({
-        org_id: auth.orgId,
+        org_id: targetOrgId,
         client_account_id:
-          auth.clientAccountId && auth.clientAccountId !== "all"
+          !scope.hasDelegatedAccess && auth.clientAccountId && auth.clientAccountId !== "all"
             ? auth.clientAccountId
             : body.client_account_id || "00000000-0000-0000-0000-000000000002",
         occupant_id: body.occupant_id,
@@ -254,18 +327,23 @@ export async function POST(req: NextRequest) {
 
     if (autoAllocateRequested) {
       // Fetch open invoices for this occupant ordered by due_date ASC (Rule 18 FIFO)
-      const openInvoices = await db
+      const rawOpenInvoices = await db
         .select()
         .from(invoice)
         .where(
           and(
-            eq(invoice.org_id, auth.orgId),
+            eq(invoice.org_id, targetOrgId),
             eq(invoice.occupant_id, body.occupant_id),
             sql`CAST(${invoice.balance_due} AS numeric) > 0`,
             sql`${invoice.status} != 'written_off'`
           )
         )
         .orderBy(invoice.due_date, invoice.created_at);
+
+      const openInvoices =
+        scope.hasDelegatedAccess && accessible
+          ? rawOpenInvoices.filter((inv) => !inv.contract_id || accessible.contractIds.has(inv.contract_id))
+          : rawOpenInvoices;
 
       for (const inv of openInvoices) {
         if (remainingAmount <= 0.001) break;
@@ -279,7 +357,7 @@ export async function POST(req: NextRequest) {
         const [newAlloc] = await db
           .insert(payment_allocation)
           .values({
-            org_id: auth.orgId,
+            org_id: targetOrgId,
             client_account_id: newPayment.client_account_id,
             payment_id: newPayment.id,
             invoice_id: inv.id,
@@ -330,21 +408,27 @@ export async function POST(req: NextRequest) {
     }
 
     // Auto-match check (§5.9): Check if amount matches an unpaid invoice exactly (for suggestions if manual)
-    const matchingInvoices = await db
+    const rawMatchingInvoices = await db
       .select({
         id: invoice.id,
+        contract_id: invoice.contract_id,
         invoice_number: invoice.invoice_number,
         balance_due: invoice.balance_due,
       })
       .from(invoice)
       .where(
         and(
-          eq(invoice.org_id, auth.orgId),
+          eq(invoice.org_id, targetOrgId),
           eq(invoice.occupant_id, body.occupant_id),
           sql`ABS(CAST(${invoice.balance_due} AS numeric) - ${amountNum}) < 0.01`
         )
       )
-      .limit(1);
+      .limit(5);
+
+    const matchingInvoices =
+      scope.hasDelegatedAccess && accessible
+        ? rawMatchingInvoices.filter((inv) => !inv.contract_id || accessible.contractIds.has(inv.contract_id))
+        : rawMatchingInvoices;
 
     const autoMatchSuggestion = matchingInvoices.length > 0 ? matchingInvoices[0] : null;
 

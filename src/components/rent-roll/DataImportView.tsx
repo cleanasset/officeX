@@ -302,7 +302,7 @@ export function DataImportView({ onClose }: { onClose?: () => void }) {
         <div>
           <div className="flex items-center gap-2">
             <span className="rounded bg-indigo-500/20 px-2 py-0.5 text-xs font-semibold text-indigo-400">
-              §S-30
+              Bulk Importer
             </span>
             <h2 className="text-xl font-bold text-white">Legacy Rent Roll Import Pipeline</h2>
           </div>

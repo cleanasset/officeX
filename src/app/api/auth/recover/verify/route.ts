@@ -3,6 +3,7 @@ import { normalizeIdentifier } from '@/lib/auth-utils';
 import { verifyStoredOtp } from '@/lib/otp-store';
 import { supabase } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
+import { checkRateLimit } from '@/lib/rate-limiter';
 
 export const revalidate = 0;
 
@@ -11,6 +12,15 @@ export async function POST(request: Request) {
     const csrf = validateCsrf(request);
     if (!csrf.valid) {
       return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
+    }
+
+    const ip = request.headers.get('x-forwarded-for')?.split(',')[0].trim() || '127.0.0.1';
+    const rl = checkRateLimit(`recover_verify_ip_${ip}`, 15, 60);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Too many verification attempts. Please wait ${rl.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
     }
 
     const body = await request.json().catch(() => ({}));
@@ -24,7 +34,7 @@ export async function POST(request: Request) {
     }
 
     const cleanCode = String(code).trim();
-    if (cleanCode.length !== 6) {
+    if (!/^\d{6}$/.test(cleanCode)) {
       return NextResponse.json(
         { error: 'Enter the complete 6-digit verification code.' },
         { status: 400 }
@@ -32,8 +42,14 @@ export async function POST(request: Request) {
     }
 
     const norm = normalizeIdentifier(identifier);
+    const idRl = checkRateLimit(`recover_verify_id_${norm}`, 8, 60);
+    if (!idRl.allowed) {
+      return NextResponse.json(
+        { error: `Too many recovery attempts for this account. Please wait ${idRl.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
+    }
 
-    // 1. Try Supabase Auth verifyOtp if available
     try {
       if (norm.includes('@')) {
         const { data: supaData, error: supaErr } = await supabase.auth.verifyOtp({
@@ -54,7 +70,6 @@ export async function POST(request: Request) {
       console.warn('[RECOVER VERIFY] Supabase verifyOtp fallback:', e);
     }
 
-    // 2. Verify against internal cryptographic OTP store (do not consume yet)
     const localVerification = verifyStoredOtp(norm, cleanCode, false);
     if (localVerification.valid) {
       return NextResponse.json({

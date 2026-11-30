@@ -89,22 +89,24 @@ export async function POST(req: Request) {
         .returning();
       if (inserted) newId = inserted.id;
 
-      // Sync verified landlord bank coordinates to system_kv_store so tenant portals can fetch seamlessly
+      // Sync verified landlord bank coordinates strictly scoped to auth.orgId
       if (bank_account_number && bank_account_number.trim().length > 0) {
         try {
           const pool = getAdminPool();
+          const scopedKey = `officex_landlord_bank_details_${auth.orgId}`;
           await pool.query(
             `INSERT INTO system_kv_store (key, data, updated_at) 
-             VALUES ('officex_landlord_bank_details', $1, NOW())
-             ON CONFLICT (key) DO UPDATE SET data = $1, updated_at = NOW()`,
+             VALUES ($1, $2, NOW())
+             ON CONFLICT (key) DO UPDATE SET data = $2, updated_at = NOW()`,
             [
+              scopedKey,
               JSON.stringify({
+                orgId: auth.orgId,
                 spvName: legal_name || trade_name || "Commercial Landlord SPV",
-                bankName: bank_name || "HDFC Bank Limited",
+                bankName: bank_name || "",
                 bankAccount: bank_account_number.trim(),
                 bankIfsc: (bank_ifsc || "").trim().toUpperCase(),
-                bankBranch: bank_branch || "Main Commercial Branch",
-                upiId: `oxpay.${bank_account_number.trim().slice(-4)}@hdfcbank`,
+                bankBranch: bank_branch || "",
                 updatedAt: new Date().toISOString(),
               }),
             ]

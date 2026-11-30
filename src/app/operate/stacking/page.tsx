@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import {
   Layers,
@@ -18,8 +18,12 @@ import {
   Maximize2,
   Calendar,
   X,
-  Info
+  Info,
+  RefreshCw,
+  PlusCircle,
 } from "lucide-react";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePermission } from "@/lib/rent-roll/use-permission";
 
 interface Unit {
   space_id: string;
@@ -49,8 +53,8 @@ interface StackingData {
   property_name: string;
   building_id: string;
   building_name: string;
-  properties: Array<{ id: string; name: string; code: string }>;
-  buildings: Array<{ id: string; name: string; code: string }>;
+  properties: Array<{ id: string; name: string; code: string; spaceCount?: number }>;
+  buildings: Array<{ id: string; name: string; code: string; spaceCount?: number }>;
   metrics: {
     total_building_area_sqft: number;
     occupied_area_sqft: number;
@@ -65,29 +69,99 @@ interface StackingData {
 }
 
 export default function StackingPlanPage() {
+  const { role } = usePermission();
+  const isOwnerOrAdmin = role === "owner" || role === "org_admin" || role === "super_admin";
   const [data, setData] = useState<StackingData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedUnit, setSelectedUnit] = useState<Unit | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [hoveredUnit, setHoveredUnit] = useState<Unit | null>(null);
+  const [selectedPropertyId, setSelectedPropertyId] = useState<string>("");
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string>("");
+
+  const uniqueProperties = useMemo(() => {
+    if (!data?.properties) return [];
+    const seen = new Set<string>();
+    return data.properties.filter((p) => {
+      const norm = (p.name || "").trim().toLowerCase();
+      if (!norm || seen.has(norm)) return false;
+      seen.add(norm);
+      return true;
+    });
+  }, [data?.properties]);
 
   useEffect(() => {
-    fetchStackingData();
+    const savedScope = typeof window !== "undefined" ? localStorage.getItem("officex_selected_property") || "" : "";
+    if (savedScope && savedScope !== "all") {
+      setSelectedPropertyId(savedScope);
+      fetchStackingData(savedScope);
+    } else {
+      fetchStackingData();
+    }
+
+    const handlePropertyUpdate = (e: any) => {
+      const propId = e.detail?.propertyId || "";
+      if (propId && propId !== "all") {
+        setSelectedPropertyId(propId);
+        setSelectedBuildingId("");
+        fetchStackingData(propId, "");
+      } else {
+        setSelectedPropertyId("");
+        setSelectedBuildingId("");
+        fetchStackingData("", "");
+      }
+    };
+    window.addEventListener("officex-property-change", handlePropertyUpdate);
+    return () => window.removeEventListener("officex-property-change", handlePropertyUpdate);
   }, []);
 
-  const fetchStackingData = async () => {
+  const fetchStackingData = async (propId?: string, bldgId?: string) => {
     setLoading(true);
+    setErrorMessage(null);
     try {
-      const res = await fetch("/api/stacking");
+      const activeProp = propId !== undefined ? propId : selectedPropertyId;
+      const activeBldg = bldgId !== undefined ? bldgId : selectedBuildingId;
+      const params = new URLSearchParams();
+      if (activeProp && activeProp !== "all") params.set("property_id", activeProp);
+      if (activeBldg && activeBldg !== "all") params.set("building_id", activeBldg);
+
+      const res = await fetch(`/api/stacking?${params.toString()}`, {
+        headers: getClientAuthHeaders(),
+      });
       const json = await res.json();
-      if (json.success && json.data) {
+      if (res.ok && json.success && json.data) {
         setData(json.data);
+        if (json.data.property_id && (!selectedPropertyId || selectedPropertyId === "all")) {
+          setSelectedPropertyId(json.data.property_id);
+        }
+        if (json.data.building_id) {
+          setSelectedBuildingId(json.data.building_id);
+        }
+      } else {
+        setErrorMessage(json.message || "Failed to load building elevation data.");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setErrorMessage(e.message || "Network error loading stacking plan.");
     } finally {
       setLoading(false);
     }
+  };
+
+  const handlePropertyChange = (propId: string) => {
+    setSelectedPropertyId(propId);
+    setSelectedBuildingId("");
+    if (typeof window !== "undefined") {
+      localStorage.setItem("officex_selected_property", propId);
+      window.dispatchEvent(new CustomEvent("officex-property-change", { detail: { propertyId: propId } }));
+    }
+    fetchStackingData(propId, "");
+  };
+
+  const handleBuildingChange = (bldgId: string) => {
+    setSelectedBuildingId(bldgId);
+    fetchStackingData(selectedPropertyId, bldgId);
   };
 
   const getStatusConfig = (status: string) => {
@@ -163,6 +237,42 @@ export default function StackingPlanPage() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+            {/* Property Selector */}
+            {uniqueProperties.length > 0 && (
+              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm">
+                <Building className="w-4 h-4 text-[#0D7B6C] shrink-0" />
+                <select
+                  value={selectedPropertyId || data?.property_id || ""}
+                  onChange={(e) => handlePropertyChange(e.target.value)}
+                  className="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent outline-none cursor-pointer"
+                >
+                  {uniqueProperties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Building / Tower Selector (if multi-tower property) */}
+            {data?.buildings && data.buildings.length > 1 && (
+              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm">
+                <Layers className="w-4 h-4 text-slate-500 shrink-0" />
+                <select
+                  value={selectedBuildingId || data.building_id || ""}
+                  onChange={(e) => handleBuildingChange(e.target.value)}
+                  className="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent outline-none cursor-pointer"
+                >
+                  {data.buildings.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <select
               value={filterStatus}
               onChange={(e) => setFilterStatus(e.target.value)}
@@ -175,18 +285,60 @@ export default function StackingPlanPage() {
               <option value="fitting_out">Fitting Out</option>
             </select>
             <button
-              onClick={fetchStackingData}
-              className="px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 shadow-sm"
+              onClick={() => fetchStackingData(selectedPropertyId, selectedBuildingId)}
+              className="px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 shadow-sm flex items-center gap-1.5"
             >
+              <RefreshCw size={14} className={loading ? "animate-spin text-[#0D7B6C]" : "text-slate-500"} />
               Refresh
             </button>
           </div>
         </div>
 
+        {/* Property Switcher Tabs */}
+        {uniqueProperties.length > 1 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <span className="text-xs font-semibold text-slate-500 mr-1 flex items-center gap-1.5 shrink-0">
+              <Building size={14} className="text-[#0D7B6C]" /> Switch Property:
+            </span>
+            {uniqueProperties.map((p) => {
+              const isActive = (selectedPropertyId || data?.property_id) === p.id;
+              return (
+                <button
+                  key={p.id}
+                  onClick={() => handlePropertyChange(p.id)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 shrink-0 cursor-pointer ${
+                    isActive
+                      ? "bg-[#0D7B6C] text-white shadow-sm ring-1 ring-[#0D7B6C]"
+                      : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-2xs"
+                  }`}
+                >
+                  <Building size={14} className={isActive ? "text-white" : "text-[#0D7B6C]"} />
+                  <span>{p.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {loading ? (
-          <div className="py-24 text-center">
+          <div className="py-24 text-center bg-white rounded-2xl border border-slate-200 shadow-sm">
             <div className="w-10 h-10 border-4 border-[#0D7B6C] border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-            <p className="text-slate-600 font-medium">Generating building elevation stacking plan...</p>
+            <p className="text-slate-700 font-semibold text-sm">Generating building elevation stacking plan...</p>
+            <p className="text-slate-400 text-xs mt-1">Retrieving floor plates, tenant leases, and spatial boundaries</p>
+          </div>
+        ) : errorMessage ? (
+          <div className="py-16 text-center bg-white rounded-2xl border border-rose-200 shadow-sm p-8 space-y-4">
+            <AlertTriangle className="mx-auto text-rose-500" size={44} />
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Failed to Load Stacking Plan</h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">{errorMessage}</p>
+            </div>
+            <button
+              onClick={() => fetchStackingData(selectedPropertyId, selectedBuildingId)}
+              className="px-4 py-2 bg-[#0D7B6C] text-white text-xs font-semibold rounded-xl hover:bg-[#09574C] transition"
+            >
+              Retry Loading
+            </button>
           </div>
         ) : data ? (
           <>
@@ -271,9 +423,9 @@ export default function StackingPlanPage() {
 
             {/* Main Interactive Elevation Stacking Stack */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-100 gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-teal-50 text-[#0D7B6C] flex items-center justify-center font-bold">
+                  <div className="w-10 h-10 rounded-xl bg-teal-50 text-[#0D7B6C] flex items-center justify-center font-bold shrink-0">
                     <Building size={20} />
                   </div>
                   <div>
@@ -286,60 +438,77 @@ export default function StackingPlanPage() {
                 </div>
               </div>
 
-              {/* Stacked Floors from Top to Bottom */}
-              <div className="space-y-4">
-                {data.floors.map((floor, fIdx) => (
-                  <div key={fIdx} className="group relative bg-slate-50/70 p-3.5 rounded-xl border border-slate-200 hover:border-slate-300 transition-colors">
-                    <div className="flex items-center justify-between text-xs mb-2">
-                      <div className="flex items-center gap-2 font-bold text-slate-800">
-                        <span className="w-6 h-6 rounded-md bg-white border border-slate-200 flex items-center justify-center text-[11px] text-slate-600">
-                          {data.floors.length - fIdx}
-                        </span>
-                        <span>{floor.floor_name}</span>
+              {/* Check if floors exist */}
+              {data.floors.length === 0 ? (
+                <div className="py-14 text-center bg-slate-50/70 rounded-xl border border-dashed border-slate-200 p-6">
+                  <Building className="mx-auto text-slate-400 mb-3" size={40} />
+                  <h4 className="text-sm font-bold text-slate-800">No Spatial Units Configured in this Tower</h4>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-4">
+                    There are currently no demised floor spaces or active suites mapped for {data.building_name} ({data.property_name}).
+                  </p>
+                  <Link
+                    href={isOwnerOrAdmin ? "/properties/rent-roll" : "/properties/registry"}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0D7B6C] text-white text-xs font-semibold rounded-xl hover:bg-[#09574C] transition shadow-sm"
+                  >
+                    <Layers size={14} /> {isOwnerOrAdmin ? "Open Rent Roll Registry" : "Open Space Registry"}
+                  </Link>
+                </div>
+              ) : (
+                /* Stacked Floors from Top to Bottom */
+                <div className="space-y-4">
+                  {data.floors.map((floor, fIdx) => (
+                    <div key={fIdx} className="group relative bg-slate-50/70 p-3.5 rounded-xl border border-slate-200 hover:border-slate-300 transition-colors">
+                      <div className="flex items-center justify-between text-xs mb-2">
+                        <div className="flex items-center gap-2 font-bold text-slate-800">
+                          <span className="w-6 h-6 rounded-md bg-white border border-slate-200 flex items-center justify-center text-[11px] text-slate-600">
+                            {data.floors.length - fIdx}
+                          </span>
+                          <span>{floor.floor_name}</span>
+                        </div>
+                        <div className="flex items-center gap-3 text-slate-500">
+                          <span>Total: <strong className="text-slate-700">{floor.total_area_sqft.toLocaleString()} sq ft</strong></span>
+                          <span>•</span>
+                          <span>Occupancy: <strong className={floor.occupancy_pct >= 85 ? "text-emerald-700 font-bold" : "text-amber-700 font-bold"}>{floor.occupancy_pct}%</strong></span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-3 text-slate-500">
-                        <span>Total: <strong className="text-slate-700">{floor.total_area_sqft.toLocaleString()} sq ft</strong></span>
-                        <span>•</span>
-                        <span>Occupancy: <strong className={floor.occupancy_pct >= 85 ? "text-emerald-700 font-bold" : "text-amber-700 font-bold"}>{floor.occupancy_pct}%</strong></span>
+
+                      {/* Proportional Stacking Bar */}
+                      <div className="overflow-x-auto scrollbar-thin pb-1">
+                        <div className="h-14 min-w-[460px] sm:min-w-0 w-full bg-slate-100 rounded-lg flex overflow-hidden p-1 gap-1 border border-slate-200/80 shadow-inner">
+                        {floor.units.map((unit, uIdx) => {
+                          const widthPct = Math.max((unit.area_sqft / (floor.total_area_sqft || 1)) * 100, 10);
+                          const isFiltered = filterStatus !== "all" && unit.status !== filterStatus;
+                          const config = getStatusConfig(unit.status);
+
+                          return (
+                            <div
+                              key={uIdx}
+                              style={{ width: `${widthPct}%` }}
+                              onClick={() => setSelectedUnit(unit)}
+                              onMouseEnter={() => setHoveredUnit(unit)}
+                              onMouseLeave={() => setHoveredUnit(null)}
+                              className={`relative h-full rounded cursor-pointer transition-all duration-150 flex flex-col justify-center px-2.5 overflow-hidden ${
+                                config.bg
+                              } ${config.hoverBg} ${config.text} ${
+                                isFiltered ? "opacity-25" : "opacity-100"
+                              } ${selectedUnit?.space_id === unit.space_id ? "ring-2 ring-offset-2 ring-[#0D7B6C] z-10" : ""}`}
+                            >
+                              <div className="flex items-center justify-between font-bold text-[11px] leading-tight truncate">
+                                <span className="truncate">{unit.space_code}</span>
+                                <span className="text-[10px] opacity-90">{Math.round(unit.area_sqft).toLocaleString()} sf</span>
+                              </div>
+                              <div className="text-[10px] opacity-95 truncate mt-0.5">
+                                {unit.occupant_name || (unit.status === "vacant" ? "Vacant" : config.label)}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                    </div>
-
-                    {/* Proportional Stacking Bar */}
-                    <div className="overflow-x-auto scrollbar-thin pb-1">
-                      <div className="h-14 min-w-[460px] sm:min-w-0 w-full bg-slate-100 rounded-lg flex overflow-hidden p-1 gap-1 border border-slate-200/80 shadow-inner">
-                      {floor.units.map((unit, uIdx) => {
-                        const widthPct = Math.max((unit.area_sqft / floor.total_area_sqft) * 100, 10);
-                        const isFiltered = filterStatus !== "all" && unit.status !== filterStatus;
-                        const config = getStatusConfig(unit.status);
-
-                        return (
-                          <div
-                            key={uIdx}
-                            style={{ width: `${widthPct}%` }}
-                            onClick={() => setSelectedUnit(unit)}
-                            onMouseEnter={() => setHoveredUnit(unit)}
-                            onMouseLeave={() => setHoveredUnit(null)}
-                            className={`relative h-full rounded cursor-pointer transition-all duration-150 flex flex-col justify-center px-2.5 overflow-hidden ${
-                              config.bg
-                            } ${config.hoverBg} ${config.text} ${
-                              isFiltered ? "opacity-25" : "opacity-100"
-                            } ${selectedUnit?.space_id === unit.space_id ? "ring-2 ring-offset-2 ring-[#0D7B6C] z-10" : ""}`}
-                          >
-                            <div className="flex items-center justify-between font-bold text-[11px] leading-tight truncate">
-                              <span className="truncate">{unit.space_code}</span>
-                              <span className="text-[10px] opacity-90">{Math.round(unit.area_sqft).toLocaleString()} sf</span>
-                            </div>
-                            <div className="text-[10px] opacity-95 truncate mt-0.5">
-                              {unit.occupant_name || (unit.status === "vacant" ? "Vacant" : config.label)}
-                            </div>
-                          </div>
-                        );
-                      })}
                     </div>
                   </div>
+                ))}
                 </div>
-              ))}
-              </div>
+              )}
             </div>
 
             {/* Slide-out / Bottom Unit Demising Drawer */}
@@ -418,9 +587,12 @@ export default function StackingPlanPage() {
                       <Info className="mx-auto text-slate-400" size={24} />
                       <p className="text-sm font-semibold text-slate-700">Space is currently vacant</p>
                       <p className="text-xs text-slate-500">Market asking rent for this floorplate is ₹285.00 psf/month.</p>
-                      <button className="mt-2 px-3 py-1.5 text-xs font-medium bg-[#0D7B6C] text-white rounded-lg hover:bg-[#09574C]">
-                        Generate LOI / New Lease
-                      </button>
+                      <Link
+                        href="/operate/contracts/new"
+                        className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0D7B6C] text-white rounded-lg hover:bg-[#09574C]"
+                      >
+                        <PlusCircle size={14} /> Generate LOI / New Lease
+                      </Link>
                     </div>
                   )}
 

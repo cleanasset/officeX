@@ -3,13 +3,22 @@ import { db } from "@/db";
 import { occupant, contract, space, building, property, contractCharge, rentStep, organization, billingEntity } from "@/db/schema";
 import { validatePanFormat, validateGstinFormat, validateCinFormat, validatePincodeFormat, validatePhoneFormat } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import {
+  createTenantInviteToken,
+  isOwnerSubscriptionActiveServer,
+} from "@/lib/rent-roll/invite-token";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import { checkOwnerTenantIdentityOverlap } from "@/lib/rent-roll/counterparty-guard";
 import {
+  addDaysYmd,
+  addMonthsYmd,
   computeContractFinancialSummary,
+  getCycleMonthsFromFrequency,
+  parseLocalYmd,
   roundInr,
 } from "@/lib/rent-roll/billing/lease-financial-engine";
-import { eq, and, sql, desc, asc, or, ilike } from "drizzle-orm";
+import { eq, and, sql, desc, asc, or, ilike, inArray, ne } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
@@ -18,12 +27,20 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const ownerSubActive = auth.isSuperAdmin || (await isOwnerSubscriptionActiveServer(req));
     const { searchParams } = new URL(req.url);
     const query = searchParams.get("query");
     const propertyId = searchParams.get("property_id");
 
+    const orgCondition = auth.isSuperAdmin
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(occupant.org_id, scope.authorizedOrgIds)
+        : eq(occupant.org_id, auth.orgId);
+
     const conditions = [
-      eq(occupant.org_id, auth.orgId),
+      orgCondition,
       sql`${occupant.deleted_at} IS NULL`,
       sql`${occupant.occupant_status} != 'inactive'`,
     ];
@@ -71,15 +88,25 @@ export async function GET(req: Request) {
     // Deduplicate occupants (in case an occupant has multiple contracts) or keep their primary contract
     const seenOccupants = new Map<string, any>();
 
-    // Fetch all properties for this org to resolve unleased tenant property associations (strictly org-isolated)
+    // Fetch all properties for authorized orgs to resolve unleased tenant property associations
     const orgProperties = await db
       .select({
         id: property.id,
+        org_id: property.org_id,
         name: property.property_name,
         totalAreaSqft: property.total_leasable_area_sqft,
       })
       .from(property)
-      .where(and(eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`));
+      .where(
+        and(
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(property.org_id, scope.authorizedOrgIds)
+              : eq(property.org_id, auth.orgId),
+          sql`${property.deleted_at} IS NULL`
+        )
+      );
     const propMap = new Map<string, string>();
     const propAreaMap = new Map<string, number>();
     for (const p of orgProperties) {
@@ -93,9 +120,9 @@ export async function GET(req: Request) {
       if (item.contract?.id) {
         const spArea = Number(
           (item.space as any)?.usable_area_sqft ||
-            (item.space as any)?.chargeable_area_sqft ||
-            (item.space as any)?.carpet_area_sqft ||
-            0
+          (item.space as any)?.chargeable_area_sqft ||
+          (item.space as any)?.carpet_area_sqft ||
+          0
         );
         if (spArea > 0) contractSpaceAreaMap.set(item.contract.id, spArea);
       }
@@ -105,7 +132,16 @@ export async function GET(req: Request) {
     const steps = await db
       .select()
       .from(rentStep)
-      .where(and(eq(rentStep.org_id, auth.orgId), sql`${rentStep.deleted_at} IS NULL`))
+      .where(
+        and(
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(rentStep.org_id, scope.authorizedOrgIds)
+              : eq(rentStep.org_id, auth.orgId),
+          sql`${rentStep.deleted_at} IS NULL`
+        )
+      )
       .orderBy(asc(rentStep.step_no));
     const chargeEscMap = new Map<string, { pct: number; cycleMonths: number }>();
     for (const st of steps) {
@@ -136,7 +172,11 @@ export async function GET(req: Request) {
       .from(contractCharge)
       .where(
         and(
-          eq(contractCharge.org_id, auth.orgId),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(contractCharge.org_id, scope.authorizedOrgIds)
+              : eq(contractCharge.org_id, auth.orgId),
           sql`${contractCharge.deleted_at} IS NULL`
         )
       );
@@ -226,6 +266,18 @@ export async function GET(req: Request) {
         }
       }
 
+      if (
+        !scope.canAccessPropertyRecord({
+          recordOrgId: occ.org_id,
+          propertyId: associatedPropId,
+          occupantName: occ.occupant_name,
+          floorName: item.space?.floor_name,
+          spaceName: item.space?.space_name,
+        })
+      ) {
+        continue;
+      }
+
       const hasContract = Boolean(item.contract);
       let contractMeta: any = {};
       if (item.contract?.source_row_id && item.contract.source_row_id.startsWith("{")) {
@@ -246,8 +298,8 @@ export async function GET(req: Request) {
         ? contractMeta.lock_in_months !== undefined && contractMeta.lock_in_months !== null
           ? Number(contractMeta.lock_in_months)
           : item.contract?.lock_in_period_days
-          ? Math.round(item.contract.lock_in_period_days / 30)
-          : 0
+            ? Math.round(item.contract.lock_in_period_days / 30)
+            : 0
         : 0;
       const noticePeriod = hasContract
         ? item.contract?.notice_period_days
@@ -259,10 +311,10 @@ export async function GET(req: Request) {
         ? contractMeta.escalation_pct !== undefined && contractMeta.escalation_pct !== null
           ? Number(contractMeta.escalation_pct)
           : chSummary?.escalationPct ?? (
-              (item.contract as any)?.escalation_value !== undefined && (item.contract as any)?.escalation_value !== null
-                ? Number((item.contract as any).escalation_value)
-                : null
-            )
+            (item.contract as any)?.escalation_value !== undefined && (item.contract as any)?.escalation_value !== null
+              ? Number((item.contract as any).escalation_value)
+              : null
+          )
         : null;
       const escalationStr =
         hasContract && resolvedEscalationPct !== null && Number.isFinite(resolvedEscalationPct) && resolvedEscalationPct > 0
@@ -275,11 +327,18 @@ export async function GET(req: Request) {
             (escalationCycleMonths === 3
               ? "Quarterly"
               : escalationCycleMonths === 24
-              ? "Biannual"
-              : escalationCycleMonths === 36
-              ? "Triennial"
-              : "Annual")
+                ? "Biannual"
+                : escalationCycleMonths === 36
+                  ? "Triennial"
+                  : "Annual")
           : null;
+
+      const resolvedRcdYmd =
+        contractMeta.rcd_date ||
+        item.contract?.commencement_date ||
+        (Number(contractMeta.fitout_days) > 0 && item.contract?.start_date
+          ? addDaysYmd(item.contract.start_date, Number(contractMeta.fitout_days))
+          : item.contract?.start_date || "");
 
       const financialSummary = hasContract
         ? computeContractFinancialSummary({
@@ -297,21 +356,29 @@ export async function GET(req: Request) {
             tdsPolicy: contractMeta.tds_policy,
             escalationPct: resolvedEscalationPct || 0,
             escalationFrequency: escalationFrequency || "Annual",
+            escalationStartDate:
+              contractMeta.escalation_anchor === "rcd" && parseLocalYmd(resolvedRcdYmd)
+                ? addMonthsYmd(
+                    resolvedRcdYmd,
+                    getCycleMonthsFromFrequency(escalationFrequency || "Annual")
+                  )
+                : undefined,
           })
         : null;
 
       const spaceAreaSqft = hasContract
         ? Number(
-            (item.space as any)?.usable_area_sqft ||
-              (item.space as any)?.chargeable_area_sqft ||
-              (item.space as any)?.carpet_area_sqft ||
-              chSummary?.derivedArea ||
-              0
-          )
+          (item.space as any)?.usable_area_sqft ||
+          (item.space as any)?.chargeable_area_sqft ||
+          (item.space as any)?.carpet_area_sqft ||
+          chSummary?.derivedArea ||
+          0
+        )
         : 0;
 
       const formattedTenant = {
         id: occ.id,
+        invite_token: createTenantInviteToken(occ.id, ownerSubActive),
         tenant_name: occMeta.legal_name || occ.occupant_name,
         trade_name: occMeta.trade_name || occ.occupant_name,
         occupant_code: occ.occupant_code,
@@ -339,8 +406,8 @@ export async function GET(req: Request) {
           item.contract && (item.contract.contract_status === "active" || (item.contract as any).contract_status === "pending_acceptance")
             ? "active"
             : occ.occupant_status === "active"
-            ? "active"
-            : "pending",
+              ? "active"
+              : "pending",
         is_activated: Boolean(item.contract) || occ.occupant_status === "active",
         has_contract: hasContract,
         property_id: associatedPropId,
@@ -539,15 +606,27 @@ export async function POST(req: Request) {
       console.warn("Landlord self-lease check notice:", err);
     }
 
-    if (panToTest || gstToTest) {
+    const cleanPhone = phoneToTest ? phoneToTest.replace(/\D/g, "").slice(-10) : "";
+
+    const targetOccupantId = body.id || body.occupant_id || null;
+
+    if (panToTest || gstToTest || (cleanPhone && cleanPhone.length === 10)) {
 
       // 2. Format validation for PAN and GSTIN independently (no cross-field blocking)
       // Entities, branch offices, and group companies can have differing PAN and GST numbers.
 
-      // 3. Duplicate tenant check with precise field attribution (Point 4)
+      // 3. Duplicate tenant check with precise field attribution (PAN, GSTIN & Mobile Phone)
       const dupConditions = [];
       if (panToTest) dupConditions.push(eq(occupant.pan_number, panToTest));
       if (gstToTest) dupConditions.push(eq(occupant.gst_number, gstToTest));
+      if (cleanPhone && cleanPhone.length === 10) {
+        dupConditions.push(
+          or(
+            sql`RIGHT(REGEXP_REPLACE(COALESCE(${occupant.phone}, ''), '[^0-9]', 'g'), 10) = ${cleanPhone}`,
+            sql`COALESCE(${occupant.source_row_id}, '') LIKE ${'%' + cleanPhone + '%'}`
+          )!
+        );
+      }
 
       const existingDups = await db
         .select({
@@ -556,11 +635,14 @@ export async function POST(req: Request) {
           code: occupant.occupant_code,
           pan: occupant.pan_number,
           gst: occupant.gst_number,
+          phone: occupant.phone,
+          sourceRowId: occupant.source_row_id,
         })
         .from(occupant)
         .where(
           and(
             eq(occupant.org_id, orgId),
+            targetOccupantId ? ne(occupant.id, targetOccupantId) : sql`1=1`,
             sql`${occupant.deleted_at} IS NULL`,
             or(...dupConditions)!
           )
@@ -568,18 +650,31 @@ export async function POST(req: Request) {
 
       if (existingDups.length > 0) {
         const dup = existingDups[0];
-        const collidedOnGst = gstToTest && dup.gst === gstToTest;
-        const collidedOnPan = panToTest && dup.pan === panToTest;
-        const collisionLabel =
-          collidedOnGst && collidedOnPan
-            ? `PAN (${panToTest}) & GSTIN (${gstToTest})`
-            : collidedOnGst
-              ? `GSTIN (${gstToTest})`
-              : `PAN (${panToTest})`;
+        const dupPhoneClean = (dup.phone || "").replace(/\D/g, "").slice(-10);
+        const dupSourcePhoneMatches = Boolean(cleanPhone && (dup.sourceRowId || "").includes(cleanPhone));
+        const collidedOnPhone = Boolean(cleanPhone && (dupPhoneClean === cleanPhone || dupSourcePhoneMatches));
+        const collidedOnGst = Boolean(gstToTest && dup.gst === gstToTest);
+        const collidedOnPan = Boolean(panToTest && dup.pan === panToTest);
+
+        if (collidedOnPhone && !collidedOnGst && !collidedOnPan) {
+          return NextResponse.json(
+            {
+              error: `A tenant with mobile number '${phoneToTest}' is already registered: '${dup.name}' (${dup.code}). Duplicate mobile numbers are not permitted across tenants.`,
+              existingTenant: dup,
+            },
+            { status: 409 }
+          );
+        }
+
+        const collisionParts: string[] = [];
+        if (collidedOnPhone) collisionParts.push(`Mobile (${phoneToTest})`);
+        if (collidedOnPan) collisionParts.push(`PAN (${panToTest})`);
+        if (collidedOnGst) collisionParts.push(`GSTIN (${gstToTest})`);
+        const collisionLabel = collisionParts.join(" & ");
 
         return NextResponse.json(
           {
-            error: `A tenant with the same ${collisionLabel} already exists: '${dup.name}' (${dup.code}). Duplicate corporate tax identifiers are not permitted.`,
+            error: `A tenant with the same ${collisionLabel} already exists: '${dup.name}' (${dup.code}). Duplicate corporate contact or tax identifiers are not permitted.`,
             existingTenant: dup,
           },
           { status: 409 }
@@ -592,49 +687,95 @@ export async function POST(req: Request) {
       body.tenant_code ||
       `OCC-${name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 5).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
 
-    const [inserted] = await db
-      .insert(occupant)
-      .values({
-        org_id: orgId,
-        client_account_id: clientAccountId || null,
-        occupant_code: code,
-        occupant_name: name,
-        occupant_type: body.occupant_type || "company",
-        pan_number: panToTest || null,
-        gst_number: gstToTest || null,
-        email: body.email || null,
-        phone: body.phone || null,
-        address: body.billing_address || body.address || null,
-        city: body.city || null,
-        state: body.state || null,
-        postal_code: pinToTest || null,
-        industry_sector: body.industry_sector || body.industry || body.industryType || null,
-        occupant_status: "active",
-        source_row_id: JSON.stringify({
-          property_id: body.property_id || null,
-          trade_name: body.trade_name || body.tenant_name || name,
-          legal_name: body.company_name || body.legal_name || name,
-          cin_number: cinToTest || null,
-          signatory_name: body.signatory_name || body.signatory || null,
-          signatory_designation: body.signatory_designation || null,
-          alt_contact_name: body.alt_contact_name || null,
-          alt_contact_phone: body.alt_contact_phone || null,
+    let inserted: any = null;
+
+    if (targetOccupantId) {
+      const [updated] = await db
+        .update(occupant)
+        .set({
+          occupant_name: name,
+          occupant_type: body.occupant_type || "company",
+          pan_number: panToTest || null,
+          gst_number: gstToTest || null,
+          email: body.email || null,
+          phone: body.phone || null,
+          address: body.billing_address || body.address || null,
           city: body.city || null,
           state: body.state || null,
           postal_code: pinToTest || null,
-          pincode: pinToTest || null,
-          industry_type: body.industry_sector || body.industry || body.industryType || null,
-        }),
-        created_by: auth.userId,
-        updated_by: auth.userId,
-      })
-      .returning();
+          industry_sector: body.industry_sector || body.industry || body.industryType || null,
+          source_row_id: JSON.stringify({
+            property_id: body.property_id || null,
+            trade_name: body.trade_name || body.tenant_name || name,
+            legal_name: body.company_name || body.legal_name || name,
+            cin_number: cinToTest || null,
+            signatory_name: body.signatory_name || body.signatory || null,
+            signatory_designation: body.signatory_designation || null,
+            alt_contact_name: body.alt_contact_name || null,
+            alt_contact_phone: body.alt_contact_phone || null,
+            city: body.city || null,
+            state: body.state || null,
+            postal_code: pinToTest || null,
+            pincode: pinToTest || null,
+            industry_type: body.industry_sector || body.industry || body.industryType || null,
+          }),
+          updated_by: auth.userId,
+          updated_at: new Date(),
+        })
+        .where(and(eq(occupant.id, targetOccupantId), eq(occupant.org_id, orgId)))
+        .returning();
+      if (updated) inserted = updated;
+    }
+
+    if (!inserted) {
+      const [newOcc] = await db
+        .insert(occupant)
+        .values({
+          org_id: orgId,
+          client_account_id: clientAccountId || null,
+          occupant_code: code,
+          occupant_name: name,
+          occupant_type: body.occupant_type || "company",
+          pan_number: panToTest || null,
+          gst_number: gstToTest || null,
+          email: body.email || null,
+          phone: body.phone || null,
+          address: body.billing_address || body.address || null,
+          city: body.city || null,
+          state: body.state || null,
+          postal_code: pinToTest || null,
+          industry_sector: body.industry_sector || body.industry || body.industryType || null,
+          occupant_status: "active",
+          source_row_id: JSON.stringify({
+            property_id: body.property_id || null,
+            trade_name: body.trade_name || body.tenant_name || name,
+            legal_name: body.company_name || body.legal_name || name,
+            cin_number: cinToTest || null,
+            signatory_name: body.signatory_name || body.signatory || null,
+            signatory_designation: body.signatory_designation || null,
+            alt_contact_name: body.alt_contact_name || null,
+            alt_contact_phone: body.alt_contact_phone || null,
+            city: body.city || null,
+            state: body.state || null,
+            postal_code: pinToTest || null,
+            pincode: pinToTest || null,
+            industry_type: body.industry_sector || body.industry || body.industryType || null,
+          }),
+          created_by: auth.userId,
+          updated_by: auth.userId,
+        })
+        .returning();
+      inserted = newOcc;
+    }
+
+    const ownerSubActive = auth.isSuperAdmin || (await isOwnerSubscriptionActiveServer(req));
 
     return NextResponse.json(
       {
         success: true,
         data: {
           id: inserted.id,
+          invite_token: createTenantInviteToken(inserted.id, ownerSubActive),
           tenant_name: inserted.occupant_name,
           trade_name: inserted.occupant_name,
           occupant_code: inserted.occupant_code,

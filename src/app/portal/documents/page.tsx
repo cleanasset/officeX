@@ -14,6 +14,7 @@ import {
   Filter,
   X
 } from "lucide-react";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 export default function TenantDocumentsPage() {
   const [documents, setDocuments] = useState<any[]>([]);
@@ -51,7 +52,7 @@ export default function TenantDocumentsPage() {
         if (prop) params.set("prop", prop);
         if (params.toString()) query = `?${params.toString()}`;
       }
-      const res = await fetch(`/api/portal/documents${query}`);
+      const res = await fetch(`/api/portal/documents${query}`, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success) {
         setDocuments(json.documents || []);
@@ -85,7 +86,8 @@ export default function TenantDocumentsPage() {
         if (prop) params.set("prop", prop);
         if (params.toString()) query = `?${params.toString()}`;
       }
-      const cRes = await fetch(`/api/portal/contract${query}`);
+      const authHeaders = getClientAuthHeaders();
+      const cRes = await fetch(`/api/portal/contract${query}`, { headers: authHeaders });
       const cJson = await cRes.json();
       const contractId = cJson.contract?.id;
 
@@ -96,7 +98,7 @@ export default function TenantDocumentsPage() {
 
       const res = await fetch("/api/portal/documents", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           contract_id: contractId,
           doc_type: docType,

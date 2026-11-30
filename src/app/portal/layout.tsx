@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -18,7 +18,6 @@ import {
   ShieldCheck,
   CheckCircle2,
   AlertTriangle,
-  ArrowRight,
   LogOut,
   Sparkles,
   Home,
@@ -30,6 +29,8 @@ import {
 } from "lucide-react";
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { exitDashboardToOfficeX } from "@/lib/auth-client";
+import { formatPropertySpaceLabel, stripPropertyPrefix } from "@/lib/rent-roll/format-space-label";
 
 export default function TenantPortalLayout({
   children,
@@ -40,12 +41,17 @@ export default function TenantPortalLayout({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [currentOccupant, setCurrentOccupant] = useState<any>(null);
   const [outstandingAmount, setOutstandingAmount] = useState<number>(0);
-  const [nextDueDate, setNextDueDate] = useState<string>("31-Oct-2026");
+  const [nextDueDate, setNextDueDate] = useState<string | null>(null);
   const [primaryContract, setPrimaryContract] = useState<any>(null);
   const [ownerSubscribed, setOwnerSubscribed] = useState<boolean | null>(null);
   const [checkingSubscription, setCheckingSubscription] = useState(true);
+  const [accessRestricted, setAccessRestricted] = useState(false);
   const [brandLogo, setBrandLogo] = useState<string>("");
   const [brandName, setBrandName] = useState<string>("");
+  const [storedTenantName, setStoredTenantName] = useState<string>("");
+  const [urlQuerySuffix, setUrlQuerySuffix] = useState<string>("");
+  const [portalMenuOpen, setPortalMenuOpen] = useState(false);
+  const portalMenuRef = useRef<HTMLDivElement>(null);
 
   const [propertyDecommissioned, setPropertyDecommissioned] = useState<{
     active: boolean;
@@ -133,9 +139,19 @@ export default function TenantPortalLayout({
     if (typeof window !== "undefined") {
       const bLogo = localStorage.getItem("officex_brand_logo") || localStorage.getItem("officex_org_logo") || "";
       const bName = localStorage.getItem("officex_brand_name") || localStorage.getItem("officex_company_name") || "";
+      const tName = localStorage.getItem("officex_tenant_name") || localStorage.getItem("officex_user_name") || "";
       if (bLogo) setBrandLogo(bLogo);
       if (bName) setBrandName(bName);
+      if (tName) setStoredTenantName(tName);
+      setUrlQuerySuffix(window.location.search || "");
     }
+
+    const handleClickOutside = (e: MouseEvent) => {
+      if (portalMenuRef.current && !portalMenuRef.current.contains(e.target as Node)) {
+        setPortalMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
 
     const savedOccId = typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "";
     loadPortalSummary(savedOccId || undefined);
@@ -144,7 +160,10 @@ export default function TenantPortalLayout({
       loadPortalSummary(e.detail?.id);
     };
     window.addEventListener("occupantChanged", handleOccChange);
-    return () => window.removeEventListener("occupantChanged", handleOccChange);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("occupantChanged", handleOccChange);
+    };
   }, []);
 
   async function loadPortalSummary(occId?: string) {
@@ -175,6 +194,25 @@ export default function TenantPortalLayout({
         triggerPropertyDecommissioned(json.property_name, json.message);
         return;
       }
+      if (res.status === 401 || res.status === 403) {
+        if (!urlOccId && typeof window !== "undefined" && localStorage.getItem("officex_tenant_occupant_id")) {
+          localStorage.removeItem("officex_tenant_occupant_id");
+          document.cookie = "officex_tenant_occupant_id=; path=/; max-age=0";
+          const retryRes = await fetch("/api/portal/summary", { headers: authHeaders });
+          const retryJson = await retryRes.json().catch(() => ({}));
+          if (retryRes.ok && retryJson.success && retryJson.occupant) {
+            setAccessRestricted(false);
+            setOwnerSubscribed(retryJson.owner_subscribed !== false);
+            setCurrentOccupant(retryJson.occupant);
+            setPrimaryContract(retryJson.contracts?.[0] || null);
+            setOutstandingAmount(retryJson.summary?.total_outstanding_inr || 0);
+            setNextDueDate(retryJson.summary?.next_due_date || null);
+            return;
+          }
+        }
+        setAccessRestricted(true);
+        return;
+      }
       if (json.success) {
         if (json.owner_subscribed === false) {
           setOwnerSubscribed(false);
@@ -188,8 +226,16 @@ export default function TenantPortalLayout({
           setOwnerSubscribed(true);
         }
 
+        if (!json.occupant) {
+          setAccessRestricted(true);
+          return;
+        }
+        setAccessRestricted(false);
         setCurrentOccupant(json.occupant);
         setPrimaryContract(json.contracts && json.contracts.length > 0 ? json.contracts[0] : null);
+        if (json.landlord_bank_details?.spv_name && !brandName) {
+          setBrandName(json.landlord_bank_details.spv_name);
+        }
         if (json.occupant?.id) {
           if (typeof window !== "undefined") {
             localStorage.setItem("officex_tenant_occupant_id", json.occupant.id);
@@ -199,9 +245,7 @@ export default function TenantPortalLayout({
           }
         }
         setOutstandingAmount(json.summary?.total_outstanding_inr || 0);
-        if (json.summary?.next_due_date) {
-          setNextDueDate(json.summary.next_due_date);
-        }
+        setNextDueDate(json.summary?.next_due_date || null);
       }
     } catch (e) {
       console.error("Failed to load portal summary", e);
@@ -221,19 +265,71 @@ export default function TenantPortalLayout({
     },
     { href: "/portal/payments", label: "Payments & Ledger", icon: CreditCard, badge: null },
     { href: "/portal/disputes", label: "Disputes & Support", icon: LifeBuoy, badge: null },
-    { href: "/portal/contract", label: "My Lease Contract", icon: FileText, badge: "Active", badgeColor: "bg-emerald-500/20 text-emerald-400" },
+    {
+      href: "/portal/contract",
+      label: "My Lease Contract",
+      icon: FileText,
+      badge: primaryContract?.status === "active" ? "Active" : primaryContract ? String(primaryContract.status) : "Pending",
+      badgeColor: primaryContract?.status === "active" ? "bg-emerald-500/20 text-emerald-400" : "bg-amber-500/20 text-amber-300",
+    },
     { href: "/portal/documents", label: "Documents & NOC", icon: FolderLock, badge: null },
     { href: "/portal/profile", label: "Profile & Contacts", icon: User, badge: null },
   ];
 
   const tenantDisplayName =
     currentOccupant?.occupant_name ||
-    (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_name") || localStorage.getItem("officex_user_name") : "") ||
+    storedTenantName ||
     "Commercial Tenant";
 
+  const cleanUnitLabel = primaryContract
+    ? stripPropertyPrefix(primaryContract.space_name || primaryContract.space_code, primaryContract.property_name) || "Unit Demarcated"
+    : "";
+
   const assignedSpaceName = primaryContract
-    ? `${primaryContract.property_name} · ${primaryContract.space_name}`
-    : "No Active Commercial Lease";
+    ? (formatPropertySpaceLabel({
+        propertyName: primaryContract.property_name,
+        spaceName: primaryContract.space_name,
+        spaceCode: primaryContract.space_code,
+      }) || primaryContract.space_name || `${primaryContract.property_name} - Leased Space`)
+    : (currentOccupant?.unit_number || "Active Commercial Lease");
+
+  if (!checkingSubscription && accessRestricted) {
+    return (
+      <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans">
+        <div className="w-full max-w-md bg-white rounded-3xl p-7 sm:p-8 shadow-2xl border border-slate-200 text-center space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center mx-auto">
+            <Lock size={28} />
+          </div>
+          <div className="space-y-2">
+            <span className="inline-block text-[10px] font-black uppercase tracking-wider text-indigo-800 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-full">
+              Tenant Portal · Invitation Required
+            </span>
+            <h1 className="text-xl font-black text-slate-900 tracking-tight">
+              No Tenant Account Linked
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              The Tenant Portal is accessible exclusively to invited corporate tenants. Please open the invitation link shared by your property manager or sign in with your invited tenant email.
+            </p>
+          </div>
+          <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row gap-3">
+            <Link
+              href="/login?redirect=/portal"
+              className="flex-1 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition text-center"
+            >
+              Sign In as Tenant
+            </Link>
+            <button
+              type="button"
+              onClick={() => exitDashboardToOfficeX(pathname)}
+              className="flex-1 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition text-center cursor-pointer"
+            >
+              Exit Dashboard
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (ownerSubscribed === false) {
     const ownerName =
@@ -294,12 +390,13 @@ export default function TenantPortalLayout({
             >
               Refresh Status
             </button>
-            <Link
-              href="/"
-              className="flex-1 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition text-center"
+            <button
+              type="button"
+              onClick={() => exitDashboardToOfficeX(pathname)}
+              className="flex-1 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition text-center cursor-pointer"
             >
-              Back to Home
-            </Link>
+              Exit Dashboard
+            </button>
           </div>
         </div>
       </div>
@@ -308,50 +405,49 @@ export default function TenantPortalLayout({
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-900 flex">
-      {/* 1. Left Sidebar for Desktop (Width 260px) */}
+      {/* 1. Left Sidebar for Desktop (Width 256px) */}
       <aside className="hidden md:flex flex-col w-64 bg-slate-900 border-r border-slate-800 text-white fixed inset-y-0 left-0 z-40 shadow-xl">
         {/* Brand & Logo Header */}
-        <div className="p-5 border-b border-slate-800">
-          <Link href="/portal" className="flex items-center gap-3 group">
+        <div className="px-4 py-3.5 border-b border-slate-800 shrink-0">
+          <Link href="/portal" className="flex items-center gap-2.5 group min-w-0">
             {brandLogo ? (
               <img 
                 src={brandLogo} 
                 alt={brandName || "Property Brand"} 
-                className="h-8 max-w-[120px] object-contain group-hover:scale-105 transition-transform shrink-0" 
+                className="h-7 max-w-[100px] object-contain group-hover:scale-105 transition-transform shrink-0" 
               />
             ) : (
               <Image 
                 src="/officex-shield.png" 
                 alt="OfficeX Logo" 
-                width={34} 
-                height={34} 
+                width={30} 
+                height={30} 
                 className="object-contain group-hover:scale-105 transition-transform shrink-0"
-                style={{ width: "auto", height: "30px" }}
+                style={{ width: "auto", height: "28px" }}
               />
             )}
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="font-black text-base tracking-tight text-white">
+                <span className="font-black text-sm tracking-tight text-white truncate">
                   {brandName ? brandName.toUpperCase() : "OFFICEX"}
                 </span>
-                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
+                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 shrink-0">
                   TENANT
                 </span>
               </div>
-              <p className="text-[10px] text-slate-400 font-medium">Self-Service Lease Portal</p>
+              <p className="text-[10px] text-slate-400 font-medium truncate">Self-Service Lease Portal</p>
             </div>
           </Link>
         </div>
 
-        {/* Active Occupant & Space Identity Badge */}
-        <div className="p-4 mx-3 my-3 rounded-2xl bg-slate-800/80 border border-slate-700/60 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Occupant Space</span>
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" title="Active Lease" />
+        {/* Compact Active Occupant & Space Strip */}
+        <div className="px-3.5 py-2.5 mx-3 mt-3 mb-2 rounded-xl bg-slate-800/75 border border-slate-700/60 space-y-1 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-black text-white truncate" title={tenantDisplayName}>
+              {tenantDisplayName}
+            </p>
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="Active Lease" />
           </div>
-          <p className="text-xs font-black text-white truncate" title={tenantDisplayName}>
-            {tenantDisplayName}
-          </p>
           <p className="text-[11px] text-indigo-300 font-semibold truncate" title={assignedSpaceName}>
             {assignedSpaceName}
           </p>
@@ -363,28 +459,27 @@ export default function TenantPortalLayout({
         </div>
 
         {/* Navigation Links */}
-        <nav className="flex-1 px-3 py-2 space-y-1 overflow-y-auto">
+        <nav className="flex-1 px-3 py-1.5 space-y-1 overflow-y-auto">
           {navLinks.map((link) => {
             const Icon = link.icon;
             const isActive = pathname === link.href;
-            const searchStr = typeof window !== "undefined" ? window.location.search : "";
-            const dynamicHref = `${link.href}${searchStr}`;
+            const dynamicHref = `${link.href}${urlQuerySuffix}`;
             return (
               <Link
                 key={link.href}
                 href={dynamicHref}
-                className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all ${
+                className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all ${
                   isActive
                     ? "bg-indigo-600 text-white shadow-md font-black"
                     : "text-slate-400 hover:text-white hover:bg-slate-800/70"
                 }`}
               >
-                <div className="flex items-center gap-3">
-                  <Icon size={16} className={isActive ? "text-white" : "text-slate-400"} />
-                  <span>{link.label}</span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Icon size={15} className={`shrink-0 ${isActive ? "text-white" : "text-slate-400"}`} />
+                  <span className="truncate">{link.label}</span>
                 </div>
                 {link.badge && (
-                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${link.badgeColor || "bg-slate-800 text-slate-300"}`}>
+                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${link.badgeColor || "bg-slate-800 text-slate-300"}`}>
                     {link.badge}
                   </span>
                 )}
@@ -393,37 +488,29 @@ export default function TenantPortalLayout({
           })}
         </nav>
 
-        {/* Sidebar Bottom Balance & Action Widget */}
-        <div className="p-4 m-3 rounded-2xl bg-gradient-to-br from-indigo-950 via-slate-900 to-slate-900 border border-indigo-900/60 shadow-lg space-y-2">
-          <div className="flex items-center justify-between text-[10px] font-bold text-indigo-300 uppercase tracking-wider">
-            <span>Outstanding Balance</span>
-            <ShieldCheck size={13} className="text-emerald-400" />
-          </div>
-          <div className="text-lg font-black text-white">
-            ₹{Number(outstandingAmount).toLocaleString("en-IN")}
-          </div>
-          <p className="text-[10px] text-slate-400">
-            Due by <strong className="text-slate-200">{nextDueDate}</strong>
-          </p>
-          <Link
-            href="/portal/invoices?action=pay"
-            className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs text-center flex items-center justify-center gap-1.5 transition-colors shadow-md"
-          >
-            <CreditCard size={13} /> Settle Invoices
-          </Link>
-        </div>
-
         {/* User Footer Strip */}
-        <div className="p-3 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
-          <div className="flex items-center gap-2 truncate">
-            <div className="w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold text-[10px]">
-              {tenantDisplayName.charAt(0).toUpperCase()}
-            </div>
-            <span className="truncate font-semibold text-slate-300">{tenantDisplayName}</span>
+        <div className="px-3 py-3 border-t border-slate-800/90 shrink-0">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+            <Link
+              href={`/portal/profile${currentOccupant?.id ? `?occupant_id=${encodeURIComponent(currentOccupant.id)}` : ""}`}
+              className="flex items-center gap-2 truncate hover:text-white transition-colors min-w-0"
+              title="Profile & Contacts"
+            >
+              <div className="w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
+                {tenantDisplayName.charAt(0).toUpperCase()}
+              </div>
+              <span className="truncate font-semibold text-slate-300">{tenantDisplayName}</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => exitDashboardToOfficeX(pathname)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 hover:text-rose-200 font-bold text-[11px] transition-colors shrink-0 cursor-pointer"
+              title="Exit Dashboard (stay signed in to OfficeX)"
+            >
+              <LogOut size={12} />
+              <span>Exit</span>
+            </button>
           </div>
-          <Link href="/portal/profile" className="text-slate-400 hover:text-white" title="Account Settings">
-            <User size={14} />
-          </Link>
         </div>
       </aside>
 
@@ -468,7 +555,7 @@ export default function TenantPortalLayout({
                   Asset: {primaryContract.property_name || "Commercial Centre"}
                 </span>
                 <span>•</span>
-                <span className="text-slate-600 font-bold">{primaryContract.space_name || primaryContract.space_code || "Unit Demarcated"}</span>
+                <span className="text-slate-600 font-bold">{cleanUnitLabel || "Unit Demarcated"}</span>
               </div>
             )}
           </div>
@@ -484,15 +571,60 @@ export default function TenantPortalLayout({
             </div>
 
             <Link
-              href="/portal/invoices?action=pay"
+              href={`/portal/invoices${currentOccupant?.id ? `?occupant_id=${encodeURIComponent(currentOccupant.id)}&action=pay` : "?action=pay"}`}
               className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-xs"
             >
-              <CreditCard size={13} /> Settle Due
+              <CreditCard size={13} /> {outstandingAmount > 0 ? "Settle Due" : "Invoices"}
             </Link>
 
-            {/* User Avatar */}
-            <div className="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center font-black text-xs shadow-xs">
-              {tenantDisplayName.charAt(0).toUpperCase()}
+            {/* User Avatar & Account / Logout Dropdown */}
+            <div className="relative" ref={portalMenuRef}>
+              <button
+                type="button"
+                onClick={() => setPortalMenuOpen((prev) => !prev)}
+                className="flex items-center gap-1.5 px-2 py-1 rounded-full bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors cursor-pointer"
+                title={`Signed in as ${tenantDisplayName}`}
+              >
+                <div className="w-7 h-7 rounded-full bg-indigo-600 text-white flex items-center justify-center font-black text-xs shadow-xs">
+                  {tenantDisplayName.charAt(0).toUpperCase()}
+                </div>
+                <ChevronDown size={13} className={`text-slate-500 transition-transform ${portalMenuOpen ? "rotate-180" : ""}`} />
+              </button>
+
+              {portalMenuOpen && (
+                <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-2xl py-2 z-50 animate-in fade-in slide-in-from-top-2 duration-150">
+                  <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70">
+                    <p className="text-xs font-black text-slate-900 truncate">{tenantDisplayName}</p>
+                    <p className="text-[10px] font-bold text-indigo-600 uppercase tracking-wider mt-0.5">
+                      Tenant Portal Session
+                    </p>
+                  </div>
+                  <div className="py-1 space-y-0.5 text-xs">
+                    <Link
+                      href={`/portal/profile${currentOccupant?.id ? `?occupant_id=${encodeURIComponent(currentOccupant.id)}` : ""}`}
+                      onClick={() => setPortalMenuOpen(false)}
+                      className="flex items-center gap-2.5 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50 hover:text-indigo-700"
+                    >
+                      <User size={14} />
+                      <span>Profile &amp; Contacts</span>
+                    </Link>
+                  </div>
+                  <div className="pt-1.5 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPortalMenuOpen(false);
+                        exitDashboardToOfficeX(pathname);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 transition-colors text-left cursor-pointer"
+                      title="Exit Dashboard and stay signed in to OfficeX"
+                    >
+                      <LogOut size={14} />
+                      <span>Exit Dashboard</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </header>
@@ -518,8 +650,7 @@ export default function TenantPortalLayout({
               {navLinks.map((link) => {
                 const Icon = link.icon;
                 const isActive = pathname === link.href;
-                const searchStr = typeof window !== "undefined" ? window.location.search : "";
-                const dynamicHref = `${link.href}${searchStr}`;
+                const dynamicHref = `${link.href}${urlQuerySuffix}`;
                 return (
                   <Link
                     key={link.href}
@@ -541,6 +672,19 @@ export default function TenantPortalLayout({
                   </Link>
                 );
               })}
+              <div className="pt-2 mt-2 border-t border-slate-800 grid grid-cols-1 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    exitDashboardToOfficeX(pathname);
+                  }}
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-rose-400 hover:bg-rose-950/50 text-left cursor-pointer"
+                >
+                  <LogOut size={15} />
+                  <span>Exit Dashboard</span>
+                </button>
+              </div>
             </div>
           </div>
         )}

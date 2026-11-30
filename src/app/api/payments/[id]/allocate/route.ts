@@ -1,20 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { id } = await params;
 
     const [pmt] = await db
       .select({
         id: payment.id,
+        org_id: payment.org_id,
         payment_code: payment.payment_code,
         payment_date: payment.payment_date,
         amount_inr: payment.amount_inr,
@@ -27,9 +34,18 @@ export async function GET(
         contract_id: payment.contract_id,
       })
       .from(payment)
-      .where(and(eq(payment.id, id), eq(payment.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(payment.id, id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(payment.org_id, scope.authorizedOrgIds)
+              : eq(payment.org_id, auth.orgId)
+        )
+      );
 
-    if (!pmt) {
+    if (!pmt || (accessible && !(scope.ownOrgId && pmt.org_id === scope.ownOrgId) && !accessible.occupantIds.has(pmt.occupant_id) && !(pmt.contract_id && accessible.contractIds.has(pmt.contract_id)))) {
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });
     }
 
@@ -57,9 +73,10 @@ export async function GET(
     const availableToAllocate = Math.max(0, pmtTotal - alreadyAllocated);
 
     // Open invoices for this occupant
-    const openInvoices = await db
+    const rawOpenInvoices = await db
       .select({
         id: invoice.id,
+        contract_id: invoice.contract_id,
         invoice_number: invoice.invoice_number,
         invoice_date: invoice.invoice_date,
         due_date: invoice.due_date,
@@ -71,13 +88,17 @@ export async function GET(
       .from(invoice)
       .where(
         and(
-          eq(invoice.org_id, auth.orgId),
+          eq(invoice.org_id, pmt.org_id),
           eq(invoice.occupant_id, pmt.occupant_id),
           sql`CAST(${invoice.balance_due} AS numeric) > 0`,
           sql`${invoice.status} != 'written_off'`
         )
       )
       .orderBy(invoice.due_date, invoice.created_at);
+
+    const openInvoices = accessible
+      ? rawOpenInvoices.filter((inv) => !inv.contract_id || accessible.contractIds.has(inv.contract_id))
+      : rawOpenInvoices;
 
     return NextResponse.json({
       success: true,
@@ -98,16 +119,30 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { id } = await params;
     const body = await req.json();
 
     const [pmt] = await db
       .select()
       .from(payment)
-      .where(and(eq(payment.id, id), eq(payment.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(payment.id, id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(payment.org_id, scope.authorizedOrgIds)
+              : eq(payment.org_id, auth.orgId)
+        )
+      );
 
-    if (!pmt) {
+    if (!pmt || (accessible && !(scope.ownOrgId && pmt.org_id === scope.ownOrgId) && !accessible.occupantIds.has(pmt.occupant_id) && !(pmt.contract_id && accessible.contractIds.has(pmt.contract_id)))) {
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });
     }
 
@@ -131,18 +166,22 @@ export async function POST(
 
     // Support FIFO Rule 18 Auto-allocation if mode === "auto_oldest"
     if ((!allocations || allocations.length === 0) && body.mode === "auto_oldest") {
-      const openInvoices = await db
+      const rawOpenInvoices = await db
         .select()
         .from(invoice)
         .where(
           and(
-            eq(invoice.org_id, auth.orgId),
+            eq(invoice.org_id, pmt.org_id),
             eq(invoice.occupant_id, pmt.occupant_id),
             sql`CAST(${invoice.balance_due} AS numeric) > 0`,
             sql`${invoice.status} != 'written_off'`
           )
         )
         .orderBy(invoice.due_date, invoice.created_at);
+
+      const openInvoices = accessible
+        ? rawOpenInvoices.filter((inv) => !inv.contract_id || accessible.contractIds.has(inv.contract_id))
+        : rawOpenInvoices;
 
       let rem = availableToAllocate;
       allocations = [];
@@ -164,7 +203,7 @@ export async function POST(
       return NextResponse.json({ error: "No open invoices or allocations provided" }, { status: 400 });
     }
 
-    const requestedTotal = allocations.reduce((sum, a) => sum + (Number(a.amount_allocated) || 0), 0);
+    const requestedTotal = allocations.reduce((sum, a: any) => sum + (Number(a.amount_allocated ?? a.amount_allocated_inr) || 0), 0);
 
     if (requestedTotal > availableToAllocate + 0.01) {
       return NextResponse.json(
@@ -178,17 +217,17 @@ export async function POST(
     const createdAllocations: any[] = [];
     const today = new Date().toISOString().split("T")[0];
 
-    for (const alloc of allocations) {
-      const allocAmt = Number(alloc.amount_allocated);
+    for (const alloc of allocations as any[]) {
+      const allocAmt = Number(alloc.amount_allocated ?? alloc.amount_allocated_inr);
       if (allocAmt <= 0) continue;
 
       // 1. Fetch current invoice balance
       const [targetInv] = await db
         .select()
         .from(invoice)
-        .where(and(eq(invoice.id, alloc.invoice_id), eq(invoice.org_id, auth.orgId)));
+        .where(and(eq(invoice.id, alloc.invoice_id), eq(invoice.org_id, pmt.org_id)));
 
-      if (!targetInv) {
+      if (!targetInv || (accessible && targetInv.contract_id && !accessible.contractIds.has(targetInv.contract_id))) {
         throw new Error(`Invoice ${alloc.invoice_id} not found.`);
       }
 
@@ -196,7 +235,7 @@ export async function POST(
       const [newAlloc] = await db
         .insert(payment_allocation)
         .values({
-          org_id: auth.orgId,
+          org_id: pmt.org_id,
           client_account_id: pmt.client_account_id,
           payment_id: id,
           invoice_id: alloc.invoice_id,

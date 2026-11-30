@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import {
   X,
   FileText,
@@ -11,11 +11,22 @@ import {
   AlertTriangle,
   ExternalLink,
   ShieldCheck,
-  Building,
-  Sparkles,
   Send,
-  HelpCircle,
+  Calendar,
+  Sparkles,
+  Lock,
 } from "lucide-react";
+import { getClientAuthHeaders, isClientSuperAdminSync } from "@/lib/auth-storage";
+import {
+  addDaysYmd,
+  addMonthsYmd,
+  computeContractFinancialSummary,
+  diffDaysInclusiveYmd,
+  getCycleMonthsFromFrequency,
+  parseLocalYmd,
+  syncContractLockIn,
+  type TdsPolicyConfig,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 
 interface AgreementCustomClause {
   id?: string;
@@ -32,6 +43,33 @@ interface AgreementEditorModalProps {
   onClose: () => void;
   onSuccess?: () => void;
   isAdmin?: boolean;
+}
+
+interface CurrentContractTerms {
+  start_date: string;
+  end_date: string;
+  commencement_date: string;
+  fitout_days: number;
+  cam_payable_during_fitout: boolean;
+  lock_in_months: number;
+  lock_in_commencement: "handover" | "rcd";
+  notice_period_days: number;
+  escalation_pct: number;
+  escalation_frequency: string;
+  escalation_anchor: "start" | "rcd";
+  payment_terms?: string;
+  stamp_duty_sharing?: string;
+  car_parking_slots?: number;
+  two_wheeler_slots?: number;
+}
+
+interface ContractFinancialContext {
+  monthly_base_rent?: number;
+  monthly_cam?: number;
+  monthly_parking?: number;
+  monthly_utility?: number;
+  security_deposit?: number;
+  tds_policy?: Partial<TdsPolicyConfig> | null;
 }
 
 const PRESET_CLAUSES: Array<{ title: string; text: string }> = [
@@ -65,25 +103,44 @@ export default function AgreementEditorModal({
   isOpen,
   onClose,
   onSuccess,
-  isAdmin = true,
+  isAdmin,
 }: AgreementEditorModalProps) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<"none" | "pending_admin_approval" | "approved" | "rejected">("none");
   const [activeTab, setActiveTab] = useState<"terms" | "clauses" | "special">("terms");
+  const [feedbackBanner, setFeedbackBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [rejectionReason, setRejectionReason] = useState<string>("");
+  const [contractVersion, setContractVersion] = useState<number>(1);
+  const [contractStatus, setContractStatus] = useState<string>("active");
 
-  // Form Fields
+  // Baseline terms & financial context fetched from DB for live diff & preview
+  const [currentTerms, setCurrentTerms] = useState<CurrentContractTerms | null>(null);
+  const [financialContext, setFinancialContext] = useState<ContractFinancialContext | null>(null);
+
+  // Lease Dates & Billing Schedule Form Fields
+  const [startDate, setStartDate] = useState<string>("");
+  const [endDate, setEndDate] = useState<string>("");
+  const [commencementDate, setCommencementDate] = useState<string>("");
+  const [fitoutPeriodDays, setFitoutPeriodDays] = useState<number>(0);
+  const [camPayableDuringFitout, setCamPayableDuringFitout] = useState<boolean>(false);
+  const [lockInMonths, setLockInMonths] = useState<number>(12);
+  const [lockInCommencement, setLockInCommencement] = useState<"handover" | "rcd">("handover");
+  const [noticePeriodDays, setNoticePeriodDays] = useState<number>(90);
+  const [escalationPct, setEscalationPct] = useState<number>(5);
+  const [escalationFrequency, setEscalationFrequency] = useState<string>("Annual");
+  const [escalationAnchor, setEscalationAnchor] = useState<"start" | "rcd">("start");
+  const [summaryNotes, setSummaryNotes] = useState<string>("");
+
+  // Legal Execution & Operational Fields
   const [executionCity, setExecutionCity] = useState("Ahmedabad");
   const [executionState, setExecutionState] = useState("Gujarat");
   const [lessorBoardResolution, setLessorBoardResolution] = useState("");
   const [lesseeBoardResolution, setLesseeBoardResolution] = useState("");
-  const [lockInMonths, setLockInMonths] = useState<number>(12);
-  const [noticePeriodDays, setNoticePeriodDays] = useState<number>(90);
-  const [fitoutPeriodDays, setFitoutPeriodDays] = useState<number>(30);
   const [paymentDueDate, setPaymentDueDate] = useState("5th day of each English calendar month");
   const [penalInterestPct, setPenalInterestPct] = useState<number>(18);
-  const [carParkingSlots, setCarParkingSlots] = useState<number>(5);
-  const [twoWheelerSlots, setTwoWheelerSlots] = useState<number>(10);
+  const [carParkingSlots, setCarParkingSlots] = useState<number>(0);
+  const [twoWheelerSlots, setTwoWheelerSlots] = useState<number>(0);
   const [stampDutySharing, setStampDutySharing] = useState("Shared equally (50:50) between Lessor and Lessee");
   const [eStampReserveSpace, setEStampReserveSpace] = useState(false);
   const [customClauses, setCustomClauses] = useState<AgreementCustomClause[]>([]);
@@ -91,40 +148,105 @@ export default function AgreementEditorModal({
   const [submittedAt, setSubmittedAt] = useState<string | null>(null);
   const [submittedBy, setSubmittedBy] = useState<string | null>(null);
 
-  // Load existing revision on open
-  useEffect(() => {
-    if (!isOpen || !contractId) return;
-    fetchRevision();
-  }, [isOpen, contractId]);
+  const effectiveIsAdmin =
+    isAdmin === true && typeof window !== "undefined" && isClientSuperAdminSync();
 
-  const fetchRevision = async () => {
+  const fetchRevision = useCallback(async () => {
+    if (!contractId) return;
     try {
+      await Promise.resolve();
+      setFeedbackBanner(null);
       setLoading(true);
-      const res = await fetch(`/api/contracts/${contractId}/agreement-revision`);
+      const res = await fetch(`/api/contracts/${contractId}/agreement-revision`, {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+      });
       if (res.ok) {
         const json = await res.json();
+        const ct = json.currentTerms || null;
         const rev = json.revision;
+        setCurrentTerms(ct);
+        setFinancialContext(json.financialContext || null);
+        setContractVersion(json.version || 1);
+        setContractStatus(json.contractStatus || "active");
+
+        const isPendingRev = rev && rev.status === "pending_admin_approval";
+
+        // Populate dates & financial schedule from pending revision (if pending) or live contract snapshot
+        setStartDate((isPendingRev && rev.startDate) || ct?.start_date || "");
+        setEndDate((isPendingRev && rev.endDate) || ct?.end_date || "");
+        setCommencementDate((isPendingRev && rev.commencementDate) || ct?.commencement_date || "");
+        setFitoutPeriodDays(
+          isPendingRev && rev.fitoutPeriodDays !== undefined
+            ? Number(rev.fitoutPeriodDays)
+            : Number(ct?.fitout_days ?? 0)
+        );
+        setCamPayableDuringFitout(
+          isPendingRev && rev.camPayableDuringFitout !== undefined
+            ? Boolean(rev.camPayableDuringFitout)
+            : Boolean(ct?.cam_payable_during_fitout)
+        );
+        setLockInMonths(
+          isPendingRev && rev.lockInMonths !== undefined
+            ? Number(rev.lockInMonths)
+            : Number(ct?.lock_in_months ?? 0)
+        );
+        setLockInCommencement(
+          isPendingRev && rev.lockInCommencement
+            ? rev.lockInCommencement
+            : ct?.lock_in_commencement || "handover"
+        );
+        setNoticePeriodDays(
+          isPendingRev && rev.noticePeriodDays !== undefined
+            ? Number(rev.noticePeriodDays)
+            : Number(ct?.notice_period_days ?? 90)
+        );
+        setEscalationPct(
+          isPendingRev && rev.escalationPct !== undefined
+            ? Number(rev.escalationPct)
+            : Number(ct?.escalation_pct ?? 0)
+        );
+        setEscalationFrequency(
+          (isPendingRev && rev.escalationFrequency) || ct?.escalation_frequency || "Annual"
+        );
+        setEscalationAnchor(
+          (isPendingRev && rev.escalationAnchor) || ct?.escalation_anchor || "start"
+        );
+        setPaymentDueDate(
+          (isPendingRev && rev.paymentDueDate) || ct?.payment_terms || "5th day of each English calendar month"
+        );
+        setStampDutySharing(
+          (isPendingRev && rev.stampDutySharing) || ct?.stamp_duty_sharing || "Shared equally (50:50) between Lessor and Lessee"
+        );
+        setCarParkingSlots(
+          isPendingRev && rev.carParkingSlots !== undefined
+            ? Number(rev.carParkingSlots)
+            : Number(ct?.car_parking_slots ?? 0)
+        );
+        setTwoWheelerSlots(
+          isPendingRev && rev.twoWheelerSlots !== undefined
+            ? Number(rev.twoWheelerSlots)
+            : Number(ct?.two_wheeler_slots ?? 0)
+        );
+
         if (rev && rev.status && rev.status !== "none") {
           setStatus(rev.status);
           if (rev.executionCity) setExecutionCity(rev.executionCity);
           if (rev.executionState) setExecutionState(rev.executionState);
           if (rev.lessorBoardResolution) setLessorBoardResolution(rev.lessorBoardResolution);
           if (rev.lesseeBoardResolution) setLesseeBoardResolution(rev.lesseeBoardResolution);
-          if (rev.lockInMonths !== undefined) setLockInMonths(rev.lockInMonths);
-          if (rev.noticePeriodDays !== undefined) setNoticePeriodDays(rev.noticePeriodDays);
-          if (rev.fitoutPeriodDays !== undefined) setFitoutPeriodDays(rev.fitoutPeriodDays);
-          if (rev.paymentDueDate) setPaymentDueDate(rev.paymentDueDate);
           if (rev.penalInterestPct !== undefined) setPenalInterestPct(rev.penalInterestPct);
-          if (rev.carParkingSlots !== undefined) setCarParkingSlots(rev.carParkingSlots);
-          if (rev.twoWheelerSlots !== undefined) setTwoWheelerSlots(rev.twoWheelerSlots);
-          if (rev.stampDutySharing) setStampDutySharing(rev.stampDutySharing);
           if (rev.eStampReserveSpace !== undefined) setEStampReserveSpace(rev.eStampReserveSpace);
           if (rev.customClauses && Array.isArray(rev.customClauses)) setCustomClauses(rev.customClauses);
           if (rev.specialConditions) setSpecialConditions(rev.specialConditions);
+          if (rev.summaryNotes) setSummaryNotes(isPendingRev ? rev.summaryNotes : "");
+          if (rev.rejectionReason) setRejectionReason(rev.rejectionReason);
           if (rev.submittedAt) setSubmittedAt(rev.submittedAt);
           if (rev.submittedBy) setSubmittedBy(rev.submittedBy);
         } else {
           setStatus("none");
+          setSummaryNotes("");
+          setRejectionReason("");
         }
       }
     } catch (e) {
@@ -132,7 +254,117 @@ export default function AgreementEditorModal({
     } finally {
       setLoading(false);
     }
+  }, [contractId]);
+
+  // Load current contract baseline & any revision on open
+  useEffect(() => {
+    if (!isOpen || !contractId) return;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) void fetchRevision();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, contractId, fetchRevision]);
+
+  // Synchronized date handlers so Start Date, Fit-out Days, and RCD never go out of sync
+  const handleStartDateChange = (nextStart: string) => {
+    setStartDate(nextStart);
+    if (parseLocalYmd(nextStart)) {
+      const nextRcd = fitoutPeriodDays > 0 ? addDaysYmd(nextStart, fitoutPeriodDays) : nextStart;
+      setCommencementDate(nextRcd);
+    }
   };
+
+  const handleFitoutDaysChange = (rawVal: string) => {
+    const days = Math.max(0, Math.trunc(Number(rawVal) || 0));
+    setFitoutPeriodDays(days);
+    if (parseLocalYmd(startDate)) {
+      const nextRcd = days > 0 ? addDaysYmd(startDate, days) : startDate;
+      setCommencementDate(nextRcd);
+    }
+  };
+
+  const handleCommencementDateChange = (nextRcd: string) => {
+    setCommencementDate(nextRcd);
+    if (parseLocalYmd(startDate) && parseLocalYmd(nextRcd)) {
+      const computedFitout =
+        nextRcd > startDate ? Math.max(0, diffDaysInclusiveYmd(startDate, nextRcd) - 1) : 0;
+      setFitoutPeriodDays(computedFitout);
+    }
+  };
+
+  const liveLockSync = useMemo(() => {
+    return syncContractLockIn({
+      startDate,
+      endDate,
+      fitoutDays: fitoutPeriodDays,
+      lockInCommencement,
+      currentLockInMonths: lockInMonths,
+      explicitZero: lockInMonths === 0,
+    });
+  }, [startDate, endDate, fitoutPeriodDays, lockInCommencement, lockInMonths]);
+
+  const liveFinancialPreview = useMemo(() => {
+    const fc = financialContext || {};
+    return computeContractFinancialSummary({
+      startDate,
+      endDate,
+      fitoutDays: fitoutPeriodDays,
+      camPayableDuringFitout,
+      monthlyRent: Number(fc.monthly_base_rent || 0),
+      camMonthly: Number(fc.monthly_cam || 0),
+      carParkingMonthly: Number(fc.monthly_parking || 0),
+      twoWheelerMonthly: 0,
+      fixedUtilityMonthly: Number(fc.monthly_utility || 0),
+      securityDeposit: Number(fc.security_deposit || 0),
+      gstRatePercent: 18,
+      tdsPolicy: fc.tds_policy || undefined,
+      escalationPct,
+      escalationFrequency,
+      escalationStartDate:
+        escalationAnchor === "rcd" && parseLocalYmd(commencementDate)
+          ? addMonthsYmd(commencementDate, getCycleMonthsFromFrequency(escalationFrequency))
+          : undefined,
+    });
+  }, [
+    financialContext,
+    startDate,
+    endDate,
+    fitoutPeriodDays,
+    camPayableDuringFitout,
+    escalationPct,
+    escalationFrequency,
+    escalationAnchor,
+    commencementDate,
+  ]);
+
+  const hasDateOrTermChanges = useMemo(() => {
+    if (!currentTerms) return false;
+    return (
+      startDate !== currentTerms.start_date ||
+      endDate !== currentTerms.end_date ||
+      commencementDate !== currentTerms.commencement_date ||
+      Number(fitoutPeriodDays) !== Number(currentTerms.fitout_days) ||
+      Boolean(camPayableDuringFitout) !== Boolean(currentTerms.cam_payable_during_fitout) ||
+      Number(lockInMonths) !== Number(currentTerms.lock_in_months) ||
+      Number(noticePeriodDays) !== Number(currentTerms.notice_period_days) ||
+      Number(escalationPct) !== Number(currentTerms.escalation_pct) ||
+      escalationFrequency !== currentTerms.escalation_frequency
+    );
+  }, [
+    currentTerms,
+    startDate,
+    endDate,
+    commencementDate,
+    fitoutPeriodDays,
+    camPayableDuringFitout,
+    lockInMonths,
+    noticePeriodDays,
+    escalationPct,
+    escalationFrequency,
+  ]);
 
   const handleAddClause = (preset?: { title: string; text: string }) => {
     setCustomClauses((prev) => [
@@ -159,16 +391,43 @@ export default function AgreementEditorModal({
 
   const handleSubmitForApproval = async () => {
     if (!contractId) return;
+    setFeedbackBanner(null);
+
+    if (!parseLocalYmd(startDate) || !parseLocalYmd(endDate)) {
+      setFeedbackBanner({ type: "error", text: "Please enter valid Lease Start Date and Expiry Date." });
+      return;
+    }
+    if (startDate >= endDate) {
+      setFeedbackBanner({ type: "error", text: "Lease Start Date must be strictly before Lease Expiry Date." });
+      return;
+    }
+    if (commencementDate && commencementDate < startDate) {
+      setFeedbackBanner({ type: "error", text: "Rent Commencement Date cannot be earlier than Lease Start Date." });
+      return;
+    }
+    if (commencementDate && commencementDate > endDate) {
+      setFeedbackBanner({ type: "error", text: "Rent Commencement Date cannot be after Lease Expiry Date." });
+      return;
+    }
+
     try {
       setSaving(true);
       const payload = {
+        startDate,
+        endDate,
+        commencementDate: commencementDate || startDate,
+        fitoutPeriodDays,
+        camPayableDuringFitout,
+        lockInMonths,
+        lockInCommencement,
+        noticePeriodDays,
+        escalationPct,
+        escalationFrequency,
+        escalationAnchor,
         executionCity,
         executionState,
         lessorBoardResolution,
         lesseeBoardResolution,
-        lockInMonths,
-        noticePeriodDays,
-        fitoutPeriodDays,
         paymentDueDate,
         penalInterestPct,
         carParkingSlots,
@@ -177,24 +436,41 @@ export default function AgreementEditorModal({
         eStampReserveSpace,
         customClauses,
         specialConditions,
-        submittedBy: typeof window !== "undefined" ? localStorage.getItem("officex_user_email") || "Property Owner" : "Property Owner",
+        summaryNotes: summaryNotes.trim() || "Owner requested lease date / commercial term amendment",
+        submittedBy:
+          typeof window !== "undefined"
+            ? localStorage.getItem("officex_user_email") || "Property Owner"
+            : "Property Owner",
       };
 
       const res = await fetch(`/api/contracts/${contractId}/agreement-revision`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        credentials: "include",
         body: JSON.stringify(payload),
       });
 
-      if (res.ok) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
         setStatus("pending_admin_approval");
-        alert("✓ Agreement revisions submitted successfully!\n\nYour customized agreement clauses are now pending OfficeX Admin approval. Once approved, the active legal agreement will reflect these terms.");
+        setSubmittedAt(json.revision?.submittedAt || new Date().toISOString());
+        setSubmittedBy(json.revision?.submittedBy || payload.submittedBy);
+        setFeedbackBanner({
+          type: "success",
+          text: "Amendment submitted to OfficeX Admin! Live contract dates & Rent Roll remain locked until Admin approves.",
+        });
         if (onSuccess) onSuccess();
       } else {
-        alert("Failed to submit agreement revision.");
+        setFeedbackBanner({
+          type: "error",
+          text: json.error || "Failed to submit contract amendment request.",
+        });
       }
-    } catch (e) {
-      alert("Error submitting revision.");
+    } catch (e: unknown) {
+      setFeedbackBanner({
+        type: "error",
+        text: e instanceof Error ? e.message : "Network error submitting revision.",
+      });
     } finally {
       setSaving(false);
     }
@@ -202,27 +478,46 @@ export default function AgreementEditorModal({
 
   const handleAdminDecision = async (action: "approve" | "reject") => {
     if (!contractId) return;
+    setFeedbackBanner(null);
     try {
       setSaving(true);
       const res = await fetch(`/api/contracts/${contractId}/agreement-revision`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        credentials: "include",
+        body: JSON.stringify({
+          action,
+          rejectionReason:
+            action === "reject"
+              ? rejectionReason.trim() || "Changes not approved by OfficeX Admin"
+              : undefined,
+        }),
       });
 
-      if (res.ok) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
         setStatus(action === "approve" ? "approved" : "rejected");
-        alert(
-          action === "approve"
-            ? "✓ Agreement revision APPROVED!\n\nThe updated clauses and terms are now actively binding on the official commercial agreement."
-            : "Agreement revision has been rejected."
-        );
+        setFeedbackBanner({
+          type: action === "approve" ? "success" : "error",
+          text:
+            json.message ||
+            (action === "approve"
+              ? "Revision approved and contract schedules recalculated."
+              : "Revision rejected."),
+        });
+        await fetchRevision();
         if (onSuccess) onSuccess();
       } else {
-        alert("Failed to process approval action.");
+        setFeedbackBanner({
+          type: "error",
+          text: json.error || "Failed to process Admin approval action.",
+        });
       }
-    } catch (e) {
-      alert("Error processing admin action.");
+    } catch (e: unknown) {
+      setFeedbackBanner({
+        type: "error",
+        text: e instanceof Error ? e.message : "Error processing Admin action.",
+      });
     } finally {
       setSaving(false);
     }
@@ -240,34 +535,34 @@ export default function AgreementEditorModal({
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center text-white">
-                <FileText size={18} />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Commercial Agreement Editor &amp; Custom Clauses
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Contract: <span className="font-semibold text-slate-700">{contractCode || "LEAS-73856"}</span> · Tenant: <span className="font-semibold text-slate-700">{tenantName || "Corporate Occupant"}</span>
-                </p>
-              </div>
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-teal-700 flex items-center justify-center text-white shadow-xs">
+              <FileText size={18} />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Edit Contract Dates, Commercial Terms &amp; Clauses
+              </h2>
+              <p className="text-xs text-slate-500">
+                Contract: <span className="font-semibold text-slate-700">{contractCode || "—"}</span> · v{contractVersion} ·{" "}
+                <span className="capitalize font-semibold">{contractStatus.replace(/_/g, " ")}</span> · Tenant:{" "}
+                <span className="font-semibold text-slate-700">{tenantName || "Corporate Occupant"}</span>
+                {propertyName ? ` · ${propertyName}` : ""}
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            {/* Status Pill */}
+          <div className="flex items-center gap-2.5">
             {status === "approved" && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
                 <CheckCircle2 size={13} />
-                Approved &amp; Active
+                Last Revision Approved
               </span>
             )}
             {status === "pending_admin_approval" && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300 animate-pulse">
                 <Clock size={13} />
-                Pending OfficeX Admin Approval
+                Pending Admin Approval
               </span>
             )}
             {status === "rejected" && (
@@ -278,31 +573,49 @@ export default function AgreementEditorModal({
             )}
             {status === "none" && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-200 text-slate-700">
-                Standard Template
+                <Lock size={11} />
+                Admin-Locked Contract
               </span>
             )}
 
             <button
               onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition"
+              className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
             >
               <X size={18} />
             </button>
           </div>
         </div>
 
-        {/* Admin Notification Banner */}
+        {/* Governance Notice Banner */}
+        <div className="px-6 py-2.5 bg-slate-900 text-white text-[11px] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck size={14} className="text-teal-400 shrink-0" />
+            <span>
+              <strong>Governance Lock:</strong> Saved contracts cannot be changed directly. Submitting edits sends an Amendment Request to{" "}
+              <strong>OfficeX Super Admin</strong>; live Rent Roll, Billing &amp; Tenant Portal only recalculate after Admin approval.
+            </span>
+          </div>
+        </div>
+
+        {/* Status / Pending Approval Banner */}
         {status === "pending_admin_approval" && (
-          <div className="px-6 py-3 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2 text-xs text-amber-900">
-              <Clock size={16} className="text-amber-700 shrink-0" />
-              <span>
-                <strong>Draft Revision Submitted:</strong> {submittedBy || "Property Owner"} submitted custom terms on{" "}
-                {submittedAt ? new Date(submittedAt).toLocaleDateString("en-IN") : "today"}. Requires Admin approval before active lease updates.
-              </span>
+          <div className="px-6 py-3 bg-amber-50 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2 text-xs text-amber-900">
+              <Clock size={16} className="text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <strong>Amendment Request Awaiting Admin Approval:</strong>{" "}
+                {submittedBy || "Property Owner"} submitted edits on{" "}
+                {submittedAt ? new Date(submittedAt).toLocaleDateString("en-IN") : "today"}.{" "}
+                {!effectiveIsAdmin && (
+                  <span className="block text-[11px] text-amber-800 mt-0.5">
+                    Live lease dates ({currentTerms?.start_date} → {currentTerms?.end_date}, RCD {currentTerms?.commencement_date}) remain active until Admin approves.
+                  </span>
+                )}
+              </div>
             </div>
 
-            {isAdmin && (
+            {effectiveIsAdmin && (
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
@@ -311,7 +624,7 @@ export default function AgreementEditorModal({
                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg transition shadow-2xs flex items-center gap-1 cursor-pointer"
                 >
                   <CheckCircle2 size={13} />
-                  Approve Revision
+                  Approve &amp; Recalculate
                 </button>
                 <button
                   type="button"
@@ -326,23 +639,42 @@ export default function AgreementEditorModal({
           </div>
         )}
 
+        {feedbackBanner && (
+          <div
+            className={`px-6 py-2.5 text-xs font-semibold flex items-center justify-between border-b ${
+              feedbackBanner.type === "success"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                : "bg-rose-50 border-rose-200 text-rose-900"
+            }`}
+          >
+            <span>{feedbackBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackBanner(null)}
+              className="text-[11px] underline ml-4 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Navigation Tabs */}
         <div className="flex border-b border-slate-200 px-6 pt-2 bg-white text-xs font-bold text-slate-600">
           <button
             type="button"
             onClick={() => setActiveTab("terms")}
-            className={`pb-3 px-3 border-b-2 transition ${
+            className={`pb-3 px-3 border-b-2 transition cursor-pointer ${
               activeTab === "terms"
                 ? "border-teal-600 text-teal-800"
                 : "border-transparent hover:text-slate-900"
             }`}
           >
-            1. Core Commercial Terms &amp; Execution
+            1. Lease Dates, Fit-Out &amp; Terms
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("clauses")}
-            className={`pb-3 px-3 border-b-2 transition flex items-center gap-1.5 ${
+            className={`pb-3 px-3 border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === "clauses"
                 ? "border-teal-600 text-teal-800"
                 : "border-transparent hover:text-slate-900"
@@ -358,7 +690,7 @@ export default function AgreementEditorModal({
           <button
             type="button"
             onClick={() => setActiveTab("special")}
-            className={`pb-3 px-3 border-b-2 transition ${
+            className={`pb-3 px-3 border-b-2 transition cursor-pointer ${
               activeTab === "special"
                 ? "border-teal-600 text-teal-800"
                 : "border-transparent hover:text-slate-900"
@@ -369,75 +701,199 @@ export default function AgreementEditorModal({
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-6 overflow-y-auto flex-1 space-y-5">
           {loading ? (
             <div className="py-16 text-center text-slate-500 text-sm">
-              Loading agreement configuration...
+              Loading current contract schedule and terms...
             </div>
           ) : (
             <>
-              {/* TAB 1: CORE COMMERCIAL TERMS */}
               {activeTab === "terms" && (
                 <div className="space-y-5">
-                  <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-3">
-                      Execution Jurisdiction &amp; Corporate Authority
-                    </h3>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Amendment Reason */}
+                  <div className="bg-amber-50/70 p-4 rounded-xl border border-amber-200">
+                    <label className="block text-xs font-bold text-amber-950 mb-1">
+                      Reason for Contract Edit (Audit Trail Note for Admin) *
+                    </label>
+                    <input
+                      type="text"
+                      value={summaryNotes}
+                      onChange={(e) => setSummaryNotes(e.target.value)}
+                      placeholder="e.g. Entered wrong lease start / fit-out days by mistake; updating to actual handover date"
+                      className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                    />
+                  </div>
+
+                  {/* Lease Dates & Fit-out Schedule */}
+                  <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                        <Calendar size={14} className="text-teal-700" />
+                        Lease Dates &amp; Rent-Free Fit-out Moratorium
+                      </h3>
+                      {hasDateOrTermChanges && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                          Modified vs Active Contract
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Execution City *
+                          Lease Start Date (Handover) *
                         </label>
                         <input
-                          type="text"
-                          value={executionCity}
-                          onChange={(e) => setExecutionCity(e.target.value)}
-                          placeholder="e.g. Ahmedabad, Noida, Mumbai"
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          type="date"
+                          value={startDate}
+                          onChange={(e) => handleStartDateChange(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono font-semibold focus:ring-1 focus:ring-teal-500"
                         />
+                        {currentTerms?.start_date && startDate !== currentTerms.start_date && (
+                          <span className="text-[10px] text-indigo-700 font-medium mt-0.5 block">
+                            Was: {currentTerms.start_date}
+                          </span>
+                        )}
                       </div>
+
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          State *
+                          Rent-Free Fit-out (Days)
                         </label>
                         <input
-                          type="text"
-                          value={executionState}
-                          onChange={(e) => setExecutionState(e.target.value)}
-                          placeholder="e.g. Gujarat, Uttar Pradesh, Maharashtra"
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          type="number"
+                          min={0}
+                          value={fitoutPeriodDays}
+                          onChange={(e) => handleFitoutDaysChange(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono font-semibold focus:ring-1 focus:ring-teal-500"
                         />
+                        {currentTerms && Number(fitoutPeriodDays) !== Number(currentTerms.fitout_days) && (
+                          <span className="text-[10px] text-indigo-700 font-medium mt-0.5 block">
+                            Was: {currentTerms.fitout_days} days
+                          </span>
+                        )}
                       </div>
+
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Lessor Board Resolution / Minutes Date (Optional)
+                          Rent Commencement (RCD) *
                         </label>
                         <input
-                          type="text"
-                          value={lessorBoardResolution}
-                          onChange={(e) => setLessorBoardResolution(e.target.value)}
-                          placeholder="e.g. 24th December 2024"
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          type="date"
+                          value={commencementDate}
+                          onChange={(e) => handleCommencementDateChange(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono font-semibold focus:ring-1 focus:ring-teal-500"
                         />
+                        {currentTerms?.commencement_date &&
+                          commencementDate !== currentTerms.commencement_date && (
+                            <span className="text-[10px] text-indigo-700 font-medium mt-0.5 block">
+                              Was: {currentTerms.commencement_date}
+                            </span>
+                          )}
                       </div>
+
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Lessee Board Resolution / PoA Date (Optional)
+                          Lease Expiry Date *
                         </label>
                         <input
-                          type="text"
-                          value={lesseeBoardResolution}
-                          onChange={(e) => setLesseeBoardResolution(e.target.value)}
-                          placeholder="e.g. 15th January 2025"
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          type="date"
+                          value={endDate}
+                          onChange={(e) => setEndDate(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono font-semibold focus:ring-1 focus:ring-teal-500"
                         />
+                        {currentTerms?.end_date && endDate !== currentTerms.end_date && (
+                          <span className="text-[10px] text-indigo-700 font-medium mt-0.5 block">
+                            Was: {currentTerms.end_date}
+                          </span>
+                        )}
                       </div>
+                    </div>
+
+                    <div className="pt-1 flex flex-wrap items-center gap-4">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={camPayableDuringFitout}
+                          onChange={(e) => setCamPayableDuringFitout(e.target.checked)}
+                          className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 w-4 h-4"
+                        />
+                        <span>CAM Payable During Fit-out Period</span>
+                      </label>
+                      <span className="text-[11px] text-slate-500">
+                        {camPayableDuringFitout
+                          ? "(Tenant will be billed CAM + GST during rent-free fit-out)"
+                          : "(Both Base Rent and CAM are ₹0 / waived during fit-out)"}
+                      </span>
                     </div>
                   </div>
 
+                  {/* Live Recalculation Preview Card */}
+                  <div className="bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 text-white rounded-xl p-4 border border-teal-500/30 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-teal-300 flex items-center gap-1.5">
+                        <Sparkles size={13} />
+                        Live Recalculated Lease Impact Preview
+                      </span>
+                      <span className="text-[11px] text-slate-300 font-mono">
+                        Tenure: {liveFinancialPreview.tenure.valid ? liveFinancialPreview.tenure.label : "Check dates"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                      <div className="bg-slate-800/70 p-2.5 rounded-lg border border-slate-700/70">
+                        <span className="text-[10px] text-slate-400 block">Fit-out Window</span>
+                        <strong className="text-white font-mono text-[11px]">
+                          {fitoutPeriodDays > 0 && liveFinancialPreview.fitoutPhase.fitoutEndDate
+                            ? `${startDate} → ${liveFinancialPreview.fitoutPhase.fitoutEndDate}`
+                            : "None (Day 1 Billing)"}
+                        </strong>
+                      </div>
+                      <div className="bg-slate-800/70 p-2.5 rounded-lg border border-slate-700/70">
+                        <span className="text-[10px] text-slate-400 block">Billing Starts (RCD)</span>
+                        <strong className="text-teal-300 font-mono text-[11px]">
+                          {commencementDate || startDate || "—"}
+                        </strong>
+                      </div>
+                      <div className="bg-slate-800/70 p-2.5 rounded-lg border border-slate-700/70">
+                        <span className="text-[10px] text-slate-400 block">Lock-in End Date</span>
+                        <strong className="text-white font-mono text-[11px]">
+                          {liveLockSync.lockInMonths > 0 && liveLockSync.lockInEndDate
+                            ? `${liveLockSync.lockInEndDate} (${liveLockSync.lockInMonths}M)`
+                            : "No Lock-in"}
+                        </strong>
+                      </div>
+                      <div className="bg-slate-800/70 p-2.5 rounded-lg border border-slate-700/70">
+                        <span className="text-[10px] text-slate-400 block">Steady Monthly Gross</span>
+                        <strong className="text-emerald-300 font-mono text-[11px]">
+                          ₹{Math.round(liveFinancialPreview.steadyState.grossInclGst).toLocaleString("en-IN")}/mo
+                        </strong>
+                      </div>
+                    </div>
+
+                    {liveFinancialPreview.escalationSchedule.length > 0 && (
+                      <div className="text-[11px] text-slate-300 pt-1 border-t border-slate-800 flex flex-wrap gap-x-4 gap-y-1">
+                        <span>
+                          First Escalation:{" "}
+                          <strong className="text-white font-mono">
+                            {liveFinancialPreview.escalationSchedule[0].effectiveDate}
+                          </strong>{" "}
+                          → ₹{Math.round(liveFinancialPreview.escalationSchedule[0].monthlyRent).toLocaleString("en-IN")}/mo
+                        </span>
+                        <span>
+                          Total Scheduled Steps:{" "}
+                          <strong className="text-white">
+                            {liveFinancialPreview.escalationSchedule.length}
+                          </strong>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Lock-in, Notice & Escalation Rules */}
                   <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-3">
-                      Enforceability &amp; Financial Stipulations
+                      Lock-in, Escalation &amp; Payment Stipulations
                     </h3>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div>
@@ -446,13 +902,24 @@ export default function AgreementEditorModal({
                         </label>
                         <input
                           type="number"
+                          min={0}
                           value={lockInMonths}
-                          onChange={(e) => setLockInMonths(Number(e.target.value))}
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          onChange={(e) => setLockInMonths(Math.max(0, Number(e.target.value)))}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
                         />
-                        <span className="text-[10px] text-slate-500 mt-1 block">
-                          Mandatory minimum tenure
-                        </span>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Lock-In Anchor
+                        </label>
+                        <select
+                          value={lockInCommencement}
+                          onChange={(e) => setLockInCommencement(e.target.value as "handover" | "rcd")}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
+                        >
+                          <option value="handover">From Lease Handover Start</option>
+                          <option value="rcd">From Rent Commencement (RCD)</option>
+                        </select>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -460,27 +927,52 @@ export default function AgreementEditorModal({
                         </label>
                         <input
                           type="number"
+                          min={0}
                           value={noticePeriodDays}
-                          onChange={(e) => setNoticePeriodDays(Number(e.target.value))}
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          onChange={(e) => setNoticePeriodDays(Math.max(0, Number(e.target.value)))}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
                         />
-                        <span className="text-[10px] text-slate-500 mt-1 block">
-                          Exit written notice window
-                        </span>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Penal Interest Rate (% p.a.)
+                          Escalation Rate (%)
                         </label>
                         <input
                           type="number"
-                          value={penalInterestPct}
-                          onChange={(e) => setPenalInterestPct(Number(e.target.value))}
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          step="0.5"
+                          min={0}
+                          value={escalationPct}
+                          onChange={(e) => setEscalationPct(Math.max(0, Number(e.target.value)))}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
                         />
-                        <span className="text-[10px] text-slate-500 mt-1 block">
-                          Standard commercial is 18% or 24%
-                        </span>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Escalation Frequency
+                        </label>
+                        <select
+                          value={escalationFrequency}
+                          onChange={(e) => setEscalationFrequency(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
+                        >
+                          <option value="Annual">Annual (12M)</option>
+                          <option value="Biannual">Every 2 Years (24M)</option>
+                          <option value="Triennial">Every 3 Years (36M)</option>
+                          <option value="Quarterly">Quarterly (3M)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Escalation Anchor
+                        </label>
+                        <select
+                          value={escalationAnchor}
+                          onChange={(e) => setEscalationAnchor(e.target.value as "start" | "rcd")}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
+                        >
+                          <option value="start">From Lease Start Date</option>
+                          <option value="rcd">From Rent Commencement (RCD)</option>
+                        </select>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -490,19 +982,18 @@ export default function AgreementEditorModal({
                           type="text"
                           value={paymentDueDate}
                           onChange={(e) => setPaymentDueDate(e.target.value)}
-                          placeholder="e.g. 5th day of each month"
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
                         />
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Rent-Free Fitout Days
+                          Penal Interest Rate (% p.a.)
                         </label>
                         <input
                           type="number"
-                          value={fitoutPeriodDays}
-                          onChange={(e) => setFitoutPeriodDays(Number(e.target.value))}
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          value={penalInterestPct}
+                          onChange={(e) => setPenalInterestPct(Number(e.target.value))}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
                         />
                       </div>
                       <div>
@@ -513,25 +1004,48 @@ export default function AgreementEditorModal({
                           type="number"
                           value={carParkingSlots}
                           onChange={(e) => setCarParkingSlots(Number(e.target.value))}
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
                         />
                       </div>
                     </div>
                   </div>
 
+                  {/* Execution & Stamp Duty */}
                   <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-3">
-                      Stamp Duty &amp; Stamping Options
+                      Execution Jurisdiction &amp; Stamp Duty
                     </h3>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Stamp Duty &amp; Registration Expense Sharing
+                          Execution City
+                        </label>
+                        <input
+                          type="text"
+                          value={executionCity}
+                          onChange={(e) => setExecutionCity(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          State
+                        </label>
+                        <input
+                          type="text"
+                          value={executionState}
+                          onChange={(e) => setExecutionState(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Stamp Duty &amp; Registration Sharing
                         </label>
                         <select
                           value={stampDutySharing}
                           onChange={(e) => setStampDutySharing(e.target.value)}
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 focus:border-teal-500 bg-white"
+                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
                         >
                           <option value="Shared equally (50:50) between Lessor and Lessee">
                             Shared equally (50:50) between Lessor and Lessee (Standard)
@@ -550,10 +1064,10 @@ export default function AgreementEditorModal({
                             type="checkbox"
                             checked={eStampReserveSpace}
                             onChange={(e) => setEStampReserveSpace(e.target.checked)}
-                            className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 w-4 h-4"
+                            className="rounded border-slate-300 text-teal-600 w-4 h-4"
                           />
                           <span className="text-xs font-medium text-slate-800">
-                            Reserve 100mm Top Space on Page 1 for Non-Judicial e-Stamp Paper Franking
+                            Reserve 100mm Top Space for e-Stamp Paper
                           </span>
                         </label>
                       </div>
@@ -582,10 +1096,9 @@ export default function AgreementEditorModal({
                     </button>
                   </div>
 
-                  {/* Quick Preset Badges */}
                   <div className="p-3 bg-teal-50/60 rounded-xl border border-teal-100">
                     <span className="text-[11px] font-bold text-teal-900 block mb-1.5">
-                      ⚡ Quick Add Institutional Presets:
+                      Institutional Presets:
                     </span>
                     <div className="flex flex-wrap gap-2">
                       {PRESET_CLAUSES.map((p, idx) => (
@@ -605,16 +1118,13 @@ export default function AgreementEditorModal({
                     <div className="py-12 text-center border-2 border-dashed border-slate-200 rounded-xl">
                       <FileText size={32} className="mx-auto text-slate-300 mb-2" />
                       <p className="text-xs font-semibold text-slate-600">No custom clauses added yet</p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Click &ldquo;Add Blank Clause&rdquo; or pick one of the institutional presets above.
-                      </p>
                     </div>
                   ) : (
                     <div className="space-y-3">
                       {customClauses.map((clause, idx) => (
                         <div
                           key={idx}
-                          className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2 relative group"
+                          className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2"
                         >
                           <div className="flex items-center justify-between gap-3">
                             <span className="text-xs font-bold text-teal-900 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
@@ -623,32 +1133,25 @@ export default function AgreementEditorModal({
                             <button
                               type="button"
                               onClick={() => handleRemoveClause(idx)}
-                              className="text-slate-400 hover:text-rose-600 p-1 transition"
-                              title="Delete clause"
+                              className="text-slate-400 hover:text-rose-600 p-1 transition cursor-pointer"
                             >
                               <Trash2 size={14} />
                             </button>
                           </div>
-
-                          <div>
-                            <input
-                              type="text"
-                              value={clause.clauseTitle}
-                              onChange={(e) => handleUpdateClause(idx, "clauseTitle", e.target.value)}
-                              placeholder="Clause Title (e.g. Facade Branding & Signage)"
-                              className="w-full px-3 py-1.5 text-xs font-bold text-slate-800 border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
-                            />
-                          </div>
-
-                          <div>
-                            <textarea
-                              rows={3}
-                              value={clause.clauseText}
-                              onChange={(e) => handleUpdateClause(idx, "clauseText", e.target.value)}
-                              placeholder="Detailed legal covenant text..."
-                              className="w-full px-3 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500 leading-relaxed"
-                            />
-                          </div>
+                          <input
+                            type="text"
+                            value={clause.clauseTitle}
+                            onChange={(e) => handleUpdateClause(idx, "clauseTitle", e.target.value)}
+                            placeholder="Clause Title"
+                            className="w-full px-3 py-1.5 text-xs font-bold text-slate-800 border border-slate-300 rounded-lg"
+                          />
+                          <textarea
+                            rows={3}
+                            value={clause.clauseText}
+                            onChange={(e) => handleUpdateClause(idx, "clauseText", e.target.value)}
+                            placeholder="Detailed legal covenant text..."
+                            className="w-full px-3 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg leading-relaxed"
+                          />
                         </div>
                       ))}
                     </div>
@@ -662,7 +1165,7 @@ export default function AgreementEditorModal({
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">Bespoke Operational Conditions</h3>
                     <p className="text-xs text-slate-500">
-                      Enter any specific landlord representations, building-specific guidelines, or handover condition protocols.
+                      Enter any specific landlord representations, building-specific guidelines, or handover protocols.
                     </p>
                   </div>
 
@@ -670,8 +1173,8 @@ export default function AgreementEditorModal({
                     rows={8}
                     value={specialConditions}
                     onChange={(e) => setSpecialConditions(e.target.value)}
-                    placeholder="e.g. Landlord warrants that the building holds valid Fire Safety NOC #FS-2024-884. Water supply shall be provided uninterrupted through dual municipal borewell pipelines..."
-                    className="w-full p-3 text-xs border border-slate-300 rounded-xl focus:ring-1 focus:ring-teal-500 leading-relaxed text-slate-800"
+                    placeholder="e.g. Landlord warrants valid Fire Safety NOC..."
+                    className="w-full p-3 text-xs border border-slate-300 rounded-xl leading-relaxed text-slate-800"
                   />
                 </div>
               )}
@@ -680,35 +1183,37 @@ export default function AgreementEditorModal({
         </div>
 
         {/* Modal Footer Actions */}
-        <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handlePreviewPdf}
-              className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
-            >
-              <ExternalLink size={13} />
-              Preview Agreement Deed (PDF)
-            </button>
-          </div>
+        <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handlePreviewPdf}
+            className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+          >
+            <ExternalLink size={13} />
+            Preview Revised Deed (PDF)
+          </button>
 
           <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 transition"
+              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 transition cursor-pointer"
             >
-              Cancel
+              Close
             </button>
 
             <button
               type="button"
               onClick={handleSubmitForApproval}
-              disabled={saving}
+              disabled={saving || loading}
               className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs rounded-xl transition shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Send size={13} />
-              {saving ? "Submitting..." : "Submit Revision for Admin Approval"}
+              {saving
+                ? "Submitting..."
+                : status === "pending_admin_approval"
+                  ? "Update Amendment Request"
+                  : "Submit Change Request for Admin Approval"}
             </button>
           </div>
         </div>

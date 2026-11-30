@@ -1,10 +1,16 @@
+// Property registry and rent-roll API route
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { supabase } from "@/lib/supabase";
-import { property, building, space, contract, occupant, properties, invoice, contractCharge } from "@/db/schema";
+import { property, building, space, contract, occupant, properties, invoice, contractCharge, users } from "@/db/schema";
 import { validateRequiredFields, validatePanFormat, validateGstinFormat, validateCinFormat, validatePincodeFormat, validatePhoneFormat } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
+import { ensureLegacyPropertyRecord, ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
+import {
+  mergePropertyDelegationMeta,
+  parsePropertyDelegationMeta,
+  resolveWorkspaceDelegationScope,
+} from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc, or, ilike, inArray } from "drizzle-orm";
 import { getCleanPrefixFromName } from "@/app/api/rent-roll/properties/generate-code/route";
 
@@ -18,16 +24,21 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const query = searchParams.get("query");
     const propertyType = searchParams.get("property_type");
 
     const conditions = [
-      eq(property.org_id, auth.orgId),
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(property.org_id, scope.authorizedOrgIds)
+          : eq(property.org_id, auth.orgId),
       sql`${property.deleted_at} IS NULL`,
     ];
     if (propertyType) conditions.push(eq(property.property_type, propertyType as any));
-    if (!auth.isPortfolioRole && auth.clientAccountId) {
+    if (!scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(property.client_account_id, auth.clientAccountId));
     }
     if (query) {
@@ -40,21 +51,84 @@ export async function GET(req: Request) {
       );
     }
 
-    const list = await db
+    const rawList = await db
       .select()
       .from(property)
       .where(and(...conditions))
       .orderBy(desc(property.created_at));
 
+    const list = rawList.filter((p) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: p.org_id,
+        propertyId: p.id,
+      })
+    );
+
+    const parsedEntries = list.map((p) => {
+      let meta: any = {};
+      if (p.source_row_id && typeof p.source_row_id === "string" && p.source_row_id.startsWith("{")) {
+        try {
+          meta = JSON.parse(p.source_row_id);
+        } catch {}
+      }
+      const delMeta = parsePropertyDelegationMeta(p.source_row_id);
+      return { p, meta, delMeta };
+    });
+
+    const pendingManagerEmails = Array.from(
+      new Set(
+        parsedEntries
+          .filter(
+            ({ delMeta, meta }) =>
+              delMeta.has_delegated_manager &&
+              delMeta.manager_email &&
+              (delMeta.manager_status || meta.manager_status) !== "active"
+          )
+          .map(({ delMeta }) => delMeta.manager_email as string)
+      )
+    );
+
+    const activatedUsersByEmail = new Map<string, string | null>();
+    if (pendingManagerEmails.length > 0) {
+      try {
+        const matchedUsers = await db
+          .select({
+            email: users.email,
+            passwordHash: users.passwordHash,
+            updatedAt: users.updatedAt,
+            createdAt: users.createdAt,
+          })
+          .from(users)
+          .where(inArray(users.email, pendingManagerEmails));
+
+        for (const u of matchedUsers) {
+          if (u.passwordHash && u.passwordHash !== "INVITED_DELEGATION") {
+            activatedUsersByEmail.set(
+              u.email.toLowerCase(),
+              u.updatedAt?.toISOString() || u.createdAt?.toISOString() || null
+            );
+          }
+        }
+      } catch (uErr) {
+        console.warn("[properties] Delegated user activation check notice:", uErr);
+      }
+    }
+
     return NextResponse.json({
       success: true,
-      data: list.map((p) => {
-        let meta: any = {};
-        if (p.source_row_id && typeof p.source_row_id === "string" && p.source_row_id.startsWith("{")) {
-          try {
-            meta = JSON.parse(p.source_row_id);
-          } catch {}
-        }
+      data: parsedEntries.map(({ p, meta, delMeta }) => {
+        const activatedAtFromUsers =
+          delMeta.manager_email ? activatedUsersByEmail.get(delMeta.manager_email) : undefined;
+        const resolvedManagerStatus =
+          delMeta.manager_status ||
+          meta.manager_status ||
+          (activatedAtFromUsers !== undefined ? "active" : null);
+        const resolvedActivatedAt =
+          delMeta.invite_activated_at ||
+          meta.invite_activated_at ||
+          activatedAtFromUsers ||
+          null;
+
         return {
           ...p,
           ownership_type: meta.ownership_type || null,
@@ -68,6 +142,21 @@ export async function GET(req: Request) {
           default_fitout_days: meta.default_fitout_days || "60",
           workstations_count: meta.workstations_count || null,
           cabins_count: meta.cabins_count || null,
+          is_delegated: p.org_id !== auth.orgId,
+          has_delegated_manager: delMeta.has_delegated_manager,
+          manager_name: delMeta.manager_name,
+          manager_email: delMeta.manager_email,
+          manager_phone: delMeta.manager_phone,
+          manager_type: delMeta.manager_type,
+          manager_rights: delMeta.manager_rights,
+          delegation_scope: delMeta.delegation_scope,
+          managed_tenant_names: delMeta.managed_tenant_names,
+          managed_floors: delMeta.managed_floors,
+          settlement_type: delMeta.settlement_type,
+          fee_rate_pct: delMeta.fee_rate_pct,
+          rights_config: delMeta.rights_config,
+          manager_status: resolvedManagerStatus,
+          invite_activated_at: resolvedActivatedAt,
           is_pending_deletion: Boolean(meta.pending_deletion),
           pending_deletion_reason: meta.reason || null,
           pending_deletion_requested_at: meta.requested_at || null,
@@ -340,6 +429,17 @@ export async function POST(req: Request) {
       meta.default_fitout_days = body.default_fitout_days || meta.default_fitout_days || "60";
       if (body.workstations_count !== undefined) meta.workstations_count = body.workstations_count;
       if (body.cabins_count !== undefined) meta.cabins_count = body.cabins_count;
+      meta = mergePropertyDelegationMeta(JSON.stringify(meta), {
+        has_delegated_manager: body.has_delegated_manager,
+        manager_name: body.manager_name,
+        manager_email: body.manager_email,
+        manager_type: body.manager_type,
+        manager_rights: body.manager_rights,
+        delegation_scope: body.delegation_scope,
+        managed_tenant_names: body.managed_tenant_names,
+        managed_floors: body.managed_floors,
+        clear_delegation: body.clear_delegation,
+      });
 
       const [updated] = await db
         .update(property)
@@ -360,6 +460,10 @@ export async function POST(req: Request) {
         })
         .where(eq(property.id, existing.id))
         .returning();
+
+      if (updated?.id) {
+        await ensureLegacyPropertyRecord(updated.id);
+      }
 
       return NextResponse.json({ success: true, data: updated, isExisting: true }, { status: 200 });
     }
@@ -403,19 +507,31 @@ export async function POST(req: Request) {
 
     await ensureTenantOrgRecord(orgId, clientAccountId, auth.userEmail);
 
-    const metaObj = {
-      ownership_type: body.ownership_type || null,
-      spv_name: body.spv_name || null,
-      pan: body.pan || null,
-      cin: body.cin || null,
-      gstin: body.gstin || null,
-      contact_name: body.primary_contact_name || body.contact_name || null,
-      contact_phone: body.primary_contact_phone || body.contact_phone || null,
-      fitout_condition: body.fitout_condition || "Warm Shell",
-      default_fitout_days: body.default_fitout_days || "60",
-      workstations_count: body.workstations_count || null,
-      cabins_count: body.cabins_count || null,
-    };
+    const metaObj = mergePropertyDelegationMeta(
+      JSON.stringify({
+        ownership_type: body.ownership_type || null,
+        spv_name: body.spv_name || null,
+        pan: body.pan || null,
+        cin: body.cin || null,
+        gstin: body.gstin || null,
+        contact_name: body.primary_contact_name || body.contact_name || null,
+        contact_phone: body.primary_contact_phone || body.contact_phone || null,
+        fitout_condition: body.fitout_condition || "Warm Shell",
+        default_fitout_days: body.default_fitout_days || "60",
+        workstations_count: body.workstations_count || null,
+        cabins_count: body.cabins_count || null,
+      }),
+      {
+        has_delegated_manager: body.has_delegated_manager,
+        manager_name: body.manager_name,
+        manager_email: body.manager_email,
+        manager_type: body.manager_type,
+        manager_rights: body.manager_rights,
+        delegation_scope: body.delegation_scope,
+        managed_tenant_names: body.managed_tenant_names,
+        managed_floors: body.managed_floors,
+      }
+    );
 
     const [inserted] = await db
       .insert(property)
@@ -454,6 +570,10 @@ export async function POST(req: Request) {
         },
       })
       .returning();
+
+    if (inserted?.id) {
+      await ensureLegacyPropertyRecord(inserted.id);
+    }
 
     // Auto-provision building and space so Property/Space Registry and Rent Roll matrix are populated immediately
     // RR-21: Do NOT auto-provision phantom Tower 1 if property has multiple buildings (campus) or if towers/buildings are configured!

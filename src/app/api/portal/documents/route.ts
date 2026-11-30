@@ -6,7 +6,8 @@ import {
   contract_document,
 } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc, or, ilike } from "drizzle-orm";
+import { authorizePortalMutation, resolvePortalOccupant } from "@/lib/rent-roll/portal-occupant";
+import { eq, and, sql, desc, or } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
@@ -15,59 +16,14 @@ export async function GET(req: NextRequest) {
     const requestedOccupantId = searchParams.get("occupant_id");
     const requestedEmail = searchParams.get("email");
 
-    const isTenant = auth.role === "occupant" || auth.role === "tenant";
-    let occupantId = requestedOccupantId;
-
-    if (isTenant) {
-      // Find occupant record belonging strictly to this tenant
-      const [myOcc] = await db
-        .select({ id: occupant.id })
-        .from(occupant)
-        .where(
-          and(
-            eq(occupant.org_id, auth.orgId),
-            or(
-              eq(occupant.id, auth.userId),
-              auth.userEmail ? ilike(occupant.email, auth.userEmail) : sql`FALSE`
-            )!,
-            sql`${occupant.deleted_at} IS NULL`
-          )
-        )
-        .limit(1);
-
-      if (!myOcc) {
-        return NextResponse.json({ success: true, documents: [] });
-      }
-
-      if (requestedOccupantId && requestedOccupantId !== myOcc.id) {
-        return NextResponse.json({ error: "Access denied to requested documents" }, { status: 403 });
-      }
-      occupantId = myOcc.id;
-    } else {
-      if (!occupantId && requestedEmail) {
-        const [occByEmail] = await db
-          .select({ id: occupant.id })
-          .from(occupant)
-          .where(
-            and(
-              eq(occupant.org_id, auth.orgId),
-              ilike(occupant.email, requestedEmail.trim()),
-              sql`${occupant.deleted_at} IS NULL`
-            )
-          )
-          .limit(1);
-        if (occByEmail) occupantId = occByEmail.id;
-      }
-
-      if (!occupantId && auth.orgId) {
-        const [firstOcc] = await db
-          .select({ id: occupant.id })
-          .from(occupant)
-          .where(and(eq(occupant.org_id, auth.orgId), sql`${occupant.deleted_at} IS NULL`))
-          .limit(1);
-        occupantId = firstOcc?.id;
-      }
+    const resolved = await resolvePortalOccupant(req, auth, {
+      requestedOccupantId,
+      requestedEmail,
+    });
+    if (resolved.forbidden) {
+      return NextResponse.json({ error: "Access denied to requested documents" }, { status: 403 });
     }
+    const occupantId = resolved.occupantId;
 
     if (!occupantId) {
       return NextResponse.json({ success: true, documents: [] });
@@ -169,11 +125,30 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing required document fields" }, { status: 400 });
     }
 
+    const authz = await authorizePortalMutation(req, auth, {
+      contractId: contract_id,
+    });
+    if (!authz.allowed) {
+      return NextResponse.json({ error: authz.error || "Access denied" }, { status: authz.status });
+    }
+
+    const [targetContract] = await db
+      .select({
+        org_id: contract.org_id,
+        client_account_id: contract.client_account_id,
+      })
+      .from(contract)
+      .where(eq(contract.id, contract_id))
+      .limit(1);
+
+    const docOrgId = targetContract?.org_id || auth.orgId;
+    const docClientId = targetContract?.client_account_id || auth.clientAccountId || docOrgId;
+
     const [newDoc] = await db
       .insert(contract_document)
       .values({
-        org_id: auth.orgId,
-        client_account_id: auth.clientAccountId || auth.orgId,
+        org_id: docOrgId,
+        client_account_id: docClientId,
         contract_id: contract_id,
         doc_type: doc_type || "other",
         file_name: file_name,

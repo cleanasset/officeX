@@ -53,8 +53,8 @@ export default function LeaseRenewalsPipelinePage() {
         headers: getClientAuthHeaders(),
       });
       const json = await res.json();
-      if (json.success || json.leases) {
-        setLeases(json.leases || []);
+      if (json.success || json.leases || json.data) {
+        setLeases(json.leases || json.data || []);
       }
     } catch (e) {
       console.error("Failed to load renewal pipeline:", e);
@@ -95,6 +95,7 @@ export default function LeaseRenewalsPipelinePage() {
       setActingId(lease.id);
       const res = await fetch(`/api/contracts/${lease.id}/notice`, {
         method: "POST",
+        headers: { ...getClientAuthHeaders() },
       });
       const json = await res.json();
       if (json.success) {

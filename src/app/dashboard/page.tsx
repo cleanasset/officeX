@@ -77,6 +77,13 @@ function WorkspaceHubContent() {
   const [rentRollPropertyName, setRentRollPropertyName] = useState<string>("");
   const [activeLeaseCount, setActiveLeaseCount] = useState<number>(0);
 
+  // Pillar 3 / Tenant Self-Service Portal Entitlement (Strictly visible ONLY for invited tenants)
+  const [tenantAccess, setTenantAccess] = useState<{
+    is_tenant: boolean;
+    primary_occupant_id: string | null;
+    occupants: Array<{ id: string; occupant_name: string; property_name: string | null; unit_name: string | null }>;
+  } | null>(null);
+
   // Pillar 2: Office Marketplace State
   const [hasMarketplaceListings, setHasMarketplaceListings] = useState<boolean>(false);
   const [listingsCount, setListingsCount] = useState<number>(0);
@@ -238,6 +245,16 @@ function WorkspaceHubContent() {
                 setHasMarketplaceListings(true);
                 setListingsCount(1);
               }
+            }
+          }
+        } catch {}
+
+        try {
+          const meRes = await fetch("/api/users/me", { headers: authHeaders });
+          if (meRes.ok) {
+            const meData = await meRes.json();
+            if (meData?.tenant_access) {
+              setTenantAccess(meData.tenant_access);
             }
           }
         } catch {}
@@ -526,6 +543,68 @@ function WorkspaceHubContent() {
           </div>
         )}
 
+        {/* Corporate Tenant Dashboard Access (Strictly visible ONLY when user holds an active tenant invite) */}
+        {tenantAccess?.is_tenant && (
+          <div className="mb-8 p-5 rounded-3xl bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-900 border border-indigo-700/60 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4 animate-fadeIn">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-indigo-500/25 text-indigo-300 border border-indigo-400/30 flex items-center justify-center shrink-0">
+                <Users size={22} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-indigo-200 px-2.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30">
+                    Active Tenant Portal
+                  </span>
+                  {tenantAccess.occupants?.[0]?.property_name && (
+                    <span className="text-xs font-bold text-indigo-200">
+                      {tenantAccess.occupants[0].property_name}
+                      {tenantAccess.occupants[0].unit_name ? ` · ${tenantAccess.occupants[0].unit_name}` : ""}
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-base font-black text-white mt-1">
+                  Tenant Self-Service Lease Portal ({tenantAccess.occupants?.[0]?.occupant_name || "Active Lease"})
+                </h3>
+                <p className="text-xs text-slate-300">
+                  Access your rent invoices, receipts, active lease contract, or raise support disputes. You can also explore FM Marketplace, Office Marketplace, or SaaS tools below for your own properties.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const occId = tenantAccess.primary_occupant_id;
+                const portalUrl = occId ? `/portal?occupant_id=${encodeURIComponent(occId)}` : "/portal";
+                if (typeof window !== "undefined") {
+                  localStorage.setItem("officex_role_key", "tenant");
+                  sessionStorage.setItem("officex_role_key", "tenant");
+                  localStorage.setItem("officex_user_role", "Tenant Occupant");
+                  document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
+                  if (occId) {
+                    localStorage.setItem("officex_tenant_occupant_id", occId);
+                    document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occId)}; path=/; max-age=604800; SameSite=Lax`;
+                  }
+                }
+                try {
+                  await fetch("/api/session/context", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      workspace_url: portalUrl,
+                      role: "Tenant Occupant",
+                    }),
+                  });
+                } catch {}
+                router.push(portalUrl);
+              }}
+              className="px-5 py-3 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-black text-xs flex items-center gap-2 shrink-0 transition shadow-md cursor-pointer"
+            >
+              <span>Open Tenant Dashboard</span>
+              <ArrowRight size={14} />
+            </button>
+          </div>
+        )}
+
         {/* ══════════════════════════════════════════════════════════════════════════
             VIEW 1: SAAS MODULES ONLY (Selected when coming from /operate)
             ══════════════════════════════════════════════════════════════════════════ */}
@@ -737,13 +816,6 @@ function WorkspaceHubContent() {
                       className="text-teal-700 hover:text-teal-900 hover:underline"
                     >
                       Rent Roll &amp; Operations →
-                    </Link>
-                    <span className="text-slate-300">·</span>
-                    <Link
-                      href="/properties/tenants"
-                      className="text-slate-600 hover:text-slate-900 hover:underline"
-                    >
-                      Tenants →
                     </Link>
                     <span className="text-slate-300">·</span>
                     <Link

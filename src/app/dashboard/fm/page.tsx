@@ -183,7 +183,7 @@ export default function FacilityManagerDashboardPage() {
         <div>
           <div className="flex items-center gap-2">
             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-100 text-cyan-800 border border-cyan-200 uppercase tracking-wider">
-              §S-03 Facility Manager Spec
+              Facility Operations Desk
             </span>
             <span className="text-xs text-slate-500 font-medium">
               Operations & Technical Services Desk
@@ -203,14 +203,14 @@ export default function FacilityManagerDashboardPage() {
             className="px-3.5 py-1.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-bold shadow-sm shadow-[#0F8B7D]/20 transition-all flex items-center gap-1.5 cursor-pointer"
           >
             <Gauge size={14} />
-            <span>Enter Meter Readings (§S-31)</span>
+            <span>Enter Meter Readings</span>
           </Link>
           <Link
-            href="/properties/rent-roll?tab=cam-pools"
+            href="/operate/cam-pools"
             className="px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold shadow-2xs transition-colors flex items-center gap-1.5"
           >
             <Layers size={14} />
-            <span>CAM Pools & True-Up (§5.11)</span>
+            <span>CAM Pools & True-Up</span>
           </Link>
         </div>
       </div>
@@ -232,7 +232,7 @@ export default function FacilityManagerDashboardPage() {
             <h4 className="text-xs font-bold text-slate-900 flex items-center gap-2">
               <span>FM Scope Guard Active</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-100 text-cyan-800 border border-cyan-200 font-bold">
-                §5.14 Compliant
+                Role Protected
               </span>
             </h4>
             <p className="text-[11px] text-slate-600 mt-0.5">
@@ -252,7 +252,7 @@ export default function FacilityManagerDashboardPage() {
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 border border-cyan-200">
-                  §2.6 Clean Workspace
+                  Clean Workspace
                 </span>
                 <h3 className="text-sm font-bold text-slate-900">Zero Technical FM Tasks Pending</h3>
               </div>
@@ -269,7 +269,7 @@ export default function FacilityManagerDashboardPage() {
               <span>Log Meter Reading</span>
             </button>
             <Link
-              href="/properties/rent-roll?tab=cam-pools"
+              href="/operate/cam-pools"
               className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition"
             >
               Configure CAM Pool
@@ -452,7 +452,7 @@ export default function FacilityManagerDashboardPage() {
             </p>
           </div>
           <Link
-            href="/properties/rent-roll?tab=cam-pools"
+            href="/operate/cam-pools"
             className="text-xs font-bold text-[#0F8B7D] hover:underline"
           >
             CAM Pool Configuration →
@@ -466,7 +466,7 @@ export default function FacilityManagerDashboardPage() {
             Set up cost allocation pools (HVAC, Security, Common Utilities) to apportion operational expenses across tenant rent roll units.
           </p>
           <Link
-            href="/properties/rent-roll?tab=cam-pools"
+            href="/operate/cam-pools"
             className="mt-3 inline-block px-3.5 py-1.5 bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
           >
             + Configure CAM Pools

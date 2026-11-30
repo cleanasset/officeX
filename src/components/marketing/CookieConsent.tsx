@@ -1,42 +1,64 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useSyncExternalStore } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { ShieldCheck, X } from "lucide-react";
+import { isClientSuperAdminSync } from "@/lib/auth-storage";
+
+const CONSENT_STORAGE_KEY = "officex_dpdp_consent";
+const consentListeners = new Set<() => void>();
+
+function subscribeCookieConsent(callback: () => void): () => void {
+  consentListeners.add(callback);
+  if (typeof window === "undefined") {
+    return () => {
+      consentListeners.delete(callback);
+    };
+  }
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === CONSENT_STORAGE_KEY) {
+      callback();
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    consentListeners.delete(callback);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function getCookieConsentSnapshot(): boolean {
+  if (isClientSuperAdminSync()) return false;
+  try {
+    return !window.localStorage.getItem(CONSENT_STORAGE_KEY);
+  } catch {
+    return false;
+  }
+}
+
+function saveConsentDecision(decision: "accepted" | "declined"): void {
+  try {
+    window.localStorage.setItem(CONSENT_STORAGE_KEY, decision);
+  } catch {
+    // ignore storage failures
+  }
+  consentListeners.forEach((listener) => listener());
+}
 
 export default function CookieConsent() {
-  const [show, setShow] = useState(false);
+  const pathname = usePathname();
+  const isAdminRoute = pathname === "/admin" || Boolean(pathname?.startsWith("/admin/"));
+  const shouldShowConsent = useSyncExternalStore(
+    subscribeCookieConsent,
+    getCookieConsentSnapshot,
+    () => false
+  );
 
-  useEffect(() => {
-    try {
-      const consent = localStorage.getItem("officex_dpdp_consent");
-      if (!consent) {
-        setShow(true);
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
+  if (isAdminRoute || !shouldShowConsent) return null;
 
-  const handleAccept = () => {
-    try {
-      localStorage.setItem("officex_dpdp_consent", "accepted");
-    } catch {
-      // ignore
-    }
-    setShow(false);
-  };
-
-  const handleDecline = () => {
-    try {
-      localStorage.setItem("officex_dpdp_consent", "declined");
-    } catch {
-      // ignore
-    }
-    setShow(false);
-  };
-
-  if (!show) return null;
+  const handleAccept = () => saveConsentDecision("accepted");
+  const handleDecline = () => saveConsentDecision("declined");
 
   return (
     <aside

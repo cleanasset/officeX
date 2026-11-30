@@ -3,7 +3,8 @@ import { db } from "@/db";
 import { space, building, property } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
 /**
  * RR-CONT-11, §S-13: Spaces CRUD
@@ -15,17 +16,20 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const buildingId = searchParams.get("building_id");
     const occupancyStatus = searchParams.get("occupancy_status");
 
     const conditions = [
-      eq(space.org_id, auth.orgId),
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : inArray(space.org_id, scope.authorizedOrgIds),
       sql`${space.deleted_at} IS NULL`,
     ];
     if (buildingId) conditions.push(eq(space.building_id, buildingId));
     if (occupancyStatus) conditions.push(eq(space.occupancy_status, occupancyStatus as any));
-    if (!auth.isPortfolioRole && auth.clientAccountId) {
+    if (!scope.hasDelegatedAccess && !auth.isSuperAdmin && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(space.client_account_id, auth.clientAccountId));
     }
 
@@ -42,9 +46,18 @@ export async function GET(req: Request) {
       .where(and(...conditions))
       .orderBy(desc(space.created_at));
 
+    const filteredList = list.filter((l) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: l.space.org_id,
+        propertyId: l.property_id,
+        floorName: l.space.floor_name,
+        spaceName: l.space.space_name,
+      })
+    );
+
     return NextResponse.json({
       success: true,
-      data: list.map(l => {
+      data: filteredList.map(l => {
         let meta: any = {};
         if (l.space.source_row_id && typeof l.space.source_row_id === "string" && l.space.source_row_id.startsWith("{")) {
           try {

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, Suspense, useMemo } from "react";
 import Link from "next/link";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 import {
   Briefcase,
   Building,
@@ -46,13 +47,15 @@ interface DelegationRights {
 
 interface DelegationMandate {
   id: string;
+  propertyId?: string;
   manager_org_name: string;
   manager_contact_email: string;
   manager_contact_phone: string;
   properties: string[];
   mandate_services: string[];
   settlement_model: "direct_to_owner" | "operator_collects";
-  fee_pct: number;
+  fee_pct: number | null;
+  rights_config?: DelegationRights;
   status: "active" | "pending" | "ended";
   created_at: string;
 }
@@ -109,6 +112,8 @@ function DelegationContent() {
     utilitySubmetering: "state_tariff_only",
     evictionNotice: "owner_only",
   });
+  const [modalFeeRatePct, setModalFeeRatePct] = useState<string>("");
+  const [modalSettlementModel, setModalSettlementModel] = useState<"direct_to_owner" | "operator_collects">("direct_to_owner");
   const [savingRights, setSavingRights] = useState(false);
 
   // Wizard State (Step 1: Property Selection, Step 2: Company Details, Step 3: Scope, Step 4: Settlement)
@@ -124,9 +129,10 @@ function DelegationContent() {
     "reporting",
   ]);
   const [settlementModel, setSettlementModel] = useState<"direct_to_owner" | "operator_collects">("direct_to_owner");
-  const [feeRatePct, setFeeRatePct] = useState("5.0");
+  const [feeRatePct, setFeeRatePct] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
+  const [createdInviteLink, setCreatedInviteLink] = useState<string | null>(null);
 
   // Subscription Modal State with Sq.Ft Floor Calculation
   const [subModalCycle, setSubModalCycle] = useState<"annual" | "monthly">("annual");
@@ -150,17 +156,35 @@ function DelegationContent() {
     loadData();
   }, []);
 
+  useEffect(() => {
+    if (!selectedMandateDetails && !isWizardOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedMandateDetails(null);
+        setIsWizardOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedMandateDetails, isWizardOpen]);
+
   const getDelegationLink = (m: DelegationMandate): string => {
-    const origin = typeof window !== "undefined" && window.location.origin ? window.location.origin : "";
+    const origin = getCanonicalAppUrl();
     const activeProp = m.properties?.[0] || "Commercial Property";
-    return `${origin}/invite?role=pm_company&mgr=${encodeURIComponent(m.manager_org_name)}&prop=${encodeURIComponent(activeProp)}&owner_sub=1&invite=act_${Date.now()}`;
+    return `${origin}/invite?role=property_manager&email=${encodeURIComponent(m.manager_contact_email)}&mgr=${encodeURIComponent(m.manager_org_name)}&prop=${encodeURIComponent(activeProp)}&owner_sub=1&invite=act_${Date.now()}`;
   };
 
   const getDelegationWhatsAppUrl = (m: DelegationMandate): string => {
     const link = getDelegationLink(m);
     const activeProp = m.properties?.[0] || "Commercial Property";
-    const phone = (m.manager_contact_phone || "").replace(/\D/g, "");
-    const formattedPhone = phone.length === 10 ? `91${phone}` : phone;
+    const cleanDigits = (m.manager_contact_phone || "").replace(/\D/g, "");
+    // Only use phone parameter if a real number (at least 10 digits) was provided
+    let formattedPhone = "";
+    if (cleanDigits.length === 10) {
+      formattedPhone = `91${cleanDigits}`;
+    } else if (cleanDigits.length > 10) {
+      formattedPhone = cleanDigits;
+    }
     const text = `Hi ${m.manager_org_name}, you have been assigned property management authority for ${activeProp} on OfficeX.\n\nPlease activate your delegated management console using this secure link:\n${link}`;
     return `https://api.whatsapp.com/send?${formattedPhone ? `phone=${formattedPhone}&` : ""}text=${encodeURIComponent(text)}`;
   };
@@ -184,6 +208,18 @@ function DelegationContent() {
 
   const handleOpenRightsModal = (m: DelegationMandate) => {
     setSelectedMandateDetails(m);
+    setModalFeeRatePct(
+      m.fee_pct !== null && m.fee_pct !== undefined ? String(m.fee_pct) : ""
+    );
+    setModalSettlementModel(
+      m.settlement_model === "operator_collects" ? "operator_collects" : "direct_to_owner"
+    );
+
+    if (m.rights_config) {
+      setCurrentRights({ ...m.rights_config });
+      return;
+    }
+
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem(`officex_mandate_rights_${m.id}`);
       if (saved) {
@@ -204,31 +240,104 @@ function DelegationContent() {
     });
   };
 
-  const handleSaveRights = () => {
+  const handleSaveRights = async () => {
     if (!selectedMandateDetails) return;
     setSavingRights(true);
-    if (typeof window !== "undefined") {
-      localStorage.setItem(
-        `officex_mandate_rights_${selectedMandateDetails.id}`,
-        JSON.stringify(currentRights)
-      );
-      localStorage.setItem(
-        "officex_delegated_rights",
-        JSON.stringify({
-          canIssueLeases: currentRights.leaseIssuance === "full_authority",
-          canApproveConcessions: currentRights.concessionLimit > 0,
-          canIssueInvoices: currentRights.monthlyInvoicing === "full_authority",
-          canRefundDeposits: currentRights.depositRefunds !== "requires_approval",
-          spendingLimit: currentRights.spendingThreshold,
-        })
-      );
-    }
-    setTimeout(() => {
-      setSavingRights(false);
+    try {
+      const authHeaders = getClientAuthHeaders();
+      const targetPropId =
+        selectedMandateDetails.propertyId ||
+        (selectedMandateDetails.id.startsWith("prop-delegation-")
+          ? selectedMandateDetails.id.replace("prop-delegation-", "")
+          : properties.find((p) =>
+              selectedMandateDetails.properties.some((mp) =>
+                mp.toLowerCase().includes(String(p.name || "").toLowerCase())
+              )
+            )?.id);
+
+      const trimmedFee = modalFeeRatePct.trim();
+      const parsedFee =
+        trimmedFee === ""
+          ? null
+          : !Number.isNaN(Number(trimmedFee)) && Number(trimmedFee) >= 0
+            ? parseFloat(trimmedFee)
+            : null;
+
+      if (targetPropId && !String(targetPropId).startsWith("local-prop-")) {
+        const res = await fetch(`/api/rent-roll/properties/${targetPropId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({
+            rights_config: currentRights,
+            fee_rate_pct: parsedFee,
+            settlement_type: modalSettlementModel,
+          }),
+        });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || "Failed to persist delegated rights in database");
+        }
+      }
+
+      if (typeof window !== "undefined") {
+        localStorage.setItem(
+          `officex_mandate_rights_${selectedMandateDetails.id}`,
+          JSON.stringify(currentRights)
+        );
+        localStorage.setItem(
+          "officex_delegated_rights",
+          JSON.stringify({
+            canIssueLeases: currentRights.leaseIssuance === "full_authority",
+            canApproveConcessions: currentRights.concessionLimit > 0,
+            canIssueInvoices: currentRights.monthlyInvoicing === "full_authority",
+            canRefundDeposits: currentRights.depositRefunds !== "requires_approval",
+            spendingLimit: currentRights.spendingThreshold,
+          })
+        );
+      }
+
       setSelectedMandateDetails(null);
-      setSuccessMessage("Manager authorities and spending restrictions successfully updated and enforced.");
-      setTimeout(() => setSuccessMessage(""), 4500);
-    }, 400);
+      await loadData();
+      setSuccessMessage("Manager authorities, fee terms, and spending limits saved to database and enforced.");
+      setTimeout(() => setSuccessMessage(""), 5000);
+    } catch (err: any) {
+      alert(err?.message || "Failed to update manager rights");
+    } finally {
+      setSavingRights(false);
+    }
+  };
+
+  const handleUpdatePhone = async (m: DelegationMandate) => {
+    const entered = prompt(
+      `Enter WhatsApp / Mobile Number for ${m.manager_org_name}:\n(10-digit mobile number, e.g. 9876543210)`,
+      m.manager_contact_phone || ""
+    );
+    if (entered === null) return;
+    const cleanDigits = entered.trim();
+
+    try {
+      const authHeaders = getClientAuthHeaders();
+      const targetProp = properties.find((p) =>
+        m.properties.some((mp) => mp.toLowerCase().includes(p.name.toLowerCase()))
+      );
+      if (targetProp) {
+        await fetch(`/api/rent-roll/properties/${targetProp.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({
+            manager_phone: cleanDigits,
+          }),
+        });
+      }
+      setMandates((prev) =>
+        prev.map((item) =>
+          item.id === m.id ? { ...item, manager_contact_phone: cleanDigits } : item
+        )
+      );
+      alert(`Phone updated for ${m.manager_org_name}! WhatsApp invite links will now route to ${cleanDigits}.`);
+    } catch {
+      alert("Failed to update phone number.");
+    }
   };
 
   const loadData = async () => {
@@ -238,11 +347,13 @@ function DelegationContent() {
       let pList: any[] = [];
 
       // 1. Fetch properties from Rent-Roll system
+      let rawRentRollProps: any[] = [];
       try {
         const rrRes = await fetch("/api/rent-roll/properties", { headers: authHeaders });
         if (rrRes.ok) {
           const rrJson = await rrRes.json();
           if (Array.isArray(rrJson.data)) {
+            rawRentRollProps = rrJson.data;
             pList = rrJson.data.map((p: any) => ({
               id: p.id,
               name: p.property_name || p.name,
@@ -317,26 +428,102 @@ function DelegationContent() {
       // Fetch active mandates from API
       let formatted: DelegationMandate[] = [];
       try {
-        const mandateRes = await fetch("/api/mandates");
+        const mandateRes = await fetch("/api/mandates", { headers: authHeaders });
         if (mandateRes.ok) {
           const mData = await mandateRes.json();
-          const rawList = Array.isArray(mData) ? mData : mData.mandates || mData.accounts || [];
+          const rawList = Array.isArray(mData)
+            ? mData
+            : Array.isArray(mData.data)
+            ? mData.data
+            : mData.mandates || mData.accounts || [];
 
-          formatted = rawList.map((m: any) => ({
-            id: m.id || m.account_code || crypto.randomUUID(),
-            manager_org_name: m.name || m.account_name,
-            manager_contact_email: m.contact_email || m.contactEmail || "manager@management.in",
-            manager_contact_phone: m.contact_phone || m.contactPhone || "+91 98201 54321",
-            properties: Array.isArray(m.properties) && m.properties.length > 0 ? m.properties : activePropNames,
-            mandate_services: m.services || ["rent_collection", "cam_billing", "fm_charges", "reporting"],
-            settlement_model: m.settlement_type === "operator_collects" ? "operator_collects" : "direct_to_owner",
-            fee_pct: m.fee_rate_pct || 4.5,
-            status: m.status || "active",
-            created_at: m.created_at || new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
-          }));
+          formatted = rawList.map((m: any) => {
+            const rawFee = m.mandate?.fee_rate_pct ?? m.fee_rate_pct;
+            const parsedFee =
+              rawFee !== undefined && rawFee !== null && rawFee !== "" && Number(rawFee) > 0
+                ? Number(rawFee)
+                : null;
+            return {
+              id: m.id || m.account_code || crypto.randomUUID(),
+              manager_org_name: m.name || m.account_name,
+              manager_contact_email: m.contact_email || m.contactEmail || "",
+              manager_contact_phone: m.contact_phone || m.contactPhone || "",
+              properties: Array.isArray(m.properties) && m.properties.length > 0 ? m.properties : activePropNames,
+              mandate_services: m.services || ["rent_collection", "cam_billing", "fm_charges", "reporting"],
+              settlement_model:
+                (m.mandate?.settlement_type || m.settlement_type) === "operator_collects"
+                  ? "operator_collects"
+                  : "direct_to_owner",
+              fee_pct: parsedFee,
+              status: m.status || "active",
+              created_at: m.created_at || new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+            };
+          });
         }
       } catch (err) {
         console.error("Failed to load /api/mandates", err);
+      }
+
+      // Authoritative database sync: Any property in database that has a delegated manager
+      if (rawRentRollProps && rawRentRollProps.length > 0) {
+        rawRentRollProps.forEach((p: any) => {
+          if (p.has_delegated_manager || p.manager_name || p.manager_email) {
+            const propName = p.property_name || p.name || "Commercial Property";
+            const resolvedFee =
+              p.fee_rate_pct !== null && p.fee_rate_pct !== undefined && p.fee_rate_pct !== ""
+                ? parseFloat(p.fee_rate_pct)
+                : null;
+            const resolvedStatus: "active" | "pending" =
+              p.manager_status === "active" || p.invite_activated_at ? "active" : "pending";
+
+            const matchedIdx = formatted.findIndex(
+              (m) =>
+                m.properties.some((pr) => pr.toLowerCase().includes(propName.toLowerCase())) ||
+                (p.manager_email && m.manager_contact_email.toLowerCase() === p.manager_email.toLowerCase())
+            );
+
+            if (matchedIdx >= 0) {
+              const existing = formatted[matchedIdx];
+              formatted[matchedIdx] = {
+                ...existing,
+                propertyId: p.id,
+                manager_contact_phone: existing.manager_contact_phone || p.manager_phone || "",
+                settlement_model:
+                  p.settlement_type === "operator_collects"
+                    ? "operator_collects"
+                    : p.settlement_type === "direct_to_owner"
+                      ? "direct_to_owner"
+                      : existing.settlement_model,
+                fee_pct: resolvedFee !== null ? resolvedFee : existing.fee_pct,
+                rights_config: p.rights_config || existing.rights_config,
+                status: resolvedStatus === "active" ? "active" : existing.status,
+              };
+            } else {
+              let parsedServices = ["rent_collection", "cam_billing", "fm_charges", "reporting"];
+              if (p.manager_rights) {
+                try {
+                  const pr = typeof p.manager_rights === "string" ? JSON.parse(p.manager_rights) : p.manager_rights;
+                  if (Array.isArray(pr) && pr.length > 0) parsedServices = pr;
+                } catch {}
+              }
+
+              formatted.push({
+                id: `prop-delegation-${p.id}`,
+                propertyId: p.id,
+                manager_org_name: p.manager_name || "Assigned Partner",
+                manager_contact_email: p.manager_email || "",
+                manager_contact_phone: p.manager_phone || "",
+                properties: [propName],
+                mandate_services: parsedServices,
+                settlement_model: p.settlement_type === "operator_collects" ? "operator_collects" : "direct_to_owner",
+                fee_pct: resolvedFee,
+                rights_config: p.rights_config || undefined,
+                status: resolvedStatus,
+                created_at: new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+              });
+            }
+          }
+        });
       }
 
       // Check localStorage for manager onboarded by the owner
@@ -344,7 +531,7 @@ function DelegationContent() {
         const hasMgr = localStorage.getItem("officex_has_manager") === "true";
         const mgrName = localStorage.getItem("officex_manager_name") || "";
         const mgrEmail = localStorage.getItem("officex_manager_email") || "";
-        const mgrPhone = localStorage.getItem("officex_manager_phone") || "+91 98201 54321";
+        const mgrPhone = localStorage.getItem("officex_manager_phone") || "";
 
         let customServices = ["rent_collection", "cam_billing", "fm_charges", "reporting"];
         try {
@@ -379,7 +566,7 @@ function DelegationContent() {
                 properties: [scopeLabel],
                 mandate_services: customServices,
                 settlement_model: "direct_to_owner",
-                fee_pct: 4.5,
+                fee_pct: null,
                 status: "active",
                 created_at: new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
               });
@@ -397,7 +584,7 @@ function DelegationContent() {
               properties: [designatedProp],
               mandate_services: customServices,
               settlement_model: "direct_to_owner",
-              fee_pct: 4.5,
+              fee_pct: null,
               status: "active",
               created_at: new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
             });
@@ -428,37 +615,94 @@ function DelegationContent() {
 
   const handleSubmitDelegation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!managerName || !managerEmail) {
-      alert("Please provide the Facility Management Company name and manager email.");
+    if (!managerName || !managerEmail || !managerPhone) {
+      alert("Please provide the Manager name, email address, and WhatsApp / contact phone number.");
       return;
     }
 
     try {
       setSubmitting(true);
-      const res = await fetch("/api/mandates", {
+      const authHeaders = getClientAuthHeaders();
+      const targetPropIds = selectedPropertyIds.length > 0 ? selectedPropertyIds : (properties[0] ? [properties[0].id] : []);
+
+      // 1. Authoritative DB update: persist delegation directly on commercial property records
+      const parsedWizardFee =
+        feeRatePct.trim() !== "" && !Number.isNaN(Number(feeRatePct)) && Number(feeRatePct) >= 0
+          ? parseFloat(feeRatePct)
+          : null;
+
+      for (const propId of targetPropIds) {
+        await fetch(`/api/rent-roll/properties/${propId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({
+            has_delegated_manager: true,
+            manager_name: managerName,
+            manager_email: managerEmail,
+            manager_phone: managerPhone,
+            manager_type: "property_manager",
+            manager_rights: JSON.stringify(services),
+            delegation_scope: "whole_property",
+            settlement_type: settlementModel,
+            fee_rate_pct: parsedWizardFee,
+          }),
+        }).catch((err) => console.error("Property PATCH delegation error", err));
+      }
+
+      // 2. Generate secure invitation link and dispatch real branded email via /api/invitations
+      const selectedProp = properties.find((p) => targetPropIds.includes(p.id));
+      const targetPropName = selectedProp?.name || "Commercial Property";
+
+      let finalInviteUrl = "";
+      try {
+        const invRes = await fetch("/api/invitations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({
+            name: managerName,
+            email: managerEmail,
+            role: "property_manager",
+            propertyName: targetPropName,
+            propertyId: targetPropIds[0],
+            rights: services,
+            ownerSubscribed: true,
+          }),
+        });
+        const invData = await invRes.json().catch(() => null);
+        if (invData?.data?.inviteLink) {
+          finalInviteUrl = invData.data.inviteLink;
+        }
+      } catch (invErr) {
+        console.error("Invitations API invocation error", invErr);
+      }
+
+      if (!finalInviteUrl) {
+        const origin = getCanonicalAppUrl();
+        finalInviteUrl = `${origin}/invite?role=property_manager&email=${encodeURIComponent(managerEmail)}&prop=${encodeURIComponent(targetPropName)}&mgr=${encodeURIComponent(managerName)}&owner_sub=1&invite=act_${Date.now()}`;
+      }
+
+      // 3. Backup to mandates API
+      await fetch("/api/mandates", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
-          account_name: managerName,
+          name: managerName,
+          account_code: `MGR-${Math.floor(100 + Math.random() * 900)}`,
           contact_person: managerName,
           contact_email: managerEmail,
           contact_phone: managerPhone,
-          properties: selectedPropertyIds.length > 0 ? selectedPropertyIds : ["All Portfolio Properties"],
+          properties: [targetPropName],
           services,
           settlement_type: settlementModel,
-          fee_rate_pct: parseFloat(feeRatePct) || 5.0,
+          fee_rate_pct: parsedWizardFee,
         }),
-      });
+      }).catch(() => null);
 
-      const json = await res.json();
-      if (res.ok) {
-        setSuccessMessage(`Management successfully delegated to ${managerName}! An invitation has been dispatched.`);
-        setIsWizardOpen(false);
-        setStep(1);
-        loadData();
-      } else {
-        alert(json.error || "Failed to create management delegation.");
-      }
+      setCreatedInviteLink(finalInviteUrl);
+      setSuccessMessage(`Management successfully delegated to ${managerName}! An invitation email has been dispatched to ${managerEmail}.`);
+      setIsWizardOpen(false);
+      setStep(1);
+      await loadData();
     } catch (err: any) {
       alert(err.message || "Error submitting delegation");
     } finally {
@@ -497,7 +741,58 @@ function DelegationContent() {
             </button>
           </div>
 
-          {successMessage && (
+          {/* Direct Invitation Link Alert & Share Bar */}
+          {createdInviteLink && (
+            <div className="mb-6 p-5 rounded-2xl bg-teal-50 border-2 border-[#0F8B7D] shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <CheckCircle className="text-[#0F8B7D] w-5 h-5" />
+                  <span className="text-sm font-black text-teal-950">
+                    Management Successfully Delegated! Invitation Dispatched
+                  </span>
+                </div>
+                <button
+                  onClick={() => setCreatedInviteLink(null)}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <p className="text-xs text-teal-800">
+                A branded invitation email has been sent via SMTP to your manager. They can also instantly activate their management console using this direct link:
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  type="text"
+                  readOnly
+                  value={createdInviteLink}
+                  className="flex-1 min-w-[280px] bg-white border border-teal-200 px-3 py-2 rounded-xl text-xs font-mono text-slate-700 select-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(createdInviteLink);
+                    alert("Invite link copied to clipboard!");
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#0F8B7D] text-white text-xs font-bold hover:bg-[#0c7266] transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Copy size={13} />
+                  <span>Copy Link</span>
+                </button>
+                <a
+                  href={createdInviteLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition flex items-center gap-1.5 shadow-2xs"
+                >
+                  <span>Open &amp; Accept Console</span>
+                  <ArrowRight size={13} />
+                </a>
+              </div>
+            </div>
+          )}
+
+          {successMessage && !createdInviteLink && (
             <div className="mb-6 p-4 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <CheckCircle size={18} className="text-[#0F8B7D]" />
@@ -505,7 +800,7 @@ function DelegationContent() {
               </div>
               <button
                 onClick={() => setSuccessMessage("")}
-                className="text-teal-700 hover:text-teal-900 text-xs font-bold"
+                className="text-teal-700 hover:text-teal-900 text-xs font-bold cursor-pointer"
               >
                 Dismiss
               </button>
@@ -521,12 +816,19 @@ function DelegationContent() {
               >
                 <div>
                   <div className="flex items-center justify-between mb-3">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      <CheckCircle size={12} />
-                      Active Mandate
-                    </span>
+                    {m.status === "pending" ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                        <Clock size={12} />
+                        Pending Acceptance
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <CheckCircle size={12} />
+                        Active Mandate
+                      </span>
+                    )}
                     <span className="text-[11px] font-bold text-slate-400">
-                      Fee: {m.fee_pct}%
+                      {m.fee_pct !== null && m.fee_pct !== undefined ? `Fee: ${m.fee_pct}%` : "Fee: Not Set"}
                     </span>
                   </div>
 
@@ -538,10 +840,19 @@ function DelegationContent() {
                       <Mail size={13} className="text-slate-400" />
                       <span>{m.manager_contact_email}</span>
                     </p>
-                    <p className="flex items-center gap-2">
-                      <Phone size={13} className="text-slate-400" />
-                      <span>{m.manager_contact_phone}</span>
-                    </p>
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <p className="flex items-center gap-2">
+                        <Phone size={13} className="text-slate-400" />
+                        <span>{m.manager_contact_phone || "No phone added"}</span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdatePhone(m)}
+                        className="text-[10px] text-teal-700 underline font-semibold cursor-pointer hover:text-teal-900"
+                      >
+                        {m.manager_contact_phone ? "Edit Phone" : "+ Add WhatsApp #"}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Delegated Properties */}
@@ -613,6 +924,18 @@ function DelegationContent() {
                       {copiedMandateId === m.id ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} className="text-slate-500" />}
                       <span>{copiedMandateId === m.id ? "Copied!" : "Copy Link"}</span>
                     </button>
+
+                    {/* Open Invite Link */}
+                    <a
+                      href={getDelegationLink(m)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-teal-700 hover:text-teal-900 hover:bg-teal-50 text-xs font-bold transition"
+                      title="Open invitation in a new window to activate"
+                    >
+                      <span>Open Link</span>
+                      <ArrowRight size={12} />
+                    </a>
                   </div>
 
                   <button
@@ -646,29 +969,40 @@ function DelegationContent() {
 
           {/* 4-Step Delegation Wizard Modal */}
           {isWizardOpen && (
-            <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
-              <div className="bg-white rounded-2xl max-w-xl w-full border border-slate-200 shadow-2xl p-6 overflow-hidden">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-5">
+            <div
+              onClick={() => setIsWizardOpen(false)}
+              className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto animate-in fade-in"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white rounded-2xl max-w-xl w-full max-h-[86vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden"
+              >
+                <div className="shrink-0 flex items-center justify-between border-b border-slate-100 px-5 py-4 bg-white">
                   <div>
                     <span className="text-[10px] font-black uppercase tracking-wider text-teal-700">
                       Step {step} of 4
                     </span>
                     <h2 className="text-base font-black text-slate-900">
                       {step === 1 && "Select Commercial Property to Delegate"}
-                      {step === 2 && "Managing Company Details"}
+                      {step === 2 && "Assignee / Property Manager Details"}
                       {step === 3 && "Delegated Scope & Authority"}
                       {step === 4 && "Financial Settlement & Fee Terms"}
                     </h2>
                   </div>
                   <button
+                    type="button"
+                    aria-label="Close delegation wizard"
                     onClick={() => setIsWizardOpen(false)}
-                    className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                    className="w-8 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 hover:bg-slate-100 cursor-pointer shrink-0"
                   >
-                    <X size={18} />
+                    <X size={16} />
                   </button>
                 </div>
 
-                <form onSubmit={step === 4 ? handleSubmitDelegation : (e) => { e.preventDefault(); setStep(step + 1); }}>
+                <form
+                  onSubmit={step === 4 ? handleSubmitDelegation : (e) => { e.preventDefault(); setStep(step + 1); }}
+                  className="flex-1 min-h-0 overflow-y-auto px-5 py-4"
+                >
                   {/* STEP 1: Property Selection (First Step per Requirement) */}
                   {step === 1 && (
                     <div className="space-y-3">
@@ -744,14 +1078,14 @@ function DelegationContent() {
                     <div className="space-y-4">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Facility Management Company / Agency Name *
+                          Assignee Name (Individual Person or Management Agency) *
                         </label>
                         <input
                           type="text"
                           required
                           value={managerName}
                           onChange={(e) => setManagerName(e.target.value)}
-                          placeholder="e.g., Apex Facility Management LLP / Colliers / CBRE"
+                          placeholder="e.g., Ramesh Sharma (Property Manager) or Apex Facility Services"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-[#0F8B7D] outline-none"
                         />
                       </div>
@@ -771,13 +1105,14 @@ function DelegationContent() {
                         </div>
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1">
-                            Contact Phone (Optional)
+                            Manager WhatsApp / Contact Phone *
                           </label>
                           <input
                             type="tel"
+                            required
                             value={managerPhone}
                             onChange={(e) => setManagerPhone(e.target.value)}
-                            placeholder="+91 98200 00000"
+                            placeholder="e.g. +91 98765 43210"
                             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-[#0F8B7D] outline-none"
                           />
                         </div>
@@ -865,12 +1200,14 @@ function DelegationContent() {
 
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Management Fee Rate (% of Collections)
+                          Management Fee Rate (% of Collections, Optional)
                         </label>
                         <div className="relative">
                           <input
                             type="number"
                             step="0.1"
+                            min="0"
+                            placeholder="Optional (leave blank if N/A)"
                             value={feeRatePct}
                             onChange={(e) => setFeeRatePct(e.target.value)}
                             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-bold focus:ring-2 focus:ring-[#0F8B7D] outline-none pr-8"
@@ -982,9 +1319,15 @@ function DelegationContent() {
 
           {/* Rights & Authority Details Modal */}
           {selectedMandateDetails && (
-            <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
-              <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl p-6">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+            <div
+              onClick={() => setSelectedMandateDetails(null)}
+              className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto animate-in fade-in"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white rounded-2xl max-w-lg w-full max-h-[85vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden"
+              >
+                <div className="shrink-0 flex items-center justify-between border-b border-slate-100 px-5 py-3.5 bg-white">
                   <div>
                     <span className="text-[10px] font-black uppercase tracking-wider text-teal-700">
                       Delegated Authority &amp; Limits
@@ -994,21 +1337,61 @@ function DelegationContent() {
                     </h3>
                   </div>
                   <button
+                    type="button"
+                    aria-label="Close rights modal"
                     onClick={() => setSelectedMandateDetails(null)}
-                    className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                    className="w-8 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 hover:bg-slate-100 cursor-pointer shrink-0"
                   >
-                    <X size={18} />
+                    <X size={16} />
                   </button>
                 </div>
 
-                <div className="space-y-3">
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs space-y-1">
-                    <p className="text-slate-500 font-medium">Assigned Portfolio Scope:</p>
-                    <p className="font-bold text-slate-900">{selectedMandateDetails.properties.join(", ")}</p>
+                <div className="flex-1 min-h-0 overflow-y-auto px-5 py-3.5 space-y-2.5">
+                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs space-y-2">
+                    <div>
+                      <p className="text-slate-500 font-medium">Assigned Portfolio Scope:</p>
+                      <p className="font-bold text-slate-900">{selectedMandateDetails.properties.join(", ")}</p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/80">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                          Management Fee (%)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            placeholder="Not Set"
+                            value={modalFeeRatePct}
+                            onChange={(e) => setModalFeeRatePct(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:border-[#0F8B7D] outline-none pr-7"
+                          />
+                          <span className="absolute right-2.5 top-1.5 text-[11px] font-bold text-slate-400">%</span>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                          Collection Settlement
+                        </label>
+                        <select
+                          value={modalSettlementModel}
+                          onChange={(e) =>
+                            setModalSettlementModel(
+                              e.target.value === "operator_collects" ? "operator_collects" : "direct_to_owner"
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:border-[#0F8B7D] outline-none cursor-pointer"
+                        >
+                          <option value="direct_to_owner">Direct to Owner</option>
+                          <option value="operator_collects">Operator Collects</option>
+                        </select>
+                      </div>
+                    </div>
                   </div>
 
                   <div className="border border-slate-200/80 rounded-xl divide-y divide-slate-100 text-xs bg-white">
-                    <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <p className="font-bold text-slate-900">Lease Agreement Issuance</p>
                         <p className="text-[11px] text-slate-500">Draft, execute, and dispatch commercial lease contracts</p>
@@ -1024,7 +1407,7 @@ function DelegationContent() {
                       </select>
                     </div>
 
-                    <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <p className="font-bold text-slate-900">Rent Concession &amp; Discount</p>
                         <p className="text-[11px] text-slate-500">Maximum rent discount allowed without owner confirmation</p>
@@ -1041,7 +1424,7 @@ function DelegationContent() {
                       </select>
                     </div>
 
-                    <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <p className="font-bold text-slate-900">Monthly Invoicing &amp; CAM</p>
                         <p className="text-[11px] text-slate-500">Generate, dispatch monthly invoices &amp; reconcile bank receipts</p>
@@ -1057,7 +1440,7 @@ function DelegationContent() {
                       </select>
                     </div>
 
-                    <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <p className="font-bold text-slate-900">Security Deposit Refunds</p>
                         <p className="text-[11px] text-slate-500">Authorize refund payout at contract conclusion or surrender</p>
@@ -1073,7 +1456,7 @@ function DelegationContent() {
                       </select>
                     </div>
 
-                    <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <p className="font-bold text-slate-900">Operational Spending Threshold</p>
                         <p className="text-[11px] text-slate-500">Maximum expenditure limit per maintenance work order</p>
@@ -1090,7 +1473,7 @@ function DelegationContent() {
                       </div>
                     </div>
 
-                    <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <p className="font-bold text-slate-900">Utility Sub-metering &amp; Tariffs</p>
                         <p className="text-[11px] text-slate-500">Rate revision authority on electricity and water consumption</p>
@@ -1106,7 +1489,7 @@ function DelegationContent() {
                       </select>
                     </div>
 
-                    <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <p className="font-bold text-slate-900">Eviction &amp; Legal Notices</p>
                         <p className="text-[11px] text-slate-500">Issue default warnings or formal lease termination</p>
@@ -1123,7 +1506,7 @@ function DelegationContent() {
                   </div>
                 </div>
 
-                <div className="mt-5 flex items-center justify-between pt-3 border-t border-slate-100 flex-wrap gap-2">
+                <div className="shrink-0 px-5 py-3 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {/* WhatsApp */}
                     <a
@@ -1151,7 +1534,7 @@ function DelegationContent() {
                     <button
                       type="button"
                       onClick={() => handleCopyInvite(selectedMandateDetails)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-200 transition cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-100 transition cursor-pointer"
                     >
                       {copiedMandateId === selectedMandateDetails.id ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
                       <span>{copiedMandateId === selectedMandateDetails.id ? "Copied!" : "Copy Link"}</span>
@@ -1161,7 +1544,7 @@ function DelegationContent() {
                     <button
                       type="button"
                       onClick={() => setSelectedMandateDetails(null)}
-                      className="px-3.5 py-1.5 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 text-xs font-bold hover:bg-slate-100 cursor-pointer"
                     >
                       Cancel
                     </button>

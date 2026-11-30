@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { contract, space } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql } from "drizzle-orm";
+import { contract, space, building, property, occupant } from "@/db/schema";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  resolveWorkspaceDelegationScope,
+  resolvePropertyRightsForScope,
+} from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 /**
  * POST /api/contracts/[id]/terminate
@@ -15,7 +19,11 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const body = await req.json();
 
@@ -27,20 +35,65 @@ export async function POST(
       remarks = "",
     } = body;
 
-    // Fetch existing contract
-    const [existing] = await db
-      .select()
+    // Fetch existing contract within authorized orgs + delegated properties
+    const [existingRow] = await db
+      .select({
+        contract: contract,
+        property_id: property.id,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
+        occupant_name: occupant.occupant_name,
+      })
       .from(contract)
+      .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
       .where(
         and(
           eq(contract.id, id),
-          eq(contract.org_id, auth.orgId),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(contract.org_id, scope.authorizedOrgIds)
+              : eq(contract.org_id, auth.orgId),
           sql`${contract.deleted_at} IS NULL`
         )
-      );
+      )
+      .limit(1);
 
-    if (!existing) {
+    if (!existingRow) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
+
+    const existing = existingRow.contract;
+    if (
+      !auth.isSuperAdmin &&
+      !scope.canAccessPropertyRecord({
+        recordOrgId: existing.org_id,
+        propertyId: existingRow.property_id,
+        occupantName: existingRow.occupant_name,
+        floorName: existingRow.floor_name,
+        spaceName: existingRow.space_name,
+      })
+    ) {
+      return NextResponse.json({ error: "Forbidden: Contract access denied" }, { status: 403 });
+    }
+
+    const pmRights = resolvePropertyRightsForScope(scope, {
+      propertyId: existingRow.property_id,
+      recordOrgId: existing.org_id,
+      isSuperAdmin: auth.isSuperAdmin,
+    });
+
+    if (pmRights?.evictionNotice === "owner_only") {
+      return NextResponse.json(
+        {
+          error:
+            "Owner Reserved Only: Formal lease termination and eviction notices are reserved for the Property Owner.",
+        },
+        { status: 403 }
+      );
     }
 
     if (existing.contract_status === "terminated") {

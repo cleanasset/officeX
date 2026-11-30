@@ -34,7 +34,7 @@
   "crons": [
     {
       "path": "/api/cron/rent-roll-billing",
-      "schedule": "0 0 1 * *"
+      "schedule": "0 * * * *"
     }
   ]
 }

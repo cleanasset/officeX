@@ -25,6 +25,7 @@ import MobileBottomNav from "@/components/MobileBottomNav";
 import PropertyHierarchyModal from "@/components/rent-roll/PropertyHierarchyModal";
 import ContractDetailDrawer from "@/components/rent-roll/ContractDetailDrawer";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePermission } from "@/lib/rent-roll/use-permission";
 
 function formatINR(val: number) {
   if (!val || isNaN(val)) return "₹0";
@@ -38,6 +39,7 @@ function formatINR(val: number) {
 }
 
 export default function ContractsPage() {
+  const { homeDashboard } = usePermission();
   const [contracts, setContracts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -113,7 +115,7 @@ export default function ContractsPage() {
   });
 
   const totalMonthlyBaseRent = filteredContracts.reduce(
-    (acc, c) => acc + (Number(c.monthly_base_rent || c.base_rent || 0) || 0),
+    (acc, c) => acc + (Number(c.monthly_base_rent || c.monthly_rent || c.base_rent_rate || c.base_rent || 0) || 0),
     0
   );
   const totalArea = filteredContracts.reduce(
@@ -135,7 +137,7 @@ export default function ContractsPage() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
               <div>
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">
-                  <Link href="/dashboard/owner" className="hover:text-teal-700 transition flex items-center gap-1">
+                  <Link href={homeDashboard} className="hover:text-teal-700 transition flex items-center gap-1">
                     <ArrowLeft size={13} />
                     <span>Workspace Dashboard</span>
                   </Link>
@@ -274,7 +276,7 @@ export default function ContractsPage() {
                             {Number(c.chargeable_area_sqft || c.area_sqft || 0).toLocaleString("en-IN")} sq.ft
                           </td>
                           <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                            {formatINR(Number(c.monthly_base_rent || c.base_rent || 0))}
+                            {formatINR(Number(c.monthly_base_rent || c.monthly_rent || c.base_rent_rate || c.base_rent || 0))}
                           </td>
                           <td className="py-3 px-4 text-slate-600">
                             <div>{c.start_date || "—"} to {c.end_date || "—"}</div>
@@ -284,7 +286,7 @@ export default function ContractsPage() {
                           </td>
                           <td className="py-3 px-4">
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              {c.status || "Active"}
+                              {String(c.contract_status || c.status || "active").replace(/_/g, " ")}
                             </span>
                           </td>
                           <td className="py-3 px-4 text-right">

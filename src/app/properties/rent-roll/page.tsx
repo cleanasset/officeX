@@ -68,6 +68,7 @@ import MeterReadingsModal from "@/components/rent-roll/MeterReadingsModal";
 import CamPoolModal from "@/components/rent-roll/CamPoolModal";
 import SeatCountModal from "@/components/rent-roll/SeatCountModal";
 import { getClientAuthHeaders, isUserSubscribedSync } from "@/lib/auth-storage";
+import { stripPropertyPrefix } from "@/lib/rent-roll/format-space-label";
 
 export default function RentRollRegisterPage() {
   const router = useRouter();
@@ -171,6 +172,14 @@ export default function RentRollRegisterPage() {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const viewParam = params.get("view");
+      const tabParam = params.get("tab");
+      if (tabParam === "meter-readings") {
+        setMetersOpen(true);
+      } else if (tabParam === "collections") {
+        setPaymentsOpen(true);
+      } else if (tabParam === "cam-pools") {
+        setCamPoolOpen(true);
+      }
       if (viewParam === "current" || viewParam === "contracted" || viewParam === "forecast") {
         setCurrentView(viewParam);
       } else {
@@ -227,7 +236,7 @@ export default function RentRollRegisterPage() {
               localStorage.removeItem("officex_rentroll_subscribed");
             }
           })
-          .catch(() => {});
+          .catch(() => { });
       }
 
       localStorage.setItem("officex_rentroll_onboarded", "true");
@@ -319,7 +328,7 @@ export default function RentRollRegisterPage() {
         setIsSnapshotLocked(Boolean(data.snapshot.isLocked));
         setSnapshotData(data.snapshot);
       }
-    } catch {}
+    } catch { }
   }
 
   async function handleToggleSnapshotLock() {
@@ -799,17 +808,16 @@ export default function RentRollRegisterPage() {
                   {registerData?.summary?.exceptions_count || 0}
                 </p>
                 <span
-                  className={`text-[11px] font-medium block mt-1 ${
-                    (registerData?.summary?.total_outstanding_arrears || 0) > 0
+                  className={`text-[11px] font-medium block mt-1 ${(registerData?.summary?.total_outstanding_arrears || 0) > 0
                       ? "text-rose-600 font-bold"
                       : "text-emerald-700 font-semibold"
-                  }`}
+                    }`}
                 >
                   {isLeasing
                     ? "Arrears Flagged"
                     : (registerData?.summary?.total_outstanding_arrears || 0) > 0
-                    ? `₹${Number(registerData?.summary?.total_outstanding_arrears || 0).toLocaleString("en-IN")} arrears`
-                    : "Clear (₹0 arrears)"}
+                      ? `₹${Number(registerData?.summary?.total_outstanding_arrears || 0).toLocaleString("en-IN")} arrears`
+                      : "Clear (₹0 arrears)"}
                 </span>
               </div>
             </div>
@@ -828,11 +836,10 @@ export default function RentRollRegisterPage() {
                       }
                       setCurrentView("current");
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                      currentView === "current"
+                    className={`px-3.5 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${currentView === "current"
                         ? "bg-white text-slate-900 shadow-xs font-bold"
                         : "text-slate-600 hover:text-slate-900"
-                    }`}
+                      }`}
                   >
                     {mounted && !isUserSubscribed && <Lock size={12} className="text-amber-700" />}
                     <span>{mounted && !isUserSubscribed ? "Rent Roll (Locked)" : "Institutional Rent Roll"}</span>
@@ -840,11 +847,10 @@ export default function RentRollRegisterPage() {
 
                   <button
                     onClick={() => setCurrentView("contracted")}
-                    className={`px-3.5 py-1.5 rounded-lg transition cursor-pointer ${
-                      currentView === "contracted"
+                    className={`px-3.5 py-1.5 rounded-lg transition cursor-pointer ${currentView === "contracted"
                         ? "bg-white text-slate-900 shadow-xs font-bold"
                         : "text-slate-600 hover:text-slate-900"
-                    }`}
+                      }`}
                   >
                     <span>Property &amp; Lease Registry</span>
                   </button>
@@ -857,11 +863,10 @@ export default function RentRollRegisterPage() {
                       }
                       setCurrentView("forecast");
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                      currentView === "forecast"
+                    className={`px-3.5 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${currentView === "forecast"
                         ? "bg-white text-slate-900 shadow-xs font-bold"
                         : "text-slate-600 hover:text-slate-900"
-                    }`}
+                      }`}
                   >
                     {mounted && !isUserSubscribed && <Lock size={12} className="text-amber-700" />}
                     <span>{mounted && !isUserSubscribed ? "Forecast (Locked)" : "Forecast (+ Deals Weighted)"}</span>
@@ -937,6 +942,28 @@ export default function RentRollRegisterPage() {
                 </div>
               </div>
 
+              {/* View Mode Context Helper Banner */}
+              <div className="px-4 py-2 bg-slate-50/90 border-b border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-slate-800">
+                    {currentView === "current" && "Institutional Rent Roll"}
+                    {currentView === "contracted" && "Property & Lease Registry"}
+                    {currentView === "forecast" && "Revenue Forecast"}
+                  </span>
+                  <span className="text-slate-300 hidden sm:inline">·</span>
+                  <span className="text-[11px] text-slate-500">
+                    {currentView === "current" && `Verified in-place cash flow as of ${asOfDate}. Excludes prospective deals and future uncommenced leases.`}
+                    {currentView === "contracted" && `Complete registry of active & future executed leases (${registerData?.summary?.active_contracts_count || 0} active, 0 future).`}
+                    {currentView === "forecast" && `Active commitments + weighted prospective pipeline deals (${registerData?.summary?.forecast_deals_count || 0} active pipeline deals).`}
+                  </span>
+                </div>
+                {currentView === "forecast" && (registerData?.summary?.forecast_deals_count || 0) === 0 && (
+                  <span className="text-[11px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 font-medium">
+                    0 pipeline deals in CRM — matches contracted base
+                  </span>
+                )}
+              </div>
+
               {/* Search & Filter Bar */}
               <div className="p-3.5 sm:p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs bg-white">
                 <div className="relative flex-1 min-w-[220px] max-w-md">
@@ -981,6 +1008,8 @@ export default function RentRollRegisterPage() {
                       <button
                         type="button"
                         onClick={() => {
+                          setPreloadSpaceId(undefined);
+                          setPreloadPropertyId(undefined);
                           setHierarchyTab("property");
                           setMasterDataOpen(true);
                         }}
@@ -1021,6 +1050,9 @@ export default function RentRollRegisterPage() {
                       const isFuture = r.status === "future";
                       const isHoldingOver = r.status === "holding_over";
                       const isNotice = r.status === "notice_served";
+                      const cleanMobileSpace = stripPropertyPrefix(r.space_name, r.property_name) || r.space_name;
+                      const cleanMobileBldg = stripPropertyPrefix(r.building_name, r.property_name);
+                      const displayMobileBldg = cleanMobileBldg || (r.building_name?.toLowerCase() === r.property_name?.toLowerCase() ? "Main Building" : r.building_name) || "";
 
                       return (
                         <div
@@ -1034,19 +1066,18 @@ export default function RentRollRegisterPage() {
                               setDrawerOpen(true);
                             }
                           }}
-                          className={`p-4 rounded-2xl border transition active:scale-[0.99] cursor-pointer shadow-2xs space-y-2.5 ${
-                            isHoldingOver
+                          className={`p-4 rounded-2xl border transition active:scale-[0.99] cursor-pointer shadow-2xs space-y-2.5 ${isHoldingOver
                               ? "bg-rose-50/70 border-rose-200"
                               : isNotice
-                              ? "bg-amber-50/70 border-amber-200"
-                              : isVacant
-                              ? "bg-slate-100/70 border-slate-200 text-slate-500"
-                              : isDeal
-                              ? "bg-amber-50/40 border-amber-200 text-amber-950"
-                              : isFuture
-                              ? "bg-blue-50/50 border-blue-200 text-blue-950"
-                              : "bg-white border-slate-200 text-slate-900"
-                          }`}
+                                ? "bg-amber-50/70 border-amber-200"
+                                : isVacant
+                                  ? "bg-slate-100/70 border-slate-200 text-slate-500"
+                                  : isDeal
+                                    ? "bg-amber-50/40 border-amber-200 text-amber-950"
+                                    : isFuture
+                                      ? "bg-blue-50/50 border-blue-200 text-blue-950"
+                                      : "bg-white border-slate-200 text-slate-900"
+                            }`}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
@@ -1057,25 +1088,25 @@ export default function RentRollRegisterPage() {
                                 )}
                               </div>
                               <div className="text-[11px] text-slate-500 font-medium mt-0.5 flex items-center gap-1.5 flex-wrap">
-                                <span className="font-bold text-teal-800">{r.space_name}</span>
+                                <span className="font-bold text-teal-800">{cleanMobileSpace}</span>
                                 <span className="font-mono text-[10px] text-slate-400">({r.space_code})</span>
+                                {displayMobileBldg && <span>· {displayMobileBldg}</span>}
                                 <span>· {r.floor_name || (r.floor === 0 ? "Ground Floor" : `Floor ${r.floor || 1}`)}</span>
                               </div>
                             </div>
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider shrink-0 ${
-                                isVacant
+                              className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider shrink-0 ${isVacant
                                   ? "bg-slate-200 text-slate-600"
                                   : isHoldingOver
-                                  ? "bg-rose-100 text-rose-800 border border-rose-300"
-                                  : isNotice
-                                  ? "bg-amber-100 text-amber-800 border border-amber-300"
-                                  : isFuture
-                                  ? "bg-blue-100 text-blue-800"
-                                  : r.status === "active"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-purple-100 text-purple-800"
-                              }`}
+                                    ? "bg-rose-100 text-rose-800 border border-rose-300"
+                                    : isNotice
+                                      ? "bg-amber-100 text-amber-800 border border-amber-300"
+                                      : isFuture
+                                        ? "bg-blue-100 text-blue-800"
+                                        : r.status === "active"
+                                          ? "bg-emerald-100 text-emerald-800"
+                                          : "bg-purple-100 text-purple-800"
+                                }`}
                             >
                               {r.status?.replace(/_/g, " ")}
                             </span>
@@ -1087,9 +1118,8 @@ export default function RentRollRegisterPage() {
                                 {isLeasing ? "Arrears Flag" : "Monthly Base"}
                               </span>
                               {isLeasing ? (
-                                <span className={`inline-block font-bold text-xs px-2 py-0.5 rounded-md ${
-                                  r.has_arrears ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"
-                                }`}>
+                                <span className={`inline-block font-bold text-xs px-2 py-0.5 rounded-md ${r.has_arrears ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"
+                                  }`}>
                                   {r.arrears_status === "Yes" ? "Overdue: Yes" : "Overdue: No"}
                                 </span>
                               ) : (
@@ -1148,26 +1178,72 @@ export default function RentRollRegisterPage() {
               {/* Desktop Spreadsheet Grid (hidden sm:block with S-10 standard columns) */}
               <div className="hidden sm:block overflow-x-auto">
                 <table className="w-full text-left border-separate border-spacing-0 text-xs whitespace-nowrap">
-                  <thead>
-                    <tr className="bg-slate-50 text-slate-500 font-bold uppercase text-[10px] tracking-wider">
-                      <th className="p-3.5 sticky left-0 bg-slate-100 z-20 min-w-[240px] max-w-[260px] border-b border-r border-slate-200 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.06)]">Space & Code</th>
-                      {visibleColumns.building && <th className="p-3.5 border-b border-slate-200">Building & Floor</th>}
-                      <th className="p-3.5 border-b border-slate-200">Occupant / Lessee</th>
-                      {visibleColumns.model && <th className="p-3.5 border-b border-slate-200">Model</th>}
-                      {visibleColumns.area && <th className="p-3.5 text-right border-b border-slate-200">Area (sqft)</th>}
-                      {visibleColumns.rate && !isLeasing && <th className="p-3.5 text-right border-b border-slate-200">Rate (₹/sqft)</th>}
-                      {visibleColumns.baseRent && !isLeasing && <th className="p-3.5 text-right border-b border-slate-200">Monthly Base</th>}
-                      {visibleColumns.cam && !isLeasing && <th className="p-3.5 text-right border-b border-slate-200">CAM (₹)</th>}
-                      {visibleColumns.grossRent && !isLeasing && <th className="p-3.5 text-right border-b border-slate-200">Gross Monthly</th>}
-                      {visibleColumns.escalation && <th className="p-3.5 border-b border-slate-200">Escalation</th>}
-                      {visibleColumns.expiry && <th className="p-3.5 border-b border-slate-200">Expiry Date</th>}
+                  <thead className="sticky top-0 z-20">
+                    <tr className="bg-slate-100/90 text-slate-600 font-bold uppercase text-[10px] tracking-wider select-none">
+                      <th className="p-3.5 sticky left-0 bg-slate-100 z-30 min-w-[240px] max-w-[260px] border-b-2 border-r-2 border-slate-300 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.12)]">
+                        Space & Code
+                      </th>
+                      {visibleColumns.building && (
+                        <th className="p-3.5 min-w-[150px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Building & Floor
+                        </th>
+                      )}
+                      <th className="p-3.5 min-w-[180px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                        Occupant / Lessee
+                      </th>
+                      {visibleColumns.model && (
+                        <th className="p-3.5 min-w-[90px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Model
+                        </th>
+                      )}
+                      {visibleColumns.area && (
+                        <th className="p-3.5 text-right min-w-[100px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Area (sqft)
+                        </th>
+                      )}
+                      {visibleColumns.rate && !isLeasing && (
+                        <th className="p-3.5 text-right min-w-[110px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Rate (₹/sqft)
+                        </th>
+                      )}
+                      {visibleColumns.baseRent && !isLeasing && (
+                        <th className="p-3.5 text-right min-w-[125px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Monthly Base
+                        </th>
+                      )}
+                      {visibleColumns.cam && !isLeasing && (
+                        <th className="p-3.5 text-right min-w-[115px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          CAM (₹)
+                        </th>
+                      )}
+                      {visibleColumns.grossRent && !isLeasing && (
+                        <th className="p-3.5 text-right min-w-[130px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Gross Monthly
+                        </th>
+                      )}
+                      {visibleColumns.escalation && (
+                        <th className="p-3.5 min-w-[130px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Escalation
+                        </th>
+                      )}
+                      {visibleColumns.expiry && (
+                        <th className="p-3.5 min-w-[110px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Expiry Date
+                        </th>
+                      )}
                       {visibleColumns.arrears && (
-                        <th className="p-3.5 text-center border-b border-slate-200">
+                        <th className="p-3.5 text-center min-w-[120px] border-b-2 border-r border-slate-200 bg-slate-50/95">
                           {isLeasing ? "Arrears Y/N" : "Outstanding Arrears"}
                         </th>
                       )}
-                      {visibleColumns.status && <th className="p-3.5 border-b border-slate-200">Status</th>}
-                      <th className="p-3.5 text-right border-b border-slate-200">Actions</th>
+                      {visibleColumns.status && (
+                        <th className="p-3.5 text-center min-w-[110px] border-b-2 border-r border-slate-200 bg-slate-50/95">
+                          Status
+                        </th>
+                      )}
+                      <th className="p-3.5 text-right min-w-[90px] border-b-2 border-slate-200 bg-slate-50/95">
+                        Actions
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1193,6 +1269,8 @@ export default function RentRollRegisterPage() {
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setPreloadSpaceId(undefined);
+                                  setPreloadPropertyId(undefined);
                                   setHierarchyTab("property");
                                   setMasterDataOpen(true);
                                 }}
@@ -1247,41 +1325,65 @@ export default function RentRollRegisterPage() {
                         return (
                           <React.Fragment key={`group-${propName}`}>
                             {/* Property Group Subtotal Header per S-10 */}
-                            <tr className="bg-slate-100 font-bold text-xs select-none">
-                              <td colSpan={14} className="p-3 bg-slate-100 border-t border-b border-slate-300">
-                                <div className="flex items-center justify-between">
-                                  <div className="flex items-center gap-2">
-                                    <Building2 className="w-4 h-4 text-teal-700 shrink-0" />
-                                    <span className="font-extrabold text-slate-900 text-sm tracking-tight">{propName}</span>
-                                    <span className="text-slate-500 font-mono text-[11px]">({propRows.length} spaces)</span>
-                                  </div>
-                                  <div className="flex items-center gap-6 font-mono text-xs pr-4 text-slate-700">
+                            <tr className="bg-slate-100/90 font-bold text-xs select-none">
+                              {/* Sticky Property Header Cell (Stays anchored when scrolling horizontally) */}
+                              <td className="p-3.5 sticky left-0 z-10 bg-slate-100 min-w-[240px] max-w-[260px] border-t-2 border-b border-r-2 border-slate-300 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.08)]">
+                                <div className="flex items-center gap-2">
+                                  <Building2 className="w-4 h-4 text-teal-700 shrink-0" />
+                                  <span className="font-extrabold text-slate-900 text-sm tracking-tight truncate" title={propName}>
+                                    {propName}
+                                  </span>
+                                  <span className="text-slate-500 font-mono text-[11px] shrink-0 font-semibold bg-slate-200/80 px-1.5 py-0.5 rounded">
+                                    {propRows.length} {propRows.length === 1 ? "space" : "spaces"}
+                                  </span>
+                                </div>
+                              </td>
+
+                              {/* Scrollable Subtotal Metrics Cell */}
+                              <td
+                                colSpan={
+                                  (visibleColumns.building ? 1 : 0) +
+                                  1 + // Occupant
+                                  (visibleColumns.model ? 1 : 0) +
+                                  (visibleColumns.area ? 1 : 0) +
+                                  (visibleColumns.rate && !isLeasing ? 1 : 0) +
+                                  (visibleColumns.baseRent && !isLeasing ? 1 : 0) +
+                                  (visibleColumns.cam && !isLeasing ? 1 : 0) +
+                                  (visibleColumns.grossRent && !isLeasing ? 1 : 0) +
+                                  (visibleColumns.escalation ? 1 : 0) +
+                                  (visibleColumns.expiry ? 1 : 0) +
+                                  (visibleColumns.arrears ? 1 : 0) +
+                                  (visibleColumns.status ? 1 : 0) +
+                                  1 // Actions
+                                }
+                                className="p-3.5 bg-slate-100 border-t-2 border-b border-slate-300 text-right"
+                              >
+                                <div className="flex items-center justify-end gap-6 font-mono text-xs pr-4 text-slate-700">
+                                  <span>
+                                    Area: <strong className="text-slate-900">{propArea.toLocaleString()}</strong> sq ft
+                                  </span>
+                                  {!isLeasing && (
                                     <span>
-                                      Area: <strong className="text-slate-900">{propArea.toLocaleString()}</strong> sq ft
-                                    </span>
-                                    {!isLeasing && (
-                                      <span>
-                                        Monthly Base:{" "}
-                                        <strong className="text-teal-900">
-                                          ₹{Math.round(propRent).toLocaleString("en-IN")}
-                                        </strong>
-                                      </span>
-                                    )}
-                                    <span>
-                                      Arrears:{" "}
-                                      <strong
-                                        className={
-                                          propHasArrears ? "text-rose-600 font-bold" : "text-emerald-700"
-                                        }
-                                      >
-                                        {isLeasing
-                                          ? propHasArrears
-                                            ? "Yes"
-                                            : "No"
-                                          : `₹${Math.round(propArrears).toLocaleString("en-IN")}`}
+                                      Monthly Base:{" "}
+                                      <strong className="text-teal-900">
+                                        ₹{Math.round(propRent).toLocaleString("en-IN")}
                                       </strong>
                                     </span>
-                                  </div>
+                                  )}
+                                  <span>
+                                    Arrears:{" "}
+                                    <strong
+                                      className={
+                                        propHasArrears ? "text-rose-600 font-bold" : "text-emerald-700"
+                                      }
+                                    >
+                                      {isLeasing
+                                        ? propHasArrears
+                                          ? "Yes"
+                                          : "No"
+                                        : `₹${Math.round(propArrears).toLocaleString("en-IN")}`}
+                                    </strong>
+                                  </span>
                                 </div>
                               </td>
                             </tr>
@@ -1293,240 +1395,241 @@ export default function RentRollRegisterPage() {
                               const isHoldingOver = r.status === "holding_over";
                               const isNotice = r.status === "notice_served";
 
+                              const cleanSpaceName = stripPropertyPrefix(r.space_name, r.property_name || propName) || r.space_name;
+                              const rawBuilding = r.building_name || "";
+                              const cleanBuilding = stripPropertyPrefix(rawBuilding, r.property_name || propName);
+                              const displayBuilding = cleanBuilding || (rawBuilding.toLowerCase() === (r.property_name || propName).toLowerCase() ? "Main Building" : rawBuilding) || "—";
+
                               return (
                                 <tr
                                   key={r.id}
-                            onClick={() => {
-                              if (isVacant) {
-                                setSelectedVacantSpace(r);
-                                setVacantModalOpen(true);
-                              } else if (!isDeal) {
-                                setSelectedContractId(r.id);
-                                setDrawerOpen(true);
-                              }
-                            }}
-                            className={`transition cursor-pointer group ${
-                              isHoldingOver
-                                ? "bg-rose-50 border-l-4 border-l-rose-500 hover:bg-rose-100/70"
-                                : isNotice
-                                ? "bg-amber-50 border-l-4 border-l-amber-500 hover:bg-amber-100/70"
-                                : isVacant
-                                ? "bg-slate-50 text-slate-500 hover:bg-slate-100"
-                                : isDeal
-                                ? "bg-amber-50/50 text-amber-900 italic hover:bg-amber-100/60"
-                                : isFuture
-                                ? "bg-blue-50/50 hover:bg-blue-100/60 text-blue-950"
-                                : "bg-white hover:bg-slate-50 text-slate-900"
-                            }`}
-                          >
-                            {/* 1. Space & Code (Sticky with solid background to prevent horizontal scroll overlap) */}
-                            <td className={`p-3.5 sticky left-0 z-10 font-bold min-w-[240px] max-w-[260px] border-b border-r border-slate-200 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.06)] transition-colors ${
-                              isHoldingOver
-                                ? "bg-rose-50 group-hover:bg-rose-100"
-                                : isNotice
-                                ? "bg-amber-50 group-hover:bg-amber-100"
-                                : isVacant
-                                ? "bg-slate-50 group-hover:bg-slate-100"
-                                : isDeal
-                                ? "bg-amber-50 group-hover:bg-amber-100"
-                                : isFuture
-                                ? "bg-blue-50 group-hover:bg-blue-100"
-                                : "bg-white group-hover:bg-slate-50"
-                            }`}>
-                              <span className="block text-slate-900 truncate">{r.space_name}</span>
-                              <span className="text-[10px] text-slate-400 font-mono block">{r.space_code}</span>
-                            </td>
-
-                            {/* 2. Building & Floor */}
-                            {visibleColumns.building && (
-                              <td className="p-3.5 text-slate-600 border-b border-slate-100">
-                                <span>{r.building_name || "—"}</span>
-                                <span className="block text-[10px] text-slate-400">{r.floor_name || (r.floor === 0 ? "Ground Floor" : `Floor ${r.floor || 1}`)}</span>
-                              </td>
-                            )}
-
-                            {/* 3. Occupant */}
-                            <td className="p-3.5 border-b border-slate-100">
-                              {isVacant ? (
-                                <span className="text-slate-400 italic font-semibold">(Vacant Space)</span>
-                              ) : isDeal ? (
-                                <span className="font-semibold text-amber-800">{r.occupant_name}</span>
-                              ) : (
-                                <div>
-                                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                                    <span>{r.occupant_name}</span>
-                                    {r.is_critical && (
-                                      <span className="text-amber-500 text-xs" title="Critical Occupant">★</span>
-                                    )}
-                                    {r.status === "lease_pending" && (
-                                      <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                                        Lease Pending
-                                      </span>
-                                    )}
-                                  </div>
-                                  <span className="text-[10px] text-slate-400 font-mono block">
-                                    {r.status === "lease_pending"
-                                      ? "Enrolled Tenant · Active Assignment"
-                                      : `${r.contract_code} · ${r.industry}`}
-                                  </span>
-                                </div>
-                              )}
-                            </td>
-
-                            {/* 4. Model */}
-                            {visibleColumns.model && (
-                              <td className="p-3.5 text-[11px] font-semibold text-slate-600 capitalize border-b border-slate-100">
-                                {r.billing_model || "area"}
-                              </td>
-                            )}
-
-                            {/* 5. Area */}
-                            {visibleColumns.area && (
-                              <td className="p-3.5 text-right font-mono font-medium border-b border-slate-100">
-                                {r.area_sqft ? Number(r.area_sqft).toLocaleString() : "—"}
-                              </td>
-                            )}
-
-                            {/* 6. Current Rate (Hidden if Leasing) */}
-                            {visibleColumns.rate && !isLeasing && (
-                              <td className="p-3.5 text-right font-mono text-slate-700 border-b border-slate-100">
-                                {isVacant
-                                  ? (r.asking_rate_per_sqft ? `(₹${r.asking_rate_per_sqft})` : "—")
-                                  : r.current_rate_per_sqft
-                                  ? `₹${r.current_rate_per_sqft}`
-                                  : "—"}
-                              </td>
-                            )}
-
-                            {/* 7. Monthly Base Rent (Hidden if Leasing) */}
-                            {visibleColumns.baseRent && !isLeasing && (
-                              <td className="p-3.5 text-right font-mono border-b border-slate-100">
-                                {isVacant ? (
-                                  <span className="text-slate-400">
-                                    (₹{Number(r.asking_rent || 0).toLocaleString("en-IN")})
-                                  </span>
-                                ) : isDeal ? (
-                                  <span className="font-semibold text-amber-800">
-                                    ₹{Math.round(r.monthly_base_rent || 0).toLocaleString("en-IN")}
-                                  </span>
-                                ) : (
-                                  <strong className="text-teal-900 font-bold">
-                                    ₹{Math.round(r.monthly_base_rent || 0).toLocaleString("en-IN")}
-                                  </strong>
-                                )}
-                              </td>
-                            )}
-
-                            {/* 8. CAM Monthly (Hidden if Leasing) */}
-                            {visibleColumns.cam && !isLeasing && (
-                              <td className="p-3.5 text-right font-mono text-slate-600 border-b border-slate-100">
-                                {r.cam_monthly_inr ? `₹${Math.round(r.cam_monthly_inr).toLocaleString("en-IN")}` : "—"}
-                              </td>
-                            )}
-
-                            {/* 9. Gross Monthly (Hidden if Leasing) */}
-                            {visibleColumns.grossRent && !isLeasing && (
-                              <td className="p-3.5 text-right font-mono font-bold text-slate-900 border-b border-slate-100">
-                                {r.gross_monthly_recurring_inr ? `₹${Math.round(r.gross_monthly_recurring_inr).toLocaleString("en-IN")}` : "—"}
-                              </td>
-                            )}
-
-                            {/* 10. Escalation Summary */}
-                            {visibleColumns.escalation && (
-                              <td className="p-3.5 text-[11px] text-slate-600 border-b border-slate-100">
-                                <span>{r.escalation_summary || "—"}</span>
-                                {r.next_escalation_date && (
-                                  <span className="block text-[10px] text-teal-700 font-semibold">
-                                    Next: {r.next_escalation_date}
-                                  </span>
-                                )}
-                              </td>
-                            )}
-
-                            {/* 11. Expiry Date */}
-                            {visibleColumns.expiry && (
-                              <td className="p-3.5 font-mono text-[11px] font-semibold text-slate-700 border-b border-slate-100">
-                                <span>{r.expiry_date || "—"}</span>
-                                {r.days_to_expiry !== null && r.days_to_expiry < 90 && (
-                                  <span className="block text-[10px] text-rose-600 font-bold">
-                                    {r.days_to_expiry}d left
-                                  </span>
-                                )}
-                              </td>
-                            )}
-
-                            {/* 12. Arrears / Outstanding (Role-Masked if Leasing) */}
-                            {visibleColumns.arrears && (
-                              <td className="p-3.5 text-center font-mono border-b border-slate-100">
-                                {isLeasing ? (
-                                  <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-                                    r.has_arrears ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"
-                                  }`}>
-                                    {r.arrears_status === "Yes" ? "Overdue" : "Clear"}
-                                  </span>
-                                ) : (
-                                  <span className={r.has_arrears ? "text-rose-700 font-bold" : "text-slate-400"}>
-                                    {r.has_arrears ? `₹${Math.round(r.outstanding_amount_inr).toLocaleString("en-IN")}` : "0"}
-                                  </span>
-                                )}
-                              </td>
-                            )}
-
-                            {/* 13. Status Chip */}
-                            {visibleColumns.status && (
-                              <td className="p-3.5 border-b border-slate-100">
-                                <span
-                                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                                    isVacant
-                                      ? "bg-slate-200 text-slate-600"
-                                      : isHoldingOver
-                                      ? "bg-rose-100 text-rose-800 border border-rose-300"
+                                  onClick={() => {
+                                    if (isVacant) {
+                                      setSelectedVacantSpace(r);
+                                      setVacantModalOpen(true);
+                                    } else if (!isDeal) {
+                                      setSelectedContractId(r.id);
+                                      setDrawerOpen(true);
+                                    }
+                                  }}
+                                  className={`transition cursor-pointer group ${isHoldingOver
+                                      ? "bg-rose-50 border-l-4 border-l-rose-500 hover:bg-rose-100/70"
                                       : isNotice
-                                      ? "bg-amber-100 text-amber-800 border border-amber-300"
-                                      : isFuture
-                                      ? "bg-blue-100 text-blue-800"
-                                      : r.status === "active"
-                                      ? "bg-emerald-100 text-emerald-800"
-                                      : "bg-purple-100 text-purple-800"
-                                  }`}
+                                        ? "bg-amber-50 border-l-4 border-l-amber-500 hover:bg-amber-100/70"
+                                        : isVacant
+                                          ? "bg-slate-50 text-slate-500 hover:bg-slate-100"
+                                          : isDeal
+                                            ? "bg-amber-50/50 text-amber-900 italic hover:bg-amber-100/60"
+                                            : isFuture
+                                              ? "bg-blue-50/50 hover:bg-blue-100/60 text-blue-950"
+                                              : "bg-white hover:bg-slate-50 text-slate-900"
+                                    }`}
                                 >
-                                  {r.status?.replace(/_/g, " ")}
-                                </span>
-                              </td>
-                            )}
+                                  {/* 1. Space & Code (Sticky with solid background to prevent horizontal scroll overlap) */}
+                                  <td className={`p-3.5 sticky left-0 z-10 font-bold min-w-[240px] max-w-[260px] border-b border-r-2 border-slate-300 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.08)] transition-colors ${isHoldingOver
+                                      ? "bg-rose-50 group-hover:bg-rose-100"
+                                      : isNotice
+                                        ? "bg-amber-50 group-hover:bg-amber-100"
+                                        : isVacant
+                                          ? "bg-slate-50 group-hover:bg-slate-100"
+                                          : isDeal
+                                            ? "bg-amber-50 group-hover:bg-amber-100"
+                                            : isFuture
+                                              ? "bg-blue-50 group-hover:bg-blue-100"
+                                              : "bg-white group-hover:bg-slate-50"
+                                    }`}>
+                                    <span className="block text-slate-900 truncate" title={cleanSpaceName}>{cleanSpaceName}</span>
+                                    <span className="text-[10px] text-slate-400 font-mono block">{r.space_code}</span>
+                                  </td>
 
-                            {/* 14. Details Action */}
-                            <td className="p-3.5 text-right border-b border-slate-100">
-                              <span className="text-teal-700 font-bold text-xs flex items-center justify-end gap-1">
-                                {isVacant ? "Actions" : "View"} <ChevronRight className="w-3.5 h-3.5" />
-                              </span>
-                            </td>
-                          </tr>
+                                  {/* 2. Building & Floor */}
+                                  {visibleColumns.building && (
+                                    <td className="p-3.5 text-slate-600 border-b border-r border-slate-200/80 min-w-[150px]">
+                                      <span className="font-semibold text-slate-800 block truncate" title={displayBuilding}>{displayBuilding}</span>
+                                      <span className="block text-[10px] text-slate-400 font-medium">{r.floor_name || (r.floor === 0 ? "Ground Floor" : `Floor ${r.floor || 1}`)}</span>
+                                    </td>
+                                  )}
+
+                                  {/* 3. Occupant */}
+                                  <td className="p-3.5 border-b border-r border-slate-200/80 min-w-[180px]">
+                                    {isVacant ? (
+                                      <span className="text-slate-400 italic font-semibold">(Vacant Space)</span>
+                                    ) : isDeal ? (
+                                      <span className="font-semibold text-amber-800">{r.occupant_name}</span>
+                                    ) : (
+                                      <div>
+                                        <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                                          <span className="truncate max-w-[180px]" title={r.occupant_name}>{r.occupant_name}</span>
+                                          {r.is_critical && (
+                                            <span className="text-amber-500 text-xs shrink-0" title="Critical Occupant">★</span>
+                                          )}
+                                          {r.status === "lease_pending" && (
+                                            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded shrink-0">
+                                              Lease Pending
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span className="text-[10px] text-slate-400 font-mono block truncate">
+                                          {r.status === "lease_pending"
+                                            ? "Enrolled Tenant · Active Assignment"
+                                            : `${r.contract_code} · ${r.industry}`}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </td>
+
+                                  {/* 4. Model */}
+                                  {visibleColumns.model && (
+                                    <td className="p-3.5 text-[11px] font-semibold text-slate-600 capitalize border-b border-r border-slate-200/80 min-w-[90px]">
+                                      {r.billing_model || "area"}
+                                    </td>
+                                  )}
+
+                                  {/* 5. Area */}
+                                  {visibleColumns.area && (
+                                    <td className="p-3.5 text-right font-mono font-medium border-b border-r border-slate-200/80 min-w-[100px] tabular-nums">
+                                      {r.area_sqft ? Number(r.area_sqft).toLocaleString() : "—"}
+                                    </td>
+                                  )}
+
+                                  {/* 6. Current Rate (Hidden if Leasing) */}
+                                  {visibleColumns.rate && !isLeasing && (
+                                    <td className="p-3.5 text-right font-mono text-slate-700 border-b border-r border-slate-200/80 min-w-[110px] tabular-nums">
+                                      {isVacant
+                                        ? (r.asking_rate_per_sqft ? `(₹${r.asking_rate_per_sqft})` : "—")
+                                        : r.current_rate_per_sqft
+                                          ? `₹${r.current_rate_per_sqft}`
+                                          : "—"}
+                                    </td>
+                                  )}
+
+                                  {/* 7. Monthly Base Rent (Hidden if Leasing) */}
+                                  {visibleColumns.baseRent && !isLeasing && (
+                                    <td className="p-3.5 text-right font-mono border-b border-r border-slate-200/80 min-w-[125px] tabular-nums">
+                                      {isVacant ? (
+                                        <span className="text-slate-400">
+                                          (₹{Number(r.asking_rent || 0).toLocaleString("en-IN")})
+                                        </span>
+                                      ) : isDeal ? (
+                                        <span className="font-semibold text-amber-800">
+                                          ₹{Math.round(r.monthly_base_rent || 0).toLocaleString("en-IN")}
+                                        </span>
+                                      ) : (
+                                        <strong className="text-teal-900 font-bold">
+                                          ₹{Math.round(r.monthly_base_rent || 0).toLocaleString("en-IN")}
+                                        </strong>
+                                      )}
+                                    </td>
+                                  )}
+
+                                  {/* 8. CAM Monthly (Hidden if Leasing) */}
+                                  {visibleColumns.cam && !isLeasing && (
+                                    <td className="p-3.5 text-right font-mono text-slate-600 border-b border-r border-slate-200/80 min-w-[115px] tabular-nums">
+                                      {r.cam_monthly_inr ? `₹${Math.round(r.cam_monthly_inr).toLocaleString("en-IN")}` : "—"}
+                                    </td>
+                                  )}
+
+                                  {/* 9. Gross Monthly (Hidden if Leasing) */}
+                                  {visibleColumns.grossRent && !isLeasing && (
+                                    <td className="p-3.5 text-right font-mono font-bold text-slate-900 border-b border-r border-slate-200/80 min-w-[130px] tabular-nums">
+                                      {r.gross_monthly_recurring_inr ? `₹${Math.round(r.gross_monthly_recurring_inr).toLocaleString("en-IN")}` : "—"}
+                                    </td>
+                                  )}
+
+                                  {/* 10. Escalation Summary */}
+                                  {visibleColumns.escalation && (
+                                    <td className="p-3.5 text-[11px] text-slate-600 border-b border-r border-slate-200/80 min-w-[130px]">
+                                      <span>{r.escalation_summary || "—"}</span>
+                                      {r.next_escalation_date && (
+                                        <span className="block text-[10px] text-teal-700 font-semibold">
+                                          Next: {r.next_escalation_date}
+                                        </span>
+                                      )}
+                                    </td>
+                                  )}
+
+                                  {/* 11. Expiry Date */}
+                                  {visibleColumns.expiry && (
+                                    <td className="p-3.5 font-mono text-[11px] font-semibold text-slate-700 border-b border-r border-slate-200/80 min-w-[110px]">
+                                      <span>{r.expiry_date || "—"}</span>
+                                      {r.days_to_expiry !== null && r.days_to_expiry < 90 && (
+                                        <span className="block text-[10px] text-rose-600 font-bold">
+                                          {r.days_to_expiry}d left
+                                        </span>
+                                      )}
+                                    </td>
+                                  )}
+
+                                  {/* 12. Arrears / Outstanding (Role-Masked if Leasing) */}
+                                  {visibleColumns.arrears && (
+                                    <td className="p-3.5 text-center font-mono border-b border-r border-slate-200/80 min-w-[120px] tabular-nums">
+                                      {isLeasing ? (
+                                        <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black ${r.has_arrears ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"
+                                          }`}>
+                                          {r.arrears_status === "Yes" ? "Overdue" : "Clear"}
+                                        </span>
+                                      ) : (
+                                        <span className={r.has_arrears ? "text-rose-700 font-bold" : "text-slate-400"}>
+                                          {r.has_arrears ? `₹${Math.round(r.outstanding_amount_inr).toLocaleString("en-IN")}` : "0"}
+                                        </span>
+                                      )}
+                                    </td>
+                                  )}
+
+                                  {/* 13. Status Chip */}
+                                  {visibleColumns.status && (
+                                    <td className="p-3.5 text-center border-b border-r border-slate-200/80 min-w-[110px]">
+                                      <span
+                                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider inline-block ${isVacant
+                                            ? "bg-slate-200 text-slate-600"
+                                            : isHoldingOver
+                                              ? "bg-rose-100 text-rose-800 border border-rose-300"
+                                              : isNotice
+                                                ? "bg-amber-100 text-amber-800 border border-amber-300"
+                                                : isFuture
+                                                  ? "bg-blue-100 text-blue-800"
+                                                  : r.status === "active"
+                                                    ? "bg-emerald-100 text-emerald-800"
+                                                    : "bg-purple-100 text-purple-800"
+                                          }`}
+                                      >
+                                        {r.status?.replace(/_/g, " ")}
+                                      </span>
+                                    </td>
+                                  )}
+
+                                  {/* 14. Details Action */}
+                                  <td className="p-3.5 text-right border-b border-slate-200/80 min-w-[90px]">
+                                    <span className="text-teal-700 font-bold text-xs flex items-center justify-end gap-1">
+                                      {isVacant ? "Actions" : "View"} <ChevronRight className="w-3.5 h-3.5" />
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </React.Fragment>
                         );
-                      })}
-                    </React.Fragment>
-                  );
-                })
-              )}
+                      })
+                    )}
                   </tbody>
 
                   {/* Totals Row (§S-10: Sum of Monthly Base Rent for Visible Rows) */}
                   {visibleRows.length > 0 && (
                     <tfoot>
                       <tr className="bg-slate-100 font-bold text-slate-900 text-xs">
-                        <td className="p-4 sticky left-0 bg-slate-100 z-10 min-w-[240px] max-w-[260px] border-t-2 border-b border-r border-slate-300 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.06)] font-extrabold">
+                        <td className="p-4 sticky left-0 bg-slate-100 z-10 min-w-[240px] max-w-[260px] border-t-2 border-b border-r-2 border-slate-300 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.12)] font-extrabold">
                           TOTALS ({visibleRows.length} Visible Rows)
                         </td>
-                        <td className="border-t-2 border-b border-slate-300" colSpan={(visibleColumns.building ? 1 : 0) + 1 + (visibleColumns.model ? 1 : 0)}></td>
-                        <td className="p-4 text-right font-mono border-t-2 border-b border-slate-300">
+                        <td className="border-t-2 border-b border-r border-slate-200/80" colSpan={(visibleColumns.building ? 1 : 0) + 1 + (visibleColumns.model ? 1 : 0)}></td>
+                        <td className="p-4 text-right font-mono border-t-2 border-b border-r border-slate-200/80 min-w-[100px] tabular-nums">
                           {visibleRows
                             .reduce((sum: number, r: any) => sum + (r.area_sqft || 0), 0)
                             .toLocaleString()}{" "}
                           sqft
                         </td>
-                        {visibleColumns.rate && !isLeasing && <td className="p-4 border-t-2 border-b border-slate-300"></td>}
+                        {visibleColumns.rate && !isLeasing && <td className="p-4 border-t-2 border-b border-r border-slate-200/80 min-w-[110px]"></td>}
                         {visibleColumns.baseRent && !isLeasing && (
-                          <td className="p-4 text-right font-mono text-teal-900 text-sm border-t-2 border-b border-slate-300">
+                          <td className="p-4 text-right font-mono text-teal-900 text-sm border-t-2 border-b border-r border-slate-200/80 min-w-[125px] tabular-nums">
                             ₹
                             {Math.round(
                               visibleRows.reduce((sum: number, r: any) => sum + (r.monthly_base_rent || 0), 0)
@@ -1534,7 +1637,7 @@ export default function RentRollRegisterPage() {
                           </td>
                         )}
                         {visibleColumns.cam && !isLeasing && (
-                          <td className="p-4 text-right font-mono text-slate-700 border-t-2 border-b border-slate-300">
+                          <td className="p-4 text-right font-mono text-slate-700 border-t-2 border-b border-r border-slate-200/80 min-w-[115px] tabular-nums">
                             ₹
                             {Math.round(
                               visibleRows.reduce((sum: number, r: any) => sum + (r.cam_monthly_inr || 0), 0)
@@ -1542,14 +1645,14 @@ export default function RentRollRegisterPage() {
                           </td>
                         )}
                         {visibleColumns.grossRent && !isLeasing && (
-                          <td className="p-4 text-right font-mono font-black text-slate-900 border-t-2 border-b border-slate-300">
+                          <td className="p-4 text-right font-mono font-black text-slate-900 border-t-2 border-b border-r border-slate-200/80 min-w-[130px] tabular-nums">
                             ₹
                             {Math.round(
                               visibleRows.reduce((sum: number, r: any) => sum + (r.gross_monthly_recurring_inr || 0), 0)
                             ).toLocaleString("en-IN")}
                           </td>
                         )}
-                        <td className="p-4 border-t-2 border-b border-slate-300" colSpan={4}></td>
+                        <td className="p-4 border-t-2 border-b border-slate-300" colSpan={(visibleColumns.escalation ? 1 : 0) + (visibleColumns.expiry ? 1 : 0) + (visibleColumns.arrears ? 1 : 0) + (visibleColumns.status ? 1 : 0) + 1}></td>
                       </tr>
                     </tfoot>
                   )}
@@ -1649,7 +1752,7 @@ export default function RentRollRegisterPage() {
                     className="w-full py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
                   >
                     <Briefcase size={15} className="text-amber-600" />
-                    <span>Create Prospective Deal in Pipeline (§S-18)</span>
+                    <span>Create Prospective Deal in Pipeline</span>
                   </button>
                 </div>
               </div>
@@ -1719,7 +1822,11 @@ export default function RentRollRegisterPage() {
             }}
             initialTab={hierarchyTab}
             initialSpaceId={preloadSpaceId}
-            initialPropertyId={preloadPropertyId || (propertyFilter !== "all" ? propertyFilter : undefined)}
+            initialPropertyId={
+              hierarchyTab === "property"
+                ? preloadPropertyId
+                : preloadPropertyId || (propertyFilter !== "all" ? propertyFilter : undefined)
+            }
             onSuccess={fetchRegisterData}
           />
 

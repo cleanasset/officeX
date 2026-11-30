@@ -1,33 +1,45 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, occupant } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { searchParams } = new URL(req.url);
 
     const occupantId = searchParams.get("occupant_id");
 
     const conditions = [
-      eq(invoice.org_id, auth.orgId),
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(invoice.org_id, scope.authorizedOrgIds)
+          : eq(invoice.org_id, auth.orgId),
       sql`${invoice.balance_due} > 0`,
       sql`${invoice.due_date} < CURRENT_DATE`,
       sql`${invoice.status} != 'written_off'`,
     ];
 
-    if (auth.clientAccountId && auth.clientAccountId !== "all") {
+    if (!scope.hasDelegatedAccess && !auth.isSuperAdmin && auth.clientAccountId && auth.clientAccountId !== "all") {
       conditions.push(eq(invoice.client_account_id, auth.clientAccountId));
     }
     if (occupantId) {
       conditions.push(eq(invoice.occupant_id, occupantId));
     }
 
-    const overdueList = await db
+    const rawOverdueList = await db
       .select({
         id: invoice.id,
+        org_id: invoice.org_id,
+        property_id: invoice.property_id,
         invoice_number: invoice.invoice_number,
         invoice_date: invoice.invoice_date,
         due_date: invoice.due_date,
@@ -45,6 +57,18 @@ export async function GET(req: NextRequest) {
       .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
       .where(and(...conditions))
       .orderBy(desc(sql`(CURRENT_DATE - ${invoice.due_date})`));
+
+    const overdueList = accessible
+      ? rawOverdueList.filter((inv) => {
+          if (scope.ownOrgId && inv.org_id === scope.ownOrgId) return true;
+          if (inv.contract_id && accessible.contractIds.has(inv.contract_id)) return true;
+          return scope.canAccessPropertyRecord({
+            recordOrgId: inv.org_id,
+            propertyId: inv.property_id,
+            occupantName: inv.occupant_name,
+          });
+        })
+      : rawOverdueList;
 
     const enrichedList = overdueList.map((item) => {
       const days = item.days_overdue || 0;

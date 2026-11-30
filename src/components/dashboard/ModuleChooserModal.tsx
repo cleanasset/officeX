@@ -89,19 +89,6 @@ export const SAAS_MODULES = [
       "GST Section 194I TDS compliance, aging collections buckets (0-90+ days), remittance ledgers, and bank reconciliations.",
     features: ["Finance Dashboard (S-05)", "Collections Aging", "GST/TDS Ledgers", "Bank Reconciliation"],
   },
-  {
-    id: "tenant",
-    title: "Occupant & Tenant Portal",
-    tag: "Self-Service",
-    badge: "Client Facing",
-    icon: Users,
-    color: "from-slate-700 to-slate-900",
-    bgLight: "bg-slate-100 border-slate-300 text-slate-800",
-    href: "/portal/invoices",
-    description:
-      "Tenant self-service invoice downloads, direct Landlord bank transfer details, UTR challan submission, and receipt access.",
-    features: ["Invoice Downloads", "Net Banking Transfer", "UTR Challan Entry", "Payment History"],
-  },
 ];
 
 export default function ModuleChooserModal({ isOpen, onClose }: ModuleChooserModalProps) {
@@ -128,7 +115,6 @@ export default function ModuleChooserModal({ isOpen, onClose }: ModuleChooserMod
   );
 
   const checkSubscribed = (id: string) => {
-    if (id === "tenant") return true; // Free self-service occupant portal
     if (id === "rent-roll") return isGlobalSubscribed; // Subscribed via Rent Roll master
     if (typeof window !== "undefined") {
       if (localStorage.getItem(`officex_sub_${id}`) === "active") return true;
@@ -272,7 +258,6 @@ export default function ModuleChooserModal({ isOpen, onClose }: ModuleChooserMod
             {SAAS_MODULES.map((mod) => {
               const Icon = mod.icon;
               const isSub = checkSubscribed(mod.id);
-              const isTenant = mod.id === "tenant";
 
               return (
                 <button
@@ -299,10 +284,6 @@ export default function ModuleChooserModal({ isOpen, onClose }: ModuleChooserMod
                           <CheckCircle2 size={10} className="text-emerald-600" />
                           Subscribed
                         </span>
-                      ) : isTenant ? (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-slate-100 border-slate-300 text-slate-800">
-                          Free Client Portal
-                        </span>
                       ) : (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-amber-50 border-amber-300 text-amber-800 flex items-center gap-1">
                           <Lock size={10} className="text-amber-600" />
@@ -326,10 +307,6 @@ export default function ModuleChooserModal({ isOpen, onClose }: ModuleChooserMod
                     {isSub ? (
                       <span className="font-bold text-[#0D7B6C] group-hover:translate-x-1 transition-transform flex items-center gap-1 text-[11px]">
                         Launch Dashboard &rarr;
-                      </span>
-                    ) : isTenant ? (
-                      <span className="font-bold text-slate-700 group-hover:translate-x-1 transition-transform flex items-center gap-1 text-[11px]">
-                        Open Portal &rarr;
                       </span>
                     ) : (
                       <span className="font-bold text-amber-700 group-hover:translate-x-1 transition-transform flex items-center gap-1 text-[11px]">

@@ -91,9 +91,9 @@ export default function EscalationCalendarView({
               <TrendingUp className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900 tracking-tight">Escalations Calendar (§S-25)</h3>
+              <h3 className="text-base font-bold text-slate-900 tracking-tight">Escalations Calendar</h3>
               <p className="text-xs text-slate-500">
-                Track contractual rent step-ups and apply rate increases (RR-CONT-07, Rule 8)
+                Track contractual rent step-ups and apply rate increases
               </p>
             </div>
           </div>

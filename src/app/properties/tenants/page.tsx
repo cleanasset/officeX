@@ -153,6 +153,9 @@ export default function TenantDirectoryPage() {
 
   const getTenantSharableLink = (t: any) => {
     const origin = typeof window !== "undefined" && window.location.origin ? window.location.origin : "";
+    if (t?.invite_token) {
+      return `${origin}/invite?token=${encodeURIComponent(t.invite_token)}`;
+    }
     const matchedProp = properties.find((p) => p.id === t?.property_id);
     const storedProp = typeof window !== "undefined" ? localStorage.getItem("officex_active_property") || localStorage.getItem("officex_company_name") || "" : "";
     const prop = t?.property_name || matchedProp?.property_name || storedProp || properties[0]?.property_name || "Commercial Centre";
@@ -163,20 +166,25 @@ export default function TenantDirectoryPage() {
     const unit = t?.unit_number || t?.space_code || "";
     const ownerName = typeof window !== "undefined" ? (localStorage.getItem("officex_company_name") || localStorage.getItem("officex_brand_name") || "Commercial Asset Owner") : "Commercial Asset Owner";
 
+    const occupantId = t?.id || "";
+    const inviteToken = occupantId ? `t_${String(occupantId).slice(0, 8)}` : "t_portal";
+
     const queryParts = [
       "role=tenant",
       `mgr=${encodeURIComponent(name)}`,
+      `tenant=${encodeURIComponent(name)}`,
       `prop=${encodeURIComponent(prop)}`,
       `email=${encodeURIComponent(email)}`,
-      "owner_sub=1",
-      `invite=t_${Date.now()}`,
+      `owner_sub=${isSubscribed ? "1" : "0"}`,
+      `invite=${encodeURIComponent(inviteToken)}`,
     ];
+    if (occupantId) queryParts.push(`occupant_id=${encodeURIComponent(occupantId)}`);
     if (propId) queryParts.push(`prop_id=${encodeURIComponent(propId)}`);
     if (area) queryParts.push(`area=${encodeURIComponent(area)}`);
     if (unit) queryParts.push(`unit=${encodeURIComponent(unit)}`);
     if (ownerName) queryParts.push(`owner=${encodeURIComponent(ownerName)}`);
 
-    return `${origin}/portal/invoices?occupant_id=${encodeURIComponent(t?.id || "")}&prop=${encodeURIComponent(prop)}`;
+    return `${origin}/invite?${queryParts.join("&")}`;
   };
 
   const getTenantWhatsAppUrl = (t: any) => {

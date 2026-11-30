@@ -1,21 +1,43 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { camPools, camPoolCosts, property, contract, space } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, desc, and, sql } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { eq, desc, and, sql, inArray } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
 
-    let pools = await db
+    const rawPools = await db
       .select()
       .from(camPools)
+      .where(
+        auth.isSuperAdmin
+          ? sql`1=1`
+          : scope.authorizedOrgIds.length > 0
+            ? inArray(camPools.org_id, scope.authorizedOrgIds)
+            : eq(camPools.org_id, auth.orgId)
+      )
       .orderBy(desc(camPools.created_at));
 
-    if (propertyId) {
+    let pools = rawPools.filter((p) =>
+      scope.canAccessPropertyRecord({
+        recordOrgId: p.org_id,
+        propertyId: p.property_id,
+      })
+    );
+
+    if (propertyId && propertyId !== "all") {
       pools = pools.filter((p) => p.property_id === propertyId);
     }
 
@@ -63,7 +85,14 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json().catch(() => ({}));
 
     if (!body.pool_name || !body.financial_year) {
@@ -73,29 +102,45 @@ export async function POST(req: Request) {
       );
     }
 
-    // Get default property if not passed
-    let propId = body.property_id;
-    if (!propId) {
-      const [firstProp] = await db.select({ id: property.id }).from(property).limit(1);
-      propId = firstProp?.id;
-    }
+    // Resolve target property strictly from authorized / delegated properties
+    const candidateProps = await db
+      .select({ id: property.id, org_id: property.org_id })
+      .from(property)
+      .where(
+        and(
+          sql`${property.deleted_at} IS NULL`,
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(property.org_id, scope.authorizedOrgIds)
+              : eq(property.org_id, auth.orgId)
+        )
+      );
 
-    if (!propId) {
+    const accessibleProps = candidateProps.filter((p) =>
+      scope.canAccessPropertyRecord({ recordOrgId: p.org_id, propertyId: p.id })
+    );
+
+    const targetProp = body.property_id
+      ? accessibleProps.find((p) => p.id === body.property_id)
+      : accessibleProps[0];
+
+    if (!targetProp) {
       return NextResponse.json(
-        { error: "Valid property ID is required" },
-        { status: 400 }
+        { error: body.property_id ? "Forbidden: Property access denied" : "No accessible property found to attach CAM pool" },
+        { status: body.property_id ? 403 : 400 }
       );
     }
 
     const annualBudget = parseFloat(body.annual_budget || "0");
     const totalArea = parseFloat(body.total_apportionment_area || "0");
 
-    // 1. Create CAM Pool
+    // 1. Create CAM Pool under property owner org
     const [newPool] = await db
       .insert(camPools)
       .values({
-        org_id: auth.orgId,
-        property_id: propId,
+        org_id: targetProp.org_id,
+        property_id: targetProp.id,
         pool_name: body.pool_name,
         financial_year: body.financial_year,
         annual_budget: annualBudget.toFixed(2),

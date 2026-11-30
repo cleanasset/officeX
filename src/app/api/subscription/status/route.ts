@@ -3,8 +3,10 @@ import { supabase } from "@/lib/supabase";
 import { db } from "@/db";
 import { entitlements } from "@/db/schema";
 import { vcSubscriptions } from "@/db/visitor-compliance-schema";
-import { eq, and, gt, desc } from "drizzle-orm";
+import { eq, and, gt, desc, inArray } from "drizzle-orm";
 import { getDeterministicOrgId } from "@/lib/rent-roll/ensure-org";
+import { resolveWorkspaceDelegationScopeByEmail } from "@/lib/rent-roll/delegation-access";
+import { extractVerifiedSession } from "@/lib/auth-server";
 import fs from "fs";
 import path from "path";
 
@@ -111,16 +113,21 @@ export async function GET(request: Request) {
   try {
     const headers = request.headers;
     const cookieHeader = headers.get("cookie") || "";
+    const verifiedSession = extractVerifiedSession(request);
     const emailCookie = cookieHeader
       .split(";")
       .find((c) => c.trim().startsWith("officex_user_email="));
     const headerEmail = headers.get("x-user-email");
-    const callerEmail = emailCookie
-      ? decodeURIComponent(emailCookie.split("=")[1].trim()).toLowerCase()
-      : headerEmail ? headerEmail.toLowerCase().trim() : null;
+    const callerEmail =
+      verifiedSession.email ||
+      (emailCookie
+        ? decodeURIComponent(emailCookie.split("=")[1].trim()).toLowerCase()
+        : headerEmail
+        ? headerEmail.toLowerCase().trim()
+        : null);
 
     const hasAuthCookie = cookieHeader.split(";").some(c => c.trim().startsWith("officex_auth=1") || c.trim().startsWith("officex_session_active=1"));
-    const hasAuth = hasAuthCookie || Boolean(headers.get("authorization")) || (callerEmail && callerEmail.includes("@"));
+    const hasAuth = verifiedSession.authenticated || hasAuthCookie || Boolean(headers.get("authorization")) || (callerEmail && callerEmail.includes("@"));
 
     if (!hasAuth) {
       return NextResponse.json({ error: "Authentication required to view subscription status." }, { status: 401 });
@@ -130,10 +137,12 @@ export async function GET(request: Request) {
     const requestedEmail = searchParams.get("email")?.toLowerCase().trim();
 
     const isMasterAdmin =
+      verifiedSession.isSuperAdmin ||
       callerEmail === "admin@gmail.com" ||
       callerEmail === "medistationlifecare@gmail.com" ||
-      cookieHeader.includes("officex_role=super_admin") ||
-      cookieHeader.includes("officex_admin=1");
+      (!verifiedSession.authenticated &&
+        (cookieHeader.includes("officex_role=super_admin") ||
+          cookieHeader.includes("officex_admin=1")));
 
     // Prevent cross-user subscription probing
     if (requestedEmail && callerEmail && requestedEmail !== callerEmail && !isMasterAdmin) {
@@ -433,7 +442,131 @@ export async function GET(request: Request) {
       return res;
     }
 
-    // 5. Default: User has no active paid subscription
+    // 7. Delegated third-party workspace inheritance:
+    // If user holds no personal owner subscription, check whether any property owner who delegated
+    // a property/workspace to this user holds an active OfficeX subscription.
+    if (!isSubscribedAny && email) {
+      try {
+        const delegationScope = await resolveWorkspaceDelegationScopeByEmail({ email });
+        const ownerOrgIds = delegationScope.authorizedOrgIds.filter(Boolean);
+        if (delegationScope.hasDelegatedAccess && ownerOrgIds.length > 0) {
+          const ownerOrgSet = new Set(ownerOrgIds);
+          let ownerSubscribed = false;
+
+          // 7a. Check Postgres entitlements by owner orgId
+          try {
+            const now = new Date();
+            const ownerEnts = await db
+              .select()
+              .from(entitlements)
+              .where(and(inArray(entitlements.orgId, ownerOrgIds), eq(entitlements.status, "active")));
+            for (const ent of ownerEnts) {
+              if (!ent.validUntil || new Date(ent.validUntil).getTime() > now.getTime()) {
+                ownerSubscribed = true;
+                maxEndsAtMs = Math.max(
+                  maxEndsAtMs,
+                  ent.validUntil ? new Date(ent.validUntil).getTime() : Date.now() + 30 * 86400000
+                );
+              }
+            }
+          } catch {}
+
+          // 7b. Check active user_subscriptions whose deterministic orgId matches any delegating owner org
+          if (!ownerSubscribed) {
+            try {
+              const nowIso = new Date().toISOString();
+              const { data: activeSubs } = await supabase
+                .from("user_subscriptions")
+                .select("email, ends_at, plan_name")
+                .eq("status", "active")
+                .gt("ends_at", nowIso)
+                .limit(200);
+              if (Array.isArray(activeSubs)) {
+                for (const s of activeSubs) {
+                  const sEmail = String(s.email || "").toLowerCase().trim();
+                  if (sEmail && ownerOrgSet.has(getDeterministicOrgId(sEmail))) {
+                    ownerSubscribed = true;
+                    maxEndsAtMs = Math.max(maxEndsAtMs, new Date(s.ends_at).getTime());
+                    break;
+                  }
+                }
+              }
+            } catch {}
+          }
+
+          // 7c. Check system_kv_store subscription map & persistent subscription file by owner orgId
+          if (!ownerSubscribed) {
+            try {
+              const { data: kvData } = await supabase
+                .from("system_kv_store")
+                .select("data")
+                .eq("key", "officex_user_subscriptions")
+                .maybeSingle();
+              const subsMap = (kvData?.data as Record<string, any>) || {};
+              for (const [kEmail, uSub] of Object.entries(subsMap)) {
+                if (uSub?.status === "active" && ownerOrgSet.has(getDeterministicOrgId(kEmail.toLowerCase().trim()))) {
+                  const endsAtStr = uSub.endsAt || uSub.ends_at;
+                  const endsAtMs = endsAtStr ? new Date(endsAtStr).getTime() : Date.now() + 30 * 86400000;
+                  if (endsAtMs > Date.now()) {
+                    ownerSubscribed = true;
+                    maxEndsAtMs = Math.max(maxEndsAtMs, endsAtMs);
+                    break;
+                  }
+                }
+              }
+            } catch {}
+          }
+
+          if (!ownerSubscribed) {
+            for (const subEmail of getPersistentSubscribedSet()) {
+              if (ownerOrgSet.has(getDeterministicOrgId(subEmail))) {
+                ownerSubscribed = true;
+                maxEndsAtMs = Math.max(maxEndsAtMs, Date.now() + 30 * 86400000);
+                break;
+              }
+            }
+          }
+
+          if (ownerSubscribed) {
+            const delegatedModules = resolveModules("commercial-suite", false);
+            const activeKeys = Object.entries(delegatedModules)
+              .filter(([k, v]) => v && k !== "allInOne")
+              .map(([k]) => k);
+            const daysRemaining = maxEndsAtMs > 0
+              ? Math.max(1, Math.ceil((maxEndsAtMs - Date.now()) / (1000 * 60 * 60 * 24)))
+              : 30;
+            const res = NextResponse.json({
+              subscribed: true,
+              delegated: true,
+              email,
+              plan: "delegated-owner-suite",
+              plan_name: "Delegated Commercial Operations Suite",
+              billing_cycle: "delegated",
+              duration_months: 1,
+              starts_at: new Date().toISOString(),
+              ends_at: new Date(maxEndsAtMs || Date.now() + 30 * 86400000).toISOString(),
+              days_remaining: daysRemaining,
+              payment_id: null,
+              coupon: null,
+              subscribed_sqft: null,
+              totalPortfolioSqft,
+              remaining_sqft: null,
+              modules: delegatedModules,
+              activeModuleKeys: activeKeys,
+              activeModulesCount: activeKeys.length,
+            }, { status: 200 });
+            res.cookies.set("officex_subscription", "active", { path: "/", maxAge: 2592000, sameSite: "lax" });
+            res.cookies.set("officex_owner_subscribed", "true", { path: "/", maxAge: 2592000, sameSite: "lax" });
+            res.cookies.set("officex_subscription_status", "active", { path: "/", maxAge: 2592000, sameSite: "lax" });
+            return res;
+          }
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
+
+    // 8. Default: User has no active paid subscription
     const unverifiedRes = NextResponse.json({
       subscribed: false,
       email,

@@ -17,12 +17,13 @@ import {
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import MobileBottomNav from "@/components/MobileBottomNav";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 export default function LandlordBankingPage() {
   const [spvName, setSpvName] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [bankIfsc, setBankIfsc] = useState("");
-  const [bankName, setBankName] = useState("HDFC Bank Commercial Escrow");
+  const [bankName, setBankName] = useState("");
   const [virtualAccount, setVirtualAccount] = useState("");
   const [isSaved, setIsSaved] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -30,7 +31,9 @@ export default function LandlordBankingPage() {
   useEffect(() => {
     async function loadBankInfo() {
       try {
-        const res = await fetch("/api/properties/banking");
+        const res = await fetch("/api/properties/banking", {
+          headers: getClientAuthHeaders(),
+        });
         if (res.ok) {
           const json = await res.json();
           if (json.bank_details) {
@@ -46,38 +49,16 @@ export default function LandlordBankingPage() {
           }
         }
       } catch (e) {}
-
-      if (typeof window !== "undefined") {
-        const storedSpv = localStorage.getItem("officex_property_spv") || localStorage.getItem("officex_active_org") || "";
-        const storedAcc = localStorage.getItem("officex_bank_account") || "";
-        const storedIfsc = localStorage.getItem("officex_bank_ifsc") || "";
-        const storedBank = localStorage.getItem("officex_bank_name") || "";
-
-        if (storedSpv) setSpvName(storedSpv);
-        if (storedAcc) {
-          setBankAccount(storedAcc);
-          setVirtualAccount(`OXRTGS${storedAcc.slice(-6)}`);
-        }
-        if (storedIfsc) setBankIfsc(storedIfsc);
-        if (storedBank) setBankName(storedBank);
-      }
     }
     loadBankInfo();
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (typeof window !== "undefined") {
-      localStorage.setItem("officex_property_spv", spvName);
-      localStorage.setItem("officex_bank_account", bankAccount);
-      localStorage.setItem("officex_bank_ifsc", bankIfsc);
-      localStorage.setItem("officex_bank_name", bankName);
-    }
-
     try {
-      await fetch("/api/properties/banking", {
+      const res = await fetch("/api/properties/banking", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           spvName,
           bankName,
@@ -85,6 +66,14 @@ export default function LandlordBankingPage() {
           bankIfsc,
         }),
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "Failed to save banking coordinates");
+        return;
+      }
+      if (bankAccount) {
+        setVirtualAccount(`OXRTGS${bankAccount.trim().slice(-6)}`);
+      }
     } catch (e) {
       console.warn("Failed to persist banking to server:", e);
     }

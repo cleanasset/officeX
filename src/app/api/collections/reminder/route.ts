@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, task, occupant } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, desc } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const body = await req.json();
 
     let invoiceId = body.invoice_id;
@@ -16,24 +22,49 @@ export async function POST(req: NextRequest) {
       const [found] = await db
         .select()
         .from(invoice)
-        .where(eq(invoice.id, invoiceId));
-      inv = found;
+        .where(
+          and(
+            eq(invoice.id, invoiceId),
+            auth.isSuperAdmin
+              ? sql`1=1`
+              : scope.authorizedOrgIds.length > 0
+                ? inArray(invoice.org_id, scope.authorizedOrgIds)
+                : eq(invoice.org_id, auth.orgId)
+          )
+        );
+      if (
+        found &&
+        (!accessible ||
+          (scope.ownOrgId && found.org_id === scope.ownOrgId) ||
+          (found.contract_id ? accessible.contractIds.has(found.contract_id) : Boolean(found.property_id && accessible.propertyIds.has(found.property_id))))
+      ) {
+        inv = found;
+      }
     }
 
     // Auto-resolve from occupant_id if invoice_id is missing or not found
     if (!inv && body.occupant_id) {
-      const [found] = await db
+      const candidates = await db
         .select()
         .from(invoice)
         .where(
           and(
             eq(invoice.occupant_id, body.occupant_id),
-            eq(invoice.org_id, auth.orgId)
+            auth.isSuperAdmin
+              ? sql`1=1`
+              : scope.authorizedOrgIds.length > 0
+                ? inArray(invoice.org_id, scope.authorizedOrgIds)
+                : eq(invoice.org_id, auth.orgId)
           )
         )
         .orderBy(desc(invoice.created_at))
-        .limit(1);
-      inv = found;
+        .limit(10);
+      inv = candidates.find(
+        (found) =>
+          !accessible ||
+          (scope.ownOrgId && found.org_id === scope.ownOrgId) ||
+          (found.contract_id ? accessible.contractIds.has(found.contract_id) : Boolean(found.property_id && accessible.propertyIds.has(found.property_id)))
+      );
       if (inv) {
         invoiceId = inv.id;
       }

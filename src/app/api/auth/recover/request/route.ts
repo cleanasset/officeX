@@ -2,8 +2,13 @@ import { NextResponse } from 'next/server';
 import { detectIdentifierType, maskIdentifier, normalizeIdentifier } from '@/lib/auth-utils';
 import { generateAndStoreOtp } from '@/lib/otp-store';
 import { sendOtpEmail } from '@/lib/email-service';
-import { supabase, supabaseAdmin } from '@/lib/supabase';
+import { supabase } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
+import { checkRateLimit } from '@/lib/rate-limiter';
+import { db } from '@/db';
+import { users } from '@/db/schema';
+import { eq } from 'drizzle-orm';
+import { findSupabaseAuthUserByEmail } from '@/lib/auth-server';
 
 export const revalidate = 0;
 
@@ -12,6 +17,15 @@ export async function POST(request: Request) {
     const csrf = validateCsrf(request);
     if (!csrf.valid) {
       return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
+    }
+
+    const ip = request.headers.get('x-forwarded-for')?.split(',')[0].trim() || '127.0.0.1';
+    const rl = checkRateLimit(`recover_req_ip_${ip}`, 15, 60);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Too many recovery requests. Please wait ${rl.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
     }
 
     const body = await request.json().catch(() => ({}));
@@ -35,58 +49,48 @@ export async function POST(request: Request) {
     const normalized = normalizeIdentifier(identifier);
     const masked = maskIdentifier(normalized);
 
-    // Check if account exists in Supabase Auth
     let userExists = false;
-    if (supabaseAdmin) {
-      try {
-        const { data: usersData } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-        const existingUser = usersData?.users?.find(
-          (u) => u.email?.toLowerCase() === normalized.toLowerCase()
-        );
-        if (existingUser) {
-          userExists = true;
-          if (!existingUser.email_confirmed_at && type === 'email') {
-            await supabaseAdmin.auth.admin.updateUserById(existingUser.id, {
-              email_confirm: true,
-            });
-          }
-        }
-      } catch (adminErr) {
-        console.warn('[RECOVER] Supabase admin user check error:', adminErr);
+    try {
+      const [dbUser] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, normalized))
+        .limit(1);
+      if (dbUser) userExists = true;
+    } catch {}
+
+    if (!userExists) {
+      const existingUser = await findSupabaseAuthUserByEmail(normalized);
+      if (existingUser) {
+        userExists = true;
       }
     }
 
-    // Only dispatch recovery codes if user account actually exists
+    // Never confirm email ownership or expose account existence before OTP verification
     if (userExists) {
-      // Generate real cryptographic OTP
       const { code: otp, error: otpError } = generateAndStoreOtp(normalized);
       if (otpError) {
         return NextResponse.json({ error: otpError }, { status: 429 });
       }
 
-      if (type === 'email') {
-        // Trigger real Supabase Auth reset password email
-        try {
-          await supabase.auth.resetPasswordForEmail(normalized, {
-            redirectTo: `${process.env.NEXT_PUBLIC_APP_URL || 'https://www.officex.pro'}/login?reset=true`,
-          });
-        } catch (e) {
-          console.warn('[RECOVER] Supabase reset exception:', e);
-        }
-
-        // Dispatch real 6-digit cryptographic OTP email
-        const emailRes = await sendOtpEmail({
-          to: normalized,
-          otp,
-          purpose: 'recovery',
+      try {
+        await supabase.auth.resetPasswordForEmail(normalized, {
+          redirectTo: `${process.env.NEXT_PUBLIC_APP_URL || 'https://www.officex.pro'}/login?reset=true`,
         });
-        if (!emailRes.success) {
-          console.warn(`[RECOVER] Email dispatch notice for ${masked}: ${emailRes.error}`);
-        }
+      } catch (e) {
+        console.warn('[RECOVER] Supabase reset exception:', e);
+      }
+
+      const emailRes = await sendOtpEmail({
+        to: normalized,
+        otp,
+        purpose: 'recovery',
+      });
+      if (!emailRes.success) {
+        console.warn(`[RECOVER] Email dispatch notice for ${masked}: ${emailRes.error}`);
       }
     }
 
-    // Uniform response to protect against account enumeration
     return NextResponse.json({
       success: true,
       message: `If an account exists for ${masked}, a 6-digit recovery code has been dispatched.`,

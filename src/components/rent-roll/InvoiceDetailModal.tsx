@@ -259,7 +259,7 @@ export default function InvoiceDetailModal({
                 )}
               </div>
               <p className="text-xs text-slate-500">
-                GST Tax Invoice (§4.10, §S-13 Compliance)
+                GST Tax Invoice · Statutory Compliant
               </p>
             </div>
           </div>
@@ -458,8 +458,10 @@ export default function InvoiceDetailModal({
                       {inv.line_items && inv.line_items.length > 0 ? (
                         inv.line_items.map((line: InvoiceLineItem, idx: number) => {
                           const amt = parseFloat(String(line.amount_inr || "0"));
+                          const conc = parseFloat(String(line.concession_amount_inr || "0"));
+                          const netAmt = Math.max(0, amt - conc);
                           const tax = parseFloat(String(line.tax_amount_inr || "0"));
-                          const total = amt + tax;
+                          const total = netAmt + tax;
                           return (
                             <tr key={line.id || idx} className="hover:bg-slate-50/80">
                               <td className="py-2.5 px-3 text-slate-400">{idx + 1}</td>
@@ -469,9 +471,9 @@ export default function InvoiceDetailModal({
                                   : line.description === "cam"
                                     ? "Common Area Maintenance Charges (SAC 998599)"
                                     : line.description}
-                                {parseFloat(String(line.concession_amount_inr || "0")) > 0 && (
+                                {conc > 0 && (
                                   <span className="block text-[10px] text-emerald-600">
-                                    Concession Applied: -₹{parseFloat(String(line.concession_amount_inr)).toLocaleString("en-IN")}
+                                    Gross ₹{amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })} · Concession Applied: -₹{conc.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                                   </span>
                                 )}
                               </td>
@@ -482,7 +484,7 @@ export default function InvoiceDetailModal({
                                 ₹{parseFloat(String(line.rate || "0")).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                               </td>
                               <td className="py-2.5 px-3 text-right font-medium text-slate-800">
-                                ₹{amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                                ₹{netAmt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                               </td>
                               <td className="py-2.5 px-3 text-right text-slate-600">
                                 {line.tax_rate_percent}%

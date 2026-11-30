@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { task, occupant } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { eq, and, inArray, sql } from "drizzle-orm";
 
 /**
  * Screen S-45 Ageing & Collections Follow-up API
@@ -13,7 +14,11 @@ import { eq, and } from "drizzle-orm";
  */
 export async function POST(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
     if (!body.occupant_id) {
@@ -27,13 +32,34 @@ export async function POST(req: NextRequest) {
     const notes = body.notes || "";
     const nextFollowUp = body.due_date || body.next_followup_date || null;
 
-    // Fetch occupant name for title
+    // Verify occupant access & resolve target owner org
     const [occ] = await db
-      .select({ name: occupant.occupant_name })
+      .select({ id: occupant.id, name: occupant.occupant_name, org_id: occupant.org_id })
       .from(occupant)
-      .where(and(eq(occupant.id, body.occupant_id), eq(occupant.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(occupant.id, body.occupant_id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(occupant.org_id, scope.authorizedOrgIds)
+              : eq(occupant.org_id, auth.orgId)
+        )
+      );
 
-    const occupantName = occ?.name || "Occupant";
+    let targetOrgId = auth.orgId;
+    if (!occ) {
+      return NextResponse.json({ error: "Occupant not found" }, { status: 404 });
+    }
+    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && occ.org_id === scope.ownOrgId)) {
+      const accessible = await resolveScopedAccessTargets(scope, false);
+      if (!accessible.occupantIds.has(occ.id)) {
+        return NextResponse.json({ error: "Forbidden: Occupant access denied" }, { status: 403 });
+      }
+      targetOrgId = occ.org_id;
+    }
+
+    const occupantName = occ.name || "Occupant";
     let title = `Collection Follow-up (${channel.toUpperCase()}): ${occupantName}`;
     if (outcome === "promised" && ptpDate) {
       title = `PTP: ${occupantName} promised ₹${(ptpAmount || 0).toLocaleString("en-IN")} by ${ptpDate}`;
@@ -52,7 +78,7 @@ export async function POST(req: NextRequest) {
     const [newTask] = await db
       .insert(task)
       .values({
-        org_id: auth.orgId,
+        org_id: targetOrgId,
         client_account_id: auth.clientAccountId || "00000000-0000-0000-0000-000000000002",
         contract_id: body.contract_id || null,
         task_type: "dispute_followup", // Maps to collection/dispute followup

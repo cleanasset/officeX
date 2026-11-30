@@ -12,7 +12,12 @@ import {
   payment_allocation,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc } from "drizzle-orm";
+import {
+  resolveWorkspaceDelegationScope,
+  resolvePropertyRightsForScope,
+} from "@/lib/rent-roll/delegation-access";
+import { setDraftAutoDispatchPaused } from "@/lib/rent-roll/billing/auto-billing-engine";
+import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
 /**
  * GET /api/invoices/[id] — Full Invoice Detail with Line Items & Allocations (§S-13)
@@ -27,6 +32,7 @@ export async function GET(
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
 
     // 1. Fetch Invoice with relations
@@ -48,7 +54,11 @@ export async function GET(
       .where(
         and(
           eq(invoice.id, id),
-          eq(invoice.org_id, auth.orgId)
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(invoice.org_id, scope.authorizedOrgIds)
+              : eq(invoice.org_id, auth.orgId)
         )
       );
 
@@ -64,10 +74,21 @@ export async function GET(
       if (!isOwnerTenant) {
         return NextResponse.json({ error: "Access denied to this invoice" }, { status: 403 });
       }
+    } else if (
+      !auth.isSuperAdmin &&
+      !scope.canAccessPropertyRecord({
+        recordOrgId: existing.invoice.org_id,
+        propertyId: existing.property?.id || existing.invoice.property_id,
+        occupantName: existing.occupant?.occupant_name,
+        floorName: existing.space?.floor_name,
+        spaceName: existing.space?.space_name,
+      })
+    ) {
+      return NextResponse.json({ error: "Forbidden: Invoice access denied" }, { status: 403 });
     }
 
     // Client Account scoping
-    if (!auth.isPortfolioRole && auth.clientAccountId && existing.invoice.client_account_id !== auth.clientAccountId) {
+    if (!auth.isPortfolioRole && !scope.hasDelegatedAccess && auth.clientAccountId && existing.invoice.client_account_id !== auth.clientAccountId) {
       return NextResponse.json({ error: "Access denied to this client account invoice" }, { status: 403 });
     }
 
@@ -174,17 +195,65 @@ export async function PATCH(
     if (auth.role === "occupant" || auth.role === "tenant") {
       return NextResponse.json({ error: "Forbidden: Tenants cannot modify invoices" }, { status: 403 });
     }
+    const scope = await resolveWorkspaceDelegationScope(auth);
 
     const { id } = await params;
     const body = await req.json();
 
-    const [existing] = await db
-      .select()
+    const [row] = await db
+      .select({
+        invoice: invoice,
+        property_id: sql<string | null>`COALESCE(${invoice.property_id}, ${property.id})`,
+        occupant_name: occupant.occupant_name,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
+      })
       .from(invoice)
-      .where(and(eq(invoice.id, id), eq(invoice.org_id, auth.orgId)));
+      .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(
+        and(
+          eq(invoice.id, id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(invoice.org_id, scope.authorizedOrgIds)
+              : eq(invoice.org_id, auth.orgId)
+        )
+      )
+      .limit(1);
 
-    if (!existing) {
+    if (!row) {
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
+    }
+
+    const existing = row.invoice;
+    if (
+      !auth.isSuperAdmin &&
+      !scope.canAccessPropertyRecord({
+        recordOrgId: existing.org_id,
+        propertyId: row.property_id,
+        occupantName: row.occupant_name,
+        floorName: row.floor_name,
+        spaceName: row.space_name,
+      })
+    ) {
+      return NextResponse.json({ error: "Forbidden: Invoice access denied" }, { status: 403 });
+    }
+
+    const pmRights = resolvePropertyRightsForScope(scope, {
+      propertyId: row.property_id,
+      recordOrgId: existing.org_id,
+      isSuperAdmin: auth.isSuperAdmin,
+    });
+    if (pmRights?.monthlyInvoicing === "restricted") {
+      return NextResponse.json(
+        { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
+        { status: 403 }
+      );
     }
 
     if (existing.status !== "draft") {
@@ -192,6 +261,24 @@ export async function PATCH(
         { error: `Cannot modify invoice with status '${existing.status}'. Only draft invoices can be edited.` },
         { status: 400 }
       );
+    }
+
+    if (body.auto_dispatch_action === "pause" || body.auto_dispatch_action === "resume") {
+      const paused = body.auto_dispatch_action === "pause";
+      await setDraftAutoDispatchPaused({
+        invoiceId: id,
+        paused,
+        actorUserId: auth.userId,
+        reason: body.reason,
+      });
+      return NextResponse.json({
+        success: true,
+        invoice_id: id,
+        auto_dispatch_paused: paused,
+        message: paused
+          ? "Auto-dispatch paused. Invoice remains in draft until resumed or manually approved."
+          : "Auto-dispatch resumed for queued draft invoice.",
+      });
     }
 
     const updateFields: any = {

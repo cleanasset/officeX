@@ -14,12 +14,15 @@ import {
   property,
   task,
 } from "@/db/schema";
-import {
-  validateContractDates,
-  validateSpaceOverlap,
-  validateDepositBounds,
-} from "@/db/validation";
+import { validateDepositBounds } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import {
+  createTenantInviteToken,
+  isOwnerSubscriptionActiveServer,
+} from "@/lib/rent-roll/invite-token";
+import { verifyApiAuth } from "@/lib/api-auth-guard";
+import { applyContractAmendmentWithRecalculation } from "@/lib/rent-roll/contract-recalculation";
 import { eq, and, sql, inArray } from "drizzle-orm";
 
 /**
@@ -83,10 +86,15 @@ export async function GET(
       );
     }
 
-    // Verify organization ownership - prevent cross-tenant data access
-    const isOwnerOrAdmin =
-      auth.isSuperAdmin ||
-      existing.contract.org_id === auth.orgId;
+    // Verify organization or third-party DB delegation ownership
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const isOwnerOrAdmin = scope.canAccessPropertyRecord({
+      recordOrgId: existing.contract.org_id,
+      propertyId: existing.property?.id,
+      occupantName: existing.occupant?.occupant_name,
+      floorName: existing.space?.floor_name,
+      spaceName: existing.space?.space_name,
+    });
 
     if (!isOwnerOrAdmin) {
       return NextResponse.json({ error: "Access denied to this contract" }, { status: 403 });
@@ -103,7 +111,7 @@ export async function GET(
     }
 
     // Scoped role check
-    if (!auth.isPortfolioRole && auth.clientAccountId && existing.contract.client_account_id !== auth.clientAccountId) {
+    if (!scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId && existing.contract.client_account_id !== auth.clientAccountId) {
       return NextResponse.json({ error: "Access denied to this client account" }, { status: 403 });
     }
 
@@ -213,11 +221,17 @@ export async function GET(
       primary_contact_phone: propMeta.contact_phone || null,
     } : null;
 
+    const ownerSubActive = auth.isSuperAdmin || (await isOwnerSubscriptionActiveServer(req));
+    const inviteToken = existing.occupant?.id
+      ? createTenantInviteToken(existing.occupant.id, ownerSubActive)
+      : null;
+
     return NextResponse.json({
       success: true,
       data: {
         ...existing.contract,
-        occupant: structuredOccupant,
+        invite_token: inviteToken,
+        occupant: structuredOccupant ? { ...structuredOccupant, invite_token: inviteToken } : null,
         space: existing.space,
         building: existing.building,
         property: structuredProperty,
@@ -256,48 +270,83 @@ export async function PATCH(
     }
 
     const auth = getAuthContext(req);
+    const cookieAuth = verifyApiAuth(req);
+    const adminEmails = new Set([
+      "admin@gmail.com",
+      "medistationlifecare@gmail.com",
+      "admin@officex.pro",
+    ]);
+    const isSuperAdminCaller =
+      (cookieAuth.authenticated && cookieAuth.isAdmin) ||
+      (auth.isAuthenticated &&
+        (auth.role === "super_admin" ||
+          adminEmails.has((auth.userEmail || cookieAuth.userEmail || "").toLowerCase().trim())));
+
     const { id } = await params;
     const body = await req.json();
 
-    const [existing] = await db
-      .select()
-      .from(contract)
-      .where(
-        and(
-          eq(contract.id, id),
-          eq(contract.org_id, auth.orgId),
-          sql`${contract.deleted_at} IS NULL`
-        )
-      );
+    const scope = await resolveWorkspaceDelegationScope(auth);
 
-    if (!existing) {
+    const [existingRow] = await db
+      .select({
+        contract: contract,
+        occupantName: occupant.occupant_name,
+        floorName: space.floor_name,
+        spaceName: space.space_name,
+        propertyId: property.id,
+      })
+      .from(contract)
+      .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(and(eq(contract.id, id), sql`${contract.deleted_at} IS NULL`));
+
+    if (!existingRow) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
     }
 
-    // Role check: Only maker, approver, PM, owner, or super_admin can edit
+    const existing = existingRow.contract;
+    const isAuthorized =
+      isSuperAdminCaller ||
+      scope.canAccessPropertyRecord({
+        recordOrgId: existing.org_id,
+        propertyId: existingRow.propertyId,
+        occupantName: existingRow.occupantName,
+        floorName: existingRow.floorName,
+        spaceName: existingRow.spaceName,
+      });
+
+    if (!isAuthorized) {
+      return NextResponse.json({ error: "Access denied to this contract" }, { status: 403 });
+    }
+
+    // Lock saved / executed / approved contracts against direct non-admin edits
+    const isSavedLocked =
+      existing.contract_status !== "draft" || existing.approval_status === "approved";
+
+    if (isSavedLocked && !isSuperAdminCaller) {
+      return NextResponse.json(
+        {
+          error:
+            "Saved contracts are locked against direct edits. Please submit a Contract Amendment Request for OfficeX Admin approval.",
+          code: "ADMIN_APPROVAL_REQUIRED",
+        },
+        { status: 403 }
+      );
+    }
+
+    // Role check for draft contracts
     const isMaker = existing.created_by === auth.userId;
-    const canEdit = isMaker || ["super_admin", "owner", "property_manager", "approver"].includes(auth.role);
+    const canEdit =
+      isSuperAdminCaller ||
+      isMaker ||
+      ["super_admin", "owner", "property_manager", "approver"].includes(auth.role);
     if (!canEdit) {
       return NextResponse.json(
         { error: "Permission denied: Only maker or authorized approver can edit this contract" },
         { status: 403 }
       );
-    }
-
-    const startDate = body.start_date || existing.start_date;
-    const endDate = body.end_date || existing.end_date;
-    const commencementDate = body.commencement_date !== undefined ? body.commencement_date : existing.commencement_date;
-
-    // Date validations
-    if (body.start_date || body.end_date || body.commencement_date) {
-      const dateVal = validateContractDates({
-        start_date: startDate,
-        end_date: endDate,
-        commencement_date: commencementDate,
-      });
-      if (!dateVal.isValid) {
-        return NextResponse.json({ error: "Date validation failed", details: dateVal.errors }, { status: 422 });
-      }
     }
 
     // Deposit bounds check
@@ -308,63 +357,65 @@ export async function PATCH(
       }
     }
 
-    // Space overlap check if dates or space changed
-    const targetSpaceId = body.space_id || existing.space_id;
-    if (body.start_date || body.end_date || body.space_id) {
-      const existingContracts = await db
-        .select({
-          id: contract.id,
-          contract_code: contract.contract_code,
-          start_date: contract.start_date,
-          end_date: contract.end_date,
-          contract_status: contract.contract_status,
-        })
-        .from(contract)
-        .where(
-          and(
-            eq(contract.org_id, auth.orgId),
-            eq(contract.space_id, targetSpaceId)
-          )
-        );
+    // Cascade recalculation across contract, source_row_id metadata, concessions, charges & rent steps
+    const applied = await applyContractAmendmentWithRecalculation({
+      contractId: id,
+      amendment: {
+        start_date: body.start_date,
+        end_date: body.end_date,
+        commencement_date: body.commencement_date,
+        fitout_days: body.fitout_days ?? body.fitout_period_days,
+        cam_payable_during_fitout: body.cam_payable_during_fitout,
+        lock_in_months: body.lock_in_months,
+        lock_in_commencement: body.lock_in_commencement,
+        notice_period_days: body.notice_period_days,
+        escalation_pct: body.escalation_pct ?? body.escalation_value,
+        escalation_frequency: body.escalation_frequency,
+        escalation_anchor: body.escalation_anchor,
+        payment_terms: body.payment_terms,
+        stamp_duty_sharing: body.stamp_duty_sharing,
+        car_parking_slots: body.car_parking_slots,
+        two_wheeler_slots: body.two_wheeler_slots,
+        deposit_amount_inr: body.deposit_amount_inr !== undefined ? Number(body.deposit_amount_inr) : undefined,
+        deposit_status: body.deposit_status,
+        remarks: body.remarks,
+      },
+      actorUserId: auth.userId || null,
+      approvedByLabel: isSuperAdminCaller ? (auth.userEmail || "OfficeX Super Admin") : (auth.userEmail || auth.role),
+      ipAddress: req.headers.get("x-forwarded-for"),
+    });
 
-      const overlapCheck = validateSpaceOverlap(existingContracts, {
-        id: existing.id,
-        start_date: startDate,
-        end_date: endDate,
-      });
-      if (!overlapCheck.isValid) {
-        return NextResponse.json({ error: "Space conflict", details: overlapCheck.errors }, { status: 409 });
-      }
+    if (!applied.ok) {
+      return NextResponse.json(
+        { error: applied.error, details: "details" in applied ? applied.details : undefined },
+        { status: applied.status }
+      );
     }
 
-    // Update contract: Increment version, reset approval_status to draft
-    const newVersion = (existing.version || 1) + 1;
-
-    const [updated] = await db
-      .update(contract)
-      .set({
-        contract_type: body.contract_type ?? existing.contract_type,
-        billing_model: body.billing_model ?? existing.billing_model,
-        start_date: startDate,
-        end_date: endDate,
-        commencement_date: commencementDate,
-        lock_in_period_days: body.lock_in_period_days ?? existing.lock_in_period_days,
-        notice_period_days: body.notice_period_days ?? existing.notice_period_days,
-        deposit_amount_inr: body.deposit_amount_inr !== undefined ? String(body.deposit_amount_inr) : existing.deposit_amount_inr,
-        deposit_status: body.deposit_status ?? existing.deposit_status,
-        remarks: body.remarks ?? existing.remarks,
-        approval_status: "draft", // Resets to draft per RR-CONT-02
-        version: newVersion, // Version counter increments
-        updated_by: auth.userId,
-        updated_at: new Date(),
-      })
-      .where(eq(contract.id, id))
-      .returning();
+    // If contract was still a draft prior to this edit by non-admin, preserve draft approval workflow
+    let finalContract = applied.contract;
+    if (!isSuperAdminCaller && !isSavedLocked) {
+      const [reDrafted] = await db
+        .update(contract)
+        .set({
+          contract_type: body.contract_type ?? existing.contract_type,
+          billing_model: body.billing_model ?? existing.billing_model,
+          approval_status: "draft",
+          contract_status: "draft",
+          updated_at: new Date(),
+        })
+        .where(eq(contract.id, id))
+        .returning();
+      if (reDrafted) finalContract = reDrafted;
+    }
 
     return NextResponse.json({
       success: true,
-      message: `Contract updated to version ${newVersion}. Approval status reset to draft.`,
-      contract: updated,
+      message: `Contract updated to version ${applied.next.version} with full schedule recalculation.`,
+      contract: finalContract,
+      previous: applied.previous,
+      next: applied.next,
+      cascaded: applied.cascaded,
     });
   } catch (err: any) {
     console.error("Error updating contract:", err);

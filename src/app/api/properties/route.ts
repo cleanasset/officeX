@@ -2,8 +2,11 @@ import { NextResponse } from "next/server";
 import { supabase, supabaseAdmin } from "@/lib/supabase";
 import { db } from "@/db";
 import { properties, complianceCertificates, userProperties, leaseUnits, helpdeskTickets, utilityMetrics, rfqs, quotations, workOrders, leases, property as rentRollProperty } from "@/db/schema";
-import { desc, eq, and, sql, or, ilike } from "drizzle-orm";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { desc, eq, and, sql, or, ilike, inArray } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
+import { ensureLegacyPropertyRecord } from "@/lib/rent-roll/ensure-org";
 import { getCleanPrefixFromName } from "@/app/api/rent-roll/properties/generate-code/route";
 
 export async function GET(req: Request) {
@@ -11,23 +14,40 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const isRentRoll = searchParams.get("rent_roll") === "true" || req.headers.has("x-org-id") || searchParams.has("client_account_id");
     if (isRentRoll) {
+      if (!isAuthenticated(req)) {
+        return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+      }
       const auth = getAuthContext(req);
-      const isSuperAdmin = auth.isSuperAdmin;
+      const scope = await resolveWorkspaceDelegationScope(auth);
 
-      let rrList = await db
+      const rrList = await db
         .select()
         .from(rentRollProperty)
         .where(
           and(
-            isSuperAdmin && !auth.orgId
+            auth.isSuperAdmin
               ? sql`1=1`
-              : eq(rentRollProperty.org_id, auth.orgId),
+              : inArray(rentRollProperty.org_id, scope.authorizedOrgIds),
             sql`${rentRollProperty.deleted_at} IS NULL`
           )
         )
         .orderBy(desc(rentRollProperty.created_at));
 
-      return NextResponse.json({ success: true, data: rrList });
+      const filtered = rrList.filter((p) =>
+        scope.canAccessPropertyRecord({
+          recordOrgId: p.org_id,
+          propertyId: p.id,
+        })
+      );
+
+      return NextResponse.json({ success: true, data: filtered });
+    }
+
+    const isPublicMarketplaceQuery =
+      searchParams.get("public") === "true" || searchParams.get("marketplace") === "true";
+    const authenticated = isAuthenticated(req);
+    if (!authenticated && !isPublicMarketplaceQuery) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const id = searchParams.get("id");
@@ -39,6 +59,17 @@ export async function GET(req: Request) {
     // Fast direct query on PostgreSQL - STRICT ISOLATION: SaaS properties must belong to an organization
     let drizzleQuery = db.select().from(properties);
     const conditions: any[] = [sql`${properties.orgId} IS NOT NULL`];
+
+    let scope: Awaited<ReturnType<typeof resolveWorkspaceDelegationScope>> | null = null;
+    let isSuperAdminReq = false;
+    if (authenticated && !isPublicMarketplaceQuery) {
+      const auth = getAuthContext(req);
+      isSuperAdminReq = auth.isSuperAdmin;
+      scope = await resolveWorkspaceDelegationScope(auth);
+      if (!auth.isSuperAdmin) {
+        conditions.push(inArray(properties.orgId, scope.authorizedOrgIds));
+      }
+    }
 
     if (id) {
       conditions.push(eq(properties.id, id));
@@ -60,27 +91,42 @@ export async function GET(req: Request) {
       drizzleQuery = drizzleQuery.where(and(...conditions));
     }
 
-    const list = await drizzleQuery.orderBy(desc(properties.createdAt)).limit(2000);
+    const rawList = await drizzleQuery.orderBy(desc(properties.createdAt)).limit(2000);
+    const list = scope && !isSuperAdminReq
+      ? rawList.filter((p) => {
+          const recOrg = (p.orgId || "").trim();
+          return recOrg === scope!.ownOrgId || scope!.delegatedProperties.some(
+            (d) =>
+              d.ownerOrgId === recOrg &&
+              d.propertyName.trim().toLowerCase() === (p.name || "").trim().toLowerCase()
+          );
+        })
+      : rawList;
     return NextResponse.json(list);
   } catch (error: any) {
-    try {
-      const list = await db.select().from(properties).orderBy(desc(properties.createdAt)).limit(1000);
-      return NextResponse.json(list);
-    } catch (e: any) {
-      return NextResponse.json([]);
-    }
+    return NextResponse.json([]);
   }
 }
 
 export async function POST(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const body = await req.json();
 
     // Check if Rent Roll property creation (has property_code or client_account_id or property_name)
     if (body.property_code || (body.property_name && body.client_account_id)) {
       const auth = getAuthContext(req);
-      const orgId = body.org_id || auth.orgId;
-      const clientAccountId = body.client_account_id || auth.clientAccountId;
+      if (isRestrictedDelegatedRole(auth.role)) {
+        return NextResponse.json(
+          { error: "Forbidden: Delegated roles cannot register new portfolio assets." },
+          { status: 403 }
+        );
+      }
+      const orgId = auth.isSuperAdmin && body.org_id ? body.org_id : auth.orgId;
+      const clientAccountId = auth.clientAccountId || body.client_account_id;
       const propertyName = (body.property_name || body.name || "Commercial Tower").trim();
       const providedCode = body.property_code && body.property_code.trim() ? body.property_code.trim() : "";
       const areaVal = Number(body.total_leasable_area_sqft || body.totalArea) || 1000;
@@ -118,6 +164,9 @@ export async function POST(req: Request) {
           })
           .where(eq(rentRollProperty.id, existing[0].id))
           .returning();
+        if (updated?.id) {
+          await ensureLegacyPropertyRecord(updated.id);
+        }
         return NextResponse.json({ success: true, data: updated, isExisting: true }, { status: 200 });
       }
 
@@ -155,6 +204,9 @@ export async function POST(req: Request) {
           updated_by: auth.userId,
         })
         .returning();
+      if (inserted?.id) {
+        await ensureLegacyPropertyRecord(inserted.id);
+      }
       return NextResponse.json({ success: true, data: inserted }, { status: 201 });
     }
 
