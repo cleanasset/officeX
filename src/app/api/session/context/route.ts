@@ -68,10 +68,12 @@ export async function POST(request: Request) {
       const cleanEmail = session.email.trim().toLowerCase();
       isSuperAdmin = Boolean(session.isSuperAdmin || MASTER_ADMIN_EMAILS.has(cleanEmail));
 
+      const normalizedDbRole =
+        access.dbUserRole === 'tenant_admin' && !access.isPureTenant ? 'owner' : access.dbUserRole;
       const dbRoleKey = access.isPureTenant
         ? 'tenant'
-        : access.dbUserRole
-        ? roleKeyForPgRole(access.dbUserRole)
+        : normalizedDbRole
+        ? roleKeyForPgRole(normalizedDbRole)
         : normalizeRoleKey(session.roleKey || 'owner');
 
       const reqPath = String(workspace_url || '').split('?')[0];

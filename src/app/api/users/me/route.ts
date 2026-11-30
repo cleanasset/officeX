@@ -220,9 +220,11 @@ export async function GET(req: NextRequest) {
     }
 
     const dbRoleRaw = matchedUser?.role || (tenantAccess.isTenant ? "tenant_admin" : "owner");
+    const effectiveDbRole =
+      dbRoleRaw === "tenant_admin" && !tenantAccess.isPureTenant ? "owner" : dbRoleRaw;
     const resolvedRoleKey = tenantAccess.isPureTenant
       ? "tenant"
-      : roleKeyForPgRole(dbRoleRaw);
+      : roleKeyForPgRole(effectiveDbRole);
 
     const currentStoredRole = cookieHeader
       .split(";")
@@ -232,17 +234,23 @@ export async function GET(req: NextRequest) {
       .find((c) => c.trim().startsWith("officex_role_key="))
       ?.split("=")[1]
       ?.trim();
+    const rawStoredRole = currentStoredRole
+      ? decodeURIComponent(currentStoredRole.split("=")[1].trim())
+      : "";
+    const isStaleTenantCookie =
+      !tenantAccess.isTenant &&
+      (currentStoredRoleKey === "tenant" || rawStoredRole.toLowerCase().includes("tenant"));
     const isRestrictedPgUser =
       isRestrictedDelegatedRole(resolvedRoleKey) && !MASTER_ADMIN_EMAILS.has(email);
 
     const activeRoleLabel = tenantAccess.isPureTenant
       ? "Tenant Occupant"
       : isRestrictedPgUser
-      ? formatRoleLabel(dbRoleRaw)
-      : currentStoredRole
-      ? decodeURIComponent(currentStoredRole.split("=")[1].trim())
-      : matchedUser?.role
-      ? formatRoleLabel(matchedUser.role)
+      ? formatRoleLabel(effectiveDbRole)
+      : rawStoredRole && !isStaleTenantCookie
+      ? rawStoredRole
+      : effectiveDbRole
+      ? formatRoleLabel(effectiveDbRole)
       : "Property Owner & Asset Manager";
 
     const res = NextResponse.json({
@@ -252,7 +260,7 @@ export async function GET(req: NextRequest) {
         email,
         fullName,
         currentRole: activeRoleLabel,
-        dbRole: dbRoleRaw,
+        dbRole: effectiveDbRole,
         roleKey: resolvedRoleKey,
         isAdmin: !isRestrictedPgUser && MASTER_ADMIN_EMAILS.has(email),
       },
@@ -267,27 +275,31 @@ export async function GET(req: NextRequest) {
       count: visibleRoles.length,
     });
 
-    // Self-heal stale cookies/tokens when an authenticated browser session belongs to a
-    // restricted delegated Postgres account whose client role_key cookie is out of sync.
+    // Self-heal stale cookies/tokens when an authenticated browser session has an
+    // out-of-sync role cookie (delegated Postgres user OR non-tenant carrying stale 'tenant' cookie).
     const hasVerifiableBrowserSession =
       session.authenticated ||
       Boolean(req.headers.get("authorization")) ||
       (Boolean(emailCookie) &&
         (cookieHeader.includes("officex_auth=1") || cookieHeader.includes("officex_session_active=1")));
-    if (
-      hasVerifiableBrowserSession &&
+    const needsDelegatedCookieHeal =
       isRestrictedPgUser &&
       resolvedRoleKey !== "tenant" &&
       (!session.signed ||
         session.roleKey !== resolvedRoleKey ||
         currentStoredRoleKey !== resolvedRoleKey ||
-        cookieHeader.includes("officex_admin=1"))
-    ) {
+        cookieHeader.includes("officex_admin=1"));
+    const needsNonTenantCookieHeal = !tenantAccess.isTenant && isStaleTenantCookie;
+
+    if (hasVerifiableBrowserSession && (needsDelegatedCookieHeal || needsNonTenantCookieHeal)) {
       applyAuthenticatedSessionCookies(res, {
         email,
         userRole: activeRoleLabel,
         roleKey: resolvedRoleKey,
-        isSuperAdmin: false,
+        isSuperAdmin:
+          !isRestrictedPgUser &&
+          MASTER_ADMIN_EMAILS.has(email) &&
+          effectiveDbRole === "super_admin",
         occupantId: tenantAccess.primaryOccupant?.id || null,
       });
     }

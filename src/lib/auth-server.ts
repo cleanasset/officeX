@@ -634,15 +634,23 @@ export async function buildWorkspaceMemberships(params: {
     ? [...tenantMemberships, ...standardMemberships]
     : standardMemberships;
 
+  const effectivePgRole = tenantAccess.isPureTenant
+    ? 'tenant_admin'
+    : tenantAccess.dbUserRole === 'tenant_admin'
+    ? 'owner'
+    : tenantAccess.dbUserRole;
+
   const resolvedRoleLabel = tenantAccess.isPureTenant
     ? 'Tenant Occupant'
-    : tenantAccess.dbUserRole
-    ? formatRoleLabel(tenantAccess.dbUserRole)
-    : params.userRole;
+    : effectivePgRole
+    ? formatRoleLabel(effectivePgRole)
+    : params.userRole && !params.userRole.toLowerCase().includes('tenant')
+    ? params.userRole
+    : 'Property Owner & Asset Manager';
 
   const resolvedRoleKey = tenantAccess.isPureTenant
     ? 'tenant'
-    : roleKeyForPgRole(tenantAccess.dbUserRole || 'owner');
+    : roleKeyForPgRole(effectivePgRole || 'owner');
 
   return {
     memberships,

@@ -9,10 +9,7 @@ import {
   LayoutDashboard,
   ChevronDown,
   CheckCircle2,
-  Building,
-  CreditCard,
-  Compass,
-  Zap
+  CreditCard
 } from "lucide-react";
 
 import { supabase } from "@/lib/supabase";
@@ -97,11 +94,30 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
             .then((data) => {
               if (data?.tenant_access) {
                 setTenantAccess(data.tenant_access);
-                if (data.tenant_access.primary_occupant_id && typeof window !== "undefined") {
-                  localStorage.setItem("officex_tenant_occupant_id", data.tenant_access.primary_occupant_id);
+                if (typeof window !== "undefined") {
+                  if (data.tenant_access.primary_occupant_id) {
+                    localStorage.setItem("officex_tenant_occupant_id", data.tenant_access.primary_occupant_id);
+                  } else if (!data.tenant_access.is_tenant) {
+                    localStorage.removeItem("officex_tenant_occupant_id");
+                  }
                 }
-                if (data.user?.currentRole) {
-                  setUserRole(data.user.currentRole);
+              }
+              if (data?.user?.currentRole) {
+                setUserRole(data.user.currentRole);
+                if (typeof window !== "undefined") {
+                  if (!data.tenant_access?.is_tenant && localStorage.getItem("officex_role_key") === "tenant") {
+                    const safeKey = data.user.roleKey || "owner";
+                    localStorage.setItem("officex_role_key", safeKey);
+                    sessionStorage.setItem("officex_role_key", safeKey);
+                    document.cookie = `officex_role_key=${encodeURIComponent(safeKey)}; path=/; max-age=604800; SameSite=Lax`;
+                  }
+                  if (
+                    !data.tenant_access?.is_tenant ||
+                    data.tenant_access?.is_pure_tenant
+                  ) {
+                    localStorage.setItem("officex_user_role", data.user.currentRole);
+                    sessionStorage.setItem("officex_user_role", data.user.currentRole);
+                  }
                 }
               }
               if (data?.user?.fullName) {
@@ -276,6 +292,39 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
     router.push("/profile");
   };
 
+  const openTenantDashboard = async () => {
+    setMenuOpen(false);
+    const occId =
+      tenantAccess?.primary_occupant_id ||
+      (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") : null);
+    const targetUrl = occId ? `/portal?occupant_id=${encodeURIComponent(occId)}` : "/portal";
+    if (typeof window !== "undefined") {
+      localStorage.setItem("officex_role_key", "tenant");
+      sessionStorage.setItem("officex_role_key", "tenant");
+      localStorage.setItem("officex_user_role", "Tenant Occupant");
+      document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
+      if (occId) {
+        localStorage.setItem("officex_tenant_occupant_id", occId);
+        document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occId)}; path=/; max-age=604800; SameSite=Lax`;
+      }
+    }
+    try {
+      await fetch("/api/session/context", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace_url: targetUrl,
+          role: "Tenant Occupant",
+        }),
+      });
+    } catch {}
+    router.push(targetUrl);
+  };
+
+  const isPureTenantView = Boolean(
+    tenantAccess ? tenantAccess.is_pure_tenant : userRole === "Tenant Occupant"
+  );
+
   if (!mounted) {
     return (
       <Link
@@ -319,8 +368,8 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
 
             {/* Core User Navigation */}
             <div className="py-1.5 space-y-0.5">
-              {/* Context-aware Dashboard entry */}
-              {(() => {
+              {/* Context-aware Dashboard entry (hidden for pure tenants so only Tenant Dashboard shows) */}
+              {!isPureTenantView && (() => {
                 const target = getDashboardTarget();
                 return (
                   <button
@@ -341,119 +390,45 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
                 );
               })()}
 
-              {/* Tenant Dashboard Switcher: Strictly visible ONLY when this signed-in email is an active invited Tenant */}
-              {tenantAccess?.is_tenant && (
+              {/* Tenant Dashboard link: Shown exclusively for pure tenants or dual-role accounts with active tenant access */}
+              {(isPureTenantView || tenantAccess?.is_tenant) && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    setMenuOpen(false);
-                    const occId = tenantAccess.primary_occupant_id;
-                    const targetUrl = occId ? `/portal?occupant_id=${encodeURIComponent(occId)}` : "/portal";
-                    if (typeof window !== "undefined") {
-                      localStorage.setItem("officex_role_key", "tenant");
-                      sessionStorage.setItem("officex_role_key", "tenant");
-                      localStorage.setItem("officex_user_role", "Tenant Occupant");
-                      document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
-                      if (occId) {
-                        localStorage.setItem("officex_tenant_occupant_id", occId);
-                        document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occId)}; path=/; max-age=604800; SameSite=Lax`;
-                      }
-                    }
-                    try {
-                      await fetch("/api/session/context", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          workspace_url: targetUrl,
-                          role: "Tenant Occupant",
-                        }),
-                      });
-                    } catch {}
-                    router.push(targetUrl);
-                  }}
+                  onClick={openTenantDashboard}
                   className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-semibold text-indigo-800 hover:text-indigo-900 hover:bg-indigo-50/70 transition-colors group text-left cursor-pointer"
                 >
                   <div className="w-6 h-6 rounded-lg bg-indigo-50 group-hover:bg-indigo-600 text-indigo-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
                     <CreditCard size={13} className="stroke-[2.2]" />
                   </div>
                   <div className="flex flex-col">
-                    <span className="font-bold text-indigo-900">Open Tenant Dashboard</span>
+                    <span className="font-bold text-indigo-900">
+                      {isPureTenantView ? "Tenant Dashboard" : "Open Tenant Dashboard"}
+                    </span>
                     <span className="text-[10px] text-indigo-500 font-medium">
-                      {tenantAccess.occupants?.[0]?.property_name || "Invoices, Receipts & Lease"}
+                      {tenantAccess?.occupants?.[0]?.property_name || "Invoices, Receipts & Lease"}
                     </span>
                   </div>
                 </button>
               )}
 
-              {/* Account & Subscriptions (Shown to all users including tenants so they can manage owned SaaS / subscriptions) */}
-              <button
-                type="button"
-                onClick={handleProfileClick}
-                className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-semibold text-slate-800 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
-              >
-                <div className="w-6 h-6 rounded-lg bg-teal-50 group-hover:bg-[#0F8B7D] text-[#0F8B7D] group-hover:text-white flex items-center justify-center transition-colors shrink-0">
-                  <User size={13} className="stroke-[2.2]" />
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-bold text-slate-800 group-hover:text-[#0F8B7D] transition-colors">Account &amp; Subscriptions</span>
-                  <span className="text-[10px] text-slate-400 font-medium">
-                    All Modules, Quotas &amp; Security
-                  </span>
-                </div>
-              </button>
-
-              {/* Quick Ecosystem Links (Office Marketplace & FM Marketplace) */}
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  router.push("/marketplace");
-                }}
-                className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-slate-700 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
-              >
-                <div className="w-6 h-6 rounded-lg bg-blue-50 group-hover:bg-blue-600 text-blue-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
-                  <Compass size={12} className="stroke-[2.2]" />
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-bold text-slate-700 group-hover:text-[#0F8B7D] transition-colors">Office Marketplace</span>
-                  <span className="text-[10px] text-slate-400 font-medium">Browse &amp; List Commercial Spaces</span>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  router.push("/fm-marketplace");
-                }}
-                className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-slate-700 hover:text-amber-700 hover:bg-amber-50/70 transition-colors group text-left cursor-pointer"
-              >
-                <div className="w-6 h-6 rounded-lg bg-amber-50 group-hover:bg-amber-600 text-amber-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
-                  <Zap size={12} className="stroke-[2.2]" />
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-bold text-slate-700 group-hover:text-amber-800 transition-colors">FM Marketplace</span>
-                  <span className="text-[10px] text-slate-400 font-medium">Procurement, Vendors &amp; RFPs</span>
-                </div>
-              </button>
-
-              {/* Entity & SPV Settings */}
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  router.push("/settings");
-                }}
-                className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-slate-700 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
-              >
-                <div className="w-6 h-6 rounded-lg bg-slate-100 group-hover:bg-[#0F8B7D] text-slate-600 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
-                  <Building size={12} className="stroke-[2.2]" />
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-bold text-slate-700 group-hover:text-[#0F8B7D] transition-colors">Company &amp; SPV Settings</span>
-                  <span className="text-[10px] text-slate-400 font-medium">GSTIN, Invoicing &amp; Bank Rules</span>
-                </div>
-              </button>
+              {/* Account & Subscriptions (Shown for non-tenant business accounts; pure tenants keep only Tenant Dashboard) */}
+              {!isPureTenantView && (
+                <button
+                  type="button"
+                  onClick={handleProfileClick}
+                  className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-semibold text-slate-800 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
+                >
+                  <div className="w-6 h-6 rounded-lg bg-teal-50 group-hover:bg-[#0F8B7D] text-[#0F8B7D] group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+                    <User size={13} className="stroke-[2.2]" />
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="font-bold text-slate-800 group-hover:text-[#0F8B7D] transition-colors">Account &amp; Subscriptions</span>
+                    <span className="text-[10px] text-slate-400 font-medium">
+                      All Modules, Quotas &amp; Security
+                    </span>
+                  </div>
+                </button>
+              )}
             </div>
 
             {/* Sign Out */}

@@ -100,8 +100,9 @@ async function main() {
   const pureTenantEmail = `pure-tenant-${ts}@example.com`;
   const invitedPlaceholderEmail = `invited-unactivated-${ts}@example.com`;
   const normalUserEmail = `normal-owner-${ts}@example.com`;
+  const ownerDefaultRoleEmail = `owner-default-role-${ts}@example.com`;
 
-  const createdUserEmails = [dualEmail, pureTenantEmail, invitedPlaceholderEmail, normalUserEmail];
+  const createdUserEmails = [dualEmail, pureTenantEmail, invitedPlaceholderEmail, normalUserEmail, ownerDefaultRoleEmail];
   const createdOccIds: string[] = [];
   const createdOrgIds = [landlordOrgId, dualOwnedOrgId];
 
@@ -214,6 +215,13 @@ async function main() {
       email: invitedPlaceholderEmail,
       fullName: "Unactivated Invite",
       passwordHash: "INVITED_DELEGATION",
+      role: "tenant_admin",
+    });
+
+    await db.insert(users).values({
+      email: ownerDefaultRoleEmail,
+      fullName: "Owner Default Column Role",
+      passwordHash: await hashPassword("OwnerDefault123"),
       role: "tenant_admin",
     });
 
@@ -550,6 +558,55 @@ async function main() {
       });
       const normCrossOrgJson = await (await portalSummaryGet(normCrossOrgReq)).json();
       assert.equal(normCrossOrgJson.occupant, null);
+    });
+
+    await test("11. Non-tenant user with default users.role=tenant_admin resolves as owner (never Tenant Occupant) and heals stale tenant cookie", async () => {
+      const ws = await buildWorkspaceMemberships({
+        email: ownerDefaultRoleEmail,
+        userId: "usr-default-role",
+        userRole: "Tenant Occupant",
+        isSuperAdmin: false,
+      });
+      assert.equal(ws.tenantAccess.isTenant, false);
+      assert.equal(ws.tenantAccess.isPureTenant, false);
+      assert.equal(ws.effectiveRoleKey, "owner");
+      assert.equal(ws.effectiveRole, "Property Owner & Asset Manager");
+
+      const loginRes = await passwordPost(
+        makeJsonReq("http://localhost:3000/api/auth/password", {
+          identifier: ownerDefaultRoleEmail,
+          password: "OwnerDefault123",
+        })
+      );
+      assert.equal(loginRes.status, 200);
+      const loginJson = await loginRes.json();
+      assert.equal(loginJson.effective_role_key, "owner");
+      assert.equal(loginJson.user?.role, "Property Owner & Asset Manager");
+      assert.equal(loginJson.user?.role_key, "owner");
+
+      const staleToken = signSessionToken({
+        email: ownerDefaultRoleEmail,
+        roleKey: "tenant",
+        isSuperAdmin: false,
+      });
+      const meRes = await usersMeGet(
+        new NextRequest("http://localhost:3000/api/users/me", {
+          headers: {
+            cookie: `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(staleToken)}; officex_user_email=${encodeURIComponent(ownerDefaultRoleEmail)}; officex_role_key=tenant; officex_user_role=Tenant%20Occupant`,
+          },
+        })
+      );
+      assert.equal(meRes.status, 200);
+      const meJson = await meRes.json();
+      assert.equal(meJson.tenant_access?.is_tenant, false);
+      assert.equal(meJson.tenant_access?.is_pure_tenant, false);
+      assert.equal(meJson.user?.roleKey, "owner");
+      assert.equal(meJson.user?.currentRole, "Property Owner & Asset Manager");
+      const setCookies = meRes.headers.getSetCookie?.() || [];
+      assert.ok(
+        setCookies.some((c) => c.includes("officex_role_key=owner")),
+        "Expected /api/users/me to self-heal stale officex_role_key=tenant cookie to owner"
+      );
     });
 
     console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
