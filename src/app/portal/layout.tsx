@@ -52,6 +52,8 @@ export default function TenantPortalLayout({
   const [urlQuerySuffix, setUrlQuerySuffix] = useState<string>("");
   const [portalMenuOpen, setPortalMenuOpen] = useState(false);
   const portalMenuRef = useRef<HTMLDivElement>(null);
+  const summaryInFlightRef = useRef(false);
+  const lastSummaryFetchRef = useRef(0);
 
   const [propertyDecommissioned, setPropertyDecommissioned] = useState<{
     active: boolean;
@@ -102,17 +104,22 @@ export default function TenantPortalLayout({
     return () => clearTimeout(timer);
   }, [propertyDecommissioned.active, propertyDecommissioned.countdown]);
 
-  // Real-time Heartbeat Polling: Every 5s & on tab focus
+  // Real-time Heartbeat Polling: Every 60s & on tab refocus (debounced) to avoid DB pool contention
   useEffect(() => {
     const heartbeat = setInterval(() => {
       if (!propertyDecommissioned.active) {
         const savedOccId = typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "";
         loadPortalSummary(savedOccId || undefined);
       }
-    }, 5000);
+    }, 60000);
 
     const onRefocus = () => {
-      if (!propertyDecommissioned.active && typeof document !== "undefined" && !document.hidden) {
+      if (
+        !propertyDecommissioned.active &&
+        typeof document !== "undefined" &&
+        !document.hidden &&
+        Date.now() - lastSummaryFetchRef.current >= 10000
+      ) {
         const savedOccId = typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "";
         loadPortalSummary(savedOccId || undefined);
       }
@@ -167,6 +174,9 @@ export default function TenantPortalLayout({
   }, []);
 
   async function loadPortalSummary(occId?: string) {
+    if (summaryInFlightRef.current) return;
+    summaryInFlightRef.current = true;
+    lastSummaryFetchRef.current = Date.now();
     try {
       const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
       const urlOccId = searchParams?.get("occupant_id") || "";
@@ -250,6 +260,7 @@ export default function TenantPortalLayout({
     } catch (e) {
       console.error("Failed to load portal summary", e);
     } finally {
+      summaryInFlightRef.current = false;
       setCheckingSubscription(false);
     }
   }

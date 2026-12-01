@@ -38,6 +38,7 @@ import {
 import {
   addDaysYmd,
   computeInvoiceDueDateYmd,
+  getTodayYmdIst,
   parseContractFinancialMeta,
 } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { ensureLegacyPropertyRecord, ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
@@ -145,8 +146,8 @@ export async function generateInvoiceNumber(orgId?: string): Promise<string> {
 export async function generateInvoicesBatch(
   options: GenerateInvoicesOptions = {}
 ): Promise<InvoiceGenerationResult> {
-  const today = new Date();
-  const currentMonthStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+  const todayYmdIst = getTodayYmdIst();
+  const currentMonthStr = todayYmdIst.slice(0, 7);
   const billingMonth = options.billingMonth || currentMonthStr;
 
   const { year, month, daysInMonth } = parseBillingMonth(billingMonth);
@@ -438,7 +439,7 @@ export async function generateInvoicesBatch(
           property_id: item.property?.id || null,
           invoice_number: invoiceNumber,
           fy_year: fyYear,
-          invoice_date: formatDate(today),
+          invoice_date: todayYmdIst,
           due_date: dueDateStr,
           period_start: periodStart,
           period_end: periodEnd,
@@ -496,7 +497,7 @@ export async function generateInvoicesBatch(
         property_name: item.property?.property_name || null,
         space_name: sp?.space_name || null,
         due_date: dueDateStr,
-        invoice_date: formatDate(today),
+        invoice_date: todayYmdIst,
         period_start: periodStart,
         period_end: periodEnd,
         subtotal: calcResult.subtotal,

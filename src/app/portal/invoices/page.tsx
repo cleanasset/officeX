@@ -47,7 +47,20 @@ interface PortalInvoice {
   contract_code: string;
   space_name: string;
   property_name: string;
+  property_city?: string | null;
+  property_state?: string | null;
   occupant_name?: string;
+  occupant_email?: string | null;
+  occupant_phone?: string | null;
+  occupant_gstin?: string | null;
+  occupant_pan?: string | null;
+  occupant_address?: string | null;
+  landlord_name?: string | null;
+  landlord_gstin?: string | null;
+  landlord_pan?: string | null;
+  landlord_address?: string | null;
+  landlord_email?: string | null;
+  tds_policy?: { enabled?: boolean; presetMode?: string; rentRatePercent?: number; sectionNote?: string } | null;
   line_items?: any[];
 }
 
@@ -147,15 +160,18 @@ function TenantInvoicesContent() {
     }
 
     loadInvoices();
-    fetchLandlordBankDetails();
 
     const handleOccChange = () => {
       loadInvoices();
-    fetchLandlordBankDetails();
+      fetchLandlordBankDetails();
     };
     window.addEventListener("occupantChanged", handleOccChange);
     return () => window.removeEventListener("occupantChanged", handleOccChange);
   }, [filterTab]);
+
+  useEffect(() => {
+    fetchLandlordBankDetails();
+  }, []);
 
   function getActiveOccupantId(): string {
     const urlOccId = searchParams.get("occupant_id") || "";
@@ -171,31 +187,10 @@ function TenantInvoicesContent() {
       setLoading(true);
       const savedOccId = getActiveOccupantId();
       const occQuery = savedOccId ? `&occupant_id=${encodeURIComponent(savedOccId)}` : "";
-      const summaryUrl = savedOccId
-        ? `/api/portal/summary?occupant_id=${encodeURIComponent(savedOccId)}`
-        : `/api/portal/summary`;
       const url = `/api/portal/invoices?status=${filterTab}${occQuery}`;
       const authHeaders = getClientAuthHeaders();
-      const [res, summaryRes] = await Promise.all([
-        fetch(url, { headers: authHeaders }),
-        fetch(summaryUrl, { headers: authHeaders }).catch(() => null),
-      ]);
+      const res = await fetch(url, { headers: authHeaders });
       const json = await res.json().catch(() => ({}));
-      const summaryJson = summaryRes ? await summaryRes.json().catch(() => null) : null;
-      if (summaryJson?.success) {
-        const c0 = Array.isArray(summaryJson.contracts) ? summaryJson.contracts[0] : null;
-        setFitoutInfo(
-          c0
-            ? {
-                is_fitout_active: Boolean(c0.is_fitout_active),
-                fitout_start_date: c0.fitout_start_date || null,
-                fitout_end_date: c0.fitout_end_date || null,
-                rcd_date: c0.rcd_date || null,
-                cam_payable_during_fitout: Boolean(c0.cam_payable_during_fitout),
-              }
-            : null
-        );
-      }
 
       if (res.status === 410 || json.property_deleted || json.account_deactivated) {
         if (typeof window !== "undefined") {
@@ -210,6 +205,32 @@ function TenantInvoicesContent() {
         }
         const list: PortalInvoice[] = json.invoices || [];
         setInvoices(list);
+
+        // Fetch fit-out status asynchronously only when empty so invoices render immediately
+        if (list.length === 0 && !fitoutInfo) {
+          const summaryUrl = savedOccId
+            ? `/api/portal/summary?occupant_id=${encodeURIComponent(savedOccId)}`
+            : `/api/portal/summary`;
+          fetch(summaryUrl, { headers: authHeaders })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((summaryJson) => {
+              if (summaryJson?.success) {
+                const c0 = Array.isArray(summaryJson.contracts) ? summaryJson.contracts[0] : null;
+                setFitoutInfo(
+                  c0
+                    ? {
+                        is_fitout_active: Boolean(c0.is_fitout_active),
+                        fitout_start_date: c0.fitout_start_date || null,
+                        fitout_end_date: c0.fitout_end_date || null,
+                        rcd_date: c0.rcd_date || null,
+                        cam_payable_during_fitout: Boolean(c0.cam_payable_during_fitout),
+                      }
+                    : null
+                );
+              }
+            })
+            .catch(() => {});
+        }
 
         // Pre-selection rule from §T-02:
         // Default: all overdue + due within 7 days pre-selected.
@@ -611,7 +632,16 @@ function TenantInvoicesContent() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium">
-              {displayedInvoices.length === 0 ? (
+              {loading && displayedInvoices.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-14 px-6 text-center">
+                    <div className="inline-flex flex-col items-center gap-2 text-slate-500">
+                      <div className="w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+                      <span className="text-xs font-bold">Loading your invoices...</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : displayedInvoices.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 px-6 text-center">
                     {fitoutInfo?.is_fitout_active && filterTab !== "paid" ? (
@@ -706,10 +736,21 @@ function TenantInvoicesContent() {
                           <button
                             onClick={() => setSelectedInvoice(inv)}
                             className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
-                            title="View Line Items"
+                            title="Preview Tax Invoice"
                           >
                             <Eye size={13} />
                           </button>
+
+                          <a
+                            href={`/api/invoices/${inv.id}/pdf?back=${encodeURIComponent("/portal/invoices")}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-[11px] font-bold transition-colors inline-flex items-center gap-1"
+                            title="Open Rule 46 Legal Tax Invoice (PDF)"
+                          >
+                            <Printer size={12} />
+                            <span>PDF</span>
+                          </a>
 
                           {!isPaid && !isDisputed && (
                             <button
@@ -847,13 +888,14 @@ function TenantInvoicesContent() {
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
+                <a
+                  href={`/api/invoices/${selectedInvoice.id}/pdf?print=true&back=${encodeURIComponent("/portal/invoices")}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
                 >
-                  <Printer size={13} /> Print / Save PDF
-                </button>
+                  <Printer size={13} /> Print / Download Legal PDF
+                </a>
                 <button
                   onClick={() => setSelectedInvoice(null)}
                   className="p-1 rounded-xl text-slate-400 hover:bg-slate-100 cursor-pointer"
@@ -872,19 +914,19 @@ function TenantInvoicesContent() {
                   </div>
                 ) : (
                   <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-indigo-700 to-teal-600 text-white flex items-center justify-center font-black text-xl shrink-0 shadow-xs">
-                    {(brandName || companyName || "Commercial Property Asset SPV").charAt(0).toUpperCase()}
+                    {(selectedInvoice.landlord_name || brandName || companyName || "Commercial Property Asset SPV").charAt(0).toUpperCase()}
                   </div>
                 )}
                 <div>
                   <h3 className="text-lg font-black text-slate-900 tracking-tight">
-                    {brandName || companyName || "Commercial Property Asset SPV"}
+                    {selectedInvoice.landlord_name || brandName || companyName || "Commercial Property Asset SPV"}
                   </h3>
                   <p className="text-xs text-slate-500 font-medium">
-                    Commercial Property Asset SPV · Operations
+                    {selectedInvoice.property_name ? `Commercial Asset: ${selectedInvoice.property_name}` : "Commercial Property Operations"}
                   </p>
-                  {((selectedInvoice as any)?.landlord_gstin || (selectedInvoice as any)?.gstin) ? (
+                  {selectedInvoice.landlord_gstin ? (
                     <p className="text-[11px] font-mono text-slate-600 mt-0.5">
-                      GSTIN: <strong>{(selectedInvoice as any)?.landlord_gstin || (selectedInvoice as any)?.gstin}</strong>
+                      GSTIN: <strong>{selectedInvoice.landlord_gstin}</strong>
                     </p>
                   ) : null}
                 </div>
@@ -892,7 +934,7 @@ function TenantInvoicesContent() {
 
               <div className="sm:text-right">
                 <span className="px-2.5 py-1 rounded-md text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-800 border border-indigo-200 block sm:inline-block">
-                  Original Tax Invoice
+                  Original Tax Invoice · Rule 46
                 </span>
                 <div className="text-sm font-mono font-black text-slate-900 mt-1">
                   {selectedInvoice.invoice_number}
@@ -906,36 +948,48 @@ function TenantInvoicesContent() {
               </div>
             </div>
 
-            {/* Parties Section */}
+            {/* Both Parties Legal Section */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-1.5">
+              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-1">
                 <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                  Billed By (Lessor / SPV):
+                  Supplier / Lessor (Billed By):
                 </span>
-                <p className="font-bold text-slate-900 text-sm">{brandName || companyName || "Commercial Property Asset SPV"}</p>
+                <p className="font-bold text-slate-900 text-sm">{selectedInvoice.landlord_name || brandName || companyName || "Commercial Property Asset SPV"}</p>
                 <p className="text-slate-500 leading-relaxed text-[11px]">
-                  {selectedInvoice.property_name ? `${selectedInvoice.property_name} Premises` : "Commercial Property Asset"}
+                  {selectedInvoice.landlord_address || (selectedInvoice.property_name ? `${selectedInvoice.property_name} Premises` : "Commercial Property Asset")}
                 </p>
                 <p className="text-[11px] text-slate-600 font-medium">
-                  Place of Supply: <strong>{(selectedInvoice as any).property_state || (selectedInvoice as any).property_city || "As per Lease Jurisdiction"}</strong>
+                  GSTIN: <strong>{selectedInvoice.landlord_gstin || "Unregistered / Pending"}</strong> · PAN: <strong>{selectedInvoice.landlord_pan || "—"}</strong>
                 </p>
+                <p className="text-[11px] text-slate-600 font-medium">
+                  Place of Supply: <strong>{selectedInvoice.property_state || selectedInvoice.property_city || "As per Lease Jurisdiction"}</strong>
+                </p>
+                {selectedInvoice.landlord_email && (
+                  <p className="text-[11px] text-slate-500">Email: {selectedInvoice.landlord_email}</p>
+                )}
               </div>
 
-              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-1.5">
+              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-1">
                 <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                  Billed To (Lessee / Occupant):
+                  Recipient / Lessee (Billed To):
                 </span>
-                <p className="font-bold text-slate-900 text-sm">{tenantDisplayName || selectedInvoice.occupant_name || "Commercial Tenant"}</p>
+                <p className="font-bold text-slate-900 text-sm">{selectedInvoice.occupant_name || tenantDisplayName || "Commercial Tenant"}</p>
                 <p className="text-slate-500 leading-relaxed text-[11px]">
-                  Demised Space: {selectedInvoice.space_name || "Demised Premises"}{selectedInvoice.property_name ? `, ${selectedInvoice.property_name}` : ""}
+                  {selectedInvoice.occupant_address || `${selectedInvoice.space_name || "Demised Premises"}${selectedInvoice.property_name ? `, ${selectedInvoice.property_name}` : ""}`}
+                </p>
+                <p className="text-[11px] text-slate-600 font-medium">
+                  GSTIN: <strong>{selectedInvoice.occupant_gstin || "Unregistered / B2C"}</strong> · PAN: <strong>{selectedInvoice.occupant_pan || "—"}</strong>
                 </p>
                 <p className="text-[11px] text-slate-600 font-medium">
                   Contract: <strong>{selectedInvoice.contract_code || "—"}</strong> · Period: <strong>{selectedInvoice.period_start || "—"} to {selectedInvoice.period_end || "—"}</strong>
                 </p>
+                {selectedInvoice.occupant_email && (
+                  <p className="text-[11px] text-slate-500">Email: {selectedInvoice.occupant_email}</p>
+                )}
               </div>
             </div>
 
-            {/* Itemized Line Items Table */}
+            {/* Itemized Real Line Items Table */}
             <div className="border border-slate-200 rounded-2xl overflow-hidden">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 font-bold text-[11px]">
@@ -943,60 +997,81 @@ function TenantInvoicesContent() {
                     <th className="py-2.5 px-3.5">#</th>
                     <th className="py-2.5 px-3.5">Description of Supply</th>
                     <th className="py-2.5 px-3.5">SAC Code</th>
-                    <th className="py-2.5 px-3.5">Area / Basis</th>
+                    <th className="py-2.5 px-3.5">Qty / Rate</th>
                     <th className="py-2.5 px-3.5 text-right">Taxable Value</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-800">
-                  <tr>
-                    <td className="py-3 px-3.5 text-slate-400 font-mono">01</td>
-                    <td className="py-3 px-3.5 font-bold">
-                      Commercial Office Base Rent
-                      <span className="block text-[10px] text-slate-400 font-normal">Suite 101 Monthly Covenanted Lease</span>
-                    </td>
-                    <td className="py-3 px-3.5 font-mono text-slate-600">997212</td>
-                    <td className="py-3 px-3.5 text-slate-600">50,000 sq.ft. @ ₹20.00</td>
-                    <td className="py-3 px-3.5 font-bold text-right">₹10,00,000.00</td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 px-3.5 text-slate-400 font-mono">02</td>
-                    <td className="py-3 px-3.5 font-bold">
-                      Common Area Maintenance (CAM)
-                      <span className="block text-[10px] text-slate-400 font-normal">HVAC, 24/7 Security, Lifts, Common Areas</span>
-                    </td>
-                    <td className="py-3 px-3.5 font-mono text-slate-600">997212</td>
-                    <td className="py-3 px-3.5 text-slate-600">50,000 sq.ft. @ ₹5.00</td>
-                    <td className="py-3 px-3.5 font-bold text-right">₹2,50,000.00</td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 px-3.5 text-slate-400 font-mono">03</td>
-                    <td className="py-3 px-3.5 font-bold">
-                      Metered Power & Utilities
-                      <span className="block text-[10px] text-slate-400 font-normal">Check-meter verified consumption for Suite 101</span>
-                    </td>
-                    <td className="py-3 px-3.5 font-mono text-slate-600">9969</td>
-                    <td className="py-3 px-3.5 text-slate-600">3,500 kWh @ ₹10.00</td>
-                    <td className="py-3 px-3.5 font-bold text-right">₹35,000.00</td>
-                  </tr>
+                  {selectedInvoice.line_items && selectedInvoice.line_items.length > 0 ? (
+                    selectedInvoice.line_items.map((line: any, idx: number) => {
+                      const descStr = String(line.description || "Commercial Lease Charge");
+                      const sacMatch = descStr.match(/SAC[:\s]*(\d{4,6})/i);
+                      const sac = sacMatch
+                        ? sacMatch[1]
+                        : descStr.toUpperCase().includes("CAM")
+                        ? "998599"
+                        : descStr.toUpperCase().includes("UTILIT")
+                        ? "9969"
+                        : "997212";
+                      const qty = Number(line.quantity || 1);
+                      const rate = Number(line.rate || 0);
+                      const amt = Number(line.amount_inr || 0);
+                      return (
+                        <tr key={line.id || idx}>
+                          <td className="py-3 px-3.5 text-slate-400 font-mono">{String(idx + 1).padStart(2, "0")}</td>
+                          <td className="py-3 px-3.5 font-bold">
+                            {descStr}
+                            <span className="block text-[10px] text-slate-400 font-normal">
+                              Period: {selectedInvoice.period_start || "—"} to {selectedInvoice.period_end || "—"}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3.5 font-mono text-slate-600">{sac}</td>
+                          <td className="py-3 px-3.5 text-slate-600">
+                            {qty > 1
+                              ? `${qty.toLocaleString("en-IN")} × ₹${rate.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+                              : `₹${rate.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`}
+                          </td>
+                          <td className="py-3 px-3.5 font-bold text-right">
+                            ₹{amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr>
+                      <td className="py-3 px-3.5 text-slate-400 font-mono">01</td>
+                      <td className="py-3 px-3.5 font-bold">
+                        Commercial Lease Rent &amp; Facility Charges
+                        <span className="block text-[10px] text-slate-400 font-normal">
+                          Period: {selectedInvoice.period_start || "—"} to {selectedInvoice.period_end || "—"}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3.5 font-mono text-slate-600">997212</td>
+                      <td className="py-3 px-3.5 text-slate-600">Monthly Contract</td>
+                      <td className="py-3 px-3.5 font-bold text-right">
+                        ₹{Number(selectedInvoice.subtotal || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
 
               <div className="bg-slate-50/70 p-4 border-t border-slate-200 space-y-1.5 text-xs">
                 <div className="flex justify-between text-slate-600">
                   <span>Total Taxable Value:</span>
-                  <span className="font-bold text-slate-900">₹{Number(selectedInvoice.subtotal || 1285000).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+                  <span className="font-bold text-slate-900">₹{Number(selectedInvoice.subtotal || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>Central GST (CGST @ 9%):</span>
-                  <span className="font-mono font-bold text-slate-800">₹{(Number(selectedInvoice.gst_amount || 231300) / 2).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+                  <span className="font-mono font-bold text-slate-800">₹{(Number(selectedInvoice.gst_amount || 0) / 2).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>State GST (SGST @ 9%):</span>
-                  <span className="font-mono font-bold text-slate-800">₹{(Number(selectedInvoice.gst_amount || 231300) / 2).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+                  <span className="font-mono font-bold text-slate-800">₹{(Number(selectedInvoice.gst_amount || 0) / 2).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="flex justify-between text-slate-900 font-black text-sm pt-2 border-t border-slate-200">
                   <span>Gross Invoice Total (INR):</span>
-                  <span className="text-indigo-700 text-base">₹{Number(selectedInvoice.gross_total || 1516300).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+                  <span className="text-indigo-700 text-base">₹{Number(selectedInvoice.gross_total || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="flex justify-between text-amber-800 font-black text-xs pt-1">
                   <span>Current Outstanding Balance:</span>
@@ -1013,24 +1088,25 @@ function TenantInvoicesContent() {
                   {landlordBank?.bank_name || "Commercial Bank"} · Current A/c {landlordBank?.account_number || "••••••••"} · IFSC {landlordBank?.ifsc_code || "••••••••"}
                 </p>
                 <p className="text-[11px] text-teal-700 font-medium">
-                  Beneficiary: {landlordBank?.spv_name || brandName || companyName || "Commercial Landlord SPV"} · Remit via Corporate RTGS / NEFT
+                  Beneficiary: {landlordBank?.spv_name || selectedInvoice.landlord_name || brandName || companyName || "Commercial Landlord SPV"} · Remit via Corporate RTGS / NEFT
                 </p>
               </div>
               <div className="sm:text-right shrink-0">
                 <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-white text-teal-800 border border-teal-200 font-mono">
-                  SAC 997212 (TDS §194-I)
+                  {selectedInvoice.tds_policy?.sectionNote || "SAC 997212 (TDS §194-I)"}
                 </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            <div className="flex items-center gap-3 pt-2 no-print">
+              <a
+                href={`/api/invoices/${selectedInvoice.id}/pdf?print=true&back=${encodeURIComponent("/portal/invoices")}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
-                <Printer size={14} /> Print Tax Invoice
-              </button>
+                <Printer size={14} /> Open / Download Legal PDF
+              </a>
               <button
                 type="button"
                 onClick={() => setSelectedInvoice(null)}

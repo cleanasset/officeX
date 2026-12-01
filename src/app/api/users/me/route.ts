@@ -12,6 +12,7 @@ import {
   roleKeyForPgRole,
 } from "@/lib/auth-server";
 import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
+import { resolveWorkspaceDelegationScopeByEmail } from "@/lib/rent-roll/delegation-access";
 
 export const revalidate = 0;
 
@@ -155,6 +156,10 @@ export async function GET(req: NextRequest) {
           primary_occupant_id: null,
           occupants: [],
         },
+        delegated_access: {
+          is_delegated: false,
+          properties: [],
+        },
         roles: publicRoles,
         count: publicRoles.length,
       });
@@ -208,6 +213,10 @@ export async function GET(req: NextRequest) {
           primary_occupant_id: null,
           occupants: [],
         },
+        delegated_access: {
+          is_delegated: false,
+          properties: [],
+        },
         roles: visibleRoles,
         count: visibleRoles.length,
       });
@@ -243,6 +252,12 @@ export async function GET(req: NextRequest) {
     const isRestrictedPgUser =
       isRestrictedDelegatedRole(resolvedRoleKey) && !MASTER_ADMIN_EMAILS.has(email);
 
+    const delegationScope = await resolveWorkspaceDelegationScopeByEmail({
+      email,
+      isSuperAdmin: !isRestrictedPgUser && MASTER_ADMIN_EMAILS.has(email),
+      role: resolvedRoleKey,
+    });
+
     const activeRoleLabel = tenantAccess.isPureTenant
       ? "Tenant Occupant"
       : isRestrictedPgUser
@@ -270,6 +285,14 @@ export async function GET(req: NextRequest) {
         has_business_access: tenantAccess.hasBusinessAccess,
         primary_occupant_id: tenantAccess.primaryOccupant?.id || null,
         occupants: tenantAccess.occupants,
+      },
+      delegated_access: {
+        is_delegated: delegationScope.hasDelegatedAccess,
+        properties: delegationScope.delegatedProperties.map((d) => ({
+          id: d.propertyId,
+          name: d.propertyName,
+          spv_name: d.spvName || null,
+        })),
       },
       roles: visibleRoles,
       count: visibleRoles.length,

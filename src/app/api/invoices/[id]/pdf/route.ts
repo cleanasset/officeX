@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
   invoice,
@@ -11,7 +11,33 @@ import {
   billingEntities,
   organization,
 } from "@/db/schema";
-import { eq, and, sql } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import {
+  isTenantAuthorizedForOccupant,
+  resolveLandlordBankDetails,
+} from "@/lib/rent-roll/portal-occupant";
+import { parseContractFinancialMeta } from "@/lib/rent-roll/billing/lease-financial-engine";
+import { eq, sql } from "drizzle-orm";
+
+function escHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function inferSacCode(desc?: string | null): string {
+  const d = (desc || "").toUpperCase();
+  const explicitMatch = d.match(/SAC[:\s]*(\d{4,6})/);
+  if (explicitMatch) return explicitMatch[1];
+  if (d.includes("CAM") || d.includes("MAINTENANCE")) return "998599";
+  if (d.includes("UTILIT") || d.includes("ELECTRIC") || d.includes("METER") || d.includes("WATER")) return "9969";
+  if (d.includes("PARKING")) return "9967";
+  return "997212";
+}
 
 const STATE_CODE_MAP: Record<string, string> = {
   "01": "Jammu and Kashmir",
@@ -89,14 +115,26 @@ function numberToIndianWords(num: number): string {
 }
 
 export async function GET(
-  req: Request,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
     const { id } = await params;
     const url = new URL(req.url);
     const format = url.searchParams.get("format");
     const autoPrint = url.searchParams.get("print") === "true";
+    const backParam = url.searchParams.get("back") || "";
+    const isTenantViewer = auth.role === "occupant" || auth.role === "tenant";
+    const backHref =
+      backParam.startsWith("/") && !backParam.startsWith("//")
+        ? backParam
+        : isTenantViewer
+        ? "/portal/invoices"
+        : "/operate/invoices";
 
     // 1. Fetch Invoice
     const [inv] = await db
@@ -170,6 +208,28 @@ export async function GET(
       } catch {}
     }
 
+    // Security check: enforce strict Owner / delegated PM / Tenant boundary on invoice PDF access
+    if (isTenantViewer) {
+      if (inv.status === "draft" || inv.status === "cancelled" || !occ || !isTenantAuthorizedForOccupant(req, auth, occ)) {
+        return NextResponse.json({ error: "Access denied to this tax invoice" }, { status: 403 });
+      }
+    } else if (!auth.isSuperAdmin) {
+      const scope = await resolveWorkspaceDelegationScope(auth);
+      const hasOrgAccess = scope.canAccessPropertyRecord({
+        recordOrgId: inv.org_id,
+        propertyId: prop?.id || inv.property_id,
+        occupantName: occ?.occupant_name,
+        floorName: sp?.floor_name,
+        spaceName: sp?.space_name,
+      });
+      const hasDualTenantAccess = Boolean(
+        occ && inv.status !== "draft" && inv.status !== "cancelled" && isTenantAuthorizedForOccupant(req, auth, occ)
+      );
+      if (!hasOrgAccess && !hasDualTenantAccess) {
+        return NextResponse.json({ error: "Access denied to this tax invoice" }, { status: 403 });
+      }
+    }
+
     // 5. Fetch Supplier / Billing Entity & Org details
     let supplier: any = null;
     let orgRecord: any = null;
@@ -199,29 +259,43 @@ export async function GET(
       try { occMeta = JSON.parse(occ.source_row_id); } catch {}
     }
 
+    const contractMeta = parseContractFinancialMeta(c?.source_row_id);
+    const resolvedBank = await resolveLandlordBankDetails(
+      inv.org_id,
+      contractMeta.billing_entity || propMeta.spv_name || supplier?.legalName || null
+    ).catch(() => null);
+
     const supplierLegalName =
+      contractMeta.billing_entity ||
       propMeta.spv_name ||
       supplier?.legalName ||
-      (prop?.property_name ? `${prop.property_name} Operations SPV` : orgRecord?.name || "Commercial Property Asset SPV");
+      resolvedBank?.spv_name ||
+      orgRecord?.name ||
+      (prop?.property_name ? `${prop.property_name} Operations SPV` : "Commercial Property Asset SPV");
     const supplierAddress =
       supplier?.registeredAddress ||
-      (prop?.address ? `${prop.address}${prop.city ? `, ${prop.city}` : ""}${prop.state ? `, ${prop.state}` : ""}${prop.postal_code ? ` - ${prop.postal_code}` : ""}` : "Commercial Tech District");
-    const supplierGstin = propMeta.gstin || prop?.gstin || supplier?.gstin || "—";
-    const supplierStateCode = supplierGstin && supplierGstin.length >= 2 && supplierGstin !== "—" ? supplierGstin.slice(0, 2) : (prop?.state_code || "07");
+      propMeta.registered_address ||
+      (prop?.address ? `${prop.address}${prop.city ? `, ${prop.city}` : ""}${prop.state ? `, ${prop.state}` : ""}${prop.postal_code ? ` - ${prop.postal_code}` : ""}` : `${prop?.city || ""}${prop?.state ? `, ${prop.state}` : ""}`.trim() || "Commercial Registered Address");
+    const supplierGstin = propMeta.gstin || prop?.gstin || supplier?.gstin || "Unregistered / Pending";
+    const supplierStateCode = supplierGstin && /^[0-9]{2}/.test(supplierGstin) ? supplierGstin.slice(0, 2) : (prop?.state_code || "24");
     const supplierState = prop?.state || supplier?.state || getStateName(supplierStateCode);
-    const supplierPan = propMeta.pan || prop?.pan || supplier?.pan || (supplierGstin && supplierGstin.length >= 12 && supplierGstin !== "—" ? supplierGstin.slice(2, 12) : "—");
+    const supplierPan = propMeta.pan || prop?.pan || supplier?.pan || (supplierGstin && supplierGstin.length >= 12 && /^[0-9]{2}/.test(supplierGstin) ? supplierGstin.slice(2, 12) : "—");
     const supplierCin = propMeta.cin || prop?.cin || "—";
+    const supplierEmail = propMeta.contact_email || propMeta.owner_email || supplier?.email || "—";
+    const supplierPhone = propMeta.contact_phone || propMeta.primary_contact_phone || "—";
 
-    const bankName = supplier?.bankName || propMeta.bank_name || "Commercial Escrow Bank";
-    const bankAccount = supplier?.bankAccountNumber || propMeta.bank_account || "—";
-    const bankIfsc = supplier?.bankIfsc || propMeta.bank_ifsc || "—";
-    const bankBranch = supplier?.bankBranch || prop?.city || "Commercial Banking Branch";
+    const bankName = resolvedBank?.bank_name || supplier?.bankName || propMeta.bank_name || "Commercial Escrow Bank";
+    const bankAccount = resolvedBank?.account_number || supplier?.bankAccountNumber || propMeta.bank_account || "—";
+    const bankIfsc = resolvedBank?.ifsc_code || supplier?.bankIfsc || propMeta.bank_ifsc || "—";
+    const bankBranch = resolvedBank?.branch || supplier?.bankBranch || prop?.city || "Commercial Banking Branch";
 
     const buyerLegalName = occ?.occupant_name || occ?.trade_name || "Commercial Occupant";
     const buyerGstin = occ?.gst_number || occMeta.gst_number || occMeta.gstin || "Unregistered";
-    const buyerStateCode = buyerGstin && buyerGstin.length >= 2 && buyerGstin !== "Unregistered" ? buyerGstin.slice(0, 2) : supplierStateCode;
-    const buyerState = occ?.state || getStateName(buyerStateCode);
-    const buyerPan = occ?.pan_number || occMeta.pan_number || (buyerGstin && buyerGstin.length >= 12 && buyerGstin !== "Unregistered" ? buyerGstin.slice(2, 12) : "—");
+    const buyerStateCode = buyerGstin && buyerGstin.length >= 2 && /^[0-9]{2}/.test(buyerGstin) ? buyerGstin.slice(0, 2) : supplierStateCode;
+    const buyerState = occ?.state || prop?.state || getStateName(buyerStateCode);
+    const buyerPan = occ?.pan_number || occMeta.pan_number || occMeta.pan || (buyerGstin && buyerGstin.length >= 12 && /^[0-9]{2}/.test(buyerGstin) ? buyerGstin.slice(2, 12) : "—");
+    const buyerEmail = occ?.email || occMeta.email || "—";
+    const buyerPhone = occ?.phone || occMeta.phone || "—";
     const buyerAddress = occ?.address || occMeta.address
       ? `${occ?.address || occMeta.address}${occ?.city ? `, ${occ.city}` : ""}${occ?.state ? `, ${occ.state}` : ""}${occ?.postal_code ? ` - ${occ.postal_code}` : ""}`
       : (sp?.space_name ? `${sp.space_name}, ${prop?.property_name || "Commercial Center"}` : "Demised Premises");
@@ -234,9 +308,17 @@ export async function GET(
     const sgst = isIntraState ? totalGst / 2 : 0;
     const igst = isIntraState ? 0 : totalGst;
 
-    const tdsRate = 10.0;
-    const expectedTds = (subtotal * tdsRate) / 100;
+    const configuredTdsEnabled = contractMeta.tds_policy?.enabled !== false && (contractMeta.tds_policy?.rentRatePercent || 0) > 0;
+    const tdsRate = contractMeta.tds_policy?.enabled
+      ? Number(contractMeta.tds_policy.rentRatePercent || 0)
+      : contractMeta.tds_policy?.presetMode === "no_tds_exempt"
+      ? 0
+      : 0;
+    const expectedTds = configuredTdsEnabled ? (subtotal * tdsRate) / 100 : 0;
     const netPayable = grossTotal - expectedTds;
+    const tdsNoteText = configuredTdsEnabled
+      ? `Applicable TDS @ ${tdsRate}%: <span style="font-weight: 700; color: #b45309;">₹${expectedTds.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span><br>Expected Net Remittance: <span style="font-weight: 700; color: #0f172a;">₹${netPayable.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`
+      : `${escHtml(contractMeta.tds_policy?.sectionNote || "No TDS Deduction (0%)")}<br>Net Remittance Payable: <span style="font-weight: 700; color: #0f172a;">₹${grossTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`;
 
     const amountInWords = numberToIndianWords(grossTotal);
 
@@ -542,7 +624,7 @@ export async function GET(
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
         Print / Save as PDF
       </button>
-      <a href="/operate/invoices" class="btn btn-secondary">
+      <a href="${escHtml(backHref)}" class="btn btn-secondary">
         Back to Invoices
       </a>
     </div>
@@ -552,11 +634,11 @@ export async function GET(
     <!-- Header -->
     <div class="invoice-header">
       <div>
-        <div class="brand-title">${supplierLegalName}</div>
+        <div class="brand-title">${escHtml(supplierLegalName)}</div>
         <p style="font-size: 11px; color: #64748b; font-weight: 600; margin-top: 2px;">
-          ${prop?.property_name ? `Commercial Asset: ${prop.property_name}` : "Commercial Real Estate Asset"}
+          ${prop?.property_name ? `Commercial Asset: ${escHtml(prop.property_name)}` : "Commercial Real Estate Asset"}
         </p>
-        <p style="font-size: 10px; color: #94a3b8; margin-top: 1px;">CIN: ${supplierCin}</p>
+        <p style="font-size: 10px; color: #94a3b8; margin-top: 1px;">CIN: ${escHtml(supplierCin)} &middot; Lease Ref: ${escHtml(c?.contract_code || "—")}</p>
       </div>
       <div>
         <div class="tax-invoice-tag">TAX INVOICE</div>
@@ -568,19 +650,19 @@ export async function GET(
     <div class="invoice-details-card">
       <div class="detail-item">
         <div class="lbl">Invoice Number</div>
-        <div class="val">${inv.invoice_number}</div>
+        <div class="val">${escHtml(inv.invoice_number)}</div>
       </div>
       <div class="detail-item">
         <div class="lbl">Invoice Date</div>
-        <div class="val">${inv.invoice_date}</div>
+        <div class="val">${escHtml(inv.invoice_date)}</div>
       </div>
       <div class="detail-item">
         <div class="lbl">Due Date</div>
-        <div class="val">${inv.due_date}</div>
+        <div class="val">${escHtml(inv.due_date)}</div>
       </div>
       <div class="detail-item">
         <div class="lbl">Place of Supply</div>
-        <div class="val">${buyerState} (${buyerStateCode})</div>
+        <div class="val">${escHtml(buyerState)} (${escHtml(buyerStateCode)})</div>
       </div>
     </div>
 
@@ -588,22 +670,23 @@ export async function GET(
     <div class="meta-grid">
       <!-- Supplier -->
       <div class="meta-box">
-        <h3>Supplier (Billing Entity)</h3>
-        <p class="bold">${supplierLegalName}</p>
-        <p>${supplierAddress}</p>
-        <p><span class="bold">GSTIN:</span> ${supplierGstin}</p>
-        <p><span class="bold">PAN:</span> ${supplierPan} &middot; <span class="bold">State:</span> ${supplierState} (${supplierStateCode})</p>
+        <h3>Supplier / Lessor (Billing Entity)</h3>
+        <p class="bold">${escHtml(supplierLegalName)}</p>
+        <p>${escHtml(supplierAddress)}</p>
+        <p><span class="bold">GSTIN:</span> ${escHtml(supplierGstin)}</p>
+        <p><span class="bold">PAN:</span> ${escHtml(supplierPan)} &middot; <span class="bold">State:</span> ${escHtml(supplierState)} (${escHtml(supplierStateCode)})</p>
+        <p style="margin-top: 4px; font-size: 11px; color: #475569;"><span class="bold">Contact:</span> ${escHtml(supplierEmail)}${supplierPhone !== "—" ? ` &middot; ${escHtml(supplierPhone)}` : ""}</p>
       </div>
 
       <!-- Buyer -->
       <div class="meta-box">
-        <h3>Recipient (Billed To)</h3>
-        <p class="bold">${buyerLegalName}</p>
-        <p>${buyerAddress}</p>
-        <p><span class="bold">GSTIN:</span> ${buyerGstin || "Unregistered / B2C"}</p>
-        <p><span class="bold">PAN:</span> ${buyerPan} &middot; <span class="bold">State:</span> ${buyerState} (${buyerStateCode})</p>
+        <h3>Recipient / Lessee (Billed To)</h3>
+        <p class="bold">${escHtml(buyerLegalName)}</p>
+        <p>${escHtml(buyerAddress)}</p>
+        <p><span class="bold">GSTIN:</span> ${escHtml(buyerGstin || "Unregistered / B2C")}</p>
+        <p><span class="bold">PAN:</span> ${escHtml(buyerPan)} &middot; <span class="bold">State:</span> ${escHtml(buyerState)} (${escHtml(buyerStateCode)})</p>
         <p style="margin-top: 4px; font-size: 11px; color: #475569;">
-          <span class="bold">Premises:</span> ${prop?.property_name || "Commercial Complex"}, ${bld?.building_name || "Main Tower"}, ${sp?.space_name || "Leased Suite"}
+          <span class="bold">Premises:</span> ${escHtml(prop?.property_name || "Commercial Complex")}${bld?.building_name ? `, ${escHtml(bld.building_name)}` : ""}${sp?.space_name ? `, ${escHtml(sp.space_name)}` : ""} &middot; <span class="bold">Contact:</span> ${escHtml(buyerEmail)}${buyerPhone !== "—" ? ` &middot; ${escHtml(buyerPhone)}` : ""}
         </p>
       </div>
     </div>
@@ -626,29 +709,33 @@ export async function GET(
         ${
           lines.length > 0
             ? lines
-                .map(
-                  (l, idx) => `
+                .map((l, idx) => {
+                  const amt = parseFloat(l.amount_inr || "0");
+                  const taxRate = parseFloat(l.tax_rate_percent || "18");
+                  const taxAmt = l.tax_amount_inr !== null && l.tax_amount_inr !== undefined ? parseFloat(l.tax_amount_inr) : amt * (taxRate / 100);
+                  const lineTotal = amt + taxAmt;
+                  return `
           <tr>
             <td class="text-center">${idx + 1}</td>
             <td>
-              <div style="font-weight: 600; color: #0f172a;">${l.description}</div>
-              <div style="font-size: 10px; color: #64748b;">Period: ${inv.period_start || inv.invoice_date} to ${inv.period_end || inv.due_date}</div>
+              <div style="font-weight: 600; color: #0f172a;">${escHtml(l.description)}</div>
+              <div style="font-size: 10px; color: #64748b;">Period: ${escHtml(inv.period_start || inv.invoice_date)} to ${escHtml(inv.period_end || inv.due_date)}</div>
             </td>
-            <td class="text-center font-mono">997212</td>
+            <td class="text-center font-mono">${escHtml(inferSacCode(l.description))}</td>
             <td class="text-right">${parseFloat(l.quantity || "1").toLocaleString("en-IN")}</td>
             <td class="text-right">${parseFloat(l.rate || "0").toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
-            <td class="text-right" style="font-weight: 600;">${parseFloat(l.amount_inr || "0").toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
-            <td class="text-center">18%</td>
-            <td class="text-right" style="font-weight: 700;">${(parseFloat(l.amount_inr || "0") * 1.18).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
-          </tr>`
-                )
+            <td class="text-right" style="font-weight: 600;">${amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+            <td class="text-center">${taxRate.toFixed(0)}%</td>
+            <td class="text-right" style="font-weight: 700;">${lineTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+          </tr>`;
+                })
                 .join("")
             : `
           <tr>
             <td class="text-center">1</td>
             <td>
               <div style="font-weight: 600; color: #0f172a;">Commercial Lease Rent & Amenities</div>
-              <div style="font-size: 10px; color: #64748b;">Billing Period: ${inv.period_start || inv.invoice_date} to ${inv.period_end || inv.due_date}</div>
+              <div style="font-size: 10px; color: #64748b;">Billing Period: ${escHtml(inv.period_start || inv.invoice_date)} to ${escHtml(inv.period_end || inv.due_date)}</div>
             </td>
             <td class="text-center">997212</td>
             <td class="text-right">1</td>
@@ -665,14 +752,12 @@ export async function GET(
     <div class="tax-summary-grid">
       <div class="words-box">
         <div class="lbl">Total Amount (in words)</div>
-        <div class="amt-words">${amountInWords}</div>
+        <div class="amt-words">${escHtml(amountInWords)}</div>
         
         <div style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed #cbd5e1;">
           <div class="lbl">TDS Statutory Deduction (Section 194-I)</div>
           <div style="font-size: 11px; color: #475569;">
-            Applicable TDS @ 10%: <span style="font-weight: 700; color: #b45309;">₹${expectedTds.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
-            <br>
-            Expected Net Remittance: <span style="font-weight: 700; color: #0f172a;">₹${netPayable.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+            ${tdsNoteText}
           </div>
         </div>
       </div>
@@ -712,15 +797,15 @@ export async function GET(
     <div class="bank-and-signatory">
       <div class="bank-box">
         <h4>Electronic Bank Transfer Details (NEFT / RTGS)</h4>
-        <p><span class="bold">Beneficiary:</span> ${supplierLegalName}</p>
-        <p><span class="bold">Bank Name:</span> ${bankName}</p>
-        <p><span class="bold">Account Number:</span> ${bankAccount}</p>
-        <p><span class="bold">IFSC Code:</span> ${bankIfsc} &middot; <span class="bold">Branch:</span> ${bankBranch}</p>
+        <p><span class="bold">Beneficiary:</span> ${escHtml(supplierLegalName)}</p>
+        <p><span class="bold">Bank Name:</span> ${escHtml(bankName)}</p>
+        <p><span class="bold">Account Number:</span> ${escHtml(bankAccount)}</p>
+        <p><span class="bold">IFSC Code:</span> ${escHtml(bankIfsc)} &middot; <span class="bold">Branch:</span> ${escHtml(bankBranch)}</p>
         <p style="margin-top: 4px; color: #0284c7; font-weight: 600;">Remittance Mode: RTGS / NEFT / Direct Escrow</p>
       </div>
 
       <div class="signatory-box">
-        <div class="title">For ${supplierLegalName}</div>
+        <div class="title">For ${escHtml(supplierLegalName)}</div>
         <div>
           <div class="sign-line">Authorized Signatory</div>
           <div style="font-size: 9px; color: #64748b; margin-top: 2px;">Digitally signed &middot; Computer Generated Tax Invoice</div>
@@ -731,8 +816,8 @@ export async function GET(
     <!-- Footer Notes -->
     <div class="footer-notes">
       <p>1. Payments received after the due date will attract late payment interest @ 18% per annum as per lease terms.</p>
-      <p>2. Please quote Invoice Number ${inv.invoice_number} in all NEFT/RTGS transaction remarks for automated settlement reconciliation.</p>
-      <p>3. Form 16A TDS certificates must be furnished quarterly to the Lessor Finance Department within statutory timelines.</p>
+      <p>2. Please quote Invoice Number ${escHtml(inv.invoice_number)} in all NEFT/RTGS transaction remarks for automated settlement reconciliation.</p>
+      <p>3. This is a legally binding Rule 46 CGST Act computer-generated tax invoice.</p>
     </div>
   </div>
 

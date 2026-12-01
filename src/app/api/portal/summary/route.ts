@@ -79,6 +79,7 @@ export async function GET(req: NextRequest) {
         pan_number: occupant.pan_number,
         industry_sector: occupant.industry_sector,
         is_critical_occupant: occupant.is_critical_occupant,
+        occupant_status: occupant.occupant_status,
         address: occupant.address,
         city: occupant.city,
         state: occupant.state,
@@ -91,15 +92,23 @@ export async function GET(req: NextRequest) {
       .leftJoin(property, and(eq(building.property_id, property.id), sql`${property.deleted_at} IS NULL`))
       .where(and(...occConditions));
 
-    // Prioritize occupants with issued invoices, then those with active contracts
+    // Prioritize occupants with issued invoices ONLY when multiple matching occupants exist
     let occIdsWithInvoices = new Set<string>();
-    try {
-      const issuedInvoices = await db
-        .select({ occupant_id: invoice.occupant_id })
-        .from(invoice)
-        .where(sql`${invoice.status}::text NOT IN ('draft', 'cancelled')`);
-      occIdsWithInvoices = new Set(issuedInvoices.map((i) => i.occupant_id).filter(Boolean) as string[]);
-    } catch (e) {}
+    const candidateOccIds = Array.from(new Set(allOccupants.map((o) => o.id).filter(Boolean)));
+    if (candidateOccIds.length > 1) {
+      try {
+        const issuedInvoices = await db
+          .select({ occupant_id: invoice.occupant_id })
+          .from(invoice)
+          .where(
+            and(
+              inArray(invoice.occupant_id, candidateOccIds),
+              sql`${invoice.status}::text NOT IN ('draft', 'cancelled')`
+            )
+          );
+        occIdsWithInvoices = new Set(issuedInvoices.map((i) => i.occupant_id).filter(Boolean) as string[]);
+      } catch (e) {}
+    }
 
     // Sort occupants so those with invoices and active contracts come first
     allOccupants.sort((a, b) => {
@@ -313,8 +322,8 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Mark tenant as active on OfficeX once they access their portal
-    if (currentOccupant?.id) {
+    // Mark tenant as active on OfficeX once they first access their portal
+    if (currentOccupant?.id && currentOccupant.occupant_status !== "active") {
       try {
         await db
           .update(occupant)

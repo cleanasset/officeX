@@ -28,6 +28,7 @@ import {
   addDaysYmd,
   addMonthsYmd,
   computeInvoiceDueDateYmd,
+  getTodayYmdIst,
   parseContractFinancialMeta,
 } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { getFiscalYear } from "@/lib/rent-roll/jobs/invoice-generation";
@@ -725,7 +726,7 @@ export async function POST(req: Request) {
     const {
       period = "Oct-2026",
       billing_entity_ids = [],
-      invoice_date = new Date().toISOString().split("T")[0],
+      invoice_date = getTodayYmdIst(),
       include_groups = ["rent", "cam", "electricity"],
       consolidate = true, // Default true: 1 clean invoice per tenant
       action = "generate", // "generate" | "approve" | "issue"

@@ -10,12 +10,15 @@ import {
   property,
   dispute,
 } from "@/db/rent-roll-schema";
+import { billingEntities, organization } from "@/db/schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
 import {
   getSiblingOccupantIds,
   isTenantAuthorizedForOccupant,
+  parseJsonMeta,
   resolvePortalOccupant,
 } from "@/lib/rent-roll/portal-occupant";
+import { parseContractFinancialMeta } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { eq, and, sql, desc, inArray, or, ilike } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
@@ -96,6 +99,7 @@ export async function GET(req: NextRequest) {
     const rawInvoices = await db
       .select({
         id: invoice.id,
+        org_id: invoice.org_id,
         invoice_number: invoice.invoice_number,
         invoice_date: invoice.invoice_date,
         due_date: invoice.due_date,
@@ -110,12 +114,27 @@ export async function GET(req: NextRequest) {
         status: invoice.status,
         pdf_url: invoice.pdf_url,
         contract_code: contract.contract_code,
+        contract_source_row_id: contract.source_row_id,
         space_name: space.space_name,
         property_name: property.property_name,
+        property_address: property.address,
         property_city: property.city,
         property_state: property.state,
+        property_postal_code: property.postal_code,
+        property_source_row_id: property.source_row_id,
+        occupant_name: occupant.occupant_name,
+        occupant_email: occupant.email,
+        occupant_phone: occupant.phone,
+        occupant_gst_number: occupant.gst_number,
+        occupant_pan_number: occupant.pan_number,
+        occupant_address: occupant.address,
+        occupant_city: occupant.city,
+        occupant_state: occupant.state,
+        occupant_postal_code: occupant.postal_code,
+        occupant_source_row_id: occupant.source_row_id,
       })
       .from(invoice)
+      .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
       .leftJoin(contract, eq(invoice.contract_id, contract.id))
       .leftJoin(space, eq(contract.space_id, space.id))
       .leftJoin(building, eq(space.building_id, building.id))
@@ -145,17 +164,17 @@ export async function GET(req: NextRequest) {
     let allLines: any[] = [];
     const disputedInvoiceIds = new Set<string>();
     if (invoiceIds.length > 0) {
-      allLines = await db
-        .select()
-        .from(invoice_line)
-        .where(
-          and(
-            inArray(invoice_line.invoice_id, invoiceIds),
-            sql`${invoice_line.deleted_at} IS NULL`
-          )
-        );
-      try {
-        const activeDisputes = await db
+      const [linesRes, disputesRes] = await Promise.all([
+        db
+          .select()
+          .from(invoice_line)
+          .where(
+            and(
+              inArray(invoice_line.invoice_id, invoiceIds),
+              sql`${invoice_line.deleted_at} IS NULL`
+            )
+          ),
+        db
           .select({ invoice_id: dispute.invoice_id, status: dispute.dispute_status })
           .from(dispute)
           .where(
@@ -163,13 +182,15 @@ export async function GET(req: NextRequest) {
               inArray(dispute.invoice_id, invoiceIds),
               sql`${dispute.deleted_at} IS NULL`
             )
-          );
-        for (const d of activeDisputes) {
-          if (d.invoice_id && d.status !== "resolved" && d.status !== "rejected") {
-            disputedInvoiceIds.add(d.invoice_id);
-          }
+          )
+          .catch(() => [] as Array<{ invoice_id: string | null; status: string | null }>),
+      ]);
+      allLines = linesRes;
+      for (const d of disputesRes) {
+        if (d.invoice_id && d.status !== "resolved" && d.status !== "rejected") {
+          disputedInvoiceIds.add(d.invoice_id);
         }
-      } catch (e) {}
+      }
     }
 
     const linesByInvoice: Record<string, any[]> = {};
@@ -178,11 +199,73 @@ export async function GET(req: NextRequest) {
       linesByInvoice[line.invoice_id].push(line);
     }
 
-    const invoicesWithLines = filtered.map((inv) => ({
-      ...inv,
-      dispute_status: disputedInvoiceIds.has(inv.id) ? "under_dispute" : "none",
-      line_items: linesByInvoice[inv.id] || [],
-    }));
+    const orgIds = Array.from(
+      new Set(filtered.map((i) => i.org_id).filter((id): id is string => typeof id === "string" && id.length > 0))
+    );
+    const billingEntityByOrg = new Map<string, any>();
+    const orgNameByOrg = new Map<string, string>();
+    if (orgIds.length > 0) {
+      const [beRows, orgRows] = await Promise.all([
+        db.select().from(billingEntities).where(inArray(billingEntities.orgId, orgIds)).catch(() => []),
+        db.select({ id: organization.id, name: organization.name }).from(organization).where(inArray(organization.id, orgIds)).catch(() => []),
+      ]);
+      for (const be of beRows) {
+        if (!billingEntityByOrg.has(be.orgId)) billingEntityByOrg.set(be.orgId, be);
+      }
+      for (const o of orgRows) {
+        if (o.name) orgNameByOrg.set(o.id, o.name);
+      }
+    }
+
+    const invoicesWithLines = filtered.map((inv) => {
+      const propMeta = parseJsonMeta(inv.property_source_row_id);
+      const occMeta = parseJsonMeta(inv.occupant_source_row_id);
+      const contractMeta = parseContractFinancialMeta(inv.contract_source_row_id);
+      const be = inv.org_id ? billingEntityByOrg.get(inv.org_id) : null;
+
+      const landlordName =
+        contractMeta.billing_entity ||
+        propMeta.spv_name ||
+        be?.legalName ||
+        (inv.org_id ? orgNameByOrg.get(inv.org_id) : null) ||
+        (inv.property_name ? `${inv.property_name} Operations SPV` : "Commercial Property Asset SPV");
+      const landlordGstin = propMeta.gstin || be?.gstin || null;
+      const landlordPan =
+        propMeta.pan ||
+        be?.pan ||
+        (landlordGstin && landlordGstin.length >= 12 && /^[0-9]{2}/.test(landlordGstin) ? landlordGstin.slice(2, 12) : null);
+      const landlordAddress =
+        be?.registeredAddress ||
+        propMeta.registered_address ||
+        [inv.property_address, inv.property_city, inv.property_state, inv.property_postal_code].filter(Boolean).join(", ") ||
+        null;
+
+      const occupantGstin = inv.occupant_gst_number || occMeta.gst_number || occMeta.gstin || null;
+      const occupantPan =
+        inv.occupant_pan_number ||
+        occMeta.pan_number ||
+        occMeta.pan ||
+        (occupantGstin && occupantGstin.length >= 12 && /^[0-9]{2}/.test(occupantGstin) ? occupantGstin.slice(2, 12) : null);
+      const occupantAddress =
+        [inv.occupant_address || occMeta.address, inv.occupant_city, inv.occupant_state, inv.occupant_postal_code]
+          .filter(Boolean)
+          .join(", ") || null;
+
+      return {
+        ...inv,
+        landlord_name: landlordName,
+        landlord_gstin: landlordGstin,
+        landlord_pan: landlordPan,
+        landlord_address: landlordAddress,
+        landlord_email: propMeta.contact_email || propMeta.owner_email || be?.email || null,
+        occupant_gstin: occupantGstin,
+        occupant_pan: occupantPan,
+        occupant_address: occupantAddress,
+        tds_policy: contractMeta.tds_policy,
+        dispute_status: disputedInvoiceIds.has(inv.id) ? "under_dispute" : "none",
+        line_items: linesByInvoice[inv.id] || [],
+      };
+    });
 
     return NextResponse.json({
       success: true,

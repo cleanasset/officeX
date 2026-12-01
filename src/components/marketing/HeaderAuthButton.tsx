@@ -9,12 +9,14 @@ import {
   LayoutDashboard,
   ChevronDown,
   CheckCircle2,
-  CreditCard
+  CreditCard,
+  Building2
 } from "lucide-react";
 
 import { supabase } from "@/lib/supabase";
 import { getAuthCookie, clearAuthCookie } from "@/lib/auth-storage";
 import { performClientLogout, getLogoutRedirect } from "@/lib/auth-client";
+import { normalizeRoleKey } from "@/lib/rent-roll/permissions";
 import ModuleChooserModal from "@/components/dashboard/ModuleChooserModal";
 
 interface HeaderAuthButtonProps {
@@ -33,6 +35,7 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [userName, setUserName] = useState("");
   const [userRole, setUserRole] = useState("");
+  const [roleKey, setRoleKey] = useState("");
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [tenantAccess, setTenantAccess] = useState<{
     is_tenant: boolean;
@@ -40,10 +43,15 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
     primary_occupant_id: string | null;
     occupants: Array<{ id: string; occupant_name: string; property_name: string | null }>;
   } | null>(null);
+  const [delegatedAccess, setDelegatedAccess] = useState<{
+    is_delegated: boolean;
+    properties: Array<{ id: string; name: string; spv_name?: string | null }>;
+  } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [isModuleChooserOpen, setIsModuleChooserOpen] = useState(false);
 
   const menuRef = useRef<HTMLDivElement>(null);
+  const oauthSyncTriedRef = useRef(false);
 
   useEffect(() => {
     setMounted(true);
@@ -62,8 +70,10 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
           setIsLoggedIn(false);
           setUserName("");
           setUserRole("");
+          setRoleKey("");
           setIsSubscribed(false);
           setTenantAccess(null);
+          setDelegatedAccess(null);
           return;
         }
 
@@ -87,49 +97,98 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
         }
         if (!name) name = "Member";
 
-        // Query active profile & server-verified tenant portal eligibility
+        const applyUsersMePayload = (data: any) => {
+          if (data?.tenant_access) {
+            setTenantAccess(data.tenant_access);
+            if (typeof window !== "undefined") {
+              if (data.tenant_access.primary_occupant_id) {
+                localStorage.setItem("officex_tenant_occupant_id", data.tenant_access.primary_occupant_id);
+              } else if (!data.tenant_access.is_tenant) {
+                localStorage.removeItem("officex_tenant_occupant_id");
+              }
+            }
+          }
+          if (data?.delegated_access) {
+            setDelegatedAccess(data.delegated_access);
+          }
+          if (data?.user?.roleKey) {
+            setRoleKey(data.user.roleKey);
+          }
+          if (data?.user?.currentRole) {
+            setUserRole(data.user.currentRole);
+            if (typeof window !== "undefined") {
+              if (!data.tenant_access?.is_tenant && localStorage.getItem("officex_role_key") === "tenant") {
+                const safeKey = data.user.roleKey || "owner";
+                localStorage.setItem("officex_role_key", safeKey);
+                sessionStorage.setItem("officex_role_key", safeKey);
+                document.cookie = `officex_role_key=${encodeURIComponent(safeKey)}; path=/; max-age=604800; SameSite=Lax`;
+              }
+              if (
+                !data.tenant_access?.is_tenant ||
+                data.tenant_access?.is_pure_tenant
+              ) {
+                localStorage.setItem("officex_user_role", data.user.currentRole);
+                sessionStorage.setItem("officex_user_role", data.user.currentRole);
+              }
+            }
+          }
+          if (data?.user?.fullName) {
+            const dbName = data.user.fullName.trim();
+            if (dbName && /[a-zA-Z]/.test(dbName) && dbName.toLowerCase() !== email.split("@")[0].toLowerCase()) {
+              setUserName(dbName);
+              if (typeof window !== "undefined") {
+                localStorage.setItem("officex_user_name", dbName);
+                sessionStorage.setItem("officex_user_name", dbName);
+              }
+            }
+          }
+        };
+
+        // Query active profile & verify server cookies match client auth state
         if (email) {
           fetch("/api/users/me")
-            .then((res) => (res.ok ? res.json() : null))
+            .then(async (res) => {
+              if (res.status === 401) {
+                // Server cookies expired or missing: try silent Supabase OAuth restore once, else clear stale UI state
+                if (!oauthSyncTriedRef.current) {
+                  oauthSyncTriedRef.current = true;
+                  try {
+                    const { data: { session } } = await supabase.auth.getSession();
+                    if (session?.access_token) {
+                      const syncRes = await fetch("/api/auth/oauth/session", {
+                        method: "POST",
+                        headers: {
+                          "Content-Type": "application/json",
+                          Authorization: `Bearer ${session.access_token}`,
+                        },
+                        body: JSON.stringify({ access_token: session.access_token }),
+                      });
+                      if (syncRes.ok) {
+                        const retryMe = await fetch("/api/users/me");
+                        if (retryMe.ok) return retryMe.json();
+                      }
+                    }
+                  } catch {}
+                }
+                if (typeof window !== "undefined") {
+                  const cachedEmail = localStorage.getItem("officex_user_email");
+                  if (cachedEmail) localStorage.setItem("officex_remembered_email", cachedEmail);
+                  localStorage.removeItem("officex_session_active");
+                  sessionStorage.removeItem("officex_session_active");
+                  clearAuthCookie("officex_session_active");
+                }
+                setIsLoggedIn(false);
+                setUserName("");
+                setUserRole("");
+                setRoleKey("");
+                setTenantAccess(null);
+                setDelegatedAccess(null);
+                return null;
+              }
+              return res.ok ? res.json() : null;
+            })
             .then((data) => {
-              if (data?.tenant_access) {
-                setTenantAccess(data.tenant_access);
-                if (typeof window !== "undefined") {
-                  if (data.tenant_access.primary_occupant_id) {
-                    localStorage.setItem("officex_tenant_occupant_id", data.tenant_access.primary_occupant_id);
-                  } else if (!data.tenant_access.is_tenant) {
-                    localStorage.removeItem("officex_tenant_occupant_id");
-                  }
-                }
-              }
-              if (data?.user?.currentRole) {
-                setUserRole(data.user.currentRole);
-                if (typeof window !== "undefined") {
-                  if (!data.tenant_access?.is_tenant && localStorage.getItem("officex_role_key") === "tenant") {
-                    const safeKey = data.user.roleKey || "owner";
-                    localStorage.setItem("officex_role_key", safeKey);
-                    sessionStorage.setItem("officex_role_key", safeKey);
-                    document.cookie = `officex_role_key=${encodeURIComponent(safeKey)}; path=/; max-age=604800; SameSite=Lax`;
-                  }
-                  if (
-                    !data.tenant_access?.is_tenant ||
-                    data.tenant_access?.is_pure_tenant
-                  ) {
-                    localStorage.setItem("officex_user_role", data.user.currentRole);
-                    sessionStorage.setItem("officex_user_role", data.user.currentRole);
-                  }
-                }
-              }
-              if (data?.user?.fullName) {
-                const dbName = data.user.fullName.trim();
-                if (dbName && /[a-zA-Z]/.test(dbName) && dbName.toLowerCase() !== email.split("@")[0].toLowerCase()) {
-                  setUserName(dbName);
-                  if (typeof window !== "undefined") {
-                    localStorage.setItem("officex_user_name", dbName);
-                    sessionStorage.setItem("officex_user_name", dbName);
-                  }
-                }
-              }
+              if (data) applyUsersMePayload(data);
             })
             .catch(() => {});
         }
@@ -242,6 +301,17 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
   queryParams.set("redirect", targetRedirect);
 
   const loginHref = `/login?${queryParams.toString()}`;
+
+  const resolvedRoleKey = normalizeRoleKey(
+    roleKey ||
+    (typeof window !== "undefined" ? localStorage.getItem("officex_role_key") : "") ||
+    userRole
+  );
+  const managedNames = delegatedAccess?.properties?.map((p) => p.name).filter(Boolean) || [];
+  const managedSubtitle =
+    managedNames.length > 0
+      ? `Managing: ${managedNames.join(", ")}`
+      : "Managed Properties, Leases & Billing";
 
   const getDashboardTarget = () => {
     const p = (pathname || "").toLowerCase();
@@ -389,6 +459,29 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
                   </button>
                 );
               })()}
+
+              {/* Managed Property Dashboard button for Property Managers or users holding delegated property mandates */}
+              {!isPureTenantView &&
+                (delegatedAccess?.is_delegated || resolvedRoleKey === "property_manager") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      router.push("/dashboard/pm");
+                    }}
+                    className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-semibold text-teal-800 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
+                  >
+                    <div className="w-6 h-6 rounded-lg bg-teal-50 group-hover:bg-[#0F8B7D] text-[#0F8B7D] group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+                      <Building2 size={13} className="stroke-[2.2]" />
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="font-bold text-slate-800 group-hover:text-[#0F8B7D] transition-colors">
+                        Open Managed Property Dashboard
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-medium">{managedSubtitle}</span>
+                    </div>
+                  </button>
+                )}
 
               {/* Tenant Dashboard link: Shown exclusively for pure tenants or dual-role accounts with active tenant access */}
               {(isPureTenantView || tenantAccess?.is_tenant) && (

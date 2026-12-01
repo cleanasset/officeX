@@ -641,6 +641,11 @@ async function run() {
       assert.equal(meJson.user?.roleKey, "property_manager");
       assert.equal(meJson.user?.dbRole, "property_manager");
       assert.equal(meJson.user?.isAdmin, false);
+      assert.equal(meJson.delegated_access?.is_delegated, true);
+      assert.deepEqual(
+        (meJson.delegated_access?.properties || []).map((p: any) => p.id),
+        [propA1.id]
+      );
 
       const healedSetCookies = meRes.headers.getSetCookie?.() || [];
       assert.ok(

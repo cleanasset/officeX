@@ -873,7 +873,7 @@ export default function SignInForm({
         sessionStorage.setItem("officex_user_email", cleanVal);
         localStorage.setItem("officex_user_email", cleanVal);
         localStorage.setItem("officex_email_verified", "1");
-        document.cookie = `officex_user_email=${encodeURIComponent(cleanVal)}; path=/; max-age=86400; SameSite=Lax`;
+        setAuthCookie("officex_user_email", cleanVal, 86400 * 7);
       } else if (/^\+?[0-9\s-]+$/.test(cleanVal)) {
         sessionStorage.setItem("officex_user_mobile", cleanVal);
         localStorage.setItem("officex_user_mobile", cleanVal);
@@ -882,9 +882,12 @@ export default function SignInForm({
         localStorage.setItem("officex_phone_verified", "1");
       }
 
-      // officex_auth is managed as a secure HttpOnly cookie set by the server API
-      document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
-      document.cookie = `officex_user_role=${encodeURIComponent(roleName)}; path=/; max-age=86400; SameSite=Lax`;
+      // Preserve 7-day cross-subdomain cookies set by server login routes
+      setAuthCookie("officex_session_active", "1", 86400 * 7);
+      setAuthCookie("officex_user_role", roleName, 86400 * 7);
+      setAuthCookie("officex_role_key", verifiedRoleKey, 86400 * 7);
+      localStorage.setItem("officex_role_key", verifiedRoleKey);
+      sessionStorage.setItem("officex_role_key", verifiedRoleKey);
     }
 
     const normalizedEmail = (userEmailOrPhone || "").trim().toLowerCase();
