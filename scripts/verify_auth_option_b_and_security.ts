@@ -44,6 +44,7 @@ import {
   findSupabaseAuthUserByEmail,
   buildWorkspaceMemberships,
   mapInvitedRoleToPgEnum,
+  resolveTenantPortalAccess,
 } from "@/lib/auth-server";
 import { createTenantInviteToken } from "@/lib/rent-roll/invite-token";
 import {
@@ -61,6 +62,7 @@ import { POST as recoverConfirmPost } from "@/app/api/auth/recover/confirm/route
 import { GET as usersMeGet } from "@/app/api/users/me/route";
 import { POST as sessionContextPost } from "@/app/api/session/context/route";
 import { GET as portalSummaryGet } from "@/app/api/portal/summary/route";
+import { PUT as adminSaasPut } from "@/app/api/admin/saas/route";
 import { resolvePortalOccupant } from "@/lib/rent-roll/portal-occupant";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
 import { generateAndStoreOtp } from "@/lib/otp-store";
@@ -607,6 +609,100 @@ async function main() {
         setCookies.some((c) => c.includes("officex_role_key=owner")),
         "Expected /api/users/me to self-heal stale officex_role_key=tenant cookie to owner"
       );
+    });
+
+    await test("12. Admin property deletion approval deactivates occupant, removes Tenant Dashboard, and allows reusing tenant email on a new property", async () => {
+      const beforeAccess = await resolveTenantPortalAccess(pureTenantEmail);
+      assert.equal(beforeAccess.isTenant, true);
+      assert.equal(beforeAccess.isPureTenant, true);
+      assert.equal(beforeAccess.occupants.length, 1);
+
+      const delRes = await adminSaasPut(
+        new NextRequest("http://localhost:3000/api/admin/saas", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action: "approve_deletion", id: prop.id }),
+        })
+      );
+      assert.equal(delRes.status, 200);
+      const delJson = await delRes.json();
+      assert.equal(delJson.success, true);
+
+      const afterDeleteAccess = await resolveTenantPortalAccess(pureTenantEmail);
+      assert.equal(afterDeleteAccess.isTenant, false, "Deleted property occupant must lose tenant dashboard access");
+      assert.equal(afterDeleteAccess.isPureTenant, false);
+      assert.equal(afterDeleteAccess.occupants.length, 0);
+
+      // Re-use the same tenant email on a brand-new property
+      const newOwnerOrgId = crypto.randomUUID();
+      createdOrgIds.push(newOwnerOrgId);
+      const newCtx = await ensureTenantOrgRecord(newOwnerOrgId);
+      const [reusedProp] = await db
+        .insert(property)
+        .values({
+          org_id: newOwnerOrgId,
+          client_account_id: newCtx.clientAccountId,
+          property_code: `PROP-REUSE-${ts}`,
+          property_name: `Reuse Tower ${ts}`,
+          property_type: "office",
+          total_leasable_area_sqft: "12000",
+        })
+        .returning();
+      const [reusedBld] = await db
+        .insert(building)
+        .values({
+          org_id: newOwnerOrgId,
+          client_account_id: newCtx.clientAccountId,
+          property_id: reusedProp.id,
+          building_code: `BLD-REUSE-${ts}`,
+          building_name: "Tower B",
+        })
+        .returning();
+      const [reusedSp] = await db
+        .insert(space)
+        .values({
+          org_id: newOwnerOrgId,
+          client_account_id: newCtx.clientAccountId,
+          building_id: reusedBld.id,
+          space_code: `UNIT-REUSE-${ts}`,
+          space_name: "Suite 202",
+          chargeable_area_sqft: "6000",
+          occupancy_status: "occupied",
+        })
+        .returning();
+      const [reusedOcc] = await db
+        .insert(occupant)
+        .values({
+          org_id: newOwnerOrgId,
+          client_account_id: newCtx.clientAccountId,
+          occupant_code: `OCC-REUSE-${ts}`,
+          occupant_name: "Reused Tenant Co",
+          email: pureTenantEmail,
+          occupant_status: "active",
+        })
+        .returning();
+      createdOccIds.push(reusedOcc.id);
+
+      await db.insert(contract).values({
+        org_id: newOwnerOrgId,
+        client_account_id: newCtx.clientAccountId,
+        occupant_id: reusedOcc.id,
+        space_id: reusedSp.id,
+        contract_code: `CTR-REUSE-${ts}`,
+        contract_type: "lease",
+        billing_model: "area",
+        contract_status: "active",
+        approval_status: "approved",
+        start_date: "2026-01-01",
+        end_date: "2028-12-31",
+      });
+
+      const afterReuseAccess = await resolveTenantPortalAccess(pureTenantEmail);
+      assert.equal(afterReuseAccess.isTenant, true);
+      assert.equal(afterReuseAccess.isPureTenant, true);
+      assert.equal(afterReuseAccess.occupants.length, 1);
+      assert.equal(afterReuseAccess.occupants[0].id, reusedOcc.id);
+      assert.equal(afterReuseAccess.occupants[0].property_name, `Reuse Tower ${ts}`);
     });
 
     console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

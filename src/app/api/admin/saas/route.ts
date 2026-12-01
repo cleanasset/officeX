@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, contract, occupant, space, building, organizations, invoice, invoices, contractCharge, contractDocument } from "@/db/schema";
-import { eq, desc, sql, or, and } from "drizzle-orm";
+import { deactivateOrphanedPropertyOccupants } from "@/lib/rent-roll/deactivate-property-occupants";
+import { eq, desc, sql, or, and, inArray } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
@@ -520,6 +521,12 @@ export async function PUT(request: NextRequest) {
 
     // Helper: Purge a single property and cascade deactive all its assets, contracts, invoices, and tenants
     async function purgeSingleProperty(propId: string) {
+      const [propHeader] = await db
+        .select({ id: property.id, orgId: property.org_id, sourceRowId: property.source_row_id })
+        .from(property)
+        .where(eq(property.id, propId))
+        .limit(1);
+
       // 1. Identify all buildings
       const bldgs = await db.select({ id: building.id }).from(building).where(eq(building.property_id, propId));
       const bldgIds = bldgs.map((b) => b.id);
@@ -527,7 +534,7 @@ export async function PUT(request: NextRequest) {
       // 2. Identify all spaces
       let spIds: string[] = [];
       if (bldgIds.length > 0) {
-        const sps = await db.select({ id: space.id }).from(space).where(sql`${space.building_id} IN ${bldgIds}`);
+        const sps = await db.select({ id: space.id }).from(space).where(inArray(space.building_id, bldgIds));
         spIds = sps.map((s) => s.id);
       }
 
@@ -538,7 +545,7 @@ export async function PUT(request: NextRequest) {
         const contracts = await db
           .select({ id: contract.id, occupantId: contract.occupant_id })
           .from(contract)
-          .where(sql`${contract.space_id} IN ${spIds}`);
+          .where(inArray(contract.space_id, spIds));
         contractIds = contracts.map((c) => c.id);
         occupantIds = contracts.map((c) => c.occupantId).filter(Boolean) as string[];
       }
@@ -546,7 +553,7 @@ export async function PUT(request: NextRequest) {
       // 4. Cancel & zero-out all associated invoices
       const invoiceConditions = [eq(invoice.property_id, propId)];
       if (contractIds.length > 0) {
-        invoiceConditions.push(sql`${invoice.contract_id} IN ${contractIds}`);
+        invoiceConditions.push(inArray(invoice.contract_id, contractIds));
       }
       await db
         .update(invoice)
@@ -566,7 +573,7 @@ export async function PUT(request: NextRequest) {
             deleted_at: new Date(),
             updated_at: new Date(),
           })
-          .where(sql`${contract.id} IN ${contractIds}`);
+          .where(inArray(contract.id, contractIds));
 
         await db
           .update(contractCharge)
@@ -574,7 +581,7 @@ export async function PUT(request: NextRequest) {
             deleted_at: new Date(),
             updated_at: new Date(),
           })
-          .where(sql`${contractCharge.contract_id} IN ${contractIds}`);
+          .where(inArray(contractCharge.contract_id, contractIds));
       }
 
       // 6. Soft-delete all spaces
@@ -585,7 +592,7 @@ export async function PUT(request: NextRequest) {
             deleted_at: new Date(),
             updated_at: new Date(),
           })
-          .where(sql`${space.id} IN ${spIds}`);
+          .where(inArray(space.id, spIds));
       }
 
       // 7. Soft-delete all buildings
@@ -596,46 +603,20 @@ export async function PUT(request: NextRequest) {
             deleted_at: new Date(),
             updated_at: new Date(),
           })
-          .where(sql`${building.id} IN ${bldgIds}`);
+          .where(inArray(building.id, bldgIds));
       }
 
       // 8. Deactivate occupants if they have no other active contracts on non-deleted properties
-      for (const occId of occupantIds) {
-        const remainingActive: any = await db.execute(sql`
-          SELECT c.id
-          FROM contract c
-          JOIN space s ON c.space_id = s.id
-          JOIN building b ON s.building_id = b.id
-          JOIN property p ON b.property_id = p.id
-          WHERE c.occupant_id = ${occId}
-            AND c.deleted_at IS NULL
-            AND c.contract_status != 'terminated'
-            AND p.deleted_at IS NULL
-            AND p.id != ${propId}
-          LIMIT 1
-        `);
-        if (!remainingActive || remainingActive.length === 0) {
-          await db
-            .update(occupant)
-            .set({
-              occupant_status: "inactive",
-              deleted_at: new Date(),
-              updated_at: new Date(),
-            })
-            .where(eq(occupant.id, occId));
-        }
-      }
+      await deactivateOrphanedPropertyOccupants({
+        propertyId: propId,
+        orgId: propHeader?.orgId,
+        affectedOccupantIds: occupantIds,
+      });
 
       // 9. Update property source_row_id metadata to clear pending_deletion
-      const propData = await db
-        .select({ sourceRowId: property.source_row_id })
-        .from(property)
-        .where(eq(property.id, propId))
-        .limit(1);
-
       let meta: any = {};
-      if (propData[0]?.sourceRowId && typeof propData[0].sourceRowId === "string" && propData[0].sourceRowId.startsWith("{")) {
-        try { meta = JSON.parse(propData[0].sourceRowId); } catch {}
+      if (propHeader?.sourceRowId && typeof propHeader.sourceRowId === "string" && propHeader.sourceRowId.startsWith("{")) {
+        try { meta = JSON.parse(propHeader.sourceRowId); } catch {}
       }
       meta.pending_deletion = false;
       meta.deleted_at = new Date().toISOString();
