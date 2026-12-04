@@ -2,6 +2,15 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contract_charge, space, deals, rent_step } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import {
+  addMonthsYmd,
+  getTodayYmdIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+import {
+  getDaysInMonth,
+  getOverlapDays,
+} from "@/lib/rent-roll/billing/billing-calculator";
 import { eq, sql, and, inArray } from "drizzle-orm";
 
 interface MonthForecast {
@@ -24,12 +33,19 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Forbidden: Portfolio forecast restricted to owner/finance/leasing" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const orgIds = auth.isSuperAdmin
+      ? null
+      : scope.authorizedOrgIds.length > 0
+        ? scope.authorizedOrgIds
+        : [auth.orgId];
+
     const { searchParams } = new URL(req.url);
     const renewalPct = parseFloat(searchParams.get("renewal_pct") || "70") / 100;
 
-    // 1. Fetch live active contracts strictly scoped to auth.orgId
+    // 1. Fetch live active contracts strictly scoped to authorized orgs
     const contractConditions = [
-      eq(contract.org_id, auth.orgId),
+      ...(orgIds ? [inArray(contract.org_id, orgIds)] : []),
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
     ];
@@ -87,49 +103,49 @@ export async function GET(req: Request) {
         );
     } catch (e) {}
 
-    // Build contract monthly rent map
-    const contractRentMap = new Map<string, { baseRent: number; charges: any[] }>();
+    // Build contract monthly rent & per-charge quantity map (no fabricated fallback rate)
+    const contractRentMap = new Map<string, { baseRent: number; charges: Array<any & { computedMonthly: number }> }>();
     activeContracts.forEach((c) => {
       const cCharges = allCharges.filter((ch) => ch.contract_id === c.id);
       let monthlyRent = 0;
       const area = parseFloat(c.spaceArea || "0");
+      const enrichedCharges: Array<any & { computedMonthly: number }> = [];
 
-      if (cCharges.length > 0) {
-        cCharges.forEach((ch) => {
-          if (ch.is_included) return;
-          const rate = parseFloat(ch.rate || "0");
-          if (ch.calc_basis === "per_sqft" || ch.calc_basis === "per_area") {
-            const qty = parseFloat(ch.quantity_basis || String(area || 0));
-            monthlyRent += rate * qty;
-          } else if (ch.calc_basis === "fixed") {
-            monthlyRent += rate;
-          } else if (ch.calc_basis === "per_seat") {
-            const seats = parseFloat(ch.quantity_basis || "1");
-            monthlyRent += rate * seats;
-          } else {
-            monthlyRent += rate;
-          }
-        });
-      } else {
-        // If no explicit charges linked, derive from space area or fallback to 0
-        monthlyRent = area > 0 ? area * 100 : 0;
-      }
+      cCharges.forEach((ch) => {
+        if (ch.is_included) return;
+        const rate = parseFloat(ch.rate || "0") || 0;
+        let computedMonthly = 0;
+        if (ch.calc_basis === "per_sqft" || ch.calc_basis === "per_area") {
+          const qty = parseFloat(ch.quantity_basis || String(area || 0)) || 0;
+          computedMonthly = rate * qty;
+        } else if (ch.calc_basis === "per_seat") {
+          const seats = parseFloat(ch.quantity_basis || "1") || 0;
+          computedMonthly = rate * seats;
+        } else {
+          const qty = parseFloat(ch.quantity_basis || "1") || 1;
+          computedMonthly = rate * (ch.calc_basis === "fixed" ? 1 : qty);
+        }
+        monthlyRent += computedMonthly;
+        enrichedCharges.push({ ...ch, computedMonthly });
+      });
 
-      contractRentMap.set(c.id, { baseRent: monthlyRent, charges: cCharges });
+      contractRentMap.set(c.id, { baseRent: monthlyRent, charges: enrichedCharges });
     });
 
-    // 2. Generate 12 months sequence starting current calendar month
+    // 2. Generate 12 months sequence starting current IST calendar month
     const months: MonthForecast[] = [];
-    const now = new Date();
-    const startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+    const todayIst = getTodayYmdIst();
+    const baseMonthFirst = `${todayIst.slice(0, 7)}-01`;
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
     for (let i = 0; i < 12; i++) {
-      const d = new Date(startDate.getFullYear(), startDate.getMonth() + i, 1);
-      const mStr = `${monthNames[d.getMonth()]}-${d.getFullYear()}`;
-      const ymStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const monthStartStr = `${ymStr}-01`;
-      const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      const monthStartStr = addMonthsYmd(baseMonthFirst, i);
+      const [yStr, mStrNum] = monthStartStr.split("-");
+      const yearNum = parseInt(yStr, 10);
+      const monthIdx = parseInt(mStrNum, 10) - 1;
+      const mStr = `${monthNames[monthIdx]}-${yearNum}`;
+      const ymStr = `${yStr}-${mStrNum}`;
+      const lastDay = getDaysInMonth(yearNum, monthIdx + 1);
       const monthEndStr = `${ymStr}-${String(lastDay).padStart(2, "0")}`;
 
       let contractedRent = 0;
@@ -145,34 +161,48 @@ export async function GET(req: Request) {
         // Check if contract has already started
         if (c.startDate && c.startDate > monthEndStr) return;
 
-        // Check if contract has expired before this month
-        const isExpiringThisOrPast = c.endDate && c.endDate < monthStartStr;
-        const isExpiringDuringMonth = c.endDate && c.endDate >= monthStartStr && c.endDate <= monthEndStr;
+        // Check if contract has expired before or during this month
+        const isExpiredBeforeMonth = Boolean(c.endDate && c.endDate < monthStartStr);
+        const isExpiringDuringMonth = Boolean(c.endDate && c.endDate >= monthStartStr && c.endDate <= monthEndStr);
 
-        if (isExpiringThisOrPast) {
-          // Contract already expired, apply renewal probability
-          renewalsProjected += baseRent * renewalPct;
-        } else if (isExpiringDuringMonth) {
-          // Expires mid-month
-          contractedRent += baseRent * 0.5;
-          renewalsProjected += baseRent * 0.5 * renewalPct;
-        } else {
-          // Active contract
-          // Check for scheduled escalations in rent_step
-          const cSteps = allSteps.filter(
-            (st) => st.effective_date && st.effective_date <= monthEndStr && rentInfo?.charges.some((ch) => ch.id === st.contract_charge_id)
-          );
-          let escalationAdd = 0;
-          if (cSteps.length > 0) {
-            cSteps.forEach((st) => {
-              if (st.escalation_type === "fixed_percentage") {
-                const pct = parseFloat(st.escalation_value || "5") / 100;
-                escalationAdd += baseRent * pct;
-              } else if (st.escalation_type === "fixed_amount") {
-                escalationAdd += parseFloat(st.escalation_value || "0");
-              }
-            });
+        // Compute escalation uplift using ONLY the latest unapplied step effective on/before monthEndStr per charge
+        let escalationAdd = 0;
+        for (const ch of rentInfo?.charges || []) {
+          const chSteps = allSteps
+            .filter(
+              (st) =>
+                st.contract_charge_id === ch.id &&
+                st.status !== "applied" &&
+                st.effective_date &&
+                st.effective_date <= monthEndStr
+            )
+            .sort((a, b) => String(b.effective_date).localeCompare(String(a.effective_date)));
+
+          if (chSteps.length === 0) continue;
+          const latestStep = chSteps[0];
+          const stepRate = parseFloat(latestStep.rate || "0") || 0;
+          const baseRate = parseFloat(ch.rate || "0") || 0;
+          if (stepRate > baseRate && baseRate > 0) {
+            escalationAdd += ch.computedMonthly * ((stepRate - baseRate) / baseRate);
+          } else if (latestStep.escalation_type === "percentage" || latestStep.escalation_type === "fixed_percentage") {
+            const pct = (parseFloat(latestStep.escalation_value || "0") || 0) / 100;
+            escalationAdd += ch.computedMonthly * pct;
+          } else if (latestStep.escalation_type === "fixed_amount") {
+            const qty = baseRate > 0 ? ch.computedMonthly / baseRate : 1;
+            escalationAdd += (parseFloat(latestStep.escalation_value || "0") || 0) * qty;
           }
+        }
+
+        if (isExpiredBeforeMonth) {
+          renewalsProjected += baseRent * renewalPct;
+        } else if (isExpiringDuringMonth && c.endDate) {
+          const activeDays = getOverlapDays(monthStartStr, monthEndStr, monthStartStr, c.endDate);
+          const activeRatio = Math.max(0, Math.min(1, activeDays / Math.max(1, lastDay)));
+          const renewalRatio = 1 - activeRatio;
+          contractedRent += baseRent * activeRatio;
+          scheduledEscalations += escalationAdd * activeRatio;
+          renewalsProjected += (baseRent + escalationAdd) * renewalRatio * renewalPct;
+        } else {
           contractedRent += baseRent;
           scheduledEscalations += escalationAdd;
         }

@@ -21,6 +21,9 @@ import { eq, and, sql, desc, asc, inArray } from "drizzle-orm";
 export async function GET(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
+    if (!auth.isAuthenticated) {
+      return NextResponse.json({ error: "Unauthorized: Sign in required." }, { status: 401 });
+    }
     const { searchParams } = new URL(req.url);
     const requestedOccupantId = searchParams.get("occupant_id");
     const requestedEmail = searchParams.get("email");

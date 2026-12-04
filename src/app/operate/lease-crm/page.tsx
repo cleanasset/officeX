@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -86,12 +88,12 @@ export default function LeaseCrmPage() {
   const fetchDeals = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/deals");
+      const res = await fetch("/api/deals", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success || json.deals) {
         setDeals(json.deals || []);
       }
-      const propRes = await fetch("/api/properties");
+      const propRes = await fetch("/api/properties", { headers: getClientAuthHeaders() });
       const propJson = await propRes.json();
       if (propJson.properties) {
         setProperties(propJson.properties);
@@ -117,7 +119,7 @@ export default function LeaseCrmPage() {
 
       const res = await fetch("/api/deals", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           prospectName,
           contactName,
@@ -464,7 +466,7 @@ export default function LeaseCrmPage() {
         </div>
       )}
 
-      {/* S-18 Deal Form Drawer */}
+      {/* New Leasing Deal Form Drawer */}
       {isDrawerOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex justify-end">
           <div className="w-full max-w-lg bg-white h-full shadow-2xl flex flex-col justify-between overflow-y-auto animate-in slide-in-from-right duration-200">
@@ -472,7 +474,7 @@ export default function LeaseCrmPage() {
               <div className="p-4 sm:p-6 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
                 <div>
                   <span className="px-2 py-0.5 text-[10px] font-bold bg-teal-100 text-teal-800 rounded">
-                    S-18 Deal Form
+                    New Leasing Deal Form
                   </span>
                   <h2 className="text-base sm:text-lg font-bold text-slate-900 mt-1">
                     New Commercial Leasing Prospect

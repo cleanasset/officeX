@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { task, occupant } from "@/db/rent-roll-schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import { eq, and, inArray, sql } from "drizzle-orm";
@@ -14,10 +15,16 @@ import { eq, and, inArray, sql } from "drizzle-orm";
  */
 export async function POST(req: NextRequest) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
@@ -88,7 +95,7 @@ export async function POST(req: NextRequest) {
         assigned_role: "finance",
         status: outcome === "paid" ? "completed" : "pending",
         priority: outcome === "promised" ? "high" : "medium",
-        due_date: nextFollowUp || ptpDate || new Date().toISOString().split("T")[0],
+        due_date: nextFollowUp || ptpDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         created_by: auth.userId,
         updated_by: auth.userId,
       })
@@ -98,7 +105,7 @@ export async function POST(req: NextRequest) {
       success: true,
       message:
         outcome === "promised"
-          ? `Promise to pay of ₹${(ptpAmount || 0).toLocaleString("en-IN")} logged for ${ptpDate}. Alert AL-10 active.`
+          ? `Promise to pay of ₹${(ptpAmount || 0).toLocaleString("en-IN")} logged for ${ptpDate}.`
           : `Follow-up ${channel} logged successfully.`,
       task: newTask,
     });

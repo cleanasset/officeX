@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { occupant } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc, or, ilike, inArray } from "drizzle-orm";
 
@@ -75,20 +76,28 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot create occupant records" }, { status: 403 });
+    if (auth.role === "occupant" || auth.role === "tenant" || auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to create occupant records" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
+    const requestedOrgId = typeof body.org_id === "string" && body.org_id.trim() ? body.org_id.trim() : auth.orgId;
+    if (!auth.isSuperAdmin && requestedOrgId !== auth.orgId && !scope.authorizedOrgIds.includes(requestedOrgId)) {
+      return NextResponse.json({ error: "Forbidden: Cross-organization occupant creation denied" }, { status: 403 });
+    }
 
     const payload = {
       ...body,
-      org_id: body.org_id || auth.orgId,
+      org_id: requestedOrgId,
       occupant_code: body.occupant_code,
       occupant_name: body.occupant_name,
       occupant_type: body.occupant_type || "company",

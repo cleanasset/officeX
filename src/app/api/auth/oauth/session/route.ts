@@ -3,7 +3,7 @@ import { db } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { validateCsrf } from '@/lib/csrf';
-import { supabase } from '@/lib/supabase';
+import { createEphemeralSupabaseClient } from '@/lib/supabase';
 import { markDelegatedManagerActiveByEmail } from '@/lib/rent-roll/delegation-access';
 import {
   applyAuthenticatedSessionCookies,
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: supaData, error: supaErr } = await supabase.auth.getUser(accessToken);
+    const { data: supaData, error: supaErr } = await createEphemeralSupabaseClient().auth.getUser(accessToken);
     const supaUser = supaData?.user;
     const cleanEmail = supaUser?.email?.trim().toLowerCase() || '';
 
@@ -64,7 +64,8 @@ export async function POST(request: Request) {
       .where(eq(users.email, cleanEmail))
       .limit(1);
 
-    const isSuperAdmin = MASTER_ADMIN_EMAILS.has(cleanEmail) && existingDbUser?.role === 'super_admin';
+    // Super Admin access strictly requires /admin/login verified credentials
+    const isSuperAdmin = false;
     const baseUserRole = isSuperAdmin
       ? 'Super Administrator'
       : existingDbUser?.role

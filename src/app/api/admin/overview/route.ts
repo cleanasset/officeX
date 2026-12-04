@@ -4,9 +4,12 @@ import { sql } from "drizzle-orm";
 import { marketplaceListings } from "@/db/marketplace-schema";
 import { users, organizations, properties } from "@/db/schema";
 import { property, contract } from "@/db/rent-roll-schema";
+import { requireAdmin } from "@/lib/api-auth-guard";
 
 export async function GET(request: NextRequest) {
   try {
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
     const [
       marketplaceCount,
       usersRes,

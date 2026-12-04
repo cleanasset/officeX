@@ -14,7 +14,8 @@ import {
   AlertTriangle,
   Zap,
 } from "lucide-react";
-import { getClientUserEmail } from "@/lib/auth-storage";
+import { getClientAuthHeaders, getClientUserEmail } from "@/lib/auth-storage";
+import { initiateRazorpayPayment } from "@/lib/razorpay-client";
 
 interface SubscriptionGateModalProps {
   isOpen: boolean;
@@ -40,12 +41,14 @@ export default function SubscriptionGateModal({
   } | null>(null);
   const [couponError, setCouponError] = useState("");
   const [couponSuccess, setCouponSuccess] = useState("");
+  const [propertyCount, setPropertyCount] = useState<number>(1);
   const [isActivating, setIsActivating] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   if (!isOpen) return null;
 
-  const basePrice = 999;
+  const unitPrice = 1500;
+  const basePrice = unitPrice * Math.max(1, propertyCount);
   const currentPrice = appliedCoupon ? appliedCoupon.finalPrice : basePrice;
 
   const handleApplyCoupon = async (e?: React.FormEvent) => {
@@ -62,8 +65,8 @@ export default function SubscriptionGateModal({
     try {
       const res = await fetch("/api/vc/coupon/validate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: couponCode.trim() }),
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ code: couponCode.trim(), propertyCount }),
       });
       const data = await res.json();
 
@@ -92,33 +95,80 @@ export default function SubscriptionGateModal({
     setErrorMsg("");
 
     try {
+      const authHeaders = getClientAuthHeaders();
+      const orgName = typeof window !== "undefined" ? localStorage.getItem("officex_org_name") || "Commercial Portfolio" : "Commercial Portfolio";
+      const orgId = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const userEmail = getClientUserEmail() || (typeof window !== "undefined" ? localStorage.getItem("officex_user_email") || "" : "");
+
       const res = await fetch("/api/vc/razorpay/create-order", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
-          planName: "Commercial Pass",
+          planName: moduleName.toLowerCase().includes("visitor") ? "Visitor & Compliance Pass" : "Compliance Per-Property Pass",
+          productCode: "COMPLIANCE",
+          propertyCount,
           billingCycle: "monthly",
-          couponCode: appliedCoupon?.code || "",
-          orgName: typeof window !== "undefined" ? localStorage.getItem("officex_org_name") || "Commercial Portfolio" : "Commercial Portfolio",
-          orgId: typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org",
-          userEmail: getClientUserEmail() || (typeof window !== "undefined" ? localStorage.getItem("officex_user_email") || "" : ""),
+          couponCode: appliedCoupon?.code || couponCode.trim() || "",
+          orgName,
+          orgId,
+          userEmail,
         }),
       });
 
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        throw new Error(data.message || "Failed to activate subscription");
+        throw new Error(data.message || "Failed to initialize checkout");
       }
 
-      // Mark subscription active in client storage
-      if (typeof window !== "undefined") {
-        localStorage.setItem("officex_vc_sub_active", "active");
-        sessionStorage.setItem("officex_vc_sub_active", "active");
-        document.cookie = "officex_vc_sub_active=active; path=/; max-age=2592000; SameSite=Lax";
+      if (data.freeAccess) {
+        if (typeof window !== "undefined") {
+          localStorage.setItem("officex_vc_sub_active", "active");
+          sessionStorage.setItem("officex_vc_sub_active", "active");
+          document.cookie = "officex_vc_sub_active=active; path=/; max-age=2592000; SameSite=Lax";
+        }
+        onSuccess();
+        return;
       }
 
-      onSuccess();
+      await initiateRazorpayPayment({
+        orderId: data.orderId,
+        razorpayKey: data.keyId,
+        skipDefaultVerify: true,
+        amount: data.amount,
+        description: "OfficeX Visitor & Compliance Commercial Pass",
+        prefillEmail: userEmail,
+        onSuccess: async (rzpRes) => {
+          const verifyRes = await fetch("/api/vc/razorpay/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+            body: JSON.stringify({
+              razorpay_order_id: rzpRes.razorpay_order_id,
+              razorpay_payment_id: rzpRes.razorpay_payment_id,
+              razorpay_signature: rzpRes.razorpay_signature,
+              orgId,
+              orgName,
+              planName: "Compliance Per-Property Pass",
+              propertyCount,
+              billingCycle: "monthly",
+              couponCode: appliedCoupon?.code || "",
+            }),
+          });
+          const verifyJson = await verifyRes.json();
+          if (!verifyRes.ok || !verifyJson.success) {
+            throw new Error(verifyJson.message || "Payment verification failed");
+          }
+          if (typeof window !== "undefined") {
+            localStorage.setItem("officex_vc_sub_active", "active");
+            sessionStorage.setItem("officex_vc_sub_active", "active");
+            document.cookie = "officex_vc_sub_active=active; path=/; max-age=2592000; SameSite=Lax";
+          }
+          onSuccess();
+        },
+        onFailure: (err) => {
+          setErrorMsg(err?.description || err?.message || "Razorpay checkout cancelled or failed.");
+        },
+      });
     } catch (err: any) {
       setErrorMsg(err.message || "Failed to activate subscription. Please try again.");
     } finally {
@@ -162,22 +212,48 @@ export default function SubscriptionGateModal({
 
         {/* Plan Box */}
         <div className="mt-5 p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+            <span className="text-xs font-bold text-slate-300">Properties / Sites (₹1,500 / property):</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPropertyCount((p) => Math.max(1, p - 1))}
+                className="w-6 h-6 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs cursor-pointer"
+              >
+                -
+              </button>
+              <input
+                type="number"
+                min={1}
+                value={propertyCount}
+                onChange={(e) => setPropertyCount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                className="w-12 bg-slate-900 border border-slate-700 rounded-lg py-0.5 text-center text-xs font-mono font-bold text-white"
+              />
+              <button
+                type="button"
+                onClick={() => setPropertyCount((p) => p + 1)}
+                className="w-6 h-6 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs cursor-pointer"
+              >
+                +
+              </button>
+            </div>
+          </div>
           <div className="flex items-baseline justify-between">
             <div>
               <div className="text-xs text-slate-400 font-semibold uppercase tracking-wider">
-                Plan: Commercial Facility Pass
+                Per-Property Plan ({propertyCount} {propertyCount === 1 ? "Property" : "Properties"})
               </div>
               <div className="flex items-baseline gap-2 mt-1">
                 {appliedCoupon && appliedCoupon.finalPrice === 0 ? (
                   <>
                     <span className="text-3xl font-black text-emerald-400">₹0.00</span>
-                    <span className="text-sm text-slate-500 line-through">₹999</span>
+                    <span className="text-sm text-slate-500 line-through">₹{basePrice.toLocaleString("en-IN")}</span>
                     <span className="text-xs text-slate-400">/ month</span>
                   </>
                 ) : (
                   <>
-                    <span className="text-3xl font-black text-white">₹{currentPrice}</span>
-                    <span className="text-xs text-slate-400">/ month</span>
+                    <span className="text-3xl font-black text-white">₹{currentPrice.toLocaleString("en-IN")}</span>
+                    <span className="text-xs text-slate-400">/ month (₹1,500 × {propertyCount})</span>
                   </>
                 )}
               </div>

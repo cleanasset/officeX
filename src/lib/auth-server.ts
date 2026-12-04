@@ -47,13 +47,18 @@ export interface VerifiedSessionPayload {
 }
 
 function getSessionSecret(): string {
-  return (
+  const secret =
     process.env.AUTH_SESSION_SECRET ||
     process.env.NEXTAUTH_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.DATABASE_URL ||
-    'officex-auth-session-dev-secret-v1'
-  );
+    process.env.DATABASE_URL;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('[AUTH_SERVER] Missing session signing secret in production environment.');
+    }
+    return 'officex-auth-session-dev-secret-v1';
+  }
+  return secret;
 }
 
 /**
@@ -151,22 +156,8 @@ export function extractVerifiedSession(req: Request): {
   }
 
   const hasHttpOnlyAuth = cookies['officex_auth'] === '1';
-  const rawEmail = cookies['officex_user_email']
-    ? decodeURIComponent(cookies['officex_user_email']).trim().toLowerCase()
-    : '';
-  const validEmail =
-    rawEmail && rawEmail.includes('@') && !rawEmail.endsWith('@officex.pro') ? rawEmail : null;
-
-  if (hasHttpOnlyAuth && validEmail) {
-    return {
-      authenticated: true,
-      email: validEmail,
-      roleKey: cookies['officex_role_key'] ? decodeURIComponent(cookies['officex_role_key']) : null,
-      isSuperAdmin: cookies['officex_admin'] === '1' && MASTER_ADMIN_EMAILS.has(validEmail),
-      signed: false,
-    };
-  }
-
+  void hasHttpOnlyAuth;
+  // Strictly fail closed: never trust unsigned officex_auth/officex_user_email/officex_admin cookies.
   return { authenticated: false, email: null, roleKey: null, isSuperAdmin: false, signed: false };
 }
 
@@ -377,8 +368,9 @@ export function mapInvitedRoleToPgEnum(rawRole?: string | null): ValidPgUserRole
   if (norm === 'owner' || norm === 'client_principal') {
     return 'owner';
   }
+  // Never allow an invitation to grant super_admin privileges.
   if (norm === 'super_admin') {
-    return 'super_admin';
+    return 'owner';
   }
   return 'property_manager';
 }

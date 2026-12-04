@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminPool } from "@/lib/admin-db";
 import { requireAdmin } from "@/lib/api-auth-guard";
+import { validateCsrf } from "@/lib/csrf";
 
 export interface DiscountItem {
   id: string;
@@ -19,37 +20,15 @@ export interface DiscountItem {
 
 const DEFAULT_DISCOUNTS: DiscountItem[] = [
   {
-    id: "dsc-01",
-    code: "OFFICEX100",
+    id: "dsc-officex001",
+    code: "OFFICEX001",
     discountPct: 100,
     type: "global",
     applicablePlans: ["all"],
-    usedCount: 14,
+    usedCount: 0,
     isActive: true,
-    notes: "Executive Founder 100% off trial code",
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: "dsc-02",
-    code: "RENTROLL12",
-    discountPct: 100,
-    type: "global",
-    applicablePlans: ["all"],
-    usedCount: 8,
-    isActive: true,
-    notes: "12-Month Rent Roll complimentary launch license",
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: "dsc-03",
-    code: "FOUNDER50",
-    discountPct: 50,
-    type: "global",
-    applicablePlans: ["all"],
-    usedCount: 3,
-    isActive: true,
-    notes: "50% off standard commercial pricing",
-    createdAt: new Date().toISOString(),
+    notes: "100% test bypass coupon for Compliance & per-property activation",
+    createdAt: "2026-01-01T00:00:00.000Z",
   },
 ];
 
@@ -96,6 +75,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
     const guard = requireAdmin(req);
     if (guard.error) return guard.error;
 
@@ -120,13 +103,26 @@ export async function POST(req: NextRequest) {
       : DEFAULT_DISCOUNTS;
 
     if (action === "create" && discount) {
+      const parsedPct = Number(discount.discountPct);
+      if (!Number.isFinite(parsedPct) || parsedPct <= 0 || parsedPct > 100) {
+        return NextResponse.json({ error: "Discount percentage must be between 1 and 100." }, { status: 400 });
+      }
+      const codeUpper = (discount.code || "").trim().toUpperCase();
+      if (!codeUpper) {
+        return NextResponse.json({ error: "Coupon code is required." }, { status: 400 });
+      }
+      const maxUsesNum = discount.maxUses !== undefined && discount.maxUses !== "" && discount.maxUses !== null
+        ? Math.max(1, Math.floor(Number(discount.maxUses)))
+        : undefined;
       const newDsc: DiscountItem = {
         id: `dsc-${Date.now()}`,
-        code: (discount.code || "").trim().toUpperCase(),
-        discountPct: Number(discount.discountPct) || 100,
+        code: codeUpper,
+        discountPct: Math.round(parsedPct * 100) / 100,
         type: discount.type === "user_specific" ? "user_specific" : "global",
         targetUserEmail: discount.targetUserEmail ? discount.targetUserEmail.trim().toLowerCase() : undefined,
-        applicablePlans: discount.applicablePlans || ["all"],
+        applicablePlans: Array.isArray(discount.applicablePlans) && discount.applicablePlans.length > 0 ? discount.applicablePlans : ["all"],
+        maxUses: maxUsesNum,
+        expiryDate: discount.expiryDate ? String(discount.expiryDate).trim() : undefined,
         usedCount: 0,
         isActive: discount.isActive !== false,
         notes: discount.notes || "",

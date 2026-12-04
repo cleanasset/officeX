@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { timingSafeEqualStr } from "@/lib/password-utils";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { runAutonomousRentRollBillingCycle } from "@/lib/rent-roll/billing/auto-billing-engine";
@@ -69,5 +70,9 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  if (!isAuthorizedCronRequest(req)) {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+  }
   return handleCronBilling(req);
 }

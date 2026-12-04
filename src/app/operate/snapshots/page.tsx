@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -26,7 +28,7 @@ export default function SnapshotsPage() {
   const fetchSnapshots = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/snapshots?period=${period}`);
+      const res = await fetch(`/api/snapshots?period=${period}`, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success) {
         setData(json);
@@ -50,7 +52,7 @@ export default function SnapshotsPage() {
     try {
       const res = await fetch("/api/snapshots", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ snapshot_month: period }),
       });
       const json = await res.json();
@@ -105,7 +107,7 @@ export default function SnapshotsPage() {
             href="/reporting/mis"
             className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition shadow-sm"
           >
-            Open MIS Investor Pack (S-54)
+            Open MIS Investor Pack
           </Link>
         </div>
       </div>

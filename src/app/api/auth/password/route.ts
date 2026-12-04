@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { normalizeIdentifier } from '@/lib/auth-utils';
-import { supabase } from '@/lib/supabase';
+import { createEphemeralSupabaseClient } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
 import { checkRateLimit } from '@/lib/rate-limiter';
 import { db } from '@/db';
@@ -107,7 +107,7 @@ export async function POST(request: Request) {
     } else {
       // 1. Authenticate with Supabase Auth
       try {
-        const { data: supaAuth } = await supabase.auth.signInWithPassword({
+        const { data: supaAuth } = await createEphemeralSupabaseClient().auth.signInWithPassword({
           email: norm,
           password
         });
@@ -256,6 +256,7 @@ export async function POST(request: Request) {
         identifier: norm,
         role: resolvedWorkspaces.effectiveRole,
         role_key: resolvedWorkspaces.effectiveRoleKey,
+        isAdmin: isSuperAdmin,
       },
       effective_role_key: resolvedWorkspaces.effectiveRoleKey,
       memberships: resolvedWorkspaces.memberships,

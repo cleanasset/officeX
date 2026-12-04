@@ -1,9 +1,15 @@
 import { NextResponse } from "next/server";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
+import { validateCsrf } from "@/lib/csrf";
 
 export const revalidate = 0;
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const rolesList = [
       { code: "org_admin", name: "Organisation Admin", scope: "global", description: "Full ERP configuration, billing entities, users and global controls" },
       { code: "owner_principal", name: "Owner / Client Principal", scope: "client_assigned", description: "Portfolio approvals, owner statements, MIS investor packs" },
@@ -26,7 +32,7 @@ export async function GET(req: Request) {
         action_name: "New Lease Contract / Financial Amendment",
         maker_role: "Property Manager / Leasing / Finance Maker",
         checker_role: "Asset Manager / Org Admin",
-        threshold_rule: "Always required (Maker cannot approve own submission - §7.2)",
+        threshold_rule: "Always required (Maker cannot approve own submission)",
       },
       {
         action_name: "Billing Run Invoicing Issue",
@@ -35,7 +41,7 @@ export async function GET(req: Request) {
         threshold_rule: "Mandatory two-person sign-off for billing > ₹10,00,000",
       },
       {
-        action_name: "GST Credit Note Issuance (S-42)",
+        action_name: "GST Credit Note Issuance",
         maker_role: "Finance Maker",
         checker_role: "Asset Manager",
         threshold_rule: "Requires Checker approval if credit note amount > ₹1,00,000",
@@ -63,10 +69,21 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+      return NextResponse.json({ error: "Forbidden: Only owners or administrators can invite users." }, { status: 403 });
+    }
     const body = await req.json();
     return NextResponse.json({
       success: true,
-      message: "User invited and role assignment configured successfully (S-66).",
+      message: "User invited and role assignment configured successfully.",
       data: body,
     });
   } catch (err: any) {

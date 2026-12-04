@@ -6,18 +6,43 @@ import {
   vcAccessEvents,
   vcVehicles,
   vcAccessPasses,
-  cmPermits,
 } from "@/db/visitor-compliance-schema";
-import { eq, and, or, ilike, desc } from "drizzle-orm";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  canAccessVisitForRole,
+  canRoleWriteVisitors,
+  checkContractorPermitScoped,
+  checkVehicleConflict,
+  evaluateVisitorClearance,
+  findActiveWatchlistMatch,
+  getOrgVcSettings,
+  recordVcAuditLog,
+} from "@/lib/vc-visitor-helpers";
+import { sendVisitorNotificationEmail } from "@/lib/email-service";
+import { eq, and, or } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
 // POST /api/vc/visitors/check-in — Official gate / reception check-in
 export async function POST(req: NextRequest) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (!canRoleWriteVisitors(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const body = await req.json();
     const {
       visitId,
+      passNumber,
+      qrToken,
       photoUrl,
       consentFlag = true,
       vehicleReg,
@@ -25,11 +50,33 @@ export async function POST(req: NextRequest) {
       accessPoint = "Main Lobby Speed-Gate #1",
     } = body;
 
-    if (!visitId) {
+    if (!visitId && !passNumber && !qrToken) {
       return NextResponse.json(
-        { success: false, message: "visitId is required" },
+        { success: false, message: "visitId, passNumber, or qrToken is required" },
         { status: 400 }
       );
+    }
+
+    // Lookup visit by ID or pass token/number (strictly scoped to caller org unless super_admin)
+    let targetVisitId = visitId;
+    if (!targetVisitId && (passNumber || qrToken)) {
+      const passRows = await db
+        .select({ visitId: vcAccessPasses.visitId })
+        .from(vcAccessPasses)
+        .where(
+          or(
+            passNumber ? eq(vcAccessPasses.passNumber, String(passNumber).trim().toUpperCase()) : undefined,
+            qrToken ? eq(vcAccessPasses.qrToken, String(qrToken).trim()) : undefined
+          )
+        )
+        .limit(1);
+      if (passRows.length > 0) {
+        targetVisitId = passRows[0].visitId;
+      }
+    }
+
+    if (!targetVisitId) {
+      return NextResponse.json({ success: false, message: "Visit or Pass not found" }, { status: 404 });
     }
 
     const visitRecord = await db
@@ -39,70 +86,116 @@ export async function POST(req: NextRequest) {
       })
       .from(vcVisits)
       .innerJoin(vcVisitors, eq(vcVisits.visitorId, vcVisitors.id))
-      .where(eq(vcVisits.id, visitId))
+      .where(
+        and(
+          eq(vcVisits.id, targetVisitId),
+          auth.isSuperAdmin ? undefined : eq(vcVisits.orgId, auth.orgId)
+        )
+      )
       .limit(1);
 
     if (visitRecord.length === 0) {
-      return NextResponse.json(
-        { success: false, message: "Visit not found" },
-        { status: 404 }
-      );
+      return NextResponse.json({ success: false, message: "Visit not found" }, { status: 404 });
     }
 
     const { visit, visitor } = visitRecord[0];
-    const now = new Date();
+    if (!canAccessVisitForRole(auth, visit)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
-    // Check if already checked in and not checked out
-    if (visit.status === "checked_in" && !visit.checkoutAt) {
+    const orgId = visit.orgId;
+    const now = new Date();
+    const settings = await getOrgVcSettings(orgId);
+
+    const passRows = await db
+      .select()
+      .from(vcAccessPasses)
+      .where(eq(vcAccessPasses.visitId, visit.id))
+      .limit(1);
+    const pass = passRows[0] || null;
+
+    // 1. Server-side Watchlist Check (BR-V10)
+    const watchlistMatch = await findActiveWatchlistMatch(orgId, {
+      mobile: visitor.mobile,
+      name: visitor.name,
+      email: visitor.email,
+      identityReference: visitor.identityRefToken,
+    });
+    const isWatchlisted = Boolean(watchlistMatch);
+
+    // 2. Server-side Org-Scoped Contractor Work Permit Check (BR-C11 & V-026)
+    let contractorPermit: { allowed: boolean; permitNumber: string | null; reason?: string } | null =
+      null;
+    if (visitor.visitorType === "contractor" || visitor.visitorType === "vendor") {
+      contractorPermit = await checkContractorPermitScoped(orgId, visitor.name, visitor.company);
+    }
+
+    // 3. Enforce All Check-In Rules (BR-V01, BR-V02, BR-V04, BR-V10, BR-C11)
+    const clearance = evaluateVisitorClearance({
+      visitStatus: visit.status,
+      approvalStatus: visit.approvalStatus,
+      checkoutAt: visit.checkoutAt,
+      validFrom: pass?.validFrom || visit.visitStart,
+      validTo: pass?.validTo || visit.visitEnd,
+      passStatus: pass?.status || null,
+      isWatchlisted,
+      watchlistReason: watchlistMatch?.reason || null,
+      contractorPermit,
+      earlyArrivalMinutes: settings.approvalRules.early_arrival_minutes,
+      lateArrivalMinutes: settings.approvalRules.late_arrival_minutes,
+      now,
+    });
+
+    if (!clearance.canCheckIn) {
+      // Log denied gate attempt into vc_access_events
+      const deniedResult =
+        clearance.clearance === "WATCHLIST_MATCH"
+          ? "denied_watchlist"
+          : clearance.clearance === "PASS_EXPIRED"
+          ? "denied_expired"
+          : "denied_policy";
+
+      await db.insert(vcAccessEvents).values({
+        visitId: visit.id,
+        visitorId: visit.visitorId,
+        passId: pass?.id || null,
+        accessPoint,
+        direction: "in",
+        timestamp: now,
+        sourceSystem: checkinMethod,
+        result: deniedResult,
+      });
+
+      const httpStatus =
+        clearance.clearance === "ALREADY_INSIDE" || clearance.clearance === "PASS_ALREADY_USED"
+          ? 400
+          : 403;
+
       return NextResponse.json(
-        { success: false, message: "Visitor is already checked in" },
-        { status: 400 }
+        {
+          success: false,
+          clearance: clearance.clearance,
+          message: clearance.reason || "Check-in blocked by security policy",
+        },
+        { status: httpStatus }
       );
     }
 
-    // MANDATORY CONTRACTOR GATE COMPLIANCE CHECK (BR-C11 & V-026)
-    if (visitor.visitorType === "contractor" || visitor.visitorType === "vendor") {
-      const companyOrName = visitor.company || visitor.name;
-      const permits = await db
-        .select()
-        .from(cmPermits)
-        .where(
-          and(
-            or(
-              ilike(cmPermits.contractorName, `%${companyOrName}%`),
-              ilike(cmPermits.contractorName, `%${visitor.name}%`)
-            ),
-            or(
-              eq(cmPermits.status, "approved"),
-              eq(cmPermits.status, "active")
-            )
-          )
-        )
-        .orderBy(desc(cmPermits.validTo))
-        .limit(1);
-
-      if (permits.length === 0) {
+    // 4. Vehicle uniqueness check (BR-V09)
+    if (vehicleReg?.trim()) {
+      const conflict = await checkVehicleConflict(orgId, vehicleReg, visit.id);
+      if (conflict.conflict) {
         return NextResponse.json(
           {
             success: false,
-            message: "GATE REFUSAL (Rule BR-C11): Contractor entry denied. No active approved Work Permit (PTW) on file for this technician.",
+            message: `Vehicle ${vehicleReg.toUpperCase()} is already parked on an active visit.`,
           },
-          { status: 403 }
-        );
-      }
-
-      if (new Date(permits[0].validTo) < now) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: `GATE REFUSAL (Rule BR-C11): Contractor Work Permit ${permits[0].permitNumber} expired on ${new Date(permits[0].validTo).toLocaleTimeString()}. Renewal required before entry.`,
-          },
-          { status: 403 }
+          { status: 409 }
         );
       }
     }
 
-    // 1. Update Visit status
+    // 5. Update Visit status
     await db
       .update(vcVisits)
       .set({
@@ -111,31 +204,25 @@ export async function POST(req: NextRequest) {
         checkinMethod,
         updatedAt: now,
       })
-      .where(eq(vcVisits.id, visitId));
+      .where(eq(vcVisits.id, visit.id));
 
-    // 2. Update visitor photo/consent if provided
+    // 6. Update visitor photo/consent if provided
     if (visit.visitorId) {
       await db
         .update(vcVisitors)
         .set({
-          photoUrl: photoUrl || undefined,
-          consentFlag,
+          ...(photoUrl ? { photoUrl } : {}),
+          consentFlag: Boolean(consentFlag),
           updatedAt: now,
         })
         .where(eq(vcVisitors.id, visit.visitorId));
     }
 
-    // 3. Log Access Event (Turnstile entry)
-    const pass = await db
-      .select()
-      .from(vcAccessPasses)
-      .where(eq(vcAccessPasses.visitId, visitId))
-      .limit(1);
-
+    // 7. Log Access Event (Turnstile entry)
     await db.insert(vcAccessEvents).values({
-      visitId,
+      visitId: visit.id,
       visitorId: visit.visitorId,
-      passId: pass.length > 0 ? pass[0].id : null,
+      passId: pass?.id || null,
       accessPoint,
       direction: "in",
       timestamp: now,
@@ -143,41 +230,64 @@ export async function POST(req: NextRequest) {
       result: "granted",
     });
 
-    // 4. Update Vehicle if present
-    if (vehicleReg) {
+    // 8. Update Vehicle if present
+    if (vehicleReg?.trim()) {
       const existingVehicle = await db
         .select()
         .from(vcVehicles)
-        .where(eq(vcVehicles.visitId, visitId))
+        .where(eq(vcVehicles.visitId, visit.id))
         .limit(1);
 
       if (existingVehicle.length > 0) {
         await db
           .update(vcVehicles)
           .set({
-            registrationNo: vehicleReg.toUpperCase(),
+            registrationNo: vehicleReg.trim().toUpperCase(),
             inAt: now,
             status: "parked",
           })
           .where(eq(vcVehicles.id, existingVehicle[0].id));
       } else {
         await db.insert(vcVehicles).values({
-          visitId,
-          registrationNo: vehicleReg.toUpperCase(),
+          visitId: visit.id,
+          registrationNo: vehicleReg.trim().toUpperCase(),
           inAt: now,
           status: "parked",
         });
       }
     }
 
+    // 9. Audit Log & Host Arrival Email (V-016)
+    await recordVcAuditLog({
+      orgId,
+      actorEmail: auth.userEmail,
+      action: `Checked in visitor ${visitor.name} (${pass?.passNumber || visit.id}) at ${accessPoint} via ${checkinMethod}`,
+      severity: "info",
+    });
+
+    if (visit.hostEmail && settings.notificationChannels.email) {
+      void sendVisitorNotificationEmail({
+        to: visit.hostEmail,
+        subject: `Visitor Arrived: ${visitor.name} checked in at ${accessPoint}`,
+        headline: `Your Visitor Has Arrived`,
+        bodyText: `${visitor.name} (${visitor.company || "Guest"}) just checked in at ${accessPoint}.`,
+        visitorName: visitor.name,
+        passNumber: pass?.passNumber,
+        hostName: visit.hostName || undefined,
+        zone: `${visit.floor || "Lobby"} (${visit.zoneId || "General"})`,
+      });
+    }
+
     return NextResponse.json({
       success: true,
       message: "Visitor successfully checked in",
       data: {
-        visitId,
+        visitId: visit.id,
+        passNumber: pass?.passNumber || null,
         checkinAt: now,
         status: "checked_in",
         accessPoint,
+        isLate: clearance.isLate,
       },
     });
   } catch (err: any) {

@@ -359,7 +359,7 @@ export default function MeterReadingsPage() {
           <div className="text-xl sm:text-2xl font-black text-[#0F8B7D] font-mono">
             ₹{(summary?.total_billed_amount || 0).toLocaleString("en-IN")}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1">Formula F-09 total recovery</div>
+          <div className="text-[11px] text-slate-500 mt-1">Total metered recovery</div>
         </div>
 
         <div className={`p-4 sm:p-5 rounded-2xl border shadow-xs ${

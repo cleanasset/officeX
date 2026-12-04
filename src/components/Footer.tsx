@@ -147,11 +147,6 @@ export default function Footer() {
               </Link>
             </li>
             <li>
-              <Link href="/operate/lease-crm" className="hover:text-white transition-colors">
-                Commercial Lease CRM
-              </Link>
-            </li>
-            <li>
               <Link href="/operate/helpdesk" className="hover:text-white transition-colors">
                 Tenant Helpdesk &amp; Rooms
               </Link>

@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { marketplaceListings } from "@/db/marketplace-schema";
+import { marketplaceListings, marketplaceOwners } from "@/db/marketplace-schema";
 import { eq, and, ne } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
 import {
   cleanImageUrl,
   sanitizeText,
@@ -114,6 +116,14 @@ export async function PATCH(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(request);
     const { slug } = await params;
     if (!slug) {
       return NextResponse.json({ error: "Slug is required" }, { status: 400 });
@@ -135,11 +145,36 @@ export async function PATCH(
       return NextResponse.json({ error: "Listing not found" }, { status: 404 });
     }
 
+    if (!auth.isSuperAdmin) {
+      if (!existing.marketplaceOwnerId) {
+        return NextResponse.json({ error: "Forbidden: Only Super Admin can edit catalog listings." }, { status: 403 });
+      }
+      const [ownerRow] = await db
+        .select({ userId: marketplaceOwners.userId, email: marketplaceOwners.email })
+        .from(marketplaceOwners)
+        .where(eq(marketplaceOwners.id, existing.marketplaceOwnerId))
+        .limit(1);
+      const emailMatch = Boolean(
+        ownerRow?.email && auth.userEmail && ownerRow.email.trim().toLowerCase() === auth.userEmail.trim().toLowerCase()
+      );
+      const userIdMatch = Boolean(ownerRow?.userId && auth.userId && ownerRow.userId === auth.userId);
+      if (!ownerRow || (!emailMatch && !userIdMatch)) {
+        return NextResponse.json({ error: "Forbidden: You do not own this marketplace listing." }, { status: 403 });
+      }
+    }
+
     const updateFields: any = {
       updatedAt: new Date()
     };
 
-    if (body.status !== undefined) updateFields.status = String(body.status);
+    if (body.status !== undefined) {
+      const reqStatus = String(body.status);
+      if (!auth.isSuperAdmin && reqStatus === "active") {
+        updateFields.status = "resubmitted";
+      } else {
+        updateFields.status = reqStatus;
+      }
+    }
     if (body.name !== undefined) updateFields.name = String(body.name);
     if (body.description !== undefined) updateFields.description = String(body.description);
     if (body.startingPrice !== undefined) updateFields.startingPrice = String(body.startingPrice);

@@ -58,8 +58,8 @@ export default function MarketingHeader({
       overviewHref: "/operate/visitors",
       featuresHref: "/operate/visitors#features",
       pricingHref: "/operate/pricing?mode=standalone&module=visitor",
-      consoleLabel: "Speed-Gate Console",
-      consoleHref: "/vc/dashboard",
+      consoleLabel: "Visitor Console",
+      consoleHref: "/vc/visitors",
     },
     {
       prefix: "/operate/compliance",
@@ -67,8 +67,8 @@ export default function MarketingHeader({
       overviewHref: "/operate/compliance",
       featuresHref: "/operate/compliance#features",
       pricingHref: "/operate/pricing?mode=standalone&module=compliance",
-      consoleLabel: "Compliance Vault",
-      consoleHref: "/vc/dashboard",
+      consoleLabel: "Compliance Console",
+      consoleHref: "/vc/compliance",
     },
     {
       prefix: "/operate/ppm",
@@ -87,15 +87,6 @@ export default function MarketingHeader({
       pricingHref: "/operate/pricing?mode=standalone&module=helpdesk",
       consoleLabel: "Helpdesk Console",
       consoleHref: "/ops/helpdesk",
-    },
-    {
-      prefix: "/operate/lease-crm",
-      label: "Lease CRM",
-      overviewHref: "/operate/lease-crm",
-      featuresHref: "/operate/lease-crm",
-      pricingHref: "/operate/pricing?mode=standalone&module=leasecrm",
-      consoleLabel: "Lease CRM",
-      consoleHref: "/operate/lease-crm",
     },
     {
       prefix: "/visitor-compliance",
@@ -155,21 +146,45 @@ export default function MarketingHeader({
         return;
       }
 
-      const localSub =
-        localStorage.getItem("officex_subscription") === "active" ||
-        sessionStorage.getItem("officex_subscription") === "active" ||
-        localStorage.getItem("officex_subscription_status") === "active" ||
-        localStorage.getItem(`officex_sub_${email}`) === "active";
-      if (localSub) setHasActiveSub(true);
-
       try {
+        // Use module-specific entitlement checks for standalone SaaS pages
+        const scope = standaloneProduct?.prefix;
+        if (scope === "/operate/compliance" || scope === "/operate/visitors" || isVisitorCompliance) {
+          const vcRes = await fetch("/api/vc/subscription/status", {
+            headers: { ...getClientAuthHeaders(), "x-user-email": email },
+            cache: "no-store",
+          });
+          if (vcRes.ok) {
+            const vcData = await vcRes.json();
+            if (scope === "/operate/compliance") {
+              setHasActiveSub(Boolean(vcData?.subscribed && vcData?.complianceEntitlements?.tier !== "none"));
+            } else if (scope === "/operate/visitors") {
+              setHasActiveSub(Boolean(vcData?.subscribed && vcData?.visitorEntitlements?.tier !== "none"));
+            } else {
+              setHasActiveSub(Boolean(vcData?.subscribed));
+            }
+            return;
+          }
+          setHasActiveSub(false);
+          return;
+        }
+
         const res = await fetch(`/api/subscription/status?email=${encodeURIComponent(email)}`, {
           headers: { ...getClientAuthHeaders(), "x-user-email": email },
           cache: "no-store",
         });
         if (res.ok) {
           const d = await res.json();
-          setHasActiveSub(Boolean(d?.subscribed && d.plan !== "none" && d.plan !== "free"));
+          const baseSub = Boolean(d?.subscribed && d.plan !== "none" && d.plan !== "free");
+          if (scope === "/operate/rent-roll") {
+            setHasActiveSub(Boolean(baseSub && (d?.modules?.rentRoll || d?.modules?.allInOne)));
+          } else if (scope === "/operate/ppm") {
+            setHasActiveSub(Boolean(baseSub && (d?.modules?.ppm || d?.modules?.allInOne)));
+          } else if (scope === "/operate/helpdesk") {
+            setHasActiveSub(Boolean(baseSub && (d?.modules?.helpdesk || d?.modules?.allInOne)));
+          } else {
+            setHasActiveSub(baseSub);
+          }
         }
       } catch {}
     };
@@ -181,7 +196,7 @@ export default function MarketingHeader({
       window.removeEventListener("storage", syncHeaderSubStatus);
       window.removeEventListener("officex_auth_change", syncHeaderSubStatus);
     };
-  }, []);
+  }, [standaloneProduct?.prefix, isVisitorCompliance]);
 
   useEffect(() => {
     if (!transparentAtTop) return;
@@ -230,13 +245,9 @@ export default function MarketingHeader({
         <nav className="hidden lg:flex items-center justify-center gap-6 xl:gap-8 text-xs xl:text-[13px] font-semibold text-slate-600 mx-auto">
           {standaloneProduct ? (
             /* ========================================================================= */
-            /* 1A. SCOPED SINGLE-SAAS PRODUCT NAVIGATION (NO UNRELATED MODULES)         */
+            /* 1A. SCOPED SINGLE-SAAS PRODUCT NAVIGATION                                 */
             /* ========================================================================= */
             <>
-              <span className="px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-[11px] font-extrabold text-[#0D7B6C] whitespace-nowrap">
-                {standaloneProduct.label}
-              </span>
-
               <Link
                 href={standaloneProduct.overviewHref}
                 className={`hover:text-[#0D7B6C] transition-colors py-2 whitespace-nowrap ${
@@ -254,26 +265,12 @@ export default function MarketingHeader({
               </Link>
 
               <Link
-                href={
-                  hasActiveSub && standaloneProduct.prefix === "/operate/rent-roll"
-                    ? "/operate/subscription"
-                    : standaloneProduct.pricingHref
-                }
+                href={standaloneProduct.pricingHref}
                 className={`hover:text-[#0D7B6C] transition-colors py-2 whitespace-nowrap font-semibold ${
-                  isPricingActive || pathname === "/operate/subscription"
-                    ? "text-[#0D7B6C] font-extrabold"
-                    : "text-slate-700"
+                  isPricingActive ? "text-[#0D7B6C] font-extrabold" : "text-slate-700"
                 }`}
               >
-                {hasActiveSub ? "Active Plan" : "Pricing & Plans"}
-              </Link>
-
-              <Link
-                href={standaloneProduct.consoleHref}
-                className="hover:text-[#0D7B6C] transition-colors py-2 whitespace-nowrap flex items-center gap-1.5 font-bold text-[#0D7B6C]"
-              >
-                <span>{standaloneProduct.consoleLabel}</span>
-                <ArrowRight size={13} />
+                Pricing
               </Link>
             </>
           ) : isOperate ? (
@@ -320,10 +317,6 @@ export default function MarketingHeader({
                     <Link href="/operate/ppm" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
                       <div className="text-xs font-bold text-slate-900">52-Week PPM &amp; CAFM</div>
                       <div className="text-[11px] text-slate-500">Equipment servicing matrices &amp; QR passports</div>
-                    </Link>
-                    <Link href="/operate/lease-crm" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
-                      <div className="text-xs font-bold text-slate-900">Commercial Lease CRM</div>
-                      <div className="text-[11px] text-slate-500">Stacking plans, LOI generator, deal velocity</div>
                     </Link>
                     <Link href="/operate/helpdesk" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
                       <div className="text-xs font-bold text-slate-900">Tenant Helpdesk &amp; Rooms</div>
@@ -553,10 +546,6 @@ export default function MarketingHeader({
                       <div className="text-xs font-bold text-slate-900">Visitor Flow &amp; Speed-Gates</div>
                       <div className="text-[11px] text-slate-500">WhatsApp QR passes &amp; turnstile integration</div>
                     </Link>
-                    <Link href="/operate/lease-crm" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
-                      <div className="text-xs font-bold text-slate-900">Commercial Lease CRM</div>
-                      <div className="text-[11px] text-slate-500">Stacking plans, LOI generator, deal velocity</div>
-                    </Link>
                     <Link href="/operate/helpdesk" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
                       <div className="text-xs font-bold text-slate-900">Tenant Helpdesk &amp; Rooms</div>
                       <div className="text-[11px] text-slate-500">10-Sec QR dispatch &amp; boardroom booking</div>
@@ -604,6 +593,14 @@ export default function MarketingHeader({
               <span>{standaloneProduct ? standaloneProduct.consoleLabel : "Open Workspace"}</span>
               <ArrowRight size={13} />
             </Link>
+          ) : standaloneProduct?.prefix === "/operate/compliance" ? (
+            <Link
+              href="/vc/compliance"
+              className="px-4 py-2 rounded-lg bg-[#0F8B7D] hover:bg-[#0c7368] text-white text-xs font-bold shadow-xs transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+            >
+              <span>Get Started</span>
+              <ArrowRight size={13} />
+            </Link>
           ) : (
             <button
               type="button"
@@ -649,9 +646,6 @@ export default function MarketingHeader({
 
           {standaloneProduct ? (
             <>
-              <div className="text-[11px] font-black uppercase tracking-wider text-[#0D7B6C] bg-teal-50 px-3 py-1.5 rounded-lg self-start">
-                {standaloneProduct.label}
-              </div>
               <Link href={standaloneProduct.overviewHref} onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-slate-900 hover:text-[#0D7B6C]">
                 Overview
               </Link>
@@ -659,18 +653,11 @@ export default function MarketingHeader({
                 Features
               </Link>
               <Link
-                href={
-                  hasActiveSub && standaloneProduct.prefix === "/operate/rent-roll"
-                    ? "/operate/subscription"
-                    : standaloneProduct.pricingHref
-                }
+                href={standaloneProduct.pricingHref}
                 onClick={() => setMobileMenuOpen(false)}
                 className="text-left text-base font-bold text-[#0D7B6C]"
               >
-                {hasActiveSub ? "Active Plan" : "Pricing & Plans"}
-              </Link>
-              <Link href={standaloneProduct.consoleHref} onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-slate-800 hover:text-[#0D7B6C]">
-                {standaloneProduct.consoleLabel} &rarr;
+                Pricing
               </Link>
             </>
           ) : isOperate ? (
@@ -715,9 +702,6 @@ export default function MarketingHeader({
                 </Link>
                 <Link href="/operate/visitors" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
                   · Visitor Flow &amp; Speed-Gates
-                </Link>
-                <Link href="/operate/lease-crm" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
-                  · Commercial Lease CRM
                 </Link>
                 <Link href="/operate/helpdesk" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
                   · Tenant Helpdesk &amp; Rooms
@@ -764,9 +748,6 @@ export default function MarketingHeader({
                 </Link>
                 <Link href="/operate/visitors" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0F8B7D]">
                   · Visitor Flow &amp; Speed-Gates
-                </Link>
-                <Link href="/operate/lease-crm" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0F8B7D]">
-                  · Commercial Lease CRM
                 </Link>
                 <Link href="/operate/helpdesk" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0F8B7D]">
                   · Tenant Helpdesk &amp; Rooms

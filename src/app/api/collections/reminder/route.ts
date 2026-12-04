@@ -1,16 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, task, occupant } from "@/db/rent-roll-schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import { eq, and, desc, inArray, sql } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const body = await req.json();
@@ -191,7 +198,7 @@ export async function POST(req: NextRequest) {
           propertyName: body.property_name || "Commercial Centre",
           spaceName: body.space_name || "Commercial Unit",
           balanceDue: inv.balance_due,
-          dueDate: inv.due_date ? String(inv.due_date).split("T")[0] : new Date().toISOString().split("T")[0],
+          dueDate: inv.due_date ? String(inv.due_date).split("T")[0] : new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
           senderName: body.sender_name || "Property Management",
           message: body.notes || `Overdue payment reminder for invoice ${inv.invoice_number}. Please settle online.`,
           portalUrl: `${process.env.NEXT_PUBLIC_APP_URL || "https://www.officex.pro"}/portal/invoices`,

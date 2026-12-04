@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -29,7 +31,7 @@ export default function BankReconcilerPage() {
   const fetchReconciliation = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/sync/bank-reconcile");
+      const res = await fetch("/api/sync/bank-reconcile", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.data) {
         setData(json.data);
@@ -46,12 +48,12 @@ export default function BankReconcilerPage() {
     try {
       const res = await fetch("/api/sync/bank-reconcile", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ statement_type: "mt940" }),
       });
       const json = await res.json();
       if (json.success) {
-        setMessage("All bank credits verified against open invoices and allocated permanently per Formula F-12.");
+        setMessage("All bank credits verified against open invoices and allocated permanently.");
       }
     } catch (e) {
       console.error(e);
@@ -68,7 +70,7 @@ export default function BankReconcilerPage() {
           <div>
             <div className="flex items-center gap-2 mb-1">
               <span className="px-2 py-0.5 text-xs font-semibold uppercase tracking-wider bg-emerald-100 text-emerald-800 rounded">
-                RR-INT-02
+                BANK SYNC
               </span>
               <span className="text-xs text-slate-500 font-mono">Automated Bank Settlement Engine</span>
             </div>
@@ -77,7 +79,7 @@ export default function BankReconcilerPage() {
               Bank Statement Reconciler &amp; MT940 Parser
             </h1>
             <p className="text-sm text-slate-500 mt-1">
-              Upload bank statement CSV or SWIFT MT940 files, parse UTR references, and auto-allocate occupant payments (Formula F-12).
+              Upload bank statement CSV or SWIFT MT940 files, parse UTR references, and auto-allocate occupant payments.
             </p>
           </div>
 

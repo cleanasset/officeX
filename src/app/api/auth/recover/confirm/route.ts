@@ -1,14 +1,14 @@
 import { NextResponse } from 'next/server';
 import { normalizeIdentifier } from '@/lib/auth-utils';
 import { verifyStoredOtp } from '@/lib/otp-store';
-import { supabase, supabaseAdmin } from '@/lib/supabase';
+import { createEphemeralSupabaseClient, supabaseAdmin } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
 import { checkRateLimit } from '@/lib/rate-limiter';
 import { hashPassword, validatePasswordStrength } from '@/lib/password-utils';
 import { db } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { findSupabaseAuthUserByEmail } from '@/lib/auth-server';
+import { findSupabaseAuthUserByEmail, MASTER_ADMIN_EMAILS } from '@/lib/auth-server';
 
 export const revalidate = 0;
 
@@ -58,6 +58,12 @@ export async function POST(request: Request) {
     }
 
     const norm = normalizeIdentifier(identifier);
+    if (MASTER_ADMIN_EMAILS.has(norm.toLowerCase())) {
+      return NextResponse.json(
+        { error: 'Administrator accounts cannot use self-service recovery.' },
+        { status: 403 }
+      );
+    }
     const idRl = checkRateLimit(`recover_confirm_id_${norm}`, 8, 60);
     if (!idRl.allowed) {
       return NextResponse.json(
@@ -67,20 +73,21 @@ export async function POST(request: Request) {
     }
 
     let isValid = false;
-    const verification = verifyStoredOtp(norm, String(code).trim());
+    const verification = verifyStoredOtp(norm, String(code).trim(), true, 'recover');
     if (verification.valid) {
       isValid = true;
     } else {
       try {
         if (norm.includes('@')) {
-          const { data: supaData, error: supaErr } = await supabase.auth.verifyOtp({
+          const supaClient = createEphemeralSupabaseClient();
+          const { data: supaData, error: supaErr } = await supaClient.auth.verifyOtp({
             email: norm,
             token: String(code).trim(),
             type: 'recovery',
           });
           if (!supaErr && supaData?.session) {
             isValid = true;
-            await supabase.auth.updateUser({ password: String(new_password) });
+            await supaClient.auth.updateUser({ password: String(new_password) });
           }
         }
       } catch (e) {

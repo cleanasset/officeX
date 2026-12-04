@@ -11,6 +11,8 @@
  *   });
  */
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 declare global {
   interface Window {
     Razorpay: any;
@@ -25,6 +27,9 @@ export interface RazorpayPaymentResponse {
 
 export interface RazorpayCheckoutOptions {
   amount?: number; // in paise, default 10000 (₹100)
+  orderId?: string; // pre-created server order id
+  razorpayKey?: string; // server-provided key id matching pre-created order
+  skipDefaultVerify?: boolean; // when caller runs dedicated verify endpoint (e.g. /api/portal/payments/verify)
   receipt?: string;
   description?: string;
   prefillName?: string;
@@ -40,6 +45,9 @@ export async function initiateRazorpayPayment(
 ): Promise<void> {
   const {
     amount = 10000,
+    orderId: presetOrderId,
+    razorpayKey: presetKey,
+    skipDefaultVerify = false,
     receipt = `rcpt_${Date.now()}`,
     description = "OfficeX Payment",
     prefillName = "",
@@ -51,25 +59,37 @@ export async function initiateRazorpayPayment(
   } = options;
 
   try {
-    // Step 1: Create order on server
-    const orderRes = await fetch("/api/payments/create-order", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const authHeaders = getClientAuthHeaders();
+    let orderData: { orderId: string; amount: number; currency?: string; key?: string };
+
+    if (presetOrderId) {
+      orderData = {
+        orderId: presetOrderId,
         amount: Math.round(Number(amount) || 10000),
-        receipt,
-        notes,
-      }),
-    });
+        currency: "INR",
+        key: presetKey,
+      };
+    } else {
+      // Step 1: Create order on server
+      const orderRes = await fetch("/api/payments/create-order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({
+          amount: Math.round(Number(amount) || 10000),
+          receipt,
+          notes,
+        }),
+      });
 
-    if (!orderRes.ok) {
-      const err = await orderRes.json();
-      throw new Error(err.error || "Failed to create payment order");
-    }
+      if (!orderRes.ok) {
+        const err = await orderRes.json();
+        throw new Error(err.error || "Failed to create payment order");
+      }
 
-    const orderData = await orderRes.json();
-    if (!orderData.orderId) {
-      throw new Error("Invalid order response from payment server");
+      orderData = await orderRes.json();
+      if (!orderData.orderId) {
+        throw new Error("Invalid order response from payment server");
+      }
     }
 
     // Step 2: Ensure Razorpay SDK script is loaded
@@ -146,22 +166,24 @@ export async function initiateRazorpayPayment(
       },
       handler: async function (response: RazorpayPaymentResponse) {
         try {
-          // Verify payment on server
-          const verifyRes = await fetch("/api/payments/verify", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-            }),
-          });
+          if (!skipDefaultVerify) {
+            // Verify payment on server
+            const verifyRes = await fetch("/api/payments/verify", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+              body: JSON.stringify({
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              }),
+            });
 
-          if (!verifyRes.ok) {
-            const err = await verifyRes.json();
-            throw new Error(
-              err.error || "Payment verification failed on server"
-            );
+            if (!verifyRes.ok) {
+              const err = await verifyRes.json();
+              throw new Error(
+                err.error || "Payment verification failed on server"
+              );
+            }
           }
 
           // Payment verified — call success callback

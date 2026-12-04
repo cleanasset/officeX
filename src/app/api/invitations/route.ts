@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
+import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
+import { createDelegationInviteToken } from "@/lib/rent-roll/invite-token";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -12,7 +15,17 @@ const DEPLOYED_BASE_URL = getCanonicalAppUrl();
 
 export async function POST(req: Request) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+      return NextResponse.json({ error: "Forbidden: Only property owners or Super Admin can issue delegation invitations" }, { status: 403 });
+    }
     const body = await req.json();
 
     const {
@@ -52,8 +65,12 @@ export async function POST(req: Request) {
       console.error("Delegated user DB persistence note:", dbErr);
     }
 
-    // Generate unique secure token
-    const token = `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+    // Generate HMAC-signed delegation invitation token bound to email, role, and orgId
+    const token = createDelegationInviteToken({
+      email: email.trim().toLowerCase(),
+      role: String(role || "property_manager"),
+      orgId: auth.orgId,
+    });
 
     // Build canonical production invitation URL (always https://www.officex.pro)
     const cleanBase = getCanonicalAppUrl();

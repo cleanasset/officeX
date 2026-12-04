@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { deal, contract, space, occupant } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
 import { eq, and, sql } from "drizzle-orm";
 
 /**
@@ -15,6 +16,13 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { id } = await params;
 
@@ -50,7 +58,7 @@ export async function POST(
     }
 
     // Prepare dates
-    const startDate = d.deal.estimated_start_date || new Date().toISOString().split("T")[0];
+    const startDate = d.deal.estimated_start_date || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     let endDate = d.deal.estimated_end_date;
     if (!endDate) {
       const end = new Date(startDate);

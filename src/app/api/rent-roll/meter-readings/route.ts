@@ -1,14 +1,17 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { space, building, property, occupant, contract } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import { eq, and, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
 export const dynamic = "force-dynamic";
 
-// In-memory persistent store for meter readings per organization
+const METER_KV_NS = "rr_meter_readings";
+
 interface MeterReadingRecord {
   id: string;
   orgId: string;
@@ -30,8 +33,6 @@ interface MeterReadingRecord {
   recordedBy: string;
 }
 
-const meterReadingsStore: Record<string, MeterReadingRecord[]> = {};
-
 /**
  * §S-31: Meter Readings API
  * Captures sub-meter utility consumption prior to Day 1 billing run.
@@ -50,8 +51,18 @@ export async function GET(req: Request) {
     const period = searchParams.get("period") || "Oct-2026";
     const propertyId = searchParams.get("property_id");
 
-    const orgKeys = scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId];
-    let readings = orgKeys.flatMap((k) => meterReadingsStore[k] || []);
+    const orgKeys = (scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId]).filter(Boolean);
+    if (orgKeys.length === 0 && auth.isSuperAdmin) {
+      orgKeys.push("platform");
+    }
+    if (orgKeys.length === 0) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+
+    const perOrgReadings = await Promise.all(
+      orgKeys.map((k) => readOrgKv<MeterReadingRecord[]>(METER_KV_NS, k, []))
+    );
+    let readings = perOrgReadings.flat();
     readings = readings.filter((r) => {
       if (r.period !== period) return false;
       if (auth.isSuperAdmin || r.orgId === scope.ownOrgId) return true;
@@ -71,6 +82,7 @@ export async function GET(req: Request) {
 
     const totalConsumption = readings.reduce((sum, r) => sum + r.consumptionKwh, 0);
     const totalBilledAmount = readings.reduce((sum, r) => sum + r.totalAmount, 0);
+    const avgTariff = totalConsumption > 0 ? Number((totalBilledAmount / totalConsumption).toFixed(2)) : 0;
 
     return NextResponse.json({
       success: true,
@@ -80,7 +92,7 @@ export async function GET(req: Request) {
         totalMeters: readings.length,
         totalConsumptionKwh: totalConsumption,
         totalBilledAmountInr: totalBilledAmount,
-        averageTariffPerUnit: 11.5,
+        averageTariffPerUnit: avgTariff,
       },
     });
   } catch (error: any) {
@@ -91,6 +103,9 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -98,8 +113,9 @@ export async function POST(req: Request) {
     if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
-    const orgKey = auth.orgId || "default-org";
 
     const {
       period,
@@ -114,6 +130,45 @@ export async function POST(req: Request) {
       multiplier = 1.0,
       tariffPerUnit = 11.5,
     } = body;
+
+    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && scope.ownOrgId === auth.orgId)) {
+      const matchedProp = propertyName
+        ? scope.delegatedProperties.find(
+            (d) => d.propertyName.trim().toLowerCase() === String(propertyName).trim().toLowerCase()
+          )
+        : scope.delegatedProperties[0];
+      const rights = matchedProp?.rightsConfig;
+      if (rights?.utilitySubmetering === "state_tariff_only" && Number(tariffPerUnit) > 12) {
+        return NextResponse.json(
+          { error: "Delegation Policy Violation: Third-party PM utility billing is restricted to standard state utility tariff rates without commercial markup." },
+          { status: 403 }
+        );
+      }
+    }
+
+    const isDelegatedOnly =
+      !auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && scope.ownOrgId === auth.orgId);
+    const matchedProp = propertyName
+      ? scope.delegatedProperties.find(
+          (d) => d.propertyName.trim().toLowerCase() === String(propertyName).trim().toLowerCase()
+        )
+      : isDelegatedOnly
+      ? scope.delegatedProperties[0]
+      : undefined;
+    if (isDelegatedOnly && !matchedProp) {
+      return NextResponse.json(
+        { error: "Forbidden: Property not delegated to your workspace." },
+        { status: 403 }
+      );
+    }
+
+    const orgKey =
+      matchedProp?.ownerOrgId ||
+      auth.orgId ||
+      (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgKey) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
 
     const kwh = Math.max(0, (Number(currentReading) - Number(previousReading)) * Number(multiplier));
     const totalAmount = Math.round(kwh * Number(tariffPerUnit));
@@ -139,19 +194,18 @@ export async function POST(req: Request) {
       recordedBy: auth.userEmail || "Property Manager",
     };
 
-    if (!meterReadingsStore[orgKey]) {
-      meterReadingsStore[orgKey] = [];
-    }
+    const existing = await readOrgKv<MeterReadingRecord[]>(METER_KV_NS, orgKey, []);
 
     // Replace if exists for same meter and period
-    const existingIdx = meterReadingsStore[orgKey].findIndex(
+    const existingIdx = existing.findIndex(
       (r) => r.meterNumber === newReading.meterNumber && r.period === newReading.period
     );
     if (existingIdx >= 0) {
-      meterReadingsStore[orgKey][existingIdx] = newReading;
+      existing[existingIdx] = newReading;
     } else {
-      meterReadingsStore[orgKey].unshift(newReading);
+      existing.unshift(newReading);
     }
+    await writeOrgKv(METER_KV_NS, orgKey, existing);
 
     return NextResponse.json({
       success: true,

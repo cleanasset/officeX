@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { space, building, property, contract, occupant, contractCharge } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc, asc, inArray } from "drizzle-orm";
 
@@ -12,7 +12,13 @@ const isUuid = (val?: string | null): boolean =>
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
@@ -26,9 +32,7 @@ export async function GET(req: Request) {
         ? sql`1=1`
         : validAuthorizedOrgIds.length > 0
           ? inArray(property.org_id, validAuthorizedOrgIds)
-          : isUuid(auth.orgId)
-            ? eq(property.org_id, auth.orgId)
-            : sql`1=1`,
+          : eq(property.org_id, auth.orgId),
       sql`${property.deleted_at} IS NULL`,
     ];
 

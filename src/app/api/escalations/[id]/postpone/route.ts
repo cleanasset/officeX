@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { rentStep, contractCharge, contract, space, building, property, occupant } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql } from "drizzle-orm";
@@ -15,10 +16,16 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const body = await req.json();

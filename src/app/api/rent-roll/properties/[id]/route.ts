@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, building, space, contract, occupant, properties, invoice, contractCharge } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   mergePropertyDelegationMeta,
@@ -106,10 +107,16 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to update property" }, { status: 403 });
+    }
     const { id } = await params;
     const body = await req.json();
 
@@ -143,6 +150,17 @@ export async function PATCH(
       body.fee_rate_pct !== undefined ||
       body.rights_config !== undefined ||
       body.clear_delegation === true;
+
+    if (
+      hasDelegationPayload &&
+      !auth.isSuperAdmin &&
+      !["owner", "org_admin", "admin", "client_admin"].includes(auth.role)
+    ) {
+      return NextResponse.json(
+        { error: "Forbidden: Only the property owner or Super Admin can modify property delegation settings" },
+        { status: 403 }
+      );
+    }
 
     const mergedMeta = hasDelegationPayload
       ? mergePropertyDelegationMeta(existing.source_row_id, {
@@ -199,27 +217,51 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
+    if (
+      !auth.isSuperAdmin &&
+      !["owner", "org_admin", "admin", "client_admin"].includes(auth.role)
+    ) {
+      return NextResponse.json(
+        { error: "Forbidden: Only the property owner or Platform Super Admin can initiate property deletion" },
+        { status: 403 }
+      );
+    }
+
     const { id } = await params;
     const url = new URL(req.url);
     const action = url.searchParams.get("action");
     const cascadeConfirmed = url.searchParams.get("cascade_confirmed") === "true";
     const forceDelete = url.searchParams.get("force") === "true";
 
-    const userEmail = req.headers.get("x-user-email") || "";
-    const isPlatformAdmin =
-      auth.role === "super_admin" ||
-      auth.role === "org_admin" ||
-      auth.role === "admin_ops" ||
-      auth.role === "platform_support" ||
-      userEmail.toLowerCase().includes("admin");
+    const isPlatformAdmin = auth.isSuperAdmin;
+
+    if (action === "approve_permanent" && !isPlatformAdmin) {
+      return NextResponse.json(
+        { error: "Forbidden: Only Platform Super Admin can approve permanent property deletion" },
+        { status: 403 }
+      );
+    }
 
     // Action 1: Cancel pending deletion request
     if (action === "cancel") {
       const propRecord = await db
-        .select({ id: property.id, source_row_id: property.source_row_id })
+        .select({ id: property.id, org_id: property.org_id, source_row_id: property.source_row_id })
         .from(property)
-        .where(and(eq(property.id, id), eq(property.org_id, auth.orgId)))
+        .where(
+          and(
+            eq(property.id, id),
+            isPlatformAdmin ? sql`1=1` : eq(property.org_id, auth.orgId),
+            sql`${property.deleted_at} IS NULL`
+          )
+        )
         .limit(1);
 
       if (propRecord.length === 0) {
@@ -243,7 +285,7 @@ export async function DELETE(
           updated_at: new Date(),
           updated_by: auth.userId,
         })
-        .where(and(eq(property.id, id), eq(property.org_id, auth.orgId)));
+        .where(and(eq(property.id, id), eq(property.org_id, propRecord[0].org_id)));
 
       return NextResponse.json({
         success: true,
@@ -251,16 +293,23 @@ export async function DELETE(
       });
     }
 
-    // Inspect property record
+    // Inspect property record (scoped to caller's org unless Platform Super Admin)
     const propRecord = await db
-      .select({ id: property.id, name: property.property_name, source_row_id: property.source_row_id })
+      .select({ id: property.id, org_id: property.org_id, name: property.property_name, source_row_id: property.source_row_id })
       .from(property)
-      .where(and(eq(property.id, id), eq(property.org_id, auth.orgId)))
+      .where(
+        and(
+          eq(property.id, id),
+          isPlatformAdmin ? sql`1=1` : eq(property.org_id, auth.orgId),
+          sql`${property.deleted_at} IS NULL`
+        )
+      )
       .limit(1);
 
     if (propRecord.length === 0) {
       return NextResponse.json({ error: "Property not found" }, { status: 404 });
     }
+    const targetOrgId = propRecord[0].org_id;
 
     // 1. Gather buildings and spaces
     const bldgs = await db
@@ -299,15 +348,19 @@ export async function DELETE(
       }
     }
 
-    // Commercial Property Security Protocol:
-    // If cascade_confirmed=true, action=approve_permanent, or force=true, delete permanently immediately.
-    if (action !== "approve_permanent" && !forceDelete && !cascadeConfirmed) {
+    // Commercial Property Governance Protocol:
+    // Permanent deletion requires Platform Super Admin permission.
+    // Non-super-admin owners submit to the "Pending Deletions & Approvals" Admin governance queue.
+    const allowPermanentDelete =
+      isPlatformAdmin && (action === "approve_permanent" || forceDelete || cascadeConfirmed);
+
+    if (!allowPermanentDelete) {
       let meta: any = {};
       if (propRecord[0].source_row_id && typeof propRecord[0].source_row_id === "string" && propRecord[0].source_row_id.startsWith("{")) {
         try { meta = JSON.parse(propRecord[0].source_row_id); } catch {}
       }
       meta.pending_deletion = true;
-      meta.requested_by = userEmail || auth.userId || "User";
+      meta.requested_by = auth.userEmail || auth.userId || "User";
       meta.requested_at = new Date().toISOString();
       meta.reason = activeContracts.length > 0
         ? `Deletion requested with ${activeContracts.length} active lease contract(s)`
@@ -321,7 +374,7 @@ export async function DELETE(
           updated_at: new Date(),
           updated_by: auth.userId,
         })
-        .where(and(eq(property.id, id), eq(property.org_id, auth.orgId)));
+        .where(and(eq(property.id, id), eq(property.org_id, targetOrgId)));
 
       return NextResponse.json({
         success: true,
@@ -334,7 +387,7 @@ export async function DELETE(
     const activeContractIds = activeContracts.map((c) => c.id);
     const invoiceConditions = [eq(invoice.property_id, id)];
     if (activeContractIds.length > 0) {
-      invoiceConditions.push(sql`${invoice.contract_id} IN ${activeContractIds}`);
+      invoiceConditions.push(inArray(invoice.contract_id, activeContractIds));
     }
     await db
       .update(invoice)
@@ -368,7 +421,7 @@ export async function DELETE(
     // 3b. Cascade soft-delete occupants whose only leases/registrations belonged to this deleted property
     await deactivateOrphanedPropertyOccupants({
       propertyId: id,
-      orgId: auth.orgId,
+      orgId: targetOrgId,
       affectedOccupantIds: activeContracts.map((c) => c.occupant_id),
     });
 
@@ -391,7 +444,7 @@ export async function DELETE(
     await db
       .update(property)
       .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(property.id, id), eq(property.org_id, auth.orgId)));
+      .where(and(eq(property.id, id), eq(property.org_id, targetOrgId)));
 
     // 6. Also delete from marketplace / SaaS properties table if present
     try {

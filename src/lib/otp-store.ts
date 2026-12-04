@@ -1,4 +1,5 @@
 import { normalizeIdentifier } from '@/lib/auth-utils';
+import { timingSafeEqualStr } from '@/lib/password-utils';
 import crypto from 'crypto';
 
 interface OtpRecord {
@@ -56,21 +57,27 @@ const globalForOtp = globalThis as unknown as {
 const otpStore: Map<string, OtpRecord> =
   globalForOtp._officexOtpStore || readOtpDiskStore();
 
-if (process.env.NODE_ENV !== "production") {
-  globalForOtp._officexOtpStore = otpStore;
-}
+globalForOtp._officexOtpStore = otpStore;
 
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_ATTEMPTS = 5;
 const RESEND_COOLDOWN_MS = 30 * 1000; // 30 seconds
 
-export function generateAndStoreOtp(identifier: string): {
+function scopedOtpKey(identifier: string, purpose: string = 'login'): string {
+  const cleanPurpose = (purpose || 'login').trim().toLowerCase();
+  return `${cleanPurpose}:${normalizeIdentifier(identifier)}`;
+}
+
+export function generateAndStoreOtp(
+  identifier: string,
+  purpose: string = 'login'
+): {
   code: string;
   cooldownRemaining?: number;
   error?: string;
 } {
-  const cleanId = normalizeIdentifier(identifier);
-  const existing = otpStore.get(cleanId);
+  const storeKey = scopedOtpKey(identifier, purpose);
+  const existing = otpStore.get(storeKey);
   const now = Date.now();
 
   // Enforce 30-second resend cooldown
@@ -86,7 +93,7 @@ export function generateAndStoreOtp(identifier: string): {
   // Generate cryptographically secure random 6-digit numeric OTP
   const code = crypto.randomInt(100000, 1000000).toString();
 
-  otpStore.set(cleanId, {
+  otpStore.set(storeKey, {
     code,
     expiresAt: now + OTP_TTL_MS,
     attempts: 0,
@@ -100,18 +107,19 @@ export function generateAndStoreOtp(identifier: string): {
 export function verifyStoredOtp(
   identifier: string,
   userCode: string,
-  consume: boolean = true
+  consume: boolean = true,
+  purpose: string = 'login'
 ): { valid: boolean; error?: string } {
-  const cleanId = normalizeIdentifier(identifier);
+  const storeKey = scopedOtpKey(identifier, purpose);
   const cleanCode = userCode.trim();
-  let existing = otpStore.get(cleanId);
+  let existing = otpStore.get(storeKey);
 
   // If not found in current memory worker, read from disk
   if (!existing) {
     const diskMap = readOtpDiskStore();
-    existing = diskMap.get(cleanId);
+    existing = diskMap.get(storeKey);
     if (existing) {
-      otpStore.set(cleanId, existing);
+      otpStore.set(storeKey, existing);
     }
   }
 
@@ -125,7 +133,7 @@ export function verifyStoredOtp(
   }
 
   if (now > existing.expiresAt) {
-    otpStore.delete(cleanId);
+    otpStore.delete(storeKey);
     writeOtpDiskStore(otpStore);
     return {
       valid: false,
@@ -134,7 +142,7 @@ export function verifyStoredOtp(
   }
 
   if (existing.attempts >= MAX_ATTEMPTS) {
-    otpStore.delete(cleanId);
+    otpStore.delete(storeKey);
     writeOtpDiskStore(otpStore);
     return {
       valid: false,
@@ -142,7 +150,7 @@ export function verifyStoredOtp(
     };
   }
 
-  if (existing.code !== cleanCode) {
+  if (!timingSafeEqualStr(existing.code, cleanCode)) {
     existing.attempts += 1;
     writeOtpDiskStore(otpStore);
     const remaining = MAX_ATTEMPTS - existing.attempts;
@@ -154,22 +162,22 @@ export function verifyStoredOtp(
 
   // Code is valid!
   if (consume) {
-    otpStore.delete(cleanId);
+    otpStore.delete(storeKey);
     writeOtpDiskStore(otpStore);
   } else {
     const verifyCount = ((existing as any).verifyCount || 0) + 1;
     (existing as any).verifyCount = verifyCount;
     (existing as any).verified = true;
     if (verifyCount >= 3) {
-      otpStore.delete(cleanId);
+      otpStore.delete(storeKey);
     }
     writeOtpDiskStore(otpStore);
   }
   return { valid: true };
 }
 
-export function isOtpVerified(identifier: string): boolean {
-  const cleanId = normalizeIdentifier(identifier);
-  const existing = otpStore.get(cleanId);
+export function isOtpVerified(identifier: string, purpose: string = 'login'): boolean {
+  const storeKey = scopedOtpKey(identifier, purpose);
+  const existing = otpStore.get(storeKey);
   return Boolean(existing && (existing as any).verified);
 }

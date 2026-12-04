@@ -209,7 +209,7 @@ export default function PpmProductPage() {
                     href="/operate/pricing?mode=standalone&module=ppm"
                     className="px-6 py-3.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold text-xs sm:text-sm transition-all shadow-sm shadow-[#0D7B6C]/20 flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
                   >
-                    <span>View PPM Pricing (₹6,999/mo)</span>
+                    <span>View PPM Pricing</span>
                     <ArrowRight size={15} />
                   </Link>
                 )}
@@ -388,7 +388,7 @@ export default function PpmProductPage() {
                 href="/operate/pricing?mode=standalone&module=ppm"
                 className="px-7 py-3.5 bg-white text-[#0D7B6C] hover:bg-slate-100 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition-all cursor-pointer flex items-center gap-2"
               >
-                <span>View PPM Pricing (₹6,999/mo) →</span>
+                <span>View PPM Pricing →</span>
               </Link>
             )}
             <Link

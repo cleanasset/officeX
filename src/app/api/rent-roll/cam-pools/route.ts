@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { space, building, property, occupant, contract, contractCharge } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
@@ -32,7 +33,13 @@ interface CamTenantReconciliation {
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const fiscalYear = searchParams.get("fy") || "FY 2025-26";
     const propertyId = searchParams.get("property_id");
@@ -146,7 +153,16 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
 
     const { fiscalYear = "FY 2025-26", action = "commit_true_up", adjustments = [] } = body;

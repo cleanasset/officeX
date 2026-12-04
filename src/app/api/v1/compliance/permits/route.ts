@@ -1,17 +1,30 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getVisitorComplianceDb, createOrApprovePermit } from "@/lib/visitor-compliance-store";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (searchParams.get("orgId") || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
     const propertyId = searchParams.get("propertyId") || "";
 
-    const db = getVisitorComplianceDb();
+    const db = await getVisitorComplianceDb(orgId);
     let permits = db.permits || [];
 
     if (propertyId && propertyId !== "ALL" && propertyId !== "Commercial Asset") {
       const p = propertyId.toLowerCase().trim();
-      permits = permits.filter(x => !x.propertyId || x.propertyId.toLowerCase() === p || x.propertyId === "prop-001" || p.includes("devasya") || p.includes("commercial"));
+      permits = permits.filter(x => !x.propertyId || x.propertyId.toLowerCase() === p);
     }
 
     return NextResponse.json({
@@ -28,6 +41,16 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
     const {
       permitType = "HOT_WORK",
@@ -44,7 +67,12 @@ export async function POST(req: Request) {
       approver
     } = body;
 
-    const result = createOrApprovePermit({
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+
+    const result = await createOrApprovePermit(orgId, {
       permitType,
       title,
       contractor,
@@ -55,7 +83,8 @@ export async function POST(req: Request) {
       isApprovalAction,
       permitId,
       vendorPrerequisiteValid,
-      approver
+      approver,
+      propertyId: body?.propertyId
     });
 
     return NextResponse.json({

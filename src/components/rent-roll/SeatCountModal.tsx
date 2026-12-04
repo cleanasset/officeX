@@ -108,7 +108,7 @@ export default function SeatCountModal({ isOpen, onClose, onSuccess }: SeatCount
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-white">Flex Seat Count Submission (S-32)</h3>
+                <h3 className="text-base font-bold text-white">Flex Seat Count Submission</h3>
                 <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-teal-500/20 text-teal-300 font-bold border border-teal-500/30">
                   Day 25 Cut-Off
                 </span>
@@ -224,7 +224,7 @@ export default function SeatCountModal({ isOpen, onClose, onSuccess }: SeatCount
         <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <ShieldCheck size={16} className="text-teal-600" />
-            <span>Enforces §S-32 Flex seat billing rule: Billable = max(Occupied, Minimum Commitment).</span>
+            <span>Enforces Flex seat billing rule: Billable = max(Occupied, Minimum Commitment).</span>
           </div>
 
           <div className="flex items-center gap-3">

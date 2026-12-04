@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, properties } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
@@ -9,15 +9,17 @@ export const dynamic = "force-dynamic";
 /**
  * Universal Portfolio Area API
  * Calculates the exact cumulative leasable square footage across all active properties
- * for the current user/organization to enforce mandatory minimum subscription floors.
+ * for the authenticated organization to enforce mandatory minimum subscription floors.
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const userEmail = (auth.userEmail || "").toLowerCase().trim();
-    const isMasterAdmin = auth.role === "super_admin" || userEmail === "admin@gmail.com" || userEmail === "medistationlifecare@gmail.com";
+    const isMasterAdmin = auth.isSuperAdmin;
 
-    // Unauthenticated or new users without explicit email have 0 properties by definition
     if (!userEmail && !isMasterAdmin) {
       return NextResponse.json({
         success: true,
@@ -34,8 +36,7 @@ export async function GET(req: Request) {
     const propertyItems: Array<{ id: string; name: string; areaSqft: number; source: string }> = [];
     const seenIds = new Set<string>();
 
-    // For standard users, do not query the demo constant DEFAULT_TEST_ORG_ID
-    if (targetOrgId && (isMasterAdmin || targetOrgId !== "a411dd64-65db-462d-8eef-336f9768f44d")) {
+    if (targetOrgId && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(targetOrgId)) {
       // 1. Fetch from rent-roll `property` table
       try {
         const rrProps = await db

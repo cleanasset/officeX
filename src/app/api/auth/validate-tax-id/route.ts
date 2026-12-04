@@ -4,29 +4,39 @@ import { organizations, tenants } from "@/db/schema";
 import { billing_entity, occupant } from "@/db/rent-roll-schema";
 import { validatePanFormat, validateGstinFormat, validateCinFormat, validatePincodeFormat, validatePhoneFormat } from "@/db/validation";
 import { sql } from "drizzle-orm";
+import { validateCsrf } from "@/lib/csrf";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 export const dynamic = "force-dynamic";
 
 /**
  * Enterprise Tax Identifier Uniqueness & Compliance Validator
- * 
- * Rules:
- * 1. Organizations & Landlord SPVs:
- *    - Globally unique: Two separate subscriber accounts / landlords CANNOT share the same PAN, GSTIN, or CIN.
- * 2. Tenants (Corporate Occupants):
- *    - Scoped per landlord org: Multiple different landlords (e.g. DLF in Gurgaon and Prestige in Bengaluru)
- *      CAN both lease space to the SAME corporate tenant (e.g. Zomato, Microsoft, TCS).
- *    - Within the same landlord org, duplicate tenant profiles with the same PAN/GSTIN are prevented.
  */
 export async function POST(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ valid: false, error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    const rl = checkRateLimit(`tax_id_${getClientIp(request)}`, 30, 60);
+    if (!rl.allowed) {
+      return NextResponse.json({ valid: false, error: `Rate limit exceeded. Wait ${rl.retryAfterSeconds}s.` }, { status: 429 });
+    }
+
     const body = await request.json().catch(() => ({}));
     const rawPan = (body.pan || "").trim().toUpperCase();
     const rawGstin = (body.gstin || "").trim().toUpperCase();
     const rawCin = (body.cin || "").trim().toUpperCase();
     const targetType = body.targetType || "organization"; // "organization" | "tenant"
-    const orgId = (body.orgId || body.excludeOrgId || request.headers.get("x-org-id") || "").trim();
+    const authed = isAuthenticated(request);
+    const auth = authed ? getAuthContext(request) : null;
+    const orgId = auth?.isAuthenticated ? auth.orgId : "";
     const excludeOccupantId = (body.occupantId || body.excludeOccupantId || "").trim();
+
+    if (targetType === "tenant" && !authed) {
+      return NextResponse.json({ valid: false, error: "Unauthorized" }, { status: 401 });
+    }
 
     // 1. Format Validations
     if (rawPan) {
@@ -92,12 +102,11 @@ export async function POST(request: NextRequest) {
             LIMIT 1
           `);
           if (orgMatch.rows && orgMatch.rows.length > 0) {
-            const matchedName = (orgMatch.rows[0] as any).name || "another organization";
             return NextResponse.json(
               {
                 valid: false,
                 field: "pan",
-                error: `PAN ${rawPan} is already registered to legal entity '${matchedName}'. Duplicate PANs are strictly prohibited.`
+                error: "This PAN is already registered to an existing legal entity. Duplicate PANs are strictly prohibited."
               },
               { status: 409 }
             );
@@ -112,12 +121,11 @@ export async function POST(request: NextRequest) {
             LIMIT 1
           `);
           if (beMatch.rows && beMatch.rows.length > 0) {
-            const matchedName = (beMatch.rows[0] as any).entity_name || "an existing landlord entity";
             return NextResponse.json(
               {
                 valid: false,
                 field: "pan",
-                error: `PAN ${rawPan} is already registered to billing entity '${matchedName}'. Duplicate PANs are not permitted.`
+                error: "This PAN is already registered to an existing billing entity. Duplicate PANs are not permitted."
               },
               { status: 409 }
             );
@@ -134,12 +142,11 @@ export async function POST(request: NextRequest) {
             LIMIT 1
           `);
           if (orgMatch.rows && orgMatch.rows.length > 0) {
-            const matchedName = (orgMatch.rows[0] as any).name || "another organization";
             return NextResponse.json(
               {
                 valid: false,
                 field: "gstin",
-                error: `GSTIN ${rawGstin} is already registered to legal entity '${matchedName}'. Duplicate GSTINs are strictly prohibited.`
+                error: "This GSTIN is already registered to an existing legal entity. Duplicate GSTINs are strictly prohibited."
               },
               { status: 409 }
             );
@@ -154,12 +161,11 @@ export async function POST(request: NextRequest) {
             LIMIT 1
           `);
           if (beMatch.rows && beMatch.rows.length > 0) {
-            const matchedName = (beMatch.rows[0] as any).entity_name || "an existing billing entity";
             return NextResponse.json(
               {
                 valid: false,
                 field: "gstin",
-                error: `GSTIN ${rawGstin} is already registered to billing entity '${matchedName}'. Duplicate GSTINs are not permitted.`
+                error: "This GSTIN is already registered to an existing billing entity. Duplicate GSTINs are not permitted."
               },
               { status: 409 }
             );
@@ -176,12 +182,11 @@ export async function POST(request: NextRequest) {
             LIMIT 1
           `);
           if (cinMatch.rows && cinMatch.rows.length > 0) {
-            const matchedName = (cinMatch.rows[0] as any).trade_name || "an existing company";
             return NextResponse.json(
               {
                 valid: false,
                 field: "cin",
-                error: `CIN ${rawCin} is already registered to company '${matchedName}'. Duplicate CINs are not permitted.`
+                error: "This CIN is already registered to an existing company. Duplicate CINs are not permitted."
               },
               { status: 409 }
             );

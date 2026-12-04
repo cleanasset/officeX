@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { generateOwnerStatement } from "@/lib/rent-roll/multi-client/owner-statement";
+import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { db } from "@/db";
 import { client_account } from "@/db/rent-roll-schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 export const revalidate = 0;
 
@@ -21,6 +22,7 @@ export async function GET(req: NextRequest) {
   const periodStart = searchParams.get("period_start") || undefined;
   const periodEnd = searchParams.get("period_end") || undefined;
   let clientAccountId = searchParams.get("client_account_id");
+  const todayIst = getTodayYmdIst();
 
   const emptyStatement = {
     client_account_id: clientAccountId || "",
@@ -33,9 +35,9 @@ export async function GET(req: NextRequest) {
       pan_number: "—",
     },
     period: "Current Period",
-    period_start: periodStart || new Date().toISOString().split("T")[0],
-    period_end: periodEnd || new Date().toISOString().split("T")[0],
-    statement_date: new Date().toISOString().split("T")[0],
+    period_start: periodStart || `${todayIst.slice(0, 7)}-01`,
+    period_end: periodEnd || todayIst,
+    statement_date: todayIst,
     billed_gross_inr: 0,
     collected_inr: 0,
     arrears_carried_forward_inr: 0,
@@ -55,24 +57,30 @@ export async function GET(req: NextRequest) {
   };
 
   try {
-    const auth = getAuthContext(req);
     if (!clientAccountId || clientAccountId === "all") {
-      let [firstClient] = await db
+      const [firstClient] = await db
         .select()
         .from(client_account)
         .where(eq(client_account.org_id, auth.orgId))
         .limit(1);
-
-      if (!firstClient) {
-        [firstClient] = await db.select().from(client_account).limit(1);
-      }
 
       if (firstClient) {
         clientAccountId = firstClient.id;
       }
     }
 
-    if (clientAccountId) {
+    if (clientAccountId && clientAccountId !== "all") {
+      // Verify selected clientAccount belongs to auth.orgId (prevent cross-org IDOR)
+      if (!auth.isSuperAdmin) {
+        const [ownedClient] = await db
+          .select({ id: client_account.id })
+          .from(client_account)
+          .where(and(eq(client_account.id, clientAccountId), eq(client_account.org_id, auth.orgId)))
+          .limit(1);
+        if (!ownedClient) {
+          return NextResponse.json({ error: "Client account not found" }, { status: 404 });
+        }
+      }
       try {
         const liveStatement = await generateOwnerStatement(
           auth.orgId,

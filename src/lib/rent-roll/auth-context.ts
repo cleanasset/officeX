@@ -43,7 +43,14 @@ export function assertRolePermission(
   action: string,
   resource: string
 ): { allowed: boolean; reason?: string } {
-  if (auth.role === "super_admin" || auth.role === "org_admin") {
+  if (!auth.isAuthenticated) {
+    return {
+      allowed: false,
+      reason: "Unauthorized: Valid authentication session required.",
+    };
+  }
+
+  if (auth.isSuperAdmin && auth.role === "super_admin") {
     return { allowed: true };
   }
 
@@ -86,25 +93,7 @@ export function assertRolePermission(
 
 export function isAuthenticated(req: Request | NextRequest): boolean {
   const verified = extractVerifiedSession(req);
-  if (verified.authenticated) return true;
-
-  const headers = req.headers;
-  const cookieHeader = headers.get("cookie") || "";
-  const authCookie = cookieHeader
-    .split(";")
-    .some((c) => c.trim().startsWith("officex_auth=1") || c.trim().startsWith("officex_session_active=1"));
-  const rawEmail =
-    headers.get("x-user-email") ||
-    cookieHeader
-      .split(";")
-      .find((c) => c.trim().startsWith("officex_user_email="))
-      ?.split("=")[1];
-  const userEmail = rawEmail ? decodeURIComponent(rawEmail.trim()).toLowerCase() : "";
-  const hasAuthHeader = Boolean(headers.get("authorization"));
-  return Boolean(
-    hasAuthHeader ||
-      (authCookie && userEmail && userEmail.includes("@") && !userEmail.endsWith("@officex.pro"))
-  );
+  return Boolean(verified.authenticated && verified.signed && verified.email);
 }
 
 export function isSuperAdmin(req: Request | NextRequest): boolean {
@@ -116,131 +105,90 @@ export function getAuthContext(req: Request | NextRequest): RentRollAuthContext 
   const headers = req.headers;
   const cookieHeader = headers.get("cookie") || "";
   const verified = extractVerifiedSession(req);
+  const authenticated = Boolean(verified.authenticated && verified.signed && verified.email);
 
   let orgId = "";
-  let clientAccountId = headers.get("x-client-account-id") || "";
+  let clientAccountId = "";
   let userId = "";
 
-  // 1. Authoritative Email Resolution (signed token / HttpOnly auth cookie NEVER overridden by headers)
-  let userEmail: string | null = verified.authenticated && verified.email ? verified.email : null;
+  // 1. Authoritative Email Resolution — ONLY from HMAC-signed session cookie (never headers or unsigned cookies)
+  const userEmail: string | null =
+    authenticated &&
+    verified.email &&
+    verified.email.includes("@") &&
+    !verified.email.endsWith("@officex.pro")
+      ? verified.email.toLowerCase().trim()
+      : null;
 
-  if (!userEmail) {
-    const emailCookie = cookieHeader
-      .split(";")
-      .find((c) => c.trim().startsWith("officex_user_email="));
-    const parsedCookieEmail = emailCookie
-      ? decodeURIComponent(emailCookie.split("=")[1].trim()).toLowerCase().trim()
-      : "";
-    if (
-      parsedCookieEmail &&
-      parsedCookieEmail.includes("@") &&
-      !parsedCookieEmail.endsWith("@officex.pro")
-    ) {
-      userEmail = parsedCookieEmail;
-    } else {
-      const rawHeaderEmail = headers.get("x-user-email");
-      const parsedHeaderEmail = rawHeaderEmail ? rawHeaderEmail.trim().toLowerCase() : "";
-      if (
-        parsedHeaderEmail &&
-        parsedHeaderEmail.includes("@") &&
-        !parsedHeaderEmail.endsWith("@officex.pro")
-      ) {
-        userEmail = parsedHeaderEmail;
-      }
-    }
-  }
-
-  // 2. Role Resolution (enforces signed session lock for delegated/restricted third-party roles)
-  let role: SpecRoleKey = "property_manager";
-  const headerRoleRaw = headers.get("x-user-role");
+  // 2. Role Resolution — unauthenticated callers fail closed to "occupant" with isAuthenticated=false
+  let role: SpecRoleKey = "occupant";
   const roleCookieRaw = cookieHeader
     .split(";")
     .find((c) => c.trim().startsWith("officex_role_key="))
     ?.split("=")[1]
     ?.trim();
 
-  if (verified.signed && verified.roleKey) {
-    const signedRoleKey = normalizeRoleKey(verified.roleKey);
-    if (verified.isSuperAdmin && MASTER_ADMIN_EMAILS.has(userEmail || "")) {
-      role = normalizeRoleKey(
-        (roleCookieRaw ? decodeURIComponent(roleCookieRaw) : null) ||
-          headerRoleRaw ||
-          signedRoleKey
-      );
+  const isMasterAdmin = Boolean(
+    authenticated &&
+      userEmail &&
+      verified.isSuperAdmin &&
+      MASTER_ADMIN_EMAILS.has(userEmail)
+  );
+
+  if (authenticated && userEmail) {
+    const signedRoleKey = normalizeRoleKey(verified.roleKey || "owner");
+    if (isMasterAdmin) {
+      let decodedCookieRole: string | null = null;
+      if (roleCookieRaw) {
+        try {
+          decodedCookieRole = decodeURIComponent(roleCookieRaw);
+        } catch {
+          decodedCookieRole = roleCookieRaw;
+        }
+      }
+      role = normalizeRoleKey(decodedCookieRole || signedRoleKey);
     } else if (isRestrictedDelegatedRole(signedRoleKey)) {
-      // Strictly lock third-party delegated & tenant users to their signed role — zero escalation
       role = signedRoleKey;
     } else {
       role = signedRoleKey;
     }
-  } else {
-    if (roleCookieRaw) {
-      role = normalizeRoleKey(decodeURIComponent(roleCookieRaw));
-    } else if (headerRoleRaw) {
-      role = normalizeRoleKey(headerRoleRaw);
-    }
   }
 
   // Client Account filter (only used to scope sub-accounts inside the caller's own authorized org)
-  const clientCookie = cookieHeader
-    .split(";")
-    .find((c) => c.trim().startsWith("officex_client_account_id="));
-  if (clientCookie && !clientAccountId) {
-    clientAccountId = decodeURIComponent(clientCookie.split("=")[1].trim());
+  if (authenticated && userEmail) {
+    clientAccountId = headers.get("x-client-account-id") || "";
+    const clientCookie = cookieHeader
+      .split(";")
+      .find((c) => c.trim().startsWith("officex_client_account_id="));
+    if (clientCookie && !clientAccountId) {
+      try {
+        clientAccountId = decodeURIComponent(clientCookie.split("=")[1].trim());
+      } catch {
+        clientAccountId = clientCookie.split("=")[1].trim();
+      }
+    }
   }
 
   try {
     const url = new URL(req.url);
-    if (url.searchParams.get("client_account_id") && !clientAccountId) {
+    if (authenticated && userEmail && url.searchParams.get("client_account_id") && !clientAccountId) {
       clientAccountId = url.searchParams.get("client_account_id")!;
     }
-    // Only super admins with verified admin credentials can switch preview role via ?role=
-    const reqAdminCookie = cookieHeader
-      .split(";")
-      .some((c) => c.trim() === "officex_admin=1" || c.trim() === "officex_role=super_admin");
     const requestedRole = url.searchParams.get("role");
-    if (
-      requestedRole &&
-      userEmail &&
-      MASTER_ADMIN_EMAILS.has(userEmail) &&
-      (verified.isSuperAdmin || reqAdminCookie)
-    ) {
+    if (requestedRole && isMasterAdmin) {
       role = normalizeRoleKey(requestedRole);
     }
   } catch {
     // ignore URL parse errors
   }
 
-  const authCookie = cookieHeader
-    .split(";")
-    .some((c) => c.trim().startsWith("officex_auth=1") || c.trim().startsWith("officex_session_active=1"));
-  const hasAuthHeader = Boolean(headers.get("authorization"));
-  const authenticated = Boolean(
-    verified.authenticated || hasAuthHeader || (authCookie && userEmail && userEmail.includes("@"))
-  );
-
-  // 3. Super Admin flag strictly restricted to whitelisted master admin identities (never trust org_admin/spoofed headers)
-  const hasAdminFlag =
-    verified.isSuperAdmin ||
-    cookieHeader.split(";").some((c) => c.trim() === "officex_admin=1" || c.trim() === "officex_role=super_admin");
-
-  const isMasterAdmin = Boolean(
-    authenticated &&
-      userEmail &&
-      MASTER_ADMIN_EMAILS.has(userEmail) &&
-      (verified.signed ? verified.isSuperAdmin : hasAdminFlag || role === "super_admin")
-  );
-
-  // Prevent non-master-admins from ever spoofing super_admin role
+  // Prevent non-master-admins from ever assuming super_admin
   if (!isMasterAdmin && role === "super_admin") {
     role = "owner";
   }
 
-  // 4. Deterministic Organization Isolation:
-  // Non-super-admin users ALWAYS resolve strictly to their own deterministic orgId.
-  // They NEVER inherit a Landlord's orgId from spoofable headers or cookies — third-party access
-  // is evaluated solely via PostgreSQL-verified delegation metadata (`resolveWorkspaceDelegationScope`).
-  if (userEmail) {
+  // 4. Deterministic Organization Isolation (never trust unauthenticated or cross-org x-org-id)
+  if (authenticated && userEmail) {
     userId = getDeterministicUserId(userEmail);
     const explicitHeaderOrgId = headers.get("x-org-id");
     const explicitHeaderClientId = headers.get("x-client-account-id");

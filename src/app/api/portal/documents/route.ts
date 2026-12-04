@@ -7,11 +7,15 @@ import {
 } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
 import { authorizePortalMutation, resolvePortalOccupant } from "@/lib/rent-roll/portal-occupant";
+import { validateCsrf } from "@/lib/csrf";
 import { eq, and, sql, desc, or } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
+    if (!auth.isAuthenticated) {
+      return NextResponse.json({ error: "Unauthorized: Sign in required." }, { status: 401 });
+    }
     const { searchParams } = new URL(req.url);
     const requestedOccupantId = searchParams.get("occupant_id");
     const requestedEmail = searchParams.get("email");
@@ -117,7 +121,14 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
     const auth = getAuthContext(req);
+    if (!auth.isAuthenticated) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const body = await req.json();
     const { contract_id, doc_type, file_name, file_url, expiry_date } = body;
 

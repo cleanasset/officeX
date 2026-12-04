@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { import_batch } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and } from "drizzle-orm";
 
 export async function POST(
@@ -9,7 +10,16 @@ export async function POST(
   { params }: { params: Promise<{ batch_id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { batch_id } = await params;
 
     const [batch] = await db

@@ -371,7 +371,7 @@ export default function RentRollRegisterPage() {
         const res = await fetch(`/api/contracts/${cid}/approve`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ comment: "Bulk Approved via Rent Roll Register (§S-10)" }),
+          body: JSON.stringify({ comment: "Bulk Approved via Rent Roll Register" }),
         });
         if (res.ok) successCount++;
       } catch (e) {
@@ -442,14 +442,14 @@ export default function RentRollRegisterPage() {
               className="text-xs font-bold text-[#0F8B7D] hover:underline flex items-center gap-1"
             >
               <ArrowLeft size={13} />
-              <span>Owner Dashboard (§S-02)</span>
+              <span>Owner Dashboard</span>
             </Link>
             <span className="text-slate-300">|</span>
             <Link
               href="/approvals"
               className="text-xs font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1"
             >
-              <span>Approvals Inbox (§S-06)</span>
+              <span>Approvals Inbox</span>
               <ArrowRight size={13} />
             </Link>
           </div>
@@ -1057,7 +1057,7 @@ export default function RentRollRegisterPage() {
                                 setIsDrawerOpen(true);
                               }}
                               className="p-1 rounded-lg hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors"
-                              title="View Contract Detail Drawer (§S-22)"
+                              title="View Contract Detail Drawer"
                             >
                               <Eye size={14} />
                             </button>

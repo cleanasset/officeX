@@ -4,21 +4,36 @@ import {
   vcVisitors,
   vcVisits,
   vcAccessPasses,
-  vcWatchlist,
   vcVehicles,
-  cmPermits,
 } from "@/db/visitor-compliance-schema";
-import { eq, and, or, ilike, gte, desc } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  canAccessVisitForRole,
+  checkContractorPermitScoped,
+  evaluateVisitorClearance,
+  findActiveWatchlistMatch,
+  getOrgVcSettings,
+  resolveVisitorOrgId,
+} from "@/lib/vc-visitor-helpers";
+import { eq, and, or, ilike, desc } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
 // GET /api/vc/visitors/verify?token=... or ?query=...
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
     const token = searchParams.get("token");
-    const query = searchParams.get("query"); // passNumber or mobile or name
-    const orgId = searchParams.get("orgId") || "default_org";
+    const query = searchParams.get("query"); // passNumber, qrToken, mobile, or name
+    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
 
     if (!token && !query) {
       return NextResponse.json(
@@ -27,38 +42,45 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    const selectShape = {
+      visitId: vcVisits.id,
+      visitorId: vcVisitors.id,
+      name: vcVisitors.name,
+      company: vcVisitors.company,
+      mobile: vcVisitors.mobile,
+      email: vcVisitors.email,
+      visitorType: vcVisitors.visitorType,
+      photoUrl: vcVisitors.photoUrl,
+      propertyName: vcVisits.propertyName,
+      floor: vcVisits.floor,
+      zoneId: vcVisits.zoneId,
+      hostUserId: vcVisits.hostUserId,
+      hostEmail: vcVisits.hostEmail,
+      hostName: vcVisits.hostName,
+      tenantId: vcVisits.tenantId,
+      tenantName: vcVisits.tenantName,
+      purpose: vcVisits.purpose,
+      visitStart: vcVisits.visitStart,
+      visitEnd: vcVisits.visitEnd,
+      approvalStatus: vcVisits.approvalStatus,
+      status: vcVisits.status,
+      riskLevel: vcVisits.riskLevel,
+      checkinAt: vcVisits.checkinAt,
+      checkoutAt: vcVisits.checkoutAt,
+      passId: vcAccessPasses.id,
+      passNumber: vcAccessPasses.passNumber,
+      qrToken: vcAccessPasses.qrToken,
+      passStatus: vcAccessPasses.status,
+      validFrom: vcAccessPasses.validFrom,
+      validTo: vcAccessPasses.validTo,
+      accessZones: vcAccessPasses.accessZones,
+    };
+
     let records;
     if (token) {
+      const cleanToken = token.trim();
       records = await db
-        .select({
-          visitId: vcVisits.id,
-          visitorId: vcVisitors.id,
-          name: vcVisitors.name,
-          company: vcVisitors.company,
-          mobile: vcVisitors.mobile,
-          email: vcVisitors.email,
-          visitorType: vcVisitors.visitorType,
-          photoUrl: vcVisitors.photoUrl,
-          propertyName: vcVisits.propertyName,
-          floor: vcVisits.floor,
-          zoneId: vcVisits.zoneId,
-          hostName: vcVisits.hostName,
-          tenantName: vcVisits.tenantName,
-          purpose: vcVisits.purpose,
-          visitStart: vcVisits.visitStart,
-          visitEnd: vcVisits.visitEnd,
-          approvalStatus: vcVisits.approvalStatus,
-          status: vcVisits.status,
-          riskLevel: vcVisits.riskLevel,
-          checkinAt: vcVisits.checkinAt,
-          checkoutAt: vcVisits.checkoutAt,
-          passId: vcAccessPasses.id,
-          passNumber: vcAccessPasses.passNumber,
-          passStatus: vcAccessPasses.status,
-          validFrom: vcAccessPasses.validFrom,
-          validTo: vcAccessPasses.validTo,
-          accessZones: vcAccessPasses.accessZones,
-        })
+        .select(selectShape)
         .from(vcAccessPasses)
         .innerJoin(vcVisits, eq(vcAccessPasses.visitId, vcVisits.id))
         .innerJoin(vcVisitors, eq(vcVisits.visitorId, vcVisitors.id))
@@ -66,44 +88,18 @@ export async function GET(req: NextRequest) {
           and(
             eq(vcVisits.orgId, orgId),
             or(
-              eq(vcAccessPasses.qrToken, token),
-              eq(vcAccessPasses.passNumber, token)
+              eq(vcAccessPasses.qrToken, cleanToken),
+              eq(vcAccessPasses.passNumber, cleanToken),
+              eq(vcAccessPasses.passNumber, cleanToken.toUpperCase())
             )
           )
         )
+        .orderBy(desc(vcVisits.createdAt))
         .limit(1);
     } else {
       const q = query!.trim();
       records = await db
-        .select({
-          visitId: vcVisits.id,
-          visitorId: vcVisitors.id,
-          name: vcVisitors.name,
-          company: vcVisitors.company,
-          mobile: vcVisitors.mobile,
-          email: vcVisitors.email,
-          visitorType: vcVisitors.visitorType,
-          photoUrl: vcVisitors.photoUrl,
-          propertyName: vcVisits.propertyName,
-          floor: vcVisits.floor,
-          zoneId: vcVisits.zoneId,
-          hostName: vcVisits.hostName,
-          tenantName: vcVisits.tenantName,
-          purpose: vcVisits.purpose,
-          visitStart: vcVisits.visitStart,
-          visitEnd: vcVisits.visitEnd,
-          approvalStatus: vcVisits.approvalStatus,
-          status: vcVisits.status,
-          riskLevel: vcVisits.riskLevel,
-          checkinAt: vcVisits.checkinAt,
-          checkoutAt: vcVisits.checkoutAt,
-          passId: vcAccessPasses.id,
-          passNumber: vcAccessPasses.passNumber,
-          passStatus: vcAccessPasses.status,
-          validFrom: vcAccessPasses.validFrom,
-          validTo: vcAccessPasses.validTo,
-          accessZones: vcAccessPasses.accessZones,
-        })
+        .select(selectShape)
         .from(vcVisits)
         .innerJoin(vcVisitors, eq(vcVisits.visitorId, vcVisitors.id))
         .leftJoin(vcAccessPasses, eq(vcAccessPasses.visitId, vcVisits.id))
@@ -111,12 +107,14 @@ export async function GET(req: NextRequest) {
           and(
             eq(vcVisits.orgId, orgId),
             or(
+              eq(vcAccessPasses.qrToken, q),
               eq(vcAccessPasses.passNumber, q.toUpperCase()),
               eq(vcVisitors.mobile, q),
               ilike(vcVisitors.name, `%${q}%`)
             )
           )
         )
+        .orderBy(desc(vcVisits.createdAt))
         .limit(1);
     }
 
@@ -128,79 +126,48 @@ export async function GET(req: NextRequest) {
     }
 
     const visit = records[0];
-    const now = new Date();
-
-    // 1. Check watchlist status
-    const watchlistMatch = await db
-      .select()
-      .from(vcWatchlist)
-      .where(
-        and(
-          eq(vcWatchlist.orgId, orgId),
-          or(
-            eq(vcWatchlist.mobile, visit.mobile),
-            ilike(vcWatchlist.name, visit.name)
-          )
-        )
-      )
-      .limit(1);
-
-    const isWatchlisted = watchlistMatch.length > 0;
-
-    // 2. Check Contractor Compliance & Work Permit (PTW) Bridge (BR-C11 & V-026)
-    let contractorComplianceBlocked = false;
-    let contractorBlockReason = "";
-    let activePermitNumber: string | null = null;
-
-    if (visit.visitorType === "contractor" || visit.visitorType === "vendor") {
-      const companyOrName = visit.company || visit.name;
-      const permits = await db
-        .select()
-        .from(cmPermits)
-        .where(
-          and(
-            or(
-              ilike(cmPermits.contractorName, `%${companyOrName}%`),
-              ilike(cmPermits.contractorName, `%${visit.name}%`)
-            ),
-            or(
-              eq(cmPermits.status, "approved"),
-              eq(cmPermits.status, "active")
-            )
-          )
-        )
-        .orderBy(desc(cmPermits.validTo))
-        .limit(1);
-
-      if (permits.length === 0) {
-        contractorComplianceBlocked = true;
-        contractorBlockReason = "CONTRACTOR BLOCKED: No active Work Permit (PTW) on file for this vendor/technician";
-      } else if (new Date(permits[0].validTo) < now) {
-        contractorComplianceBlocked = true;
-        contractorBlockReason = `CONTRACTOR BLOCKED: Work Permit ${permits[0].permitNumber} expired on ${new Date(permits[0].validTo).toLocaleTimeString()}`;
-      } else {
-        activePermitNumber = permits[0].permitNumber;
-      }
+    if (!canAccessVisitForRole(auth, visit)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    // 3. Check Vehicle
+    const settings = await getOrgVcSettings(orgId);
+
+    // 1. Watchlist Screening (BR-V10)
+    const watchlistMatch = await findActiveWatchlistMatch(orgId, {
+      mobile: visit.mobile,
+      name: visit.name,
+      email: visit.email,
+    });
+    const isWatchlisted = Boolean(watchlistMatch);
+
+    // 2. Org-Scoped Contractor Work Permit (PTW) Check (BR-C11 & V-026)
+    let contractorPermit: { allowed: boolean; permitNumber: string | null; reason?: string } | null =
+      null;
+    if (visit.visitorType === "contractor" || visit.visitorType === "vendor") {
+      contractorPermit = await checkContractorPermitScoped(orgId, visit.name, visit.company);
+    }
+
+    // 3. Vehicle lookup
     const vehicles = await db
       .select()
       .from(vcVehicles)
       .where(eq(vcVehicles.visitId, visit.visitId))
       .limit(1);
 
-    // 4. Compute eligibility
-    const isExpired = visit.validTo && new Date(visit.validTo) < now;
-    const isPendingApproval = visit.approvalStatus !== "approved" && visit.approvalStatus !== "auto_approved";
-    const isAlreadyCheckedIn = visit.status === "checked_in" && !visit.checkoutAt;
-
-    let clearance = "CLEARED";
-    if (isWatchlisted) clearance = "WATCHLIST_MATCH";
-    else if (contractorComplianceBlocked) clearance = "CONTRACTOR_COMPLIANCE_BLOCKED";
-    else if (isExpired) clearance = "PASS_EXPIRED";
-    else if (isPendingApproval) clearance = "APPROVAL_PENDING";
-    else if (isAlreadyCheckedIn) clearance = "ALREADY_INSIDE";
+    // 4. Unified Clearance Evaluation (BR-V01..BR-V10)
+    const evalResult = evaluateVisitorClearance({
+      visitStatus: visit.status,
+      approvalStatus: visit.approvalStatus,
+      checkoutAt: visit.checkoutAt,
+      validFrom: visit.validFrom || visit.visitStart,
+      validTo: visit.validTo || visit.visitEnd,
+      passStatus: visit.passStatus,
+      isWatchlisted,
+      watchlistReason: watchlistMatch?.reason || null,
+      contractorPermit,
+      earlyArrivalMinutes: settings.approvalRules.early_arrival_minutes,
+      lateArrivalMinutes: settings.approvalRules.late_arrival_minutes,
+    });
 
     return NextResponse.json({
       success: true,
@@ -208,12 +175,17 @@ export async function GET(req: NextRequest) {
         ...visit,
         vehicleReg: vehicles.length > 0 ? vehicles[0].registrationNo : null,
         isWatchlisted,
-        watchlistReason: isWatchlisted ? watchlistMatch[0].reason : null,
-        contractorComplianceBlocked,
-        contractorBlockReason: contractorComplianceBlocked ? contractorBlockReason : null,
-        activePermitNumber,
-        clearance,
-        canCheckIn: clearance === "CLEARED",
+        watchlistReason: watchlistMatch?.reason || null,
+        contractorComplianceBlocked: Boolean(contractorPermit && !contractorPermit.allowed),
+        contractorBlockReason:
+          contractorPermit && !contractorPermit.allowed ? contractorPermit.reason || null : null,
+        activePermitNumber: contractorPermit?.permitNumber || null,
+        clearance: evalResult.clearance,
+        clearanceReason: evalResult.reason || null,
+        isEarly: evalResult.isEarly,
+        isLate: evalResult.isLate,
+        isExpired: evalResult.isExpired,
+        canCheckIn: evalResult.canCheckIn,
       },
     });
   } catch (err: any) {

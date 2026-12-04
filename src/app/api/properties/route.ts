@@ -7,7 +7,7 @@ import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
 import { ensureLegacyPropertyRecord } from "@/lib/rent-roll/ensure-org";
-import { getCleanPrefixFromName } from "@/app/api/rent-roll/properties/generate-code/route";
+import { getCleanPrefixFromName } from "@/lib/rent-roll/property-code";
 
 export async function GET(req: Request) {
   try {
@@ -33,20 +33,20 @@ export async function GET(req: Request) {
         )
         .orderBy(desc(rentRollProperty.created_at));
 
-      const filtered = rrList.filter((p) =>
-        scope.canAccessPropertyRecord({
+      const filtered = rrList.filter((p) => {
+        if (p.source_row_id && p.source_row_id.includes('"compliance_only":true')) {
+          return false;
+        }
+        return scope.canAccessPropertyRecord({
           recordOrgId: p.org_id,
           propertyId: p.id,
-        })
-      );
+        });
+      });
 
       return NextResponse.json({ success: true, data: filtered });
     }
 
-    const isPublicMarketplaceQuery =
-      searchParams.get("public") === "true" || searchParams.get("marketplace") === "true";
-    const authenticated = isAuthenticated(req);
-    if (!authenticated && !isPublicMarketplaceQuery) {
+    if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
@@ -60,15 +60,11 @@ export async function GET(req: Request) {
     let drizzleQuery = db.select().from(properties);
     const conditions: any[] = [sql`${properties.orgId} IS NOT NULL`];
 
-    let scope: Awaited<ReturnType<typeof resolveWorkspaceDelegationScope>> | null = null;
-    let isSuperAdminReq = false;
-    if (authenticated && !isPublicMarketplaceQuery) {
-      const auth = getAuthContext(req);
-      isSuperAdminReq = auth.isSuperAdmin;
-      scope = await resolveWorkspaceDelegationScope(auth);
-      if (!auth.isSuperAdmin) {
-        conditions.push(inArray(properties.orgId, scope.authorizedOrgIds));
-      }
+    const auth = getAuthContext(req);
+    const isSuperAdminReq = auth.isSuperAdmin;
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    if (!auth.isSuperAdmin) {
+      conditions.push(inArray(properties.orgId, scope.authorizedOrgIds));
     }
 
     if (id) {
@@ -413,11 +409,42 @@ export async function POST(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const { isRestrictedDelegatedRole } = await import("@/lib/rent-roll/permissions");
+    const auth = getAuthContext(req);
+    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+      return NextResponse.json({ error: "Forbidden: Only property owners or Super Admin can delete properties" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
 
     if (!id) {
       return NextResponse.json({ error: "Property ID required" }, { status: 400 });
+    }
+
+    const [existingProp] = await db
+      .select({ id: properties.id, orgId: properties.orgId, ownerUserId: properties.ownerUserId })
+      .from(properties)
+      .where(eq(properties.id, id))
+      .limit(1);
+
+    if (!existingProp) {
+      return NextResponse.json({ error: "Property not found" }, { status: 404 });
+    }
+
+    const ownsProp =
+      auth.isSuperAdmin ||
+      (existingProp.orgId && existingProp.orgId === auth.orgId) ||
+      (existingProp.ownerUserId && existingProp.ownerUserId === auth.userId);
+    if (!ownsProp) {
+      return NextResponse.json({ error: "Forbidden: Cross-organization property deletion denied" }, { status: 403 });
     }
 
     // Clean up dependent child records first

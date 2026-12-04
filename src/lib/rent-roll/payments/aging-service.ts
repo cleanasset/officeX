@@ -12,6 +12,7 @@ import { db } from "@/db";
 import { invoice, occupant, contract, space, building, property } from "@/db/schema";
 import { eq, and, isNull, sql, inArray } from "drizzle-orm";
 import type { WorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { getTodayYmdIst, signedDiffDaysYmd } from "@/lib/rent-roll/billing/lease-financial-engine";
 
 export interface AgingBucketItem {
   invoice_id: string;
@@ -165,11 +166,7 @@ export async function calculateAgingReport(
   for (const inv of rawInvoices) {
     const occId = inv.occupant_id || "unassigned";
 
-    // Strictly skip unassigned or dummy placeholder invoices (e.g. divi towers / test seeds)
     if (occId === "unassigned" || !occupantMap.has(occId)) {
-      continue;
-    }
-    if (inv.property_name && inv.property_name.toLowerCase().includes("divi")) {
       continue;
     }
     if (
@@ -185,9 +182,10 @@ export async function calculateAgingReport(
       continue;
     }
 
-    const due = new Date(inv.due_date);
-    const diffTime = asOf.getTime() - due.getTime();
-    const daysOverdue = Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24)));
+    const asOfYmd = asOfDateStr && /^\d{4}-\d{2}-\d{2}$/.test(asOfDateStr)
+      ? asOfDateStr
+      : getTodayYmdIst();
+    const daysOverdue = inv.due_date ? Math.max(0, signedDiffDaysYmd(inv.due_date, asOfYmd) ?? 0) : 0;
 
     const balance = parseFloat(inv.balance_due || "0") || 0;
     const gross = parseFloat(inv.gross_total || "0") || 0;
@@ -295,7 +293,7 @@ export async function calculateAgingReport(
   const totalArrearsCount = occupantsResult.filter((o) => o.is_in_arrears).length;
 
   return {
-    as_of_date: asOf.toISOString().split("T")[0],
+    as_of_date: asOfDateStr && /^\d{4}-\d{2}-\d{2}$/.test(asOfDateStr) ? asOfDateStr : getTodayYmdIst(),
     summary: {
       total_receivables: Math.round(totalReceivables * 100) / 100,
       total_receivables_inr: Math.round(totalReceivables * 100) / 100,

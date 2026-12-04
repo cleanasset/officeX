@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contractDocument } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 
 /**
@@ -14,6 +14,9 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { id } = await params;
 
@@ -32,7 +35,7 @@ export async function GET(
       return NextResponse.json({ error: "Document not found" }, { status: 404 });
     }
 
-    const todayDate = new Date().toISOString().split("T")[0];
+    const todayDate = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     const watermarkText = `Confidential — ${auth.userId} — ${todayDate}`;
 
     // Audit log this view/download

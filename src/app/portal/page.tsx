@@ -42,10 +42,12 @@ export default function TenantHomePage() {
 
   // Settlement Modal State
   const [payModalOpen, setPayModalOpen] = useState(false);
-  const [selectedPayChannel, setSelectedPayChannel] = useState<"instant" | "neft" | "razorpay">("razorpay");
+  const [selectedPayChannel, setSelectedPayChannel] = useState<"neft" | "razorpay">("neft");
   const [payAmountMode, setPayAmountMode] = useState<"full" | "custom">("full");
   const [customPayAmount, setCustomPayAmount] = useState<string>("");
   const [processingPayment, setProcessingPayment] = useState(false);
+  const [requestingBankDetails, setRequestingBankDetails] = useState(false);
+  const [bankRequestNotice, setBankRequestNotice] = useState<string | null>(null);
 
   // NEFT UTR fields
   const [utrNumber, setUtrNumber] = useState("");
@@ -194,9 +196,27 @@ export default function TenantHomePage() {
     if (selectedPayChannel === "razorpay") {
       setProcessingPayment(true);
       try {
+        const authHeaders = getClientAuthHeaders();
+        const orderRes = await fetch("/api/portal/payments/create-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({
+            invoice_ids: [targetInvoiceId],
+            pay_amount_inr: payableAmount,
+            ...(occupant.id ? { occupant_id: occupant.id } : {}),
+          }),
+        });
+        const orderJson = await orderRes.json();
+        if (!orderRes.ok || !orderJson.success || !orderJson.order_id) {
+          throw new Error(orderJson.error || "Could not create Razorpay payment order");
+        }
+
         await initiateRazorpayPayment({
-          amount: Math.round(payableAmount * 100), // in paise
-          receipt: (primaryInvoice?.invoice_number || `INV-${Date.now()}`).slice(0, 40),
+          orderId: orderJson.order_id,
+          razorpayKey: orderJson.key,
+          skipDefaultVerify: true,
+          amount: orderJson.amount_paise || Math.round(payableAmount * 100),
+          receipt: orderJson.receipt || (primaryInvoice?.invoice_number || `INV-${Date.now()}`).slice(0, 40),
           description: `Rent - ${primaryInvoice?.invoice_number || "Lease Invoice"}`,
           prefillName: tenantDisplayName,
           prefillEmail: occupant?.email || "",
@@ -214,27 +234,31 @@ export default function TenantHomePage() {
                 headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
                 body: JSON.stringify({
                   razorpay_payment_id: rzpRes.razorpay_payment_id,
+                  razorpay_order_id: rzpRes.razorpay_order_id,
                   order_id: rzpRes.razorpay_order_id,
+                  razorpay_signature: rzpRes.razorpay_signature,
                   invoice_ids: [targetInvoiceId],
-                  amount_inr: payableAmount,
+                  amount_inr: orderJson.amount_inr || payableAmount,
                   occupant_id: occupant.id,
                   payment_mode: "online",
                 }),
               });
 
               const json = await res.json();
-              if (!json.success) throw new Error(json.error || "Payment recording failed");
+              if (!json.success) throw new Error(json.error || "Payment verification failed");
 
               setPaymentSuccess({
-                amount: payableAmount,
+                amount: orderJson.amount_inr || payableAmount,
                 ref: rzpRes.razorpay_payment_id,
-                channel: "Razorpay Real Net Banking / Gateway",
+                channel: "Razorpay Verified Gateway",
+                pending: false,
                 date: new Date().toLocaleDateString("en-IN", {
                   day: "2-digit",
                   month: "short",
                   year: "numeric",
                   hour: "2-digit",
                   minute: "2-digit",
+                  timeZone: "Asia/Kolkata",
                 }),
                 invoice_number: primaryInvoice?.invoice_number || "Lease Invoice",
                 allocations: json.allocations || [],
@@ -249,69 +273,68 @@ export default function TenantHomePage() {
           },
           onFailure: (err) => {
             setProcessingPayment(false);
-            console.error("Razorpay payment error or cancelled:", err);
+            console.warn("Razorpay payment error or cancelled:", err);
           },
         });
       } catch (err: any) {
         setProcessingPayment(false);
-        console.error("Razorpay initiation error:", err);
-        alert(err.message || "Could not launch Razorpay checkout.");
+        console.warn("Razorpay initiation halted:", err?.message || err);
+        alert(err?.message || "Could not launch Razorpay checkout.");
       }
       return;
     }
 
-    // --- Channel 2: Direct Corporate Bank Wire (NEFT / RTGS with UTR) ---
-    // --- Channel 3: Instant Demo Settlement (Test Mode) ---
+    // --- Channel 2: Direct Corporate Bank Wire (NEFT / RTGS UTR submitted as Pending Verification) ---
     try {
-      const isNeft = selectedPayChannel === "neft";
-      if (isNeft && !utrNumber.trim()) {
+      if (!utrNumber.trim()) {
         alert("Please enter the Bank Transfer UTR / Transaction Reference number.");
         return;
       }
       setProcessingPayment(true);
-      const paymentRef = isNeft
-        ? utrNumber.trim()
-        : `DEMO_PAY_${Date.now()}_${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      const cleanUtr = utrNumber.trim();
 
-      const res = await fetch("/api/portal/payments/verify", {
+      const res = await fetch("/api/portal/payments/netbanking", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          razorpay_payment_id: paymentRef,
+          reference_id: cleanUtr,
           invoice_ids: [targetInvoiceId],
-          amount_inr: payableAmount,
+          amount: payableAmount,
           occupant_id: occupant.id,
-          payment_mode: isNeft ? "bank_transfer" : "online",
+          payment_method: "neft",
+          bank_name: remittingBank.trim(),
         }),
       });
 
       const json = await res.json();
       if (!json.success) {
-        throw new Error(json.error || "Payment recording failed");
+        throw new Error(json.error || "Bank wire UTR submission failed");
       }
 
       setPaymentSuccess({
         amount: payableAmount,
-        ref: paymentRef,
-        channel: isNeft
-          ? `Corporate Bank Wire (UTR: ${paymentRef})`
-          : "Instant Demo Settlement",
+        ref: cleanUtr,
+        channel: `Corporate Bank Wire Pending Check (UTR: ${cleanUtr})`,
+        pending: true,
         date: new Date().toLocaleDateString("en-IN", {
           day: "2-digit",
           month: "short",
           year: "numeric",
           hour: "2-digit",
           minute: "2-digit",
+          timeZone: "Asia/Kolkata",
         }),
         invoice_number: primaryInvoice?.invoice_number || "Lease Invoice",
-        allocations: json.allocations || [],
+        allocations: [],
       });
 
       setPayModalOpen(false);
+      setUtrNumber("");
+      setRemittingBank("");
       await loadHomeData(occupant.id);
     } catch (e: any) {
       console.error("Payment execution error:", e);
-      alert(e.message || "Failed to execute payment.");
+      alert(e.message || "Failed to submit bank transfer reference.");
     } finally {
       setProcessingPayment(false);
     }
@@ -839,7 +862,7 @@ export default function TenantHomePage() {
             {/* Payment Channel Selection Tabs */}
             <div className="space-y-2">
               <span className="text-xs font-bold text-slate-700 block">Select Settlement Channel:</span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => setSelectedPayChannel("razorpay")}
@@ -853,7 +876,7 @@ export default function TenantHomePage() {
                     <span className="text-xs font-black text-slate-900">Net Banking &amp; UPI</span>
                   </div>
                   <p className="text-[10px] text-slate-500 mt-1 font-medium leading-tight">
-                    Live Indian Bank Net Banking & UPI Gateway
+                    Live Indian Bank Net Banking &amp; UPI Gateway
                   </p>
                 </button>
 
@@ -867,27 +890,10 @@ export default function TenantHomePage() {
                 >
                   <div className="flex items-center gap-2">
                     <Landmark size={16} className={selectedPayChannel === "neft" ? "text-teal-600" : "text-slate-400"} />
-                    <span className="text-xs font-black text-slate-900">Corporate Wire</span>
+                    <span className="text-xs font-black text-slate-900">Corporate Wire (UTR)</span>
                   </div>
                   <p className="text-[10px] text-slate-500 mt-1 font-medium leading-tight">
-                    Direct NEFT/RTGS to Owner Bank Account
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedPayChannel("instant")}
-                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${selectedPayChannel === "instant"
-                    ? "border-amber-600 bg-amber-50/70 shadow-xs ring-2 ring-amber-500/20"
-                    : "border-slate-200 hover:border-slate-300 bg-white"
-                    }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <Zap size={16} className={selectedPayChannel === "instant" ? "text-amber-600" : "text-slate-400"} />
-                    <span className="text-xs font-black text-slate-900">Demo Settle</span>
-                  </div>
-                  <p className="text-[10px] text-slate-500 mt-1 font-medium leading-tight">
-                    Instant 1-click test across 3 open tabs
+                    Direct NEFT/RTGS from your bank &rarr; Owner verification
                   </p>
                 </button>
               </div>
@@ -1001,8 +1007,67 @@ export default function TenantHomePage() {
                 </div>
 
                 {!landlordBank?.account_number && (
-                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-medium">
-                    ⚠️ The property owner has not linked direct wire details yet. Please use <strong>Net Banking &amp; UPI</strong> above or contact property management.
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2.5">
+                    <div className="font-bold">
+                      Property Owner has not added bank details yet.
+                    </div>
+                    <p className="text-[11px] text-amber-800 leading-relaxed">
+                      Ask the Property Owner to add their bank account &amp; IFSC so you can transfer rent directly via NEFT / RTGS / IMPS.
+                    </p>
+                    {bankRequestNotice ? (
+                      <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                        {bankRequestNotice}
+                      </div>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={requestingBankDetails}
+                        onClick={async () => {
+                          try {
+                            setRequestingBankDetails(true);
+                            setBankRequestNotice(null);
+                            const res = await fetch("/api/portal/payments/request-bank-details", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                              body: JSON.stringify({
+                                occupant_id: occupant?.id,
+                                invoice_ids: primaryInvoice?.id ? [primaryInvoice.id] : [],
+                                amount_inr: payableAmount,
+                              }),
+                            });
+                            const j = await res.json().catch(() => ({}));
+                            if (!res.ok) throw new Error(j.error || "Failed to send request");
+                            if (j.already_configured && j.bank_details?.bankAccountNumber) {
+                              setLandlordBank({
+                                spv_name: j.bank_details.name,
+                                bank_name: j.bank_details.bankName,
+                                account_number: j.bank_details.bankAccountNumber,
+                                ifsc_code: j.bank_details.bankIfscCode,
+                                branch: j.bank_details.bankBranch,
+                              });
+                              setBankRequestNotice("Owner bank details are now loaded!");
+                            } else {
+                              setBankRequestNotice(j.message || "Request sent to Property Owner!");
+                            }
+                          } catch (err: any) {
+                            alert(err?.message || "Could not send request");
+                          } finally {
+                            setRequestingBankDetails(false);
+                          }
+                        }}
+                        className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition cursor-pointer disabled:opacity-50"
+                      >
+                        {requestingBankDetails ? "Sending Request..." : "Request Bank Details from Owner"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => occupant?.id && loadHomeData(occupant.id)}
+                        className="px-3 py-2 rounded-lg bg-white hover:bg-slate-50 border border-amber-300 text-amber-900 font-bold text-[11px] transition cursor-pointer"
+                      >
+                        Refresh Details
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1018,21 +1083,9 @@ export default function TenantHomePage() {
                     className="w-full p-2.5 rounded-xl bg-white border border-teal-300 font-mono font-bold text-slate-900 outline-none text-xs"
                   />
                   <p className="text-[10px] text-teal-800 font-medium">
-                    Entering the UTR matches the bank wire in PostgreSQL and updates the invoice to PAID immediately.
+                    Submitting your UTR logs the bank wire as Pending Verification. Your invoice marks PAID once the Property Owner confirms bank credit.
                   </p>
                 </div>
-              </div>
-            )}
-
-            {selectedPayChannel === "instant" && (
-              <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2 text-xs">
-                <div className="flex items-center gap-2 text-amber-950 font-bold">
-                  <Zap size={16} className="text-amber-600" />
-                  <span>Multi-Window Test Mode (Zero Real Rupee Spent)</span>
-                </div>
-                <p className="text-amber-900 leading-relaxed text-[11px] font-medium">
-                  Designed so you can test the end-to-end Rent Roll lifecycle across your 3 open Chrome tabs (Tenant, Manager, Owner) right now without transferring real money. It commits real settlement records to PostgreSQL, marks the invoice as <strong>PAID</strong>, and refreshes the Owner statement and Manager collection metrics in real time.
-                </p>
               </div>
             )}
 
@@ -1052,30 +1105,23 @@ export default function TenantHomePage() {
                 onClick={handleExecutePayment}
                 className={`px-6 py-2.5 rounded-xl text-white font-bold text-xs flex items-center gap-2 shadow-lg cursor-pointer disabled:opacity-50 transition-all ${selectedPayChannel === "razorpay"
                   ? "bg-indigo-600 hover:bg-indigo-500 shadow-indigo-600/30"
-                  : selectedPayChannel === "neft"
-                    ? "bg-teal-700 hover:bg-teal-600 shadow-teal-700/30"
-                    : "bg-amber-600 hover:bg-amber-500 shadow-amber-600/30"
+                  : "bg-teal-700 hover:bg-teal-600 shadow-teal-700/30"
                   }`}
               >
                 {processingPayment ? (
                   <>
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>Processing Settlement...</span>
+                    <span>Processing...</span>
                   </>
                 ) : selectedPayChannel === "razorpay" ? (
                   <>
                     <CreditCard size={14} />
-                    <span>Launch Live Net Banking (₹{payableAmount.toLocaleString("en-IN")})</span>
-                  </>
-                ) : selectedPayChannel === "neft" ? (
-                  <>
-                    <Landmark size={14} />
-                    <span>Submit Bank UTR & Record Wire (₹{payableAmount.toLocaleString("en-IN")})</span>
+                    <span>Launch Live Net Banking / UPI (₹{payableAmount.toLocaleString("en-IN")})</span>
                   </>
                 ) : (
                   <>
-                    <Check size={14} />
-                    <span>Execute Demo Settlement (₹{payableAmount.toLocaleString("en-IN")})</span>
+                    <Landmark size={14} />
+                    <span>Submit Bank UTR for Owner Check (₹{payableAmount.toLocaleString("en-IN")})</span>
                   </>
                 )}
               </button>
@@ -1242,7 +1288,7 @@ export default function TenantHomePage() {
               </div>
               <div className="sm:text-right shrink-0">
                 <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-white text-teal-800 border border-teal-200 font-mono">
-                  SAC 997212 (TDS §194-I)
+                  SAC 997212 (TDS Sec 194-I)
                 </span>
               </div>
             </div>
@@ -1327,11 +1373,11 @@ export default function TenantHomePage() {
               </div>
 
               <div className="text-right shrink-0">
-                <span className="px-3 py-1 rounded bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider block">
-                  Official Money Receipt
+                <span className={`px-3 py-1 rounded text-white text-[10px] font-black uppercase tracking-wider block ${paymentSuccess.pending ? "bg-amber-600" : "bg-slate-900"}`}>
+                  {paymentSuccess.pending ? "Pending Verification" : "Official Money Receipt"}
                 </span>
                 <span className="text-[11px] font-mono font-bold text-slate-800 block mt-1.5">
-                  Receipt No: RCT-2026-10-{Date.now().toString().slice(-5)}
+                  Ref: {paymentSuccess.ref}
                 </span>
                 <span className="text-[10px] text-slate-500 block">
                   Date: {paymentSuccess.date}
@@ -1342,25 +1388,25 @@ export default function TenantHomePage() {
             {/* Official Title Banner */}
             <div className="text-center py-1 bg-slate-100 rounded border border-slate-200">
               <span className="text-xs font-bold uppercase tracking-widest text-slate-700">
-                Receipt for Commercial Lease Rental & Maintenance Charges
+                {paymentSuccess.pending ? "Bank Wire UTR Submission Acknowledgement" : "Receipt for Commercial Lease Rental & Maintenance Charges"}
               </span>
             </div>
 
             {/* Prominent Paid Amount Box */}
-            <div className="bg-emerald-50/80 border-2 border-emerald-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className={`border-2 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${paymentSuccess.pending ? "bg-amber-50/80 border-amber-300" : "bg-emerald-50/80 border-emerald-300"}`}>
               <div>
-                <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
-                  Net Amount Received in Full
+                <span className={`text-[10px] font-bold uppercase tracking-wider block ${paymentSuccess.pending ? "text-amber-900" : "text-emerald-800"}`}>
+                  {paymentSuccess.pending ? "Submitted Transfer Amount" : "Net Amount Received"}
                 </span>
-                <div className="text-3xl font-black text-emerald-950 font-mono mt-0.5">
+                <div className={`text-3xl font-black font-mono mt-0.5 ${paymentSuccess.pending ? "text-amber-950" : "text-emerald-950"}`}>
                   ₹{Number(paymentSuccess.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                 </div>
               </div>
 
-              <div className="text-right sm:border-l sm:border-emerald-200 sm:pl-4">
+              <div className={`text-right sm:border-l sm:pl-4 ${paymentSuccess.pending ? "sm:border-amber-200" : "sm:border-emerald-200"}`}>
                 <span className="text-[10px] uppercase font-bold text-slate-500 block">Settlement Status</span>
-                <span className="inline-flex items-center gap-1 text-xs font-black text-emerald-700 bg-white px-2.5 py-0.5 rounded border border-emerald-300 mt-0.5">
-                  ✓ FULLY SETTLED (PAID)
+                <span className={`inline-flex items-center gap-1 text-xs font-black bg-white px-2.5 py-0.5 rounded border mt-0.5 ${paymentSuccess.pending ? "text-amber-800 border-amber-300" : "text-emerald-700 border-emerald-300"}`}>
+                  {paymentSuccess.pending ? "⏳ PENDING OWNER VERIFICATION" : "✓ VERIFIED & SETTLED (PAID)"}
                 </span>
               </div>
             </div>

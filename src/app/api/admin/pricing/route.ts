@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminPool } from "@/lib/admin-db";
+import { requireAdmin } from "@/lib/api-auth-guard";
+import { validateCsrf } from "@/lib/csrf";
 
 export interface ItemTaxSetting {
   enabled: boolean; // toggle: true = GST applicable, false = No GST (0% tax)
@@ -116,8 +118,8 @@ const DEFAULT_GLOBAL_PRICING: GlobalPricingConfig = {
     rentRollEnterpriseMonthly: 49999,
     rentRollRatePerSqft: 1.0,
     ppmModuleMonthly: 6999,
-    visitorModuleMonthly: 4999,
-    complianceModuleMonthly: 3999,
+    visitorModuleMonthly: 1500,
+    complianceModuleMonthly: 1500,
     leaseCrmMonthly: 5999,
     helpdeskModuleMonthly: 3499,
     camModuleMonthly: 3999,
@@ -128,8 +130,11 @@ const DEFAULT_GLOBAL_PRICING: GlobalPricingConfig = {
   updatedBy: "admin@gmail.com",
 };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
+
     const pool = getAdminPool();
 
     // Ensure system_kv_store exists
@@ -195,6 +200,13 @@ export async function GET() {
 
 export async function PUT(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
+
     const pool = getAdminPool();
     const body = await request.json();
     const { pricing, applyToMarketplaceListings = false, city, percentageAdjustment } = body;
@@ -206,7 +218,7 @@ export async function PUT(request: NextRequest) {
     const payload: GlobalPricingConfig = {
       ...pricing,
       updatedAt: new Date().toISOString(),
-      updatedBy: "admin@gmail.com",
+      updatedBy: guard.userEmail || "admin",
     };
 
     // Save to system_kv_store

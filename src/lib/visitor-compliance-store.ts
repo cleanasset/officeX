@@ -1,5 +1,5 @@
-import fs from 'fs';
-import path from 'path';
+import crypto from 'crypto';
+import { readOrgKv, writeOrgKv } from './org-kv-store';
 import {
   evaluateCheckinEligibility,
   isVisitOverstay,
@@ -229,16 +229,14 @@ export interface VisitorComplianceDatabase {
 }
 
 // ---------------------------------------------------------------------------
-// File-backed Persistence Layer
+// PostgreSQL Org-Scoped Persistence Layer
 // ---------------------------------------------------------------------------
 
-const DATA_DIR = path.join(/*turbopackIgnore: true*/ process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'visitor-compliance-db.json');
+const VC_KV_NAMESPACE = 'vc_v1';
 
-function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
+function todayIstYmd(offsetDays = 0): string {
+  const istMs = Date.now() + 330 * 60 * 1000 + offsetDays * 86400000;
+  return new Date(istMs).toISOString().split('T')[0];
 }
 
 // Pristine canonical database (Zero Mock Data)
@@ -265,82 +263,88 @@ export function getInitialVisitorComplianceDb(): VisitorComplianceDatabase {
 
 
 // Read database
-export function getVisitorComplianceDb(): VisitorComplianceDatabase {
-  ensureDataDir();
-  if (!fs.existsSync(DB_FILE)) {
-    const initial = getInitialVisitorComplianceDb();
-    fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf8');
-    return initial;
+export async function getVisitorComplianceDb(orgId: string): Promise<VisitorComplianceDatabase> {
+  const safeOrgId = (orgId || '').trim();
+  if (!safeOrgId) {
+    throw new Error('Organization context is required for visitor compliance store.');
   }
 
-  try {
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
-    const parsed: VisitorComplianceDatabase = JSON.parse(raw);
-    
-    // Auto-update real-time status: overstays
-    const now = new Date();
-    let hasChanges = false;
-    
-    if (parsed.visits && parsed.visits.length > 0) {
-      parsed.visits.forEach(v => {
-        if (v.status === "checked_in" && v.visitEnd) {
-          const endTs = new Date(v.visitEnd).getTime();
-          const graceMs = (parsed.config?.overstayGraceMinutes || 15) * 60 * 1000;
-          if (now.getTime() > endTs + graceMs) {
-            v.status = "overstay";
-            v.isOverstay = true;
-            hasChanges = true;
-          }
-        }
-      });
-    }
+  const initial = getInitialVisitorComplianceDb();
+  const raw = await readOrgKv<VisitorComplianceDatabase>(VC_KV_NAMESPACE, safeOrgId, initial);
+  const parsed: VisitorComplianceDatabase = {
+    visitors: Array.isArray(raw?.visitors) ? raw.visitors : [],
+    visits: Array.isArray(raw?.visits) ? raw.visits : [],
+    watchlist: Array.isArray(raw?.watchlist) ? raw.watchlist : [],
+    obligations: Array.isArray(raw?.obligations) ? raw.obligations : [],
+    evidence: Array.isArray(raw?.evidence) ? raw.evidence : [],
+    incidents: Array.isArray(raw?.incidents) ? raw.incidents : [],
+    capas: Array.isArray(raw?.capas) ? raw.capas : [],
+    permits: Array.isArray(raw?.permits) ? raw.permits : [],
+    risks: Array.isArray(raw?.risks) ? raw.risks : [],
+    config: raw?.config ? { ...initial.config, ...raw.config } : initial.config,
+  };
 
-    // Auto-update compliance obligations status based on today's date
-    if (parsed.obligations && parsed.obligations.length > 0) {
-      parsed.obligations.forEach(o => {
-        if (o.isPermanent || o.frequency === "PERMANENT") {
-          o.status = "compliant";
-          return;
-        }
-        const evalResult = evaluateObligationStatus(o.dueDate, null, o.evidenceAttached, o.verified);
-        const updatedStatus = evalResult.status === "expired" ? "overdue" : evalResult.status;
-        if (o.status !== updatedStatus) {
-          o.status = updatedStatus;
+  // Auto-update real-time status: overstays
+  const now = new Date();
+  let hasChanges = false;
+
+  if (parsed.visits.length > 0) {
+    parsed.visits.forEach(v => {
+      if (v.status === "checked_in" && v.visitEnd) {
+        const endTs = new Date(v.visitEnd).getTime();
+        const graceMs = (parsed.config?.overstayGraceMinutes || 15) * 60 * 1000;
+        if (now.getTime() > endTs + graceMs) {
+          v.status = "overstay";
+          v.isOverstay = true;
           hasChanges = true;
         }
-      });
-    }
-
-    if (hasChanges) {
-      saveVisitorComplianceDb(parsed);
-    }
-
-    return parsed;
-  } catch (err) {
-    console.error("Error reading visitor-compliance-db.json, falling back to seed:", err);
-    const initial = getInitialVisitorComplianceDb();
-    fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf8');
-    return initial;
+      }
+    });
   }
+
+  // Auto-update compliance obligations status based on today's date
+  if (parsed.obligations.length > 0) {
+    parsed.obligations.forEach(o => {
+      if (o.isPermanent || o.frequency === "PERMANENT") {
+        o.status = "compliant";
+        return;
+      }
+      const evalResult = evaluateObligationStatus(o.dueDate, null, o.evidenceAttached, o.verified);
+      const updatedStatus = evalResult.status === "expired" ? "overdue" : evalResult.status;
+      if (o.status !== updatedStatus) {
+        o.status = updatedStatus;
+        hasChanges = true;
+      }
+    });
+  }
+
+  if (hasChanges) {
+    await saveVisitorComplianceDb(safeOrgId, parsed);
+  }
+
+  return parsed;
 }
 
 // Write database
-export function saveVisitorComplianceDb(db: VisitorComplianceDatabase): void {
-  ensureDataDir();
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+export async function saveVisitorComplianceDb(orgId: string, db: VisitorComplianceDatabase): Promise<void> {
+  const safeOrgId = (orgId || '').trim();
+  if (!safeOrgId) {
+    throw new Error('Organization context is required for visitor compliance store.');
+  }
+  await writeOrgKv(VC_KV_NAMESPACE, safeOrgId, db);
 }
 
 // ---------------------------------------------------------------------------
 // Visitor Business Operations
 // ---------------------------------------------------------------------------
 
-export function getVisits(filters?: {
+export async function getVisits(orgId: string, filters?: {
   propertyId?: string;
   status?: string;
   search?: string;
   visitorType?: string;
 }) {
-  const db = getVisitorComplianceDb();
+  const db = await getVisitorComplianceDb(orgId);
   let list = db.visits || [];
 
   if (filters?.propertyId && filters.propertyId !== "ALL") {
@@ -392,7 +396,7 @@ export function getVisits(filters?: {
   };
 }
 
-export function createVisit(params: {
+export async function createVisit(orgId: string, params: {
   visitorName: string;
   company?: string;
   mobile: string;
@@ -410,8 +414,8 @@ export function createVisit(params: {
   requiresApproval?: boolean;
   propertyId?: string;
   propertyName?: string;
-}): { visit: VisitEntity; message: string; watchlistHit: boolean } {
-  const db = getVisitorComplianceDb();
+}): Promise<{ visit: VisitEntity; message: string; watchlistHit: boolean }> {
+  const db = await getVisitorComplianceDb(orgId);
 
   // Watchlist Screening BR-V10
   const qMob = params.mobile.trim().toLowerCase();
@@ -425,13 +429,13 @@ export function createVisit(params: {
   );
 
   const visitId = `v-${Date.now()}`;
-  const passToken = `PASS-QR-${Math.floor(100000 + Math.random() * 900000)}`;
+  const passToken = `PASS-QR-${crypto.randomInt(100000, 999999)}`;
   const needsApproval = params.requiresApproval || watchlistHit;
 
   const newVisit: VisitEntity = {
     id: visitId,
-    propertyId: params.propertyId || "prop-001",
-    propertyName: params.propertyName || "test building 1",
+    propertyId: params.propertyId || "",
+    propertyName: params.propertyName || "",
     visitorName: params.visitorName.trim(),
     company: params.company ? params.company.trim() : "Independent",
     mobile: params.mobile.trim(),
@@ -456,7 +460,7 @@ export function createVisit(params: {
   };
 
   db.visits.unshift(newVisit);
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
 
   let message = "Visit pre-registered. Digital pass activated.";
   if (watchlistHit) {
@@ -468,8 +472,8 @@ export function createVisit(params: {
   return { visit: newVisit, message, watchlistHit };
 }
 
-export function checkinVisit(visitId: string): { success: boolean; visit: VisitEntity; message: string } {
-  const db = getVisitorComplianceDb();
+export async function checkinVisit(orgId: string, visitId: string): Promise<{ success: boolean; visit: VisitEntity; message: string }> {
+  const db = await getVisitorComplianceDb(orgId);
   const visit = db.visits.find(v => v.id === visitId || v.passId === visitId);
   if (!visit) {
     throw new Error(`Visit with ID or Pass ${visitId} not found.`);
@@ -499,7 +503,7 @@ export function checkinVisit(visitId: string): { success: boolean; visit: VisitE
   visit.checkinAt = new Date().toISOString();
   visit.evacuationStatus = "SAFE";
 
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
   return {
     success: true,
     visit,
@@ -507,8 +511,8 @@ export function checkinVisit(visitId: string): { success: boolean; visit: VisitE
   };
 }
 
-export function checkoutVisit(visitId: string): { success: boolean; visit: VisitEntity; message: string } {
-  const db = getVisitorComplianceDb();
+export async function checkoutVisit(orgId: string, visitId: string): Promise<{ success: boolean; visit: VisitEntity; message: string }> {
+  const db = await getVisitorComplianceDb(orgId);
   const visit = db.visits.find(v => v.id === visitId || v.passId === visitId);
   if (!visit) {
     throw new Error(`Visit with ID or Pass ${visitId} not found.`);
@@ -519,7 +523,7 @@ export function checkoutVisit(visitId: string): { success: boolean; visit: Visit
   visit.isOverstay = false;
   visit.evacuationStatus = "SAFE";
 
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
   return {
     success: true,
     visit,
@@ -527,8 +531,8 @@ export function checkoutVisit(visitId: string): { success: boolean; visit: Visit
   };
 }
 
-export function approveVisit(visitId: string, decision: "approved" | "rejected", approver: string = "Host", remarks?: string): VisitEntity {
-  const db = getVisitorComplianceDb();
+export async function approveVisit(orgId: string, visitId: string, decision: "approved" | "rejected", approver: string = "Host", remarks?: string): Promise<VisitEntity> {
+  const db = await getVisitorComplianceDb(orgId);
   const visit = db.visits.find(v => v.id === visitId);
   if (!visit) {
     throw new Error(`Visit ${visitId} not found.`);
@@ -540,15 +544,15 @@ export function approveVisit(visitId: string, decision: "approved" | "rejected",
   visit.approvalRemarks = remarks;
   visit.status = decision === "approved" ? "pre_registered" : "rejected";
 
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
   return visit;
 }
 
-export function updateEmergencyEvacuationStatus(active: boolean, markedSafeVisits?: string[]): {
+export async function updateEmergencyEvacuationStatus(orgId: string, active: boolean, markedSafeVisits?: string[]): Promise<{
   active: boolean;
   rollCall: ReturnType<typeof computeEmergencyRollCall>;
-} {
-  const db = getVisitorComplianceDb();
+}> {
+  const db = await getVisitorComplianceDb(orgId);
   db.config.emergencyEvacuationActive = active;
   db.config.emergencyDeclaredAt = active ? new Date().toISOString() : null;
 
@@ -560,7 +564,7 @@ export function updateEmergencyEvacuationStatus(active: boolean, markedSafeVisit
     });
   }
 
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
 
   // Compute roll call
   const activeVisits = db.visits.filter(v => v.status === "checked_in" || v.status === "overstay");
@@ -586,11 +590,11 @@ export function updateEmergencyEvacuationStatus(active: boolean, markedSafeVisit
 // Compliance Business Operations
 // ---------------------------------------------------------------------------
 
-export function getComplianceScorecardAndObligations(filters?: {
+export async function getComplianceScorecardAndObligations(orgId: string, filters?: {
   propertyId?: string;
   category?: string;
 }) {
-  const db = getVisitorComplianceDb();
+  const db = await getVisitorComplianceDb(orgId);
   let list = db.obligations || [];
 
   if (filters?.propertyId && filters.propertyId !== "ALL" && filters.propertyId !== "Commercial Asset") {
@@ -619,7 +623,7 @@ export function getComplianceScorecardAndObligations(filters?: {
   };
 }
 
-export function createObligation(params: {
+export async function createObligation(orgId: string, params: {
   name: string;
   category: string;
   authority: string;
@@ -630,14 +634,14 @@ export function createObligation(params: {
   description?: string;
   propertyId?: string;
   propertyName?: string;
-}): ComplianceObligationEntity {
-  const db = getVisitorComplianceDb();
+}): Promise<ComplianceObligationEntity> {
+  const db = await getVisitorComplianceDb(orgId);
 
   const weight = params.criticality === "CRITICAL" ? 25 : params.criticality === "HIGH" ? 15 : 10;
   const newObligation: ComplianceObligationEntity = {
     id: `OBL-${Date.now()}`,
-    propertyId: params.propertyId || "prop-001",
-    propertyName: params.propertyName || "test building 1",
+    propertyId: params.propertyId || "",
+    propertyName: params.propertyName || "",
     requirementKey: params.name.toLowerCase().replace(/[^a-z0-9]/g, '_'),
     name: params.name.trim(),
     shortTitle: params.name.split('(')[0].trim(),
@@ -657,11 +661,11 @@ export function createObligation(params: {
   };
 
   db.obligations.unshift(newObligation);
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
   return newObligation;
 }
 
-export function uploadAndVerifyEvidence(params: {
+export async function uploadAndVerifyEvidence(orgId: string, params: {
   obligationId: string;
   certificateNumber: string;
   issuedDate: string;
@@ -670,8 +674,8 @@ export function uploadAndVerifyEvidence(params: {
   fileUrl?: string;
   uploadedBy?: string;
   autoVerify?: boolean;
-}): { evidence: ComplianceEvidenceEntity; obligation: ComplianceObligationEntity } {
-  const db = getVisitorComplianceDb();
+}): Promise<{ evidence: ComplianceEvidenceEntity; obligation: ComplianceObligationEntity }> {
+  const db = await getVisitorComplianceDb(orgId);
   const obligation = db.obligations.find(o => o.id === params.obligationId || o.requirementKey === params.obligationId);
   if (!obligation) {
     throw new Error(`Obligation ${params.obligationId} not found.`);
@@ -688,8 +692,8 @@ export function uploadAndVerifyEvidence(params: {
     certificateNumber: params.certificateNumber,
     fileName: params.fileName,
     fileUrl: params.fileUrl || `/docs/compliance/${params.fileName}`,
-    fileSizeBytes: 1024 * 1024 * 2, // ~2MB
-    documentHash: `SHA256:${Math.random().toString(36).substring(2, 15)}${Math.random().toString(36).substring(2, 15)}`,
+    fileSizeBytes: 0,
+    documentHash: `SHA256:${crypto.createHash('sha256').update(`${obligation.id}|${params.certificateNumber}|${params.fileName}`).digest('hex').slice(0, 24)}`,
     issuedDate: params.issuedDate,
     validUntilDate: params.validUntilDate,
     issuingAuthority: obligation.authority,
@@ -723,12 +727,12 @@ export function uploadAndVerifyEvidence(params: {
   }
 
   obligation.updatedAt = new Date().toISOString();
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
 
   return { evidence: newEvidence, obligation };
 }
 
-export function logIncident(params: {
+export async function logIncident(orgId: string, params: {
   title: string;
   location: string;
   type?: string;
@@ -737,16 +741,16 @@ export function logIncident(params: {
   immediateAction: string;
   reportedBy?: string;
   propertyId?: string;
-}): { incident: IncidentEntity; capa?: CapaEntity; isCritical: boolean } {
-  const db = getVisitorComplianceDb();
+}): Promise<{ incident: IncidentEntity; capa?: CapaEntity; isCritical: boolean }> {
+  const db = await getVisitorComplianceDb(orgId);
   const incId = `INC-${Date.now()}`;
   const isCritical = params.severity === "critical";
   const capaId = `CAPA-${Date.now()}`;
 
   const newIncident: IncidentEntity = {
     id: incId,
-    propertyId: params.propertyId || "prop-001",
-    propertyName: "test building 1",
+    propertyId: params.propertyId || "",
+    propertyName: "",
     title: params.title.trim(),
     location: params.location.trim(),
     type: params.type || "Safety Hazard",
@@ -769,11 +773,11 @@ export function logIncident(params: {
   const newCapa: CapaEntity = {
     id: capaId,
     incidentId: incId,
-    propertyId: params.propertyId || "prop-001",
+    propertyId: params.propertyId || "",
     action: `Remediate root cause for: ${params.title}`,
     actionType: "CORRECTIVE",
     owner: "Facility Supervisor",
-    dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    dueDate: todayIstYmd(7),
     priority: isCritical ? "critical" : "high",
     sourceType: "incident",
     sourceId: incId,
@@ -784,17 +788,17 @@ export function logIncident(params: {
   };
 
   db.capas.unshift(newCapa);
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
 
   return { incident: newIncident, capa: newCapa, isCritical };
 }
 
-export function closeCapa(params: {
+export async function closeCapa(orgId: string, params: {
   capaId: string;
   evidenceFileName: string;
   verifiedBy: string;
-}): CapaEntity {
-  const db = getVisitorComplianceDb();
+}): Promise<CapaEntity> {
+  const db = await getVisitorComplianceDb(orgId);
   const capa = db.capas.find(c => c.id === params.capaId);
   if (!capa) {
     throw new Error(`CAPA ${params.capaId} not found.`);
@@ -823,11 +827,11 @@ export function closeCapa(params: {
     }
   }
 
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
   return capa;
 }
 
-export function createOrApprovePermit(params: {
+export async function createOrApprovePermit(orgId: string, params: {
   permitType?: PermitEntity['permitType'];
   title?: string;
   contractor?: string;
@@ -839,8 +843,9 @@ export function createOrApprovePermit(params: {
   permitId?: string;
   vendorPrerequisiteValid?: boolean;
   approver?: string;
-}): { permit: PermitEntity; message: string } {
-  const db = getVisitorComplianceDb();
+  propertyId?: string;
+}): Promise<{ permit: PermitEntity; message: string }> {
+  const db = await getVisitorComplianceDb(orgId);
 
   if (params.isApprovalAction && params.permitId) {
     const permit = db.permits.find(p => p.id === params.permitId);
@@ -856,14 +861,14 @@ export function createOrApprovePermit(params: {
 
     if (!validation.allowed) {
       permit.status = "approval_blocked";
-      saveVisitorComplianceDb(db);
+      await saveVisitorComplianceDb(orgId, db);
       throw new Error(validation.blockingReasons.join("; ") || "BR-C11 Violation: Contractor statutory prerequisites expired.");
     }
 
     permit.status = "active";
     permit.approvedBy = params.approver || "Chief Safety Officer";
     permit.approvedAt = new Date().toISOString();
-    saveVisitorComplianceDb(db);
+    await saveVisitorComplianceDb(orgId, db);
 
     return {
       permit,
@@ -874,7 +879,7 @@ export function createOrApprovePermit(params: {
   // Create new permit
   const newPermit: PermitEntity = {
     id: `PTW-${Date.now()}`,
-    propertyId: "prop-001",
+    propertyId: params.propertyId || "",
     permitType: params.permitType || "HOT_WORK",
     title: params.title?.trim() || "Hot Work Permit",
     contractor: params.contractor?.trim() || "Building MEP Contractor",
@@ -888,7 +893,7 @@ export function createOrApprovePermit(params: {
   };
 
   db.permits.unshift(newPermit);
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
 
   return {
     permit: newPermit,
@@ -896,7 +901,7 @@ export function createOrApprovePermit(params: {
   };
 }
 
-export function createRisk(params: {
+export async function createRisk(orgId: string, params: {
   category: RiskEntity['category'];
   statement: string;
   likelihood: number;
@@ -905,8 +910,9 @@ export function createRisk(params: {
   residualLikelihood?: number;
   residualImpact?: number;
   owner?: string;
-}): RiskEntity {
-  const db = getVisitorComplianceDb();
+  propertyId?: string;
+}): Promise<RiskEntity> {
+  const db = await getVisitorComplianceDb(orgId);
   const scores = calculateRiskScores(
     params.likelihood,
     params.impact,
@@ -915,7 +921,7 @@ export function createRisk(params: {
 
   const newRisk: RiskEntity = {
     id: `RSK-${Date.now()}`,
-    propertyId: "prop-001",
+    propertyId: params.propertyId || "",
     category: params.category,
     statement: params.statement.trim(),
     likelihood: params.likelihood,
@@ -932,6 +938,6 @@ export function createRisk(params: {
   };
 
   db.risks.unshift(newRisk);
-  saveVisitorComplianceDb(db);
+  await saveVisitorComplianceDb(orgId, db);
   return newRisk;
 }

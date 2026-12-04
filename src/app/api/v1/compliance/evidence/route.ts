@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   getVisitorComplianceDb,
   uploadAndVerifyEvidence
@@ -6,10 +8,21 @@ import {
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (searchParams.get("orgId") || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
     const obligationId = searchParams.get("obligationId");
 
-    const db = getVisitorComplianceDb();
+    const db = await getVisitorComplianceDb(orgId);
     let evidence = db.evidence || [];
 
     if (obligationId) {
@@ -24,6 +37,16 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
     const {
       obligationId,
@@ -48,7 +71,12 @@ export async function POST(req: Request) {
       );
     }
 
-    const result = uploadAndVerifyEvidence({
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+
+    const result = await uploadAndVerifyEvidence(orgId, {
       obligationId,
       certificateNumber,
       issuedDate,

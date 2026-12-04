@@ -20,6 +20,7 @@ import {
   verifyConfiguredMasterAdminPassword,
 } from "@/lib/auth-server";
 import {
+  parseDelegationInviteToken,
   parseTenantInviteToken,
   isOwnerSubscriptionActiveServer,
 } from "@/lib/rent-roll/invite-token";
@@ -27,7 +28,7 @@ import {
   markDelegatedManagerActiveByEmail,
   resolveWorkspaceDelegationScopeByEmail,
 } from "@/lib/rent-roll/delegation-access";
-import { supabase, supabaseAdmin } from "@/lib/supabase";
+import { createEphemeralSupabaseClient, supabaseAdmin } from "@/lib/supabase";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 
 export const revalidate = 0;
@@ -118,15 +119,10 @@ export async function POST(req: NextRequest) {
         propertyName = propRow?.property_name || "";
       }
     } else if (body.occupant_id) {
-      const [occ] = await db
-        .select()
-        .from(occupant)
-        .where(and(eq(occupant.id, String(body.occupant_id)), sql`${occupant.deleted_at} IS NULL`))
-        .limit(1);
-      if (occ) {
-        occRecord = occ;
-        isTenant = true;
-      }
+      return NextResponse.json(
+        { error: "A valid signed tenant invitation token is required to activate portal access." },
+        { status: 403 }
+      );
     }
 
     const invitedEmail = (occRecord?.email || "").trim().toLowerCase();
@@ -166,6 +162,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let verifiedRoleInput = roleInput;
+    if (isTenant) {
+      if (!occRecord) {
+        return NextResponse.json(
+          { error: "A valid signed tenant invitation token is required to activate portal access." },
+          { status: 403 }
+        );
+      }
+    } else {
+      const parsedDelegToken = parseDelegationInviteToken(token);
+      if (parsedDelegToken) {
+        if (parsedDelegToken.email !== targetEmail) {
+          return NextResponse.json(
+            { error: `This invitation is issued strictly for ${parsedDelegToken.email}.` },
+            { status: 403 }
+          );
+        }
+        verifiedRoleInput = parsedDelegToken.role;
+      } else {
+        const preScope = await resolveWorkspaceDelegationScopeByEmail({
+          email: targetEmail,
+          isSuperAdmin: false,
+          role: roleInput,
+        });
+        if (!preScope.hasDelegatedAccess) {
+          return NextResponse.json(
+            { error: "A valid property invitation token or assigned delegation is required to activate." },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const fullName = (
       rawName ||
       occRecord?.occupant_name ||
@@ -195,7 +224,7 @@ export async function POST(req: NextRequest) {
     const alreadyHasPassword = dbHasBcryptPassword || supaHasEmailPassword;
 
     let effectiveUserId = existingDbUser?.id || supaExisting?.id || "";
-    const invitedPgRole = mapInvitedRoleToPgEnum(roleInput);
+    const invitedPgRole = mapInvitedRoleToPgEnum(verifiedRoleInput);
     const targetPgRole: NonNullable<(typeof users.$inferInsert)["role"]> =
       existingDbUser?.role && existingDbUser.role !== "tenant_admin" && isTenant
         ? existingDbUser.role
@@ -210,7 +239,7 @@ export async function POST(req: NextRequest) {
           { status: 401 }
         );
       }
-      const { data: userRes, error: jwtErr } = await supabase.auth.getUser(accessToken);
+      const { data: userRes, error: jwtErr } = await createEphemeralSupabaseClient().auth.getUser(accessToken);
       const verifiedEmail = userRes?.user?.email?.trim().toLowerCase() || "";
       if (jwtErr || !verifiedEmail) {
         return NextResponse.json(
@@ -268,7 +297,7 @@ export async function POST(req: NextRequest) {
       }
       if (!verified) {
         try {
-          const { data: supaAuth, error: supaErr } = await supabase.auth.signInWithPassword({
+          const { data: supaAuth, error: supaErr } = await createEphemeralSupabaseClient().auth.signInWithPassword({
             email: targetEmail,
             password,
           });

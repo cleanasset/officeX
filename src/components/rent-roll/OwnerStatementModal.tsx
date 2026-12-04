@@ -60,10 +60,19 @@ export default function OwnerStatementModal({
 
   const billedGross = Number(statementData?.gross_invoiced_inr ?? statementData?.billed_gross_inr ?? 0);
   const collected = Number(statementData?.gross_collections_inr ?? statementData?.collected_inr ?? 0);
-  const mgmtFeePct = 5.0;
-  const mgmtFee = Math.round((collected * mgmtFeePct) / 100);
-  const gstOnFee = Math.round((mgmtFee * 18) / 100);
-  const netRemittance = Number(statementData?.net_payable_to_owner_inr ?? statementData?.net_remittance_inr ?? (collected - mgmtFee - gstOnFee));
+  const mgmtFeePct = Number(statementData?.mgmt_fee_percent ?? 4.0);
+  const mgmtFee = Number(
+    statementData?.management_fee?.fee_amount_inr ??
+      statementData?.mgmt_fee_inr ??
+      Math.round((collected * mgmtFeePct) / 100)
+  );
+  const gstOnFee = Number(statementData?.gst_on_fee_inr ?? Math.round((mgmtFee * 18) / 100));
+  const expensesPaid = Number(statementData?.operating_expenses_inr ?? statementData?.expenses_paid_inr ?? 0);
+  const netRemittance = Number(
+    statementData?.net_payable_to_owner_inr ??
+      statementData?.net_remittance_inr ??
+      Math.max(0, collected - mgmtFee - gstOnFee - expensesPaid)
+  );
 
   const statement = {
     period: period,
@@ -71,11 +80,11 @@ export default function OwnerStatementModal({
     gross_invoiced_inr: billedGross,
     collected_inr: collected,
     gross_collections_inr: collected,
-    arrears_carried_forward_inr: billedGross - collected,
+    arrears_carried_forward_inr: Math.max(0, billedGross - collected),
     mgmt_fee_percent: mgmtFeePct,
     mgmt_fee_inr: mgmtFee,
     gst_on_fee_inr: gstOnFee,
-    expenses_paid_inr: 0,
+    expenses_paid_inr: expensesPaid,
     net_remittance_inr: netRemittance,
     net_payable_to_owner_inr: netRemittance,
     invoices_summary: statementData?.invoices_summary || [],
@@ -158,7 +167,7 @@ export default function OwnerStatementModal({
               </div>
 
               <div className="px-4 py-3 flex justify-between text-amber-900 bg-amber-50/30">
-                <span>Management fee (4.0% × collections) — F-20</span>
+                <span>Management fee ({statement.mgmt_fee_percent.toFixed(1)}% × collections) — F-20</span>
                 <span className="font-mono font-bold text-amber-700">
                   (₹{Number(statement.mgmt_fee_inr || 0).toLocaleString("en-IN")})
                 </span>
@@ -180,7 +189,7 @@ export default function OwnerStatementModal({
 
               <div className="px-4 py-3.5 flex justify-between bg-teal-50 border-t-2 border-teal-200">
                 <span className="font-black text-teal-950 text-sm">
-                  Net Remittance to Owner — Formula F-21
+                  Net Remittance to Owner
                 </span>
                 <span className="font-mono font-black text-teal-900 text-sm">
                   ₹{Number(statement.net_remittance_inr || 0).toLocaleString("en-IN")}
@@ -234,7 +243,11 @@ export default function OwnerStatementModal({
             </button>
             <button
               onClick={() => {
-                alert("Owner statement PDF dispatched to client principal email.");
+                const targetId = statementData?.statement_id || clientAccountId || "latest";
+                window.open(
+                  `/api/owner-statements/${encodeURIComponent(targetId)}/pdf?period=${encodeURIComponent(period)}`,
+                  "_blank"
+                );
               }}
               className="px-4 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
             >

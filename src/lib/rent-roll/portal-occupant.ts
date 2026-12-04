@@ -57,16 +57,13 @@ export function isTenantAuthorizedForOccupant(
 ): boolean {
   if (auth.isSuperAdmin) return true;
 
-  const cookieOccId = getPortalCookieOccupantId(req);
   if (!auth.isAuthenticated) {
-    if (auth.role === "tenant" || auth.role === "occupant") {
-      return Boolean(cookieOccId && cookieOccId === occ.id);
-    }
-    return true;
+    return false;
   }
 
   if (auth.orgId && occ.org_id && occ.org_id === auth.orgId) return true;
 
+  const cookieOccId = getPortalCookieOccupantId(req);
   if (
     cookieOccId &&
     cookieOccId === occ.id &&
@@ -99,6 +96,7 @@ export interface ResolvedPortalOccupant {
     occupant_name: string;
     occupant_status: string | null;
     deleted_at: Date | null;
+    source_row_id: string | null;
   } | null;
   forbidden: boolean;
 }
@@ -113,6 +111,10 @@ export async function resolvePortalOccupant(
   auth: RentRollAuthContext,
   options?: { requestedOccupantId?: string | null; requestedEmail?: string | null }
 ): Promise<ResolvedPortalOccupant> {
+  if (!auth.isAuthenticated) {
+    return { occupantId: null, occupant: null, forbidden: true };
+  }
+
   const isTenant = auth.role === "occupant" || auth.role === "tenant";
   const cookieOccId = getPortalCookieOccupantId(req);
   const explicitOccId = (options?.requestedOccupantId || "").trim();
@@ -130,6 +132,7 @@ export async function resolvePortalOccupant(
         occupant_name: occupant.occupant_name,
         occupant_status: occupant.occupant_status,
         deleted_at: occupant.deleted_at,
+        source_row_id: occupant.source_row_id,
       })
       .from(occupant)
       .where(and(eq(occupant.id, explicitOccId), sql`${occupant.deleted_at} IS NULL`))
@@ -155,6 +158,7 @@ export async function resolvePortalOccupant(
         occupant_name: occupant.occupant_name,
         occupant_status: occupant.occupant_status,
         deleted_at: occupant.deleted_at,
+        source_row_id: occupant.source_row_id,
       })
       .from(occupant)
       .where(and(eq(occupant.id, cookieOccId), sql`${occupant.deleted_at} IS NULL`))
@@ -174,6 +178,7 @@ export async function resolvePortalOccupant(
         occupant_name: occupant.occupant_name,
         occupant_status: occupant.occupant_status,
         deleted_at: occupant.deleted_at,
+        source_row_id: occupant.source_row_id,
       })
       .from(occupant)
       .where(
@@ -198,7 +203,7 @@ export async function resolvePortalOccupant(
   }
 
   if (requestedEmail && auth.orgId) {
-    const [occByEmail] = await db
+      const [occByEmail] = await db
       .select({
         id: occupant.id,
         org_id: occupant.org_id,
@@ -206,6 +211,7 @@ export async function resolvePortalOccupant(
         occupant_name: occupant.occupant_name,
         occupant_status: occupant.occupant_status,
         deleted_at: occupant.deleted_at,
+        source_row_id: occupant.source_row_id,
       })
       .from(occupant)
       .where(
@@ -296,13 +302,12 @@ export async function resolveLandlordBankDetails(
 
   if (orgId) {
     try {
-      const { data: kv } = await supabase
-        .from("system_kv_store")
-        .select("data")
-        .eq("key", `officex_landlord_bank_details_${orgId}`)
-        .maybeSingle();
-
-      const d = (kv?.data as any) || null;
+      const { getAdminPool } = await import("@/lib/admin-db");
+      const kvRes = await getAdminPool().query(
+        `SELECT data FROM system_kv_store WHERE key = $1 LIMIT 1`,
+        [`officex_landlord_bank_details_${orgId}`]
+      );
+      const d = (kvRes.rows?.[0]?.data as any) || null;
       if (d?.bankAccount) {
         const acct = String(d.bankAccount).trim();
         const ifsc = String(d.bankIfsc || "").trim().toUpperCase();
@@ -721,16 +726,17 @@ export async function authorizePortalMutation(
   allowed: boolean;
   status: number;
   error?: string;
+  occupantId?: string | null;
 }> {
-  const cookieOccId = getPortalCookieOccupantId(req);
-  if (!auth.isAuthenticated && !cookieOccId) {
+  if (!auth.isAuthenticated) {
     return { allowed: false, status: 401, error: "Authentication required" };
   }
   if (auth.isSuperAdmin) {
-    return { allowed: true, status: 200 };
+    return { allowed: true, status: 200, occupantId: opts.occupantId || null };
   }
 
   const isTenant = auth.role === "tenant" || auth.role === "occupant";
+  let resolvedOccupantId: string | null = opts.occupantId || null;
 
   if (opts.occupantId) {
     const [occ] = await db
@@ -770,8 +776,11 @@ export async function authorizePortalMutation(
       if (!occ || !isTenantAuthorizedForOccupant(req, auth, occ)) {
         return { allowed: false, status: 403, error: "Access denied to this lease contract" };
       }
+      resolvedOccupantId = resolvedOccupantId || c.occupant_id;
     } else if (c.org_id !== auth.orgId) {
       return { allowed: false, status: 403, error: "Cross-organization contract access denied" };
+    } else {
+      resolvedOccupantId = resolvedOccupantId || c.occupant_id;
     }
   }
 
@@ -803,9 +812,17 @@ export async function authorizePortalMutation(
       } else if (inv.org_id && inv.org_id !== auth.orgId) {
         return { allowed: false, status: 403, error: "Cross-organization invoice access denied" };
       }
+      if (!resolvedOccupantId && inv.occupant_id) {
+        resolvedOccupantId = inv.occupant_id;
+      }
     }
   }
 
-  return { allowed: true, status: 200 };
+  if (!resolvedOccupantId) {
+    const fallbackResolved = await resolvePortalOccupant(req, auth);
+    resolvedOccupantId = fallbackResolved.occupantId;
+  }
+
+  return { allowed: true, status: 200, occupantId: resolvedOccupantId };
 }
 

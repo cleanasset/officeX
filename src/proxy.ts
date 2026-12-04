@@ -79,15 +79,7 @@ const PUBLIC_API_PREFIXES = [
   '/api/marketplace/list-space',
   '/api/geocode',
   '/api/verify-gst',
-  '/api/pricing',
   '/api/v1/auth/',
-  '/api/session',
-  '/api/subscription/coupons/validate',
-  '/api/subscription/owner-check',
-  '/api/subscription/status',
-  '/api/vc/coupon',
-  '/api/vc/subscription',
-  '/api/portal/',
   '/api/invite/',
   '/api/cron/',
 ];
@@ -102,6 +94,7 @@ function isPublicPath(pathname: string): boolean {
 }
 
 function isPublicApiPath(pathname: string): boolean {
+  if (pathname === '/api/pricing') return true;
   for (const prefix of PUBLIC_API_PREFIXES) {
     if (pathname.startsWith(prefix)) return true;
   }
@@ -130,14 +123,19 @@ function isStaticAsset(pathname: string): boolean {
   );
 }
 
-function getProxySessionSecret(): string {
-  return (
+function getProxySessionSecret(): string | null {
+  const secret =
     process.env.AUTH_SESSION_SECRET ||
     process.env.NEXTAUTH_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.DATABASE_URL ||
-    'officex-auth-session-dev-secret-v1'
-  );
+    process.env.DATABASE_URL;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      return null;
+    }
+    return 'officex-auth-session-dev-secret-v1';
+  }
+  return secret;
 }
 
 function base64UrlToUint8Array(b64u: string): Uint8Array {
@@ -161,10 +159,12 @@ async function verifySessionCookieInProxy(
   if (!encoded || !sig) return null;
 
   try {
+    const proxySecret = getProxySessionSecret();
+    if (!proxySecret) return null;
     const encoder = new TextEncoder();
     const key = await crypto.subtle.importKey(
       'raw',
-      encoder.encode(getProxySessionSecret()),
+      encoder.encode(proxySecret),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['verify']
@@ -196,14 +196,13 @@ async function verifySessionCookieInProxy(
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  const host =
-    request.headers.get('x-forwarded-host') ||
-    request.headers.get('host') ||
-    request.nextUrl.hostname ||
-    '';
+  const host = (request.headers.get('host') || request.nextUrl.hostname || '')
+    .split(':')[0]
+    .trim()
+    .toLowerCase();
 
   // 1. Canonical domain enforcement: Redirect legacy Vercel staging domains to https://www.officex.pro
-  if (host.includes('office-x-black.vercel.app') || host.includes('office-x-cleanassets-projects.vercel.app')) {
+  if (host === 'office-x-black.vercel.app' || host === 'office-x-cleanassets-projects.vercel.app') {
     const canonicalUrl = new URL(`https://www.officex.pro${pathname}${search}`);
     return NextResponse.redirect(canonicalUrl, 301);
   }
@@ -224,11 +223,9 @@ export async function proxy(request: NextRequest) {
   }
 
   // 5. Read server auth cookies & verify signed session token
-  const authCookie = request.cookies.get('officex_auth');
-  const sessionCookie = request.cookies.get('officex_session_active');
   const rawSessionToken = request.cookies.get('officex_session_token')?.value;
   const verifiedToken = await verifySessionCookieInProxy(rawSessionToken);
-  const isAuth = Boolean(verifiedToken) || authCookie?.value === '1' || sessionCookie?.value === '1';
+  const isAuth = Boolean(verifiedToken);
 
   const cookieRoleRaw =
     request.cookies.get('officex_role_key')?.value ||
@@ -237,19 +234,19 @@ export async function proxy(request: NextRequest) {
   const signedRoleKey = verifiedToken
     ? (verifiedToken.isSuperAdmin ? 'super_admin' : normalizeRoleKey(verifiedToken.roleKey))
     : null;
+  const requestedCookieRole = cookieRoleRaw ? normalizeRoleKey(cookieRoleRaw) : '';
+  const safeCookieRole = requestedCookieRole === 'super_admin' ? 'owner' : requestedCookieRole;
   const activeRoleKey = signedRoleKey
     ? (isRestrictedDelegatedRole(signedRoleKey) || verifiedToken?.isSuperAdmin
         ? signedRoleKey
-        : normalizeRoleKey(cookieRoleRaw || signedRoleKey))
-    : normalizeRoleKey(cookieRoleRaw || 'owner');
+        : (safeCookieRole || signedRoleKey))
+    : 'owner';
 
   // 6. Admin pages: require auth + admin role
   if (pathname.startsWith('/admin') && pathname !== '/admin/login') {
     const roleCookie = request.cookies.get('officex_role');
     const adminCookie = request.cookies.get('officex_admin');
-    const isAdmin = verifiedToken
-      ? verifiedToken.isSuperAdmin
-      : (roleCookie?.value === 'super_admin' || adminCookie?.value === '1');
+    const isAdmin = Boolean(verifiedToken?.isSuperAdmin);
 
     if (!isAuth || !isAdmin) {
       const loginUrl = new URL('/admin/login', request.url);
@@ -263,9 +260,7 @@ export async function proxy(request: NextRequest) {
   if (pathname.startsWith('/api/admin')) {
     const roleCookie = request.cookies.get('officex_role');
     const adminCookie = request.cookies.get('officex_admin');
-    const isAdmin = verifiedToken
-      ? verifiedToken.isSuperAdmin
-      : (roleCookie?.value === 'super_admin' || adminCookie?.value === '1');
+    const isAdmin = Boolean(verifiedToken?.isSuperAdmin);
 
     if (!isAuth || !isAdmin) {
       return NextResponse.json(

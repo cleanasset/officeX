@@ -3,11 +3,16 @@ import { db } from "@/db";
 import { property, contract, occupant, space, building, organizations, invoice, invoices, contractCharge, contractDocument } from "@/db/schema";
 import { deactivateOrphanedPropertyOccupants } from "@/lib/rent-roll/deactivate-property-occupants";
 import { eq, desc, sql, or, and, inArray } from "drizzle-orm";
+import { requireAdmin } from "@/lib/api-auth-guard";
+import { validateCsrf } from "@/lib/csrf";
+import { buildAdminDirectoryData } from "@/lib/admin-platform-directory";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
     // 1. Fetch SaaS Properties (query property table directly to guarantee full coverage)
     let rawProps: any[] = [];
     try {
@@ -47,18 +52,18 @@ export async function GET(request: NextRequest) {
       }
       return {
         ...p,
-        ownershipType: meta.ownership_type || "Direct Institutional SPV",
+        ownershipType: meta.ownership_type || "Standard Portfolio",
         spvName: meta.spv_name || p.name,
-        pan: meta.pan || "AAACP1234F",
-        cin: meta.cin || "U70109DL2018PTC123456",
-        gstin: meta.gstin || "07AAACP1234F1Z5",
-        contactName: meta.contact_name || "Head of Asset Operations",
-        contactPhone: meta.contact_phone || "+91 98111 22233",
-        fitoutCondition: meta.fitout_condition || "Grade-A Warm Shell",
+        pan: meta.pan || "Not Provided",
+        cin: meta.cin || "—",
+        gstin: meta.gstin || "Not Provided",
+        contactName: meta.contact_name || "—",
+        contactPhone: meta.contact_phone || "—",
+        fitoutCondition: meta.fitout_condition || "Standard",
         verificationStatus: meta.verification_status || "verified",
-        verificationRemarks: meta.verification_remarks || "Verified & Validated Institutional Commercial Asset",
+        verificationRemarks: meta.verification_remarks || "Active Portfolio Asset",
         verifiedAt: meta.verified_at || p.createdAt,
-        verifiedBy: meta.verified_by || "Master Sovereign Admin",
+        verifiedBy: meta.verified_by || "Super Admin",
         pendingDeletion: Boolean(meta.pending_deletion),
         deletionRequestedBy: meta.requested_by || null,
         deletionRequestedAt: meta.requested_at || null,
@@ -388,69 +393,9 @@ export async function GET(request: NextRequest) {
     const totalCollectedVal = invoiceList.reduce((sum, i) => sum + i.paidAmount, 0);
     const totalOutstandingVal = invoiceList.reduce((sum, i) => sum + i.balanceDue, 0);
 
-    const enrichedOrgRows = orgRows.map((org: any, index: number) => {
-      const isMaster = org.id === 'a411dd64-65db-462d-8eef-336f9768f44d' || String(org.name || "").toLowerCase().includes("prestige");
-      const isGrowth = !isMaster && index % 2 === 0;
-
-      const planTier = isMaster
-        ? "Enterprise Institutional Tier"
-        : isGrowth
-        ? "Commercial Growth Tier"
-        : "Professional Portfolio Tier";
-
-      const billingCycle = isMaster || index % 2 === 0 ? "Annual Prepaid" : "Monthly Recurring";
-      const annualAmount = isMaster ? 479988 : isGrowth ? 179988 : 59988;
-      const monthlyAmount = isMaster ? 39999 : isGrowth ? 14999 : 4999;
-      const amountPaid = billingCycle === "Annual Prepaid" ? annualAmount : monthlyAmount;
-
-      const startDate = org.createdAt ? new Date(org.createdAt).toISOString().split('T')[0] : "2026-04-01";
-      const sDate = new Date(startDate);
-      const eDate = new Date(sDate);
-      eDate.setFullYear(eDate.getFullYear() + 1);
-      const expiryDate = eDate.toISOString().split('T')[0];
-
-      const now = new Date();
-      const daysRemaining = Math.max(0, Math.ceil((eDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
-      const cleanSlug = String(org.slug || org.name || "ORG").replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toUpperCase();
-      const invoiceNumber = `INV-SUB-2026-${cleanSlug}-${String(index + 1).padStart(3, '0')}`;
-      const paymentMethod = billingCycle === "Annual Prepaid"
-        ? "Corporate NetBanking / NEFT RTGS"
-        : "Razorpay Corporate Mandate (Auto-Debit)";
-
-      const licensedCapacitySqft = isMaster
-        ? "Up to 5,000,000 Sq.Ft"
-        : isGrowth
-        ? "Up to 1,500,000 Sq.Ft"
-        : "Up to 500,000 Sq.Ft";
-
-      return {
-        ...org,
-        subscriptionStatus: org.subscription_status || org.subscriptionStatus || "active",
-        planTier,
-        billingCycle,
-        amountPaid,
-        annualAmount,
-        monthlyAmount,
-        currency: "INR",
-        startDate,
-        expiryDate,
-        daysRemaining,
-        paymentStatus: (org.subscription_status || org.subscriptionStatus) === "suspended" ? "Suspended / Unpaid" : "Paid & Invoiced",
-        paymentMethod,
-        invoiceNumber,
-        licensedCapacitySqft,
-        licensedModules: [
-          "Rent Roll 39-Point Canonical Schedule",
-          "Automated Invoicing & Collections Engine",
-          "CAM Pooling & Year-End True-Up Ledger",
-          "Smart Submetering & Utility Splitter",
-          "CAFM & PPM Work Orders",
-          "Visitor & Access Compliance Passes"
-        ],
-        pan: org.pan || `AAAC${cleanSlug.slice(0, 4)}1F`,
-        gstin: org.gstin || `07AAAC${cleanSlug.slice(0, 4)}1F1Z5`,
-      };
-    });
+    // Enrich organizations from live PostgreSQL subscriptions, entitlements & billing entities (zero fake tiers/365-day fabrication)
+    const dirData = await buildAdminDirectoryData();
+    const enrichedOrgRows = dirData.organizations;
 
     const contractRevisions = enrichedContracts
       .filter((c) => c.agreementRevision && c.agreementRevision.status && c.agreementRevision.status !== "none")
@@ -516,6 +461,13 @@ export async function GET(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
+
     const body = await request.json();
     const { action, id, ids, status, remarks } = body;
 

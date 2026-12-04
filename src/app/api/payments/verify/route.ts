@@ -1,10 +1,19 @@
 import { NextResponse } from "next/server";
-import crypto from "crypto";
+import { isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
+import { verifyRazorpayTransaction } from "@/lib/subscription-billing";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const body = await request.json();
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body;
 
@@ -15,27 +24,15 @@ export async function POST(request: Request) {
       );
     }
 
-    const key_secret = process.env.RAZORPAY_KEY_SECRET;
-    if (!key_secret) {
-      return NextResponse.json(
-        { error: "RAZORPAY_KEY_SECRET is not configured on the server." },
-        { status: 500 }
-      );
-    }
+    const verify = await verifyRazorpayTransaction({
+      orderId: String(razorpay_order_id),
+      paymentId: String(razorpay_payment_id),
+      signature: String(razorpay_signature),
+    });
 
-    // Verify cryptographic signature using HMAC SHA256
-    const generatedSignature = crypto
-      .createHmac("sha256", key_secret)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest("hex");
-
-    if (generatedSignature !== razorpay_signature) {
-      console.error("Razorpay signature mismatch:", {
-        expected: generatedSignature,
-        received: razorpay_signature,
-      });
+    if (!verify.verified) {
       return NextResponse.json(
-        { error: "Payment verification failed — invalid signature" },
+        { error: verify.error || "Payment verification failed" },
         { status: 400 }
       );
     }
@@ -43,8 +40,11 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         verified: true,
-        paymentId: razorpay_payment_id,
-        orderId: razorpay_order_id,
+        paymentId: verify.paymentId,
+        orderId: verify.orderId,
+        amount_inr: verify.amountInr,
+        currency: verify.currency,
+        method: verify.method,
         message: "Payment verified successfully",
       },
       { status: 200 }

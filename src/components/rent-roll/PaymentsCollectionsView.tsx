@@ -435,7 +435,7 @@ export default function PaymentsCollectionsView({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-lg font-bold tracking-tight text-white">
-                  Payments & Collections (§5.9, §5.13, §4.10)
+                  Payments & Collections
                 </h2>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/30 text-teal-200 border border-teal-400/30">
                   PHASE P3 LIVE
@@ -516,7 +516,7 @@ export default function PaymentsCollectionsView({
               }`}
             >
               <Ban className="w-4 h-4 text-rose-600" />
-              Write-Off & Bad Debt (§5.9)
+              Write-Off & Bad Debt
             </button>
           </div>
 
@@ -526,7 +526,7 @@ export default function PaymentsCollectionsView({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-semibold shadow-xs transition"
             >
               <Plus className="w-3.5 h-3.5" />
-              Record Payment (RR-PAY-01)
+              Record Payment
             </button>
           )}
         </div>
@@ -646,7 +646,7 @@ export default function PaymentsCollectionsView({
                                 onClick={() => openAllocationModal(p)}
                                 className="px-2.5 py-1 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-md text-[11px] font-semibold transition"
                               >
-                                Allocate (§5.9)
+                                Allocate
                               </button>
                               {p.is_matched && (
                                 <a
@@ -730,7 +730,7 @@ export default function PaymentsCollectionsView({
                 <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
                   <div className="px-4 py-3 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
                     <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                      Occupant Arrears Ledger & Aging Buckets (§5.13)
+                      Occupant Arrears Ledger & Aging Buckets
                     </h3>
                     <span className="text-[11px] text-slate-500 font-medium">
                       As of {agingData.as_of_date}
@@ -868,7 +868,7 @@ export default function PaymentsCollectionsView({
                   <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h4 className="text-xs font-bold text-amber-900 uppercase">Collections Trigger Matrix (§5.9)</h4>
+                  <h4 className="text-xs font-bold text-amber-900 uppercase">Collections Trigger Matrix</h4>
                   <p className="text-xs text-amber-800 mt-0.5">
                     Automated escalation alerts trigger at 1, 7, 30, 60, and 90+ days past due. Dispatches branded emails via Resend.
                   </p>
@@ -990,7 +990,7 @@ export default function PaymentsCollectionsView({
                   <Ban className="w-5 h-5" />
                 </div>
                 <div>
-                  <h4 className="text-xs font-bold text-rose-900 uppercase">Bad Debt Write-Off Engine (§5.9)</h4>
+                  <h4 className="text-xs font-bold text-rose-900 uppercase">Bad Debt Write-Off Engine</h4>
                   <p className="text-xs text-rose-800 mt-0.5">
                     Irrecoverable balances can be submitted by AR Managers for Approver sign-off. Approved write-offs generate negative credit notes and zero the outstanding balance.
                   </p>
@@ -1041,7 +1041,7 @@ export default function PaymentsCollectionsView({
                             onClick={() => handleApproveWriteoff(inv.id)}
                             className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white rounded-md text-xs font-semibold shadow-xs transition"
                           >
-                            Approve Write-Off (§5.9)
+                            Approve Write-Off
                           </button>
                         </td>
                       </tr>
@@ -1059,14 +1059,14 @@ export default function PaymentsCollectionsView({
           </div>
         )}
 
-        {/* Modal: Record Payment (RR-PAY-01) */}
+        {/* Modal: Record Payment */}
         {recordModalOpen && (
           <div className="fixed inset-0 z-60 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
             <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95">
               <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
                 <div className="flex items-center gap-2">
                   <Plus className="w-4 h-4 text-teal-400" />
-                  <h3 className="text-sm font-bold">Record Payment (RR-PAY-01)</h3>
+                  <h3 className="text-sm font-bold">Record Payment</h3>
                 </div>
                 <button
                   onClick={() => setRecordModalOpen(false)}
@@ -1481,7 +1481,7 @@ export default function PaymentsCollectionsView({
               <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-rose-950 text-white">
                 <h3 className="text-sm font-bold flex items-center gap-2">
                   <Ban className="w-4 h-4 text-rose-300" />
-                  Request Bad Debt Write-Off (§5.9)
+                  Request Bad Debt Write-Off
                 </h3>
                 <button onClick={() => setWriteoffInvoice(null)} className="text-white/80 hover:text-white">
                   <X className="w-4 h-4" />

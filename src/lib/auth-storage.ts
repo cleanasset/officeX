@@ -169,7 +169,6 @@ export function getClientAuthHeaders(): Record<string, string> {
 const SUPER_ADMIN_EMAILS = new Set([
   "admin@gmail.com",
   "medistationlifecare@gmail.com",
-  "admin@officex.pro",
 ]);
 
 /**

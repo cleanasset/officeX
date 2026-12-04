@@ -223,7 +223,7 @@ export default function EnergyAndUtilityDashboard() {
 
           {readings.length === 0 ? (
             <div className="py-12 text-center text-xs text-gray-400">
-              No physical/virtual sub-meters registered for this cycle. Configure in S-65 Master.
+              No physical/virtual sub-meters registered for this cycle. Configure in Settings Master.
             </div>
           ) : (
             <div className="overflow-x-auto">

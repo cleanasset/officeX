@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, occupant, property, space, auditLogs } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolvePropertyRightsForScope, resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { validateCsrf } from "@/lib/csrf";
 import { sendInvoiceNotificationEmail } from "@/lib/email-service";
-import { eq, and } from "drizzle-orm";
+import { getOrgHostBooksConfig, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
+import { eq, and, inArray, sql } from "drizzle-orm";
 
 /**
  * POST /api/invoices/[id]/send
@@ -14,18 +17,60 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant" || auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
 
-    // 1. Fetch invoice
+    // 1. Fetch invoice strictly within authorized org scope
     const [inv] = await db
       .select()
       .from(invoice)
-      .where(eq(invoice.id, id));
+      .where(
+        and(
+          eq(invoice.id, id),
+          auth.isSuperAdmin ? sql`1=1` : inArray(invoice.org_id, allowedOrgIds)
+        )
+      );
 
     if (!inv) {
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
+    }
+
+    if (
+      !auth.isSuperAdmin &&
+      !scope.canAccessPropertyRecord({ recordOrgId: inv.org_id, propertyId: inv.property_id })
+    ) {
+      return NextResponse.json({ error: "Forbidden: Cross-organization invoice send denied" }, { status: 403 });
+    }
+
+    const pmRights = resolvePropertyRightsForScope(scope, {
+      propertyId: inv.property_id,
+      recordOrgId: inv.org_id,
+      isSuperAdmin: auth.isSuperAdmin,
+    });
+    if (pmRights?.monthlyInvoicing === "restricted") {
+      return NextResponse.json(
+        { error: "Restricted: Monthly Invoicing & dispatch is disabled by the Property Owner." },
+        { status: 403 }
+      );
+    }
+    if (pmRights?.monthlyInvoicing === "draft_only" && inv.status === "draft") {
+      return NextResponse.json(
+        { error: "Draft Only: Owner approval is required before sending draft invoices." },
+        { status: 403 }
+      );
     }
 
     // 2. Fetch occupant details
@@ -55,7 +100,7 @@ export async function POST(
     }
 
     // 3. Dispatch official email via SMTP
-    const invoiceDateStr = inv.invoice_date ? String(inv.invoice_date).split("T")[0] : new Date().toISOString().split("T")[0];
+    const invoiceDateStr = inv.invoice_date ? String(inv.invoice_date).split("T")[0] : new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     const dueDateStr = inv.due_date ? String(inv.due_date).split("T")[0] : (() => {
       const d = new Date(invoiceDateStr);
       d.setDate(d.getDate() + 10);
@@ -98,6 +143,31 @@ export async function POST(
     } catch (e) {
       // safe fallback
     }
+
+    try {
+      if (inv.org_id) {
+        const hbCfg = await getOrgHostBooksConfig(inv.org_id);
+        if (hbCfg.enabled && hbCfg.auto_sync && hbCfg.api_base_url) {
+          await pushHostBooksEvent({
+            orgId: inv.org_id,
+            eventType: "invoice.issued",
+            forceCfg: hbCfg,
+            payload: {
+              invoice_id: inv.id,
+              invoice_number: inv.invoice_number,
+              invoice_date: invoiceDateStr,
+              due_date: dueDateStr,
+              recipient_email: recipientEmail,
+              sac_code: "997212",
+              subtotal: Number(inv.subtotal || 0),
+              gst_amount: Number(inv.gst_amount || 0),
+              gross_total: Number(inv.gross_total || 0),
+              status: inv.status === "draft" ? "issued" : inv.status,
+            },
+          });
+        }
+      }
+    } catch {}
 
     return NextResponse.json({
       success: true,

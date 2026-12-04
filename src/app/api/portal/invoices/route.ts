@@ -24,6 +24,9 @@ import { eq, and, sql, desc, inArray, or, ilike } from "drizzle-orm";
 export async function GET(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
+    if (!auth.isAuthenticated) {
+      return NextResponse.json({ error: "Unauthorized: Sign in required." }, { status: 401 });
+    }
     const { searchParams } = new URL(req.url);
 
     const statusFilter = searchParams.get("status") || "all";

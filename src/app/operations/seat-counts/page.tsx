@@ -282,7 +282,7 @@ export default function SeatCountsPage() {
         <div className="flex items-center gap-2.5">
           <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
           <div>
-            <span className="font-black">Alert AL-14 (Day-25 Billing Cutoff):</span> Flex contracts cannot be billed until seat counts are approved by Finance Checker. Unapproved counts block the billing run.
+            <span className="font-black">Billing Cutoff Reminder (25th):</span> Flex contracts cannot be billed until seat counts are approved by Finance Checker. Unapproved counts block the billing run.
           </div>
         </div>
         <div className="text-[11px] font-mono font-bold bg-amber-100 text-amber-800 px-3 py-1 rounded-full border border-amber-200 self-start sm:self-auto">

@@ -1,97 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminPool } from "@/lib/admin-db";
 import { requireAdmin } from "@/lib/api-auth-guard";
+import { validateCsrf } from "@/lib/csrf";
+import { TABLE_CATEGORIES } from "@/lib/admin-db-categories";
 
-// Core tables categorization for clean UI grouping
-export const TABLE_CATEGORIES: Record<string, string[]> = {
-  "Marketplace": [
-    "marketplace_listings",
-    "marketplace_deals",
-    "marketplace_enquiries",
-    "marketplace_owners",
-    "marketplace_site_visits"
-  ],
-  "Rent Roll & Properties": [
-    "property",
-    "properties",
-    "building",
-    "buildings",
-    "space",
-    "spaces",
-    "floors",
-    "seat_counts",
-    "seat_inventories"
-  ],
-  "Leases & Contracts": [
-    "contract",
-    "contracts",
-    "leases",
-    "lease_units",
-    "lease_notices",
-    "rent_steps",
-    "contract_charges",
-    "contract_clauses",
-    "contract_documents",
-    "deal",
-    "deals"
-  ],
-  "Billing & Invoices": [
-    "invoices",
-    "invoice_line",
-    "payment",
-    "payments",
-    "payment_allocations",
-    "deposit_transactions",
-    "collections",
-    "billing_runs",
-    "billing_entities",
-    "billing_entity"
-  ],
-  "FM & Operations": [
-    "rfqs",
-    "quotations",
-    "work_orders",
-    "ppm_tasks",
-    "assets",
-    "helpdesk_tickets",
-    "task",
-    "kyc_cases"
-  ],
-  "CAM & Utilities": [
-    "cam_pools",
-    "cam_pool_costs",
-    "meters",
-    "meter_readings",
-    "utility_metrics",
-    "tariffs"
-  ],
-  "Compliance & Visitors": [
-    "visitors",
-    "visits",
-    "compliance_certificates",
-    "compliance_obligations",
-    "cm_incidents",
-    "cm_permits",
-    "cm_risks",
-    "vc_visitors",
-    "vc_visits"
-  ],
-  "Users & Organizations": [
-    "users",
-    "organizations",
-    "organization",
-    "organization_memberships",
-    "vendor_profiles",
-    "broker_profiles",
-    "owner_profiles"
-  ],
-  "Platform Pricing & Settings": [
-    "pricing_plans",
-    "tariffs",
-    "system_kv_store",
-    "rent_roll_configurations"
-  ]
-};
+const SENSITIVE_COLUMNS = new Set(["password_hash", "passwordhash", "password"]);
+
+function sanitizeDbRow<T extends Record<string, any>>(row: T): T {
+  const clone: Record<string, any> = { ...row };
+  for (const key of Object.keys(clone)) {
+    if (SENSITIVE_COLUMNS.has(key.toLowerCase())) {
+      clone[key] = "[REDACTED]";
+    }
+  }
+  return clone as T;
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -158,6 +81,14 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: "Row ID is required" }, { status: 400 });
       }
 
+      const validPkRes = await pool.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+        [tableName, pkCol]
+      );
+      if (validPkRes.rows.length === 0) {
+        return NextResponse.json({ error: `Invalid primary key column '${pkCol}'` }, { status: 400 });
+      }
+
       // Safe parameterized query
       const rowRes = await pool.query(
         `SELECT * FROM "${tableName}" WHERE "${pkCol}"::text = $1 LIMIT 1`,
@@ -171,7 +102,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({
         success: true,
         table: tableName,
-        row: rowRes.rows[0],
+        row: sanitizeDbRow(rowRes.rows[0]),
       });
     }
 
@@ -257,7 +188,7 @@ export async function GET(request: NextRequest) {
       table: tableName,
       primaryKey,
       columns,
-      rows: rowsRes.rows,
+      rows: rowsRes.rows.map(sanitizeDbRow),
       pagination: {
         total,
         page,
@@ -276,6 +207,10 @@ export async function GET(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
     const guard = requireAdmin(request);
     if (guard.error) return guard.error;
 
@@ -306,6 +241,9 @@ export async function PUT(request: NextRequest) {
       [table]
     );
     const validColMap = new Map(colsRes.rows.map((c) => [c.column_name, c.data_type]));
+    if (!validColMap.has(primaryKeyCol)) {
+      return NextResponse.json({ error: `Invalid primary key column '${primaryKeyCol}'` }, { status: 400 });
+    }
 
     // Build update assignments safely
     const setClauses: string[] = [];
@@ -313,8 +251,8 @@ export async function PUT(request: NextRequest) {
     let paramIdx = 1;
 
     for (const [key, rawVal] of Object.entries(data)) {
-      if (key === primaryKeyCol || !validColMap.has(key)) {
-        continue; // Skip primary key or non-existent columns
+      if (key === primaryKeyCol || !validColMap.has(key) || SENSITIVE_COLUMNS.has(key.toLowerCase())) {
+        continue; // Skip primary key, sensitive credentials, or non-existent columns
       }
 
       const colType = validColMap.get(key);
@@ -357,7 +295,7 @@ export async function PUT(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      updatedRecord: updateRes.rows[0],
+      updatedRecord: sanitizeDbRow(updateRes.rows[0]),
       message: `Successfully updated record ${id} in ${table}`,
     });
   } catch (err: any) {
@@ -371,6 +309,10 @@ export async function PUT(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
     const guard = requireAdmin(request);
     if (guard.error) return guard.error;
 
@@ -390,6 +332,14 @@ export async function DELETE(request: NextRequest) {
 
     if (verifyTable.rows.length === 0) {
       return NextResponse.json({ error: `Table '${table}' not found` }, { status: 404 });
+    }
+
+    const validPkRes = await pool.query(
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+      [table, primaryKeyCol]
+    );
+    if (validPkRes.rows.length === 0) {
+      return NextResponse.json({ error: `Invalid primary key column '${primaryKeyCol}'` }, { status: 400 });
     }
 
     const deleteRes = await pool.query(

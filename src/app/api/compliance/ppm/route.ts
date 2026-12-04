@@ -1,12 +1,22 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getComplianceDb, saveComplianceDb } from "@/lib/compliance-engine";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const { searchParams } = new URL(req.url);
     const category = searchParams.get("category");
 
-    const db = getComplianceDb();
+    const db = await getComplianceDb(auth.orgId);
     let schedule = db.ppmSchedule;
 
     if (category && category !== "All") {
@@ -52,17 +62,28 @@ export async function GET(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const body = await req.json();
     const { assetId, week, status } = body;
 
-    const db = getComplianceDb();
+    const db = await getComplianceDb(auth.orgId);
     const assetIndex = db.ppmSchedule.findIndex(a => a.assetId === assetId);
     if (assetIndex === -1) {
       return NextResponse.json({ error: "Asset not found" }, { status: 404 });
     }
 
     db.ppmSchedule[assetIndex].schedule[week] = status;
-    saveComplianceDb(db);
+    await saveComplianceDb(auth.orgId, db);
 
     return NextResponse.json({ success: true, asset: db.ppmSchedule[assetIndex] });
   } catch (error: any) {

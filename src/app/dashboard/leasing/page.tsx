@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState } from "react";
 import Link from "next/link";
 import {
@@ -70,10 +72,10 @@ interface ExpiryBucket {
     try {
       setLoading(true);
       const [dealsRes, spacesRes, expiryRes, propsRes] = await Promise.all([
-        fetch("/api/deals").catch(() => null),
-        fetch("/api/rent-roll/spaces").catch(() => null),
-        fetch("/api/rent-roll/expiry-pipeline").catch(() => null),
-        fetch("/api/rent-roll/properties").catch(() => null),
+        fetch("/api/deals", { headers: getClientAuthHeaders() }).catch(() => null),
+        fetch("/api/rent-roll/spaces", { headers: getClientAuthHeaders() }).catch(() => null),
+        fetch("/api/rent-roll/expiry-pipeline", { headers: getClientAuthHeaders() }).catch(() => null),
+        fetch("/api/rent-roll/properties", { headers: getClientAuthHeaders() }).catch(() => null),
       ]);
 
       if (propsRes && propsRes.ok) {
@@ -178,7 +180,7 @@ interface ExpiryBucket {
     if (st) {
       await fetch(`/api/deals/${dealId}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ deal_stage: st.dbStage }),
       }).catch(() => {});
     }
@@ -191,7 +193,7 @@ interface ExpiryBucket {
         <div>
           <div className="flex items-center gap-2">
             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 uppercase tracking-wider">
-              §S-04 Wireframe Spec
+              Leasing Console
             </span>
             <span className="text-xs text-slate-500 font-medium">
               Commercial Deal Pipeline & Vacancy Optimization
@@ -230,7 +232,7 @@ interface ExpiryBucket {
             className="px-3.5 py-1.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-bold shadow-sm shadow-[#0F8B7D]/20 transition-all flex items-center gap-1.5 cursor-pointer"
           >
             <Plus size={14} />
-            <span>New Deal (§4.7A)</span>
+            <span>New Deal</span>
           </button>
         </div>
       </div>
@@ -245,7 +247,7 @@ interface ExpiryBucket {
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
-                  §2.6 Clean Workspace
+                  Clean Workspace
                 </span>
                 <h3 className="text-sm font-bold text-slate-900">Zero Active Leasing Pipeline Deals</h3>
               </div>
@@ -260,7 +262,7 @@ interface ExpiryBucket {
               className="px-4 py-2 bg-[#0F8B7D] hover:bg-[#0c7367] text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Plus size={14} />
-              <span>New Deal Enquiry (§4.7A)</span>
+              <span>New Deal Enquiry</span>
             </button>
             <Link
               href="/properties/registry"
@@ -331,7 +333,7 @@ interface ExpiryBucket {
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Calendar size={16} className="text-amber-600" />
-              <span>Expiry Pipeline & Upcoming Contract Rollovers (§S-24)</span>
+              <span>Expiry Pipeline & Upcoming Contract Rollovers</span>
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
               Contracts approaching expiry grouped by lead time windows for renewal outreach.
@@ -378,7 +380,7 @@ interface ExpiryBucket {
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <TrendingUp size={16} className="text-[#0F8B7D]" />
-              <span>Deals Pipeline Kanban Board (§4.7A Deal-to-Contract)</span>
+              <span>Deals Pipeline Kanban Board (Deal-to-Contract)</span>
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
               Move deals across stages from initial Enquiry to Won lease agreement without manual re-keying.
@@ -479,7 +481,7 @@ interface ExpiryBucket {
               Vacant & Reserved Commercial Space Inventory
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Days vacant and prospective deals linked. Note: Arrears indicator shows Yes/No flag only per §S-04 security rules.
+              Days vacant and prospective deals linked. Note: Arrears indicator shows Yes/No flag only per privacy controls.
             </p>
           </div>
           <span className="text-xs text-slate-500">{vacantSpaces.length} Available Plates</span>
@@ -559,7 +561,7 @@ interface ExpiryBucket {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-fadeIn">
           <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-slate-200">
             <h3 className="text-lg font-black text-slate-900">
-              Create New Leasing Pipeline Deal (§4.7A)
+              Create New Leasing Pipeline Deal
             </h3>
             <p className="text-xs text-slate-500 mt-1 mb-4">
               Enter prospective occupant terms. Converts to contract upon LOI execution.

@@ -33,7 +33,7 @@ export default function VisitorManagementConsole({
   );
 
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
-  const [selectedProperty, setSelectedProperty] = useState(defaultProperty);
+  const [selectedProperty, setSelectedProperty] = useState(defaultProperty || "Main Office");
   const [searchTerm, setSearchTerm] = useState("");
   const [availableTenants, setAvailableTenants] = useState<{ id: string; name: string }[]>([]);
   
@@ -44,7 +44,7 @@ export default function VisitorManagementConsole({
   useEffect(() => {
     async function loadSub() {
       try {
-        const res = await fetch("/api/vc/subscription/status");
+        const res = await fetch("/api/vc/subscription/status", { headers: getClientAuthHeaders() });
         if (res.ok) {
           const data = await res.json();
           if (data.visitorEntitlements) {
@@ -108,16 +108,84 @@ export default function VisitorManagementConsole({
     setTimeout(() => setToast(null), 4000);
   };
 
+  const mapApiVisitToConsole = (r: any) => ({
+    id: r.visitId || r.id,
+    visitId: r.visitId || r.id,
+    visitorName: r.name || r.visitorName || "Guest",
+    company: r.company || "Independent",
+    mobile: r.mobile || "",
+    email: r.email || null,
+    visitorType: r.visitorType || "guest",
+    hostName: r.hostName || "Reception Desk",
+    tenantName: r.tenantName || "General Office",
+    purpose: r.purpose || "Meeting",
+    visitStart: r.visitStart,
+    visitEnd: r.visitEnd,
+    approvalStatus: r.approvalStatus || "auto_approved",
+    status: r.status === "scheduled" ? (r.approvalStatus === "pending" ? "pending_approval" : "pre_registered") : r.status,
+    zone: r.floor || r.zoneId || "Main Lobby",
+    passId: r.passNumber || r.passId || "",
+    qrToken: r.qrToken || r.passNumber || "",
+    riskLevel: r.riskLevel || "low",
+    vehicle: r.vehicleReg || r.vehicle || null,
+    evacuationStatus: (r.evacuationStatus || "UNACCOUNTED").toUpperCase(),
+    checkinAt: r.checkinAt,
+    checkoutAt: r.checkoutAt,
+    isOverstay: Boolean(r.isOverstay),
+    deliveryStatus: r.deliveryStatus || null,
+  });
+
   const fetchVisits = async () => {
     try {
       setIsLoading(true);
-      const res = await fetch(`/api/v1/visits?search=${encodeURIComponent(searchTerm)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.visits) setVisitsList(data.visits);
-        if (data.watchlist) setWatchlistEntries(data.watchlist);
-        if (data.summary && typeof data.summary.emergencyActive === "boolean") {
-          setActiveEmergencyAlert(data.summary.emergencyActive);
+      const headers = getClientAuthHeaders();
+      const [visRes, wlRes, emRes] = await Promise.all([
+        fetch(`/api/vc/visitors?search=${encodeURIComponent(searchTerm)}`, { headers }),
+        fetch(`/api/vc/visitors/watchlist`, { headers }),
+        fetch(`/api/vc/visitors/emergency`, { headers }),
+      ]);
+
+      const evacStatusMap = new Map<string, string>();
+      if (emRes.ok) {
+        const emJson = await emRes.json();
+        if (typeof emJson.emergencyActive === "boolean") {
+          setActiveEmergencyAlert(emJson.emergencyActive);
+        }
+        if (Array.isArray(emJson.occupants)) {
+          for (const occ of emJson.occupants) {
+            evacStatusMap.set(occ.visitId, String(occ.evacuationStatus || "inside").toUpperCase());
+          }
+        }
+      }
+
+      if (visRes.ok) {
+        const data = await visRes.json();
+        if (Array.isArray(data.data)) {
+          setVisitsList(
+            data.data.map((r: any) => {
+              const mapped = mapApiVisitToConsole(r);
+              const evac = evacStatusMap.get(mapped.id);
+              if (evac) mapped.evacuationStatus = evac === "INSIDE" ? "UNACCOUNTED" : evac;
+              return mapped;
+            })
+          );
+        }
+      }
+
+      if (wlRes.ok) {
+        const wlJson = await wlRes.json();
+        if (Array.isArray(wlJson.data)) {
+          setWatchlistEntries(
+            wlJson.data.map((w: any) => ({
+              id: w.id,
+              name: w.name,
+              identifier: w.mobile || w.email || w.identityReference || w.name,
+              reason: w.reason,
+              riskLevel: String(w.severity || "HIGH").toUpperCase(),
+              activeFrom: w.activeFrom ? String(w.activeFrom).split("T")[0] : "",
+              flaggedBy: w.createdBy || "Security Desk",
+            }))
+          );
         }
       }
     } catch (err) {
@@ -135,19 +203,28 @@ export default function VisitorManagementConsole({
       return;
     }
     try {
-      const res = await fetch("/api/v1/visits/watchlist", {
+      const ident = newWatchlist.identifier.trim();
+      const isEmail = ident.includes("@");
+      const res = await fetch("/api/vc/visitors/watchlist", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newWatchlist)
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          name: newWatchlist.name,
+          mobile: !isEmail ? ident : undefined,
+          email: isEmail ? ident : undefined,
+          identityReference: ident,
+          reason: newWatchlist.reason,
+          severity: newWatchlist.riskLevel.toLowerCase(),
+        }),
       });
       const data = await res.json();
-      if (res.ok) {
+      if (res.ok && data.success) {
         showToast("✓ Identity added to active security watchlist.", "success");
         setShowAddWatchlistModal(false);
         setNewWatchlist({ name: "", identifier: "", reason: "", riskLevel: "HIGH" });
         await fetchVisits();
       } else {
-        showToast(data.error || "Failed to add to watchlist", "error");
+        showToast(data.message || data.error || "Failed to add to watchlist", "error");
       }
     } catch (err: any) {
       showToast(err.message || "Failed to add to watchlist", "error");
@@ -156,8 +233,9 @@ export default function VisitorManagementConsole({
 
   const handleRemoveWatchlist = async (id: string) => {
     try {
-      const res = await fetch(`/api/v1/visits/watchlist?id=${encodeURIComponent(id)}`, {
-        method: "DELETE"
+      const res = await fetch(`/api/vc/visitors/watchlist?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: getClientAuthHeaders(),
       });
       if (res.ok) {
         showToast("Entry removed from watchlist.", "info");
@@ -236,42 +314,56 @@ export default function VisitorManagementConsole({
     }
 
     try {
-      const res = await fetch("/api/v1/visits", {
+      const res = await fetch("/api/vc/visitors", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          visitorName: form.visitorName.trim(),
+          name: form.visitorName.trim(),
           company: form.company.trim() || "Independent",
           visitorType: form.visitorType,
           mobile: form.mobile.trim(),
           email: form.email.trim() || null,
-          hostName: form.hostName,
-          tenantName: form.tenantName,
+          hostName: form.hostName || "Reception Desk",
+          tenantName: form.tenantName || "General Office",
           purpose: form.purpose,
           visitStart: new Date(form.visitStart).toISOString(),
           visitEnd: new Date(form.visitEnd).toISOString(),
-          accessZone: form.accessZone,
-          vehicleRegistration: form.vehicleRegistration || undefined,
+          floor: form.accessZone,
+          zoneId: form.accessZone,
+          vehicleReg: form.vehicleRegistration || undefined,
           requiresApproval: form.requiresApproval,
-          propertyId: "prop-001",
-          propertyName: selectedProperty
-        })
+          consentFlag: form.consentFlag,
+          propertyName: selectedProperty,
+        }),
       });
 
       const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || "Failed to register visitor", "error");
+      if (!res.ok || !data.success) {
+        showToast(data.message || data.error || "Failed to register visitor", "error");
         return;
       }
 
-      if (data.watchlistHit) {
+      if (data.data?.isWatchlisted) {
         showToast("🚨 SECURITY WARNING: Visitor is on active watchlist. Routed to Security Manager.", "error");
+      } else if (data.duplicateWarning) {
+        showToast(`${data.message} (${data.duplicateWarning})`, "info");
       } else {
         showToast(data.message || "🎉 Visitor pre-registered! Digital pass activated.", "success");
       }
 
-      if (data.visit) {
-        setSelectedVisitForBadge(data.visit);
+      if (data.data) {
+        setSelectedVisitForBadge({
+          id: data.data.visitId,
+          visitorName: form.visitorName.trim(),
+          company: form.company.trim() || "Independent",
+          hostName: form.hostName || "Reception Desk",
+          tenantName: form.tenantName || "General Office",
+          zone: form.accessZone,
+          passId: data.data.passNumber,
+          qrToken: data.data.qrToken,
+          visitStart: data.data.validFrom,
+          visitEnd: data.data.validTo,
+        });
       }
       await fetchVisits();
 
@@ -300,19 +392,25 @@ export default function VisitorManagementConsole({
   // Handle Reception Check-in (VC-04, V-008, BR-V04)
   const handleCheckIn = async (visitId: string) => {
     try {
-      const res = await fetch(`/api/v1/visits/${encodeURIComponent(visitId)}/checkin`, {
-        method: "POST"
+      const res = await fetch(`/api/vc/visitors/check-in`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          visitId,
+          checkinMethod: "reception",
+          accessPoint: "Main Lobby Speed-Gate #1",
+        }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || "Cannot check in visitor", "error");
+      if (!res.ok || !data.success) {
+        showToast(data.message || data.error || "Cannot check in visitor", "error");
         return;
       }
 
       setSpeedGateActive(true);
       setTimeout(() => setSpeedGateActive(false), 3000);
 
-      showToast(data.message || "✓ Checked in successfully. Gunnebo Speed-Gate Pulse Issued.", "success");
+      showToast(data.message || "✓ Checked in successfully. Speed-Gate Pulse Issued.", "success");
       setReceptionMatch(null);
       await fetchVisits();
     } catch (err: any) {
@@ -323,12 +421,18 @@ export default function VisitorManagementConsole({
   // Handle Checkout (VC-09, V-020, BR-V05)
   const handleCheckOut = async (visitId: string, manualReason?: string) => {
     try {
-      const res = await fetch(`/api/v1/visits/${encodeURIComponent(visitId)}/checkout`, {
-        method: "POST"
+      const res = await fetch(`/api/vc/visitors/checkout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          visitId,
+          checkoutNotes: manualReason || "Checked out via Console",
+          isManualOverride: Boolean(manualReason),
+        }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || "Cannot check out visitor", "error");
+      if (!res.ok || !data.success) {
+        showToast(data.message || data.error || "Cannot check out visitor", "error");
         return;
       }
       showToast(manualReason ? `Visitor checked out (${manualReason}).` : (data.message || "Visitor checked out. Badge returned."), "info");
@@ -339,21 +443,28 @@ export default function VisitorManagementConsole({
   };
 
   // Handle Host Approval Decision (VC-03, V-005, V-006, BR-V02)
-  const handleApprovalDecision = async (decision: "approved" | "rejected") => {
-    if (!selectedVisitForApproval) return;
+  const handleApprovalDecision = async (decision: "approved" | "rejected" | "waiting", explicitVisitId?: string) => {
+    const targetId = explicitVisitId || selectedVisitForApproval?.id;
+    if (!targetId) return;
     try {
-      const res = await fetch(`/api/v1/visits/${encodeURIComponent(selectedVisitForApproval.id)}/approve`, {
+      const res = await fetch(`/api/vc/visitors/approvals`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
+          visitId: targetId,
           decision,
-          approver: "Host Manager",
-          remarks: approvalDecisionReason || (decision === "approved" ? "Approved by Host" : "Declined by Host")
-        })
+          reason:
+            approvalDecisionReason ||
+            (decision === "approved"
+              ? "Approved by Host"
+              : decision === "waiting"
+              ? "Placed on hold in waiting room"
+              : "Declined by Host"),
+        }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || "Approval action failed", "error");
+      if (!res.ok || !data.success) {
+        showToast(data.message || data.error || "Approval action failed", "error");
         return;
       }
       showToast(data.message || `Visit ${decision} successfully.`, decision === "approved" ? "success" : "info");
@@ -367,17 +478,18 @@ export default function VisitorManagementConsole({
 
   // Handle Emergency Roll Call Status Toggle (VC-13, V-031, BR-V07)
   const handleToggleRollCallStatus = async (visitId: string, currentStatus?: string) => {
+    const nextStatus = currentStatus === "SAFE" ? "missing" : "safe";
     try {
-      const res = await fetch("/api/v1/visits/emergency", {
+      const res = await fetch("/api/vc/visitors/emergency", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          active: true,
-          markedSafeVisits: [visitId]
-        })
+          visitId,
+          evacuationStatus: nextStatus,
+        }),
       });
       if (res.ok) {
-        showToast(`Visitor status updated ${currentStatus ? `(was ${currentStatus})` : ""}`, "success");
+        showToast(`Visitor marked ${nextStatus.toUpperCase()}`, "success");
         await fetchVisits();
       }
     } catch (err: any) {
@@ -465,10 +577,10 @@ export default function VisitorManagementConsole({
               const next = !activeEmergencyAlert;
               setActiveEmergencyAlert(next);
               try {
-                await fetch("/api/v1/visits/emergency", {
+                await fetch("/api/vc/visitors/emergency", {
                   method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ active: next })
+                  headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                  body: JSON.stringify({ action: "toggle_emergency", active: next })
                 });
               } catch (e) {}
               if (next) {
@@ -723,7 +835,7 @@ export default function VisitorManagementConsole({
                     <Clock size={16} />
                   </div>
                   <div>
-                    <h3 className="text-xs font-black text-slate-900">Overstay Monitor (BR-V06)</h3>
+                    <h3 className="text-xs font-black text-slate-900">Overstay Monitor</h3>
                     <p className="text-[10px] text-slate-500">Auto-escalation for visitors exceeding validity.</p>
                   </div>
                 </div>
@@ -745,16 +857,39 @@ export default function VisitorManagementConsole({
                         <p className="text-[11px] text-amber-800 mt-0.5">Host: {v.hostName} · Zone: {v.zone}</p>
                         <div className="flex gap-2 mt-2">
                           <button
+                            type="button"
                             onClick={() => handleCheckOut(v.id, "Security Overstay Eviction")}
                             className="px-2 py-1 bg-amber-700 hover:bg-amber-800 text-white rounded-lg text-[10px] font-bold cursor-pointer"
                           >
                             Force Checkout
                           </button>
                           <button
-                            onClick={() => showToast(`SMS & WhatsApp ping sent to host ${v.hostName}.`, "info")}
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await fetch("/api/vc/visitors/extend", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                                  body: JSON.stringify({
+                                    visitId: v.id,
+                                    extraMinutes: 60,
+                                    reason: "Host approved +1h extension from desk monitor",
+                                  }),
+                                });
+                                const json = await res.json();
+                                if (res.ok && json.success) {
+                                  showToast(`✓ Visit extended by 60m for ${v.visitorName}.`, "success");
+                                  await fetchVisits();
+                                } else {
+                                  showToast(json.message || "Failed to extend visit", "error");
+                                }
+                              } catch {
+                                showToast("Failed to extend visit", "error");
+                              }
+                            }}
                             className="px-2 py-1 border border-amber-400 text-amber-900 hover:bg-amber-100 rounded-lg text-[10px] font-bold cursor-pointer"
                           >
-                            Ping Host
+                            +1h Extend
                           </button>
                         </div>
                       </div>
@@ -784,7 +919,7 @@ export default function VisitorManagementConsole({
             <div>
               <div className="flex items-center gap-2 mb-4">
                 <QrCode size={20} className="text-[#0F8B7D]" />
-                <h3 className="text-sm font-black text-slate-900">Scan Visitor QR / Pass Token (VC-04)</h3>
+                <h3 className="text-sm font-black text-slate-900">Scan Visitor QR / Pass Token</h3>
               </div>
               <p className="text-xs text-slate-500 mb-4">
                 Use front-desk optical barcode scanner or enter visitor phone number to verify and check in.
@@ -798,16 +933,57 @@ export default function VisitorManagementConsole({
                   className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-mono focus:outline-none focus:border-[#0F8B7D]"
                 />
                 <button
-                  onClick={() => {
-                    const match = visitsList.find(
-                      v => (v.passId && v.passId.toLowerCase().includes(scannedPassCode.trim().toLowerCase())) ||
-                           (v.mobile && v.mobile.includes(scannedPassCode.trim()))
-                    );
-                    if (match) {
-                      setReceptionMatch(match);
-                      showToast(`Match found: ${match.visitorName}`, "success");
-                    } else {
-                      showToast("No pre-registered visit matching code.", "error");
+                  type="button"
+                  onClick={async () => {
+                    const q = scannedPassCode.trim();
+                    if (!q) {
+                      showToast("Enter a pass number, QR token, or mobile number.", "error");
+                      return;
+                    }
+                    try {
+                      const res = await fetch(`/api/vc/visitors/verify?query=${encodeURIComponent(q)}`, {
+                        headers: getClientAuthHeaders()
+                      });
+                      const json = await res.json();
+                      if (!res.ok || !json.found) {
+                        setReceptionMatch(null);
+                        showToast(json.message || "No pre-registered visit matching code.", "error");
+                        return;
+                      }
+                      const d = json.data;
+                      const matchedVisit = {
+                        id: d.visitId,
+                        passId: d.passNumber || "",
+                        qrToken: d.qrToken || d.passNumber || "",
+                        visitorName: d.visitorName,
+                        visitorType: d.visitorType || "guest",
+                        company: d.visitorCompany || "Individual",
+                        mobile: d.visitorMobile || "",
+                        hostName: d.hostName || "Host",
+                        tenantName: d.tenantName || "Office",
+                        purpose: d.purpose || "Visit",
+                        visitStart: d.visitStart,
+                        visitEnd: d.visitEnd,
+                        status: d.status,
+                        approvalStatus: d.approvalStatus,
+                        zone: d.floor || d.zoneId || d.accessZone || "Main Lobby",
+                        accessZone: d.accessZone || d.floor || "Main Lobby",
+                        vehicleReg: d.vehicleReg || undefined,
+                        isWatchlisted: Boolean(d.isWatchlisted),
+                        isOverstay: Boolean(d.isOverstay),
+                        canCheckIn: Boolean(d.canCheckIn),
+                        clearanceReason: d.clearanceReason || undefined,
+                        contractorBlocked: Boolean(d.contractorBlocked),
+                        contractorBlockReason: d.contractorBlockReason || undefined,
+                      };
+                      setReceptionMatch(matchedVisit);
+                      if (!d.canCheckIn) {
+                        showToast(d.clearanceReason || d.contractorBlockReason || d.watchlistReason || "Gate check-in blocked", "error");
+                      } else {
+                        showToast(`✓ Clearance verified: ${d.visitorName}`, "success");
+                      }
+                    } catch (err: any) {
+                      showToast(err.message || "Verification failed", "error");
                     }
                   }}
                   className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
@@ -817,24 +993,34 @@ export default function VisitorManagementConsole({
               </div>
 
               {receptionMatch && (
-                <div className="bg-teal-50/70 border border-teal-200 rounded-2xl p-4 mb-4">
+                <div className={`border rounded-2xl p-4 mb-4 ${receptionMatch.canCheckIn === false ? "bg-red-50/70 border-red-200" : "bg-teal-50/70 border-teal-200"}`}>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-[10px] font-black uppercase text-teal-800 tracking-wider">Invitation Verified ✓</span>
-                    <span className="text-xs font-mono font-bold text-teal-900">{receptionMatch.passId}</span>
+                    <span className={`text-[10px] font-black uppercase tracking-wider ${receptionMatch.canCheckIn === false ? "text-red-800" : "text-teal-800"}`}>
+                      {receptionMatch.canCheckIn === false ? "Gate Entry Blocked ✕" : "Invitation Verified ✓"}
+                    </span>
+                    <span className="text-xs font-mono font-bold text-slate-900">{receptionMatch.passId}</span>
                   </div>
                   <h4 className="text-base font-black text-slate-900">{receptionMatch.visitorName}</h4>
                   <p className="text-xs text-slate-600">{receptionMatch.company} · {receptionMatch.mobile}</p>
                   <p className="text-xs text-slate-600 mt-1">Host: <strong>{receptionMatch.hostName}</strong> ({receptionMatch.tenantName})</p>
                   <p className="text-xs text-slate-600">Access Zone: <strong>{receptionMatch.zone}</strong></p>
+                  {(receptionMatch.clearanceReason || receptionMatch.contractorBlockReason) && receptionMatch.canCheckIn === false && (
+                    <p className="text-xs font-bold text-red-700 mt-2">
+                      {receptionMatch.clearanceReason || receptionMatch.contractorBlockReason}
+                    </p>
+                  )}
 
                   <div className="flex gap-2.5 mt-4">
                     <button
+                      type="button"
+                      disabled={receptionMatch.canCheckIn === false}
                       onClick={() => handleCheckIn(receptionMatch.id)}
-                      className="px-4 py-2 bg-[#0F8B7D] hover:bg-[#0c7368] text-white text-xs font-black rounded-xl cursor-pointer shadow-xs"
+                      className="px-4 py-2 bg-[#0F8B7D] hover:bg-[#0c7368] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-black rounded-xl cursor-pointer shadow-xs"
                     >
                       Issue Badge &amp; Open Gate
                     </button>
                     <button
+                      type="button"
                       onClick={() => setSelectedVisitForBadge(receptionMatch)}
                       className="px-4 py-2 border border-slate-300 text-slate-700 text-xs font-bold rounded-xl hover:bg-white cursor-pointer"
                     >
@@ -882,7 +1068,7 @@ export default function VisitorManagementConsole({
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
             <div className="flex items-center gap-2 mb-4">
               <UserCheck size={20} className="text-teal-700" />
-              <h3 className="text-sm font-black text-slate-900">Walk-In Instant Registration (VC-05)</h3>
+              <h3 className="text-sm font-black text-slate-900">Walk-In Instant Registration</h3>
             </div>
             <p className="text-xs text-slate-500 mb-4">
               Fast registration for unscheduled visitors with instant optical speed-gate admission.
@@ -895,7 +1081,7 @@ export default function VisitorManagementConsole({
                 const name = ((formEl.elements.namedItem("walkinName") as HTMLInputElement)?.value || "").trim();
                 const mobile = ((formEl.elements.namedItem("walkinMobile") as HTMLInputElement)?.value || "").trim();
                 const company = ((formEl.elements.namedItem("walkinCompany") as HTMLInputElement)?.value || "").trim() || "Independent Visitor";
-                const host = ((formEl.elements.namedItem("walkinHost") as HTMLSelectElement)?.value || "Ravi Mehta (Godrej Capital)");
+                const hostRaw = ((formEl.elements.namedItem("walkinHost") as HTMLInputElement)?.value || "Reception Desk").trim();
 
                 if (!name || !mobile) {
                   showToast("Please enter walk-in visitor name and mobile number.", "error");
@@ -904,47 +1090,65 @@ export default function VisitorManagementConsole({
 
                 try {
                   const now = new Date();
-                  const hostName = host.split(" (")[0] || host;
-                  const tenantName = host.includes("(") ? host.split("(")[1].replace(")", "") : "Commercial Tenant";
+                  const hostName = hostRaw.split(" (")[0] || hostRaw || "Reception Desk";
+                  const tenantName = hostRaw.includes("(") ? hostRaw.split("(")[1].replace(")", "") : hostName;
 
-                  const res = await fetch("/api/v1/visits", {
+                  const res = await fetch("/api/vc/visitors", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
                     body: JSON.stringify({
-                      visitorName: name,
+                      name,
                       company,
                       visitorType: "guest",
                       mobile,
                       hostName,
                       tenantName,
                       purpose: "Unscheduled Walk-In Guest",
+                      isWalkIn: true,
                       visitStart: now.toISOString(),
                       visitEnd: new Date(now.getTime() + 4 * 60 * 60 * 1000).toISOString(),
-                      accessZone: "Floor 6 & Executive Suites",
-                      requiresApproval: false,
-                      propertyId: "prop-001",
+                      floor: "Main Reception & Lobby",
+                      zoneId: "Main Lobby",
                       propertyName: selectedProperty
                     })
                   });
 
                   const data = await res.json();
-                  if (!res.ok) {
-                    showToast(data.error || "Walk-in registration failed", "error");
+                  if (!res.ok || !data.success) {
+                    showToast(data.message || data.error || "Walk-in registration failed", "error");
                     return;
                   }
 
-                  if (data.watchlistHit) {
+                  if (data.data?.isWatchlisted) {
                     showToast("🚨 SECURITY WARNING: Visitor is on active watchlist. Barred from admission.", "error");
+                    await fetchVisits();
                     return;
                   }
 
-                  // Automatically check in the walk-in guest and pulse the speed-gate!
-                  if (data.visit?.id) {
-                    await handleCheckIn(data.visit.id);
-                    setSelectedVisitForBadge(data.visit);
+                  if (data.data?.approvalStatus === "pending") {
+                    showToast(`⏳ Walk-in ${name} registered and routed for host approval.`, "info");
+                    formEl.reset();
+                    await fetchVisits();
+                    return;
                   }
 
-                  showToast(`✓ Walk-in guest ${name} admitted! Gunnebo turnstile pulse issued.`, "success");
+                  if (data.data?.visitId) {
+                    await handleCheckIn(data.data.visitId);
+                    setSelectedVisitForBadge({
+                      id: data.data.visitId,
+                      visitorName: name,
+                      company,
+                      hostName,
+                      tenantName,
+                      zone: "Main Reception & Lobby",
+                      passId: data.data.passNumber,
+                      qrToken: data.data.qrToken,
+                      visitStart: data.data.validFrom,
+                      visitEnd: data.data.validTo,
+                    });
+                  }
+
+                  showToast(`✓ Walk-in guest ${name} admitted!`, "success");
                   formEl.reset();
                   await fetchVisits();
                 } catch (err: any) {
@@ -984,25 +1188,20 @@ export default function VisitorManagementConsole({
               </div>
 
               <div>
-                <label className="text-[10px] font-bold text-slate-400 uppercase">Host Tenant &amp; Executive</label>
-                <select
+                <label className="text-[10px] font-bold text-slate-400 uppercase">Host Person / Office / Department</label>
+                <input
                   name="walkinHost"
+                  list="walkin-host-options"
+                  placeholder="e.g. Rahul Verma (Operations) or Reception Desk"
                   className="mt-1 w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:border-[#0F8B7D]"
-                >
-                  {availableTenants.length > 0 ? (
-                    availableTenants.map((t) => (
-                      <option key={t.id} value={`${t.name} (${t.name})`}>
-                        {t.name}
-                      </option>
-                    ))
-                  ) : (
-                    <>
-                      <option value="tanent 1 ground (tanent 1 ground)">tanent 1 ground</option>
-                      <option value="tenant 2 first (tenant 2 first)">tenant 2 first</option>
-                    </>
-                  )}
-                  <option value="Building Management (Facilities &amp; Security)">Building Management (Facilities &amp; Security)</option>
-                </select>
+                />
+                <datalist id="walkin-host-options">
+                  {availableTenants.map((t) => (
+                    <option key={t.id} value={t.name} />
+                  ))}
+                  <option value="Building Management (Facilities & Security)" />
+                  <option value="Front Desk / Reception" />
+                </datalist>
               </div>
 
               <div className="pt-2">
@@ -1025,7 +1224,7 @@ export default function VisitorManagementConsole({
       {activeTab === "preregister" && (
         <div className="bg-white rounded-2xl border border-slate-200 p-6 md:p-8 shadow-xs max-w-4xl mx-auto">
           <div className="border-b border-slate-200 pb-4 mb-6">
-            <h3 className="text-base font-black text-slate-900">Visitor Pre-Registration (VC-02)</h3>
+            <h3 className="text-base font-black text-slate-900">Visitor Pre-Registration</h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Issue seamless WhatsApp QR invitations before arrival for frictionless turnstile access.
             </p>
@@ -1092,26 +1291,21 @@ export default function VisitorManagementConsole({
               </div>
 
               <div>
-                <label className="text-[10px] font-bold text-slate-400 uppercase">Host Tenant</label>
-                <select
+                <label className="text-[10px] font-bold text-slate-400 uppercase">Host Company / Department / Office</label>
+                <input
                   value={form.tenantName}
                   onChange={e => setForm({ ...form, tenantName: e.target.value })}
+                  list="prereg-tenant-options"
+                  placeholder="Optional — e.g. Engineering, HQ Desk, or Company"
                   className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:border-[#0F8B7D]"
-                >
-                  {availableTenants.length > 0 ? (
-                    availableTenants.map((t) => (
-                      <option key={t.id} value={t.name}>
-                        {t.name}
-                      </option>
-                    ))
-                  ) : (
-                    <>
-                      <option value="tanent 1 ground">tanent 1 ground</option>
-                      <option value="tenant 2 first">tenant 2 first</option>
-                    </>
-                  )}
-                  <option value="Building Management">Building Management</option>
-                </select>
+                />
+                <datalist id="prereg-tenant-options">
+                  {availableTenants.map((t) => (
+                    <option key={t.id} value={t.name} />
+                  ))}
+                  <option value="General Office" />
+                  <option value="Building Management" />
+                </datalist>
               </div>
 
               <div>
@@ -1170,7 +1364,7 @@ export default function VisitorManagementConsole({
                   onChange={e => setForm({ ...form, requiresApproval: e.target.checked })}
                   className="rounded text-[#0F8B7D] focus:ring-0"
                 />
-                <span>Route to Host Approval Queue before pass generation (VC-03)</span>
+                <span>Route to Host Approval Queue before pass generation</span>
               </label>
 
               <button
@@ -1191,7 +1385,7 @@ export default function VisitorManagementConsole({
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-sm font-black text-slate-900">Pending Host &amp; Security Approvals (VC-03)</h3>
+              <h3 className="text-sm font-black text-slate-900">Pending Host &amp; Security Approvals</h3>
               <p className="text-xs text-slate-500">Approvals required before visitors are permitted ingress.</p>
             </div>
             <span className="text-xs font-bold text-blue-700 bg-blue-50 px-3 py-1 rounded-full border border-blue-200">
@@ -1223,13 +1417,18 @@ export default function VisitorManagementConsole({
 
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => {
-                        setSelectedVisitForApproval(v);
-                        handleApprovalDecision("approved");
-                      }}
+                      type="button"
+                      onClick={() => handleApprovalDecision("approved", v.id)}
                       className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl cursor-pointer shadow-xs"
                     >
                       Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleApprovalDecision("waiting", v.id)}
+                      className="px-3 py-2 bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-bold rounded-xl cursor-pointer"
+                    >
+                      Wait
                     </button>
                     <button
                       onClick={() => {
@@ -1254,7 +1453,7 @@ export default function VisitorManagementConsole({
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-sm font-black text-slate-900">Live Occupants Inside Building (VC-08)</h3>
+              <h3 className="text-sm font-black text-slate-900">Live Occupants Inside Building</h3>
               <p className="text-xs text-slate-500">Currently active visitors physically present on campus.</p>
             </div>
             <span className="text-xs font-black text-emerald-800 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
@@ -1338,7 +1537,7 @@ export default function VisitorManagementConsole({
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
             <div className="flex items-center gap-2 mb-3">
               <Truck size={20} className="text-teal-700" />
-              <h3 className="text-sm font-black text-slate-900">Technical Contractor Access (VC-11)</h3>
+              <h3 className="text-sm font-black text-slate-900">Technical Contractor Access</h3>
             </div>
             <p className="text-xs text-slate-500 mb-4">
               Vendors linked to Work Orders, AMCs, and statutory permits.
@@ -1367,7 +1566,7 @@ export default function VisitorManagementConsole({
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
             <div className="flex items-center gap-2 mb-3">
               <Package size={20} className="text-blue-700" />
-              <h3 className="text-sm font-black text-slate-900">Delivery &amp; Logistics Register (VC-12)</h3>
+              <h3 className="text-sm font-black text-slate-900">Delivery &amp; Logistics Register</h3>
             </div>
             <p className="text-xs text-slate-500 mb-4">
               Courier parcel ingress, vehicle movements, and recipient drop-off status.
@@ -1381,12 +1580,46 @@ export default function VisitorManagementConsole({
               ) : (
                 visitsList.filter(v => v.visitorType === "delivery").map(d => (
                   <div key={d.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                    <div className="flex items-center justify-between font-bold text-xs">
+                    <div className="flex items-center justify-between font-bold text-xs gap-2">
                       <span className="text-slate-900">{d.company} — {d.visitorName}</span>
-                      <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-black">Delivered ✓</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-black uppercase ${
+                          d.deliveryStatus === "delivered" || d.status === "checked_out"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}>
+                          {d.deliveryStatus === "delivered" || d.status === "checked_out" ? "Delivered ✓" : "At Desk"}
+                        </span>
+                        {d.deliveryStatus !== "delivered" && d.status !== "checked_out" && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await fetch("/api/vc/visitors", {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                                  body: JSON.stringify({ visitId: d.id, deliveryStatus: "delivered" }),
+                                });
+                                await fetch("/api/vc/visitors/checkout", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                                  body: JSON.stringify({ visitId: d.id, checkoutNotes: "Delivery handed over" }),
+                                });
+                                showToast(`Parcel for ${d.hostName} marked delivered.`, "success");
+                                await fetchVisits();
+                              } catch {
+                                showToast("Failed to update delivery status", "error");
+                              }
+                            }}
+                            className="text-[10px] px-2 py-0.5 rounded-lg bg-slate-900 text-white font-bold cursor-pointer"
+                          >
+                            Mark Delivered
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <p className="text-[11px] text-slate-600 mt-1">Recipient: <strong>{d.hostName}</strong> ({d.tenantName})</p>
-                    <p className="text-[11px] text-slate-500">Vehicle: {d.vehicle || "Motorcycle Delivery"} · Ref: BD-4491</p>
+                    <p className="text-[11px] text-slate-500">Vehicle: {d.vehicle || "Courier"} · Ref: {d.passId || d.id.slice(0, 8)}</p>
                   </div>
                 ))
               )}
@@ -1406,7 +1639,7 @@ export default function VisitorManagementConsole({
                 <Flame size={22} />
               </div>
               <div>
-                <h3 className="text-base font-black text-red-950">Emergency Evacuation Roll Call (VC-13)</h3>
+                <h3 className="text-base font-black text-red-950">Emergency Evacuation Roll Call</h3>
                 <p className="text-xs text-red-800">Live head-count of all visitors inside. Account for every individual.</p>
               </div>
             </div>
@@ -1499,8 +1732,8 @@ export default function VisitorManagementConsole({
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-sm font-black text-slate-900">Restricted Watchlist &amp; Security Blocks (VC-14)</h3>
-              <p className="text-xs text-slate-500">Security list of restricted identities with automated check-in block (BR-V10).</p>
+              <h3 className="text-sm font-black text-slate-900">Restricted Watchlist &amp; Security Blocks</h3>
+              <p className="text-xs text-slate-500">Security list of restricted identities with automated check-in block.</p>
             </div>
             <button
               type="button"
@@ -1674,7 +1907,7 @@ export default function VisitorManagementConsole({
               <div className="my-4 p-3 bg-slate-50 border border-slate-200 rounded-2xl inline-block">
                 <div className="w-36 h-36 bg-white border border-slate-300 rounded-xl flex items-center justify-center font-mono text-[10px] text-slate-500 flex-col gap-1 p-2 mx-auto shadow-inner relative overflow-hidden">
                   <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(selectedVisitForBadge.passId || selectedVisitForBadge.id)}`}
+                    src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(selectedVisitForBadge.qrToken || selectedVisitForBadge.passId || selectedVisitForBadge.id)}`}
                     alt="Visitor QR Token"
                     className="w-28 h-28 object-contain"
                   />
@@ -1712,8 +1945,9 @@ export default function VisitorManagementConsole({
                   <button
                     type="button"
                     onClick={() => {
+                      const origin = typeof window !== "undefined" ? window.location.origin : "https://www.officex.pro";
                       navigator.clipboard?.writeText?.(
-                        `https://www.officex.pro/operate/visitors?pass=${selectedVisitForBadge.passId}`
+                        `${origin}/vc/badges?pass=${encodeURIComponent(selectedVisitForBadge.passId || "")}&name=${encodeURIComponent(selectedVisitForBadge.visitorName || "")}`
                       );
                       showToast("Digital pass link copied to clipboard!", "success");
                     }}

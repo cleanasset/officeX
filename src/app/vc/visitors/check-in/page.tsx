@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState } from "react";
 import Link from "next/link";
 import {
@@ -38,7 +40,7 @@ export default function ReceptionCheckInPage() {
 
     try {
       const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/visitors/verify?query=${encodeURIComponent(passQuery.trim())}&orgId=${encodeURIComponent(org)}`);
+      const res = await fetch(`/api/vc/visitors/verify?query=${encodeURIComponent(passQuery.trim())}&orgId=${encodeURIComponent(org)}`, { headers: getClientAuthHeaders() });
       const json = await res.json();
 
       if (!res.ok || !json.success) {
@@ -67,7 +69,7 @@ export default function ReceptionCheckInPage() {
     try {
       const res = await fetch("/api/vc/visitors/check-in", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           visitId: verifiedVisitor.visitId,
           vehicleReg: vehicleReg || undefined,
@@ -98,7 +100,7 @@ export default function ReceptionCheckInPage() {
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Link href="/vc/dashboard" className="hover:text-blue-400">Dashboard</Link>
             <span>/</span>
-            <span className="text-blue-400 font-bold">Reception Check-In (VC-04)</span>
+            <span className="text-blue-400 font-bold">Reception Check-In</span>
           </div>
           <h1 className="text-2xl font-black text-white mt-1">Reception & Speed-Gate Desk</h1>
           <p className="text-xs text-slate-400">

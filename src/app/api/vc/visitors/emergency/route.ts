@@ -4,19 +4,43 @@ import {
   vcVisits,
   vcVisitors,
   vcAccessPasses,
+  vcAccessEvents,
 } from "@/db/visitor-compliance-schema";
-import { eq, and, isNotNull, isNull, desc } from "drizzle-orm";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  canRoleManageWatchlistOrSettings,
+  getOrgVcSettings,
+  recordVcAuditLog,
+  resolveVisitorOrgId,
+  upsertOrgVcSettings,
+} from "@/lib/vc-visitor-helpers";
+import { eq, and, isNotNull, isNull, desc, inArray } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
 // GET /api/vc/visitors/emergency — Real-time live evacuation roll-call
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const { searchParams } = new URL(req.url);
-    const orgId = searchParams.get("orgId") || "default_org";
+    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
     const propertyId = searchParams.get("propertyId");
 
-    const occupants = await db
+    const settings = await getOrgVcSettings(orgId);
+    const overstayGraceMs = (settings.approvalRules.overstay_grace_minutes ?? 15) * 60 * 1000;
+
+    const rawOccupants = await db
       .select({
         visitId: vcVisits.id,
         visitorId: vcVisitors.id,
@@ -24,6 +48,7 @@ export async function GET(req: NextRequest) {
         company: vcVisitors.company,
         mobile: vcVisitors.mobile,
         visitorType: vcVisitors.visitorType,
+        propertyId: vcVisits.propertyId,
         propertyName: vcVisits.propertyName,
         buildingId: vcVisits.buildingId,
         floor: vcVisits.floor,
@@ -31,6 +56,7 @@ export async function GET(req: NextRequest) {
         hostName: vcVisits.hostName,
         tenantName: vcVisits.tenantName,
         checkinAt: vcVisits.checkinAt,
+        visitEnd: vcVisits.visitEnd,
         riskLevel: vcVisits.riskLevel,
         passNumber: vcAccessPasses.passNumber,
       })
@@ -40,24 +66,74 @@ export async function GET(req: NextRequest) {
       .where(
         and(
           eq(vcVisits.orgId, orgId),
-          eq(vcVisits.status, "checked_in"),
+          inArray(vcVisits.status, ["checked_in", "overstay"]),
           isNotNull(vcVisits.checkinAt),
           isNull(vcVisits.checkoutAt)
         )
       )
       .orderBy(desc(vcVisits.checkinAt));
 
+    const filteredOccupants = propertyId && propertyId !== "ALL"
+      ? rawOccupants.filter((o) => !o.propertyId || o.propertyId === propertyId)
+      : rawOccupants;
+
+    // Fetch latest emergency roll-call status per visit from vc_access_events
+    const visitIds = filteredOccupants.map((o) => o.visitId);
+    const rollcallMap = new Map<string, { status: string; timestamp: Date }>();
+    if (visitIds.length > 0) {
+      const events = await db
+        .select({
+          visitId: vcAccessEvents.visitId,
+          result: vcAccessEvents.result,
+          timestamp: vcAccessEvents.timestamp,
+        })
+        .from(vcAccessEvents)
+        .where(
+          and(
+            inArray(vcAccessEvents.visitId, visitIds),
+            eq(vcAccessEvents.sourceSystem, "emergency_rollcall")
+          )
+        )
+        .orderBy(desc(vcAccessEvents.timestamp));
+
+      for (const ev of events) {
+        if (ev.visitId && !rollcallMap.has(ev.visitId)) {
+          rollcallMap.set(ev.visitId, {
+            status: ev.result.toLowerCase(),
+            timestamp: ev.timestamp,
+          });
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const occupants = filteredOccupants.map((occ) => {
+      const rc = rollcallMap.get(occ.visitId);
+      const isOverstay = nowMs > new Date(occ.visitEnd).getTime() + overstayGraceMs;
+      return {
+        ...occ,
+        isOverstay,
+        evacuationStatus: rc?.status || "inside", // "safe" | "missing" | "inside"
+        evacuationUpdatedAt: rc?.timestamp || null,
+      };
+    });
+
     // Group by building and floor
     const grouped: Record<string, typeof occupants> = {};
     for (const occ of occupants) {
-      const key = `${occ.propertyName || "Tower A"} - ${occ.floor || "Lobby"}`;
+      const key = `${occ.propertyName || "Main Campus"} - ${occ.floor || "Lobby"}`;
       if (!grouped[key]) grouped[key] = [];
       grouped[key].push(occ);
     }
 
     return NextResponse.json({
       success: true,
+      emergencyActive: Boolean(settings.badgeTemplate.emergency_active),
+      emergencyDeclaredAt: settings.badgeTemplate.emergency_declared_at || null,
       totalOccupants: occupants.length,
+      safeCount: occupants.filter((o) => o.evacuationStatus === "safe").length,
+      missingCount: occupants.filter((o) => o.evacuationStatus === "missing").length,
+      unaccountedCount: occupants.filter((o) => o.evacuationStatus === "inside").length,
       occupants,
       zones: Object.entries(grouped).map(([zoneName, people]) => ({
         zoneName,
@@ -70,6 +146,99 @@ export async function GET(req: NextRequest) {
     console.error("Emergency rollcall error:", err);
     return NextResponse.json(
       { success: false, message: err?.message || "Failed to fetch emergency roll call" },
+      { status: 500 }
+    );
+  }
+}
+
+// POST /api/vc/visitors/emergency — Toggle emergency mode or mark occupant Safe/Missing (V-031)
+export async function POST(req: NextRequest) {
+  try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (!canRoleManageWatchlistOrSettings(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const body = await req.json();
+    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+
+    const { active, visitId, evacuationStatus, assemblyPoint = "Assembly Point A" } = body;
+
+    // 1. Toggle emergency alarm mode if `active` boolean passed
+    if (typeof active === "boolean") {
+      const current = await getOrgVcSettings(orgId);
+      await upsertOrgVcSettings(orgId, {
+        badgeTemplate: {
+          ...current.badgeTemplate,
+          emergency_active: active,
+          emergency_declared_at: active ? new Date().toISOString() : null,
+        },
+      });
+
+      await recordVcAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        action: active
+          ? "EMERGENCY EVACUATION DECLARED: Roll-call mode activated"
+          : "Emergency evacuation stood down; normal access resumed",
+        severity: active ? "critical" : "info",
+      });
+    }
+
+    // 2. Persist occupant roll-call status if `visitId` & `evacuationStatus` passed
+    if (visitId && evacuationStatus) {
+      const normalized = String(evacuationStatus).toLowerCase();
+      if (!["safe", "missing", "inside"].includes(normalized)) {
+        return NextResponse.json(
+          { success: false, message: "evacuationStatus must be safe, missing, or inside" },
+          { status: 400 }
+        );
+      }
+
+      const [visit] = await db
+        .select({ id: vcVisits.id, visitorId: vcVisits.visitorId, orgId: vcVisits.orgId })
+        .from(vcVisits)
+        .where(and(eq(vcVisits.id, visitId), eq(vcVisits.orgId, orgId)))
+        .limit(1);
+
+      if (!visit) {
+        return NextResponse.json({ success: false, message: "Visit not found" }, { status: 404 });
+      }
+
+      await db.insert(vcAccessEvents).values({
+        visitId: visit.id,
+        visitorId: visit.visitorId,
+        accessPoint: assemblyPoint,
+        direction: "rollcall",
+        sourceSystem: "emergency_rollcall",
+        result: normalized,
+      });
+
+      await recordVcAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        action: `Emergency Roll Call updated visit ${visitId} -> ${normalized.toUpperCase()} at ${assemblyPoint}`,
+        severity: normalized === "missing" ? "critical" : "info",
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: "Emergency roll-call status updated",
+    });
+  } catch (err: any) {
+    console.error("Emergency rollcall update error:", err);
+    return NextResponse.json(
+      { success: false, message: err?.message || "Failed to update emergency roll call" },
       { status: 500 }
     );
   }

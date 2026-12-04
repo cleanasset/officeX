@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { import_batch, import_row_staging } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { calculateImportDiff } from "@/lib/rent-roll/import/diff";
 import { eq, and, ne } from "drizzle-orm";
 
@@ -10,7 +10,13 @@ export async function GET(
   { params }: { params: Promise<{ batch_id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { batch_id } = await params;
 
     const [batch] = await db

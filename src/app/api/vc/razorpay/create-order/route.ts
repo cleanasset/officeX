@@ -2,58 +2,175 @@ import { NextRequest, NextResponse } from "next/server";
 import Razorpay from "razorpay";
 import { db } from "@/db";
 import { vcSubscriptions } from "@/db/visitor-compliance-schema";
+import { entitlements } from "@/db/schema";
+import { and, eq } from "drizzle-orm";
+import { validateCsrf } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
+import { incrementAdminCouponUsage, validateAdminCouponForUser } from "@/lib/subscription-billing";
+import { COMPLIANCE_PRICE_PER_PROPERTY_INR } from "@/lib/vc-entitlements";
+import { getOrgVcSettings, upsertOrgVcSettings } from "@/lib/vc-visitor-helpers";
+import { supabase } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ success: false, message: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ success: false, message: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+
     const body = await req.json();
     const {
-      planName = "Commercial Pass",
+      planName = "Compliance Per-Property Pass",
       billingCycle = "monthly",
       couponCode = "",
       orgName = "Commercial Enterprise",
-      orgId = "org_vc_default",
-      userEmail = "",
+      productCode = "COMPLIANCE",
     } = body;
 
-    const basePrice = 999;
-    const isFullDiscount = couponCode.trim().toLowerCase() === "visitor001";
-    const finalAmount = isFullDiscount ? 0 : basePrice;
+    const propertyCount = Math.max(1, Math.floor(Number(body.propertyCount) || 1));
+    const resolvedOrgId = auth.orgId || (auth.isSuperAdmin ? String(body.orgId || "platform") : "");
+    if (!resolvedOrgId) {
+      return NextResponse.json({ success: false, message: "Organization context required" }, { status: 403 });
+    }
 
-    // If 100% discount, bypass Razorpay and activate instantly
-    if (finalAmount === 0) {
+    const cycle = billingCycle === "annual" ? "annual" : "monthly";
+    const unitPrice = COMPLIANCE_PRICE_PER_PROPERTY_INR; // Fixed ₹1,500 INR / property / month
+    const basePrice = unitPrice * propertyCount;
+
+    let discountPct = 0;
+    let verifiedCouponCode = "";
+    if (String(couponCode || "").trim()) {
+      const couponCheck = await validateAdminCouponForUser({
+        code: String(couponCode),
+        userEmail: auth.userEmail,
+        planId: String(productCode || "COMPLIANCE").toLowerCase(),
+      });
+      if (!couponCheck.valid) {
+        return NextResponse.json(
+          { success: false, message: couponCheck.message || "Invalid coupon code" },
+          { status: 400 }
+        );
+      }
+      discountPct = couponCheck.discountPct;
+      verifiedCouponCode = couponCheck.code;
+    }
+
+    const discountAmount = Math.round(((basePrice * discountPct) / 100) * 100) / 100;
+    const finalAmount = Math.max(0, Math.round((basePrice - discountAmount) * 100) / 100);
+
+    // If an admin-approved 100% discount coupon verified cleanly, activate without Razorpay charge
+    if (finalAmount === 0 && verifiedCouponCode) {
+      await ensureTenantOrgRecord(resolvedOrgId, auth.clientAccountId, auth.userEmail || undefined);
+
+      const startsAt = new Date();
       const endsAt = new Date();
-      endsAt.setMonth(endsAt.getMonth() + 1); // 1 month access
+      endsAt.setMonth(endsAt.getMonth() + (cycle === "annual" ? 12 : 1));
 
       const [newSub] = await db
         .insert(vcSubscriptions)
         .values({
-          orgId,
-          orgName,
-          planName,
-          billingCycle,
+          orgId: resolvedOrgId,
+          orgName: String(orgName || "Commercial Enterprise"),
+          planName: `${planName} (${propertyCount} ${propertyCount === 1 ? "Property" : "Properties"})`,
+          billingCycle: cycle,
           amount: "0.00",
           currency: "INR",
-          couponCode: "visitor001",
-          discountAmount: "999.00",
-          razorpayOrderId: "FREE_COUPON_VISITOR001",
+          couponCode: verifiedCouponCode,
+          discountAmount: discountAmount.toFixed(2),
+          razorpayOrderId: `ADMIN_COUPON_${verifiedCouponCode}_${Date.now()}`,
           status: "active",
-          startsAt: new Date(),
+          startsAt,
           endsAt,
         })
         .returning();
 
-      return NextResponse.json({
+      // Persist licensed property count & coupon bypass metadata in vc_settings
+      const curSettings = await getOrgVcSettings(resolvedOrgId);
+      const prevLicensed = Number((curSettings.approvalRules as any)?.licensed_property_count || 0);
+      await upsertOrgVcSettings(resolvedOrgId, {
+        approvalRules: {
+          ...curSettings.approvalRules,
+          licensed_property_count: Math.max(prevLicensed, propertyCount),
+          unlimited_test_coupon: verifiedCouponCode === "OFFICEX001",
+          unit_price_inr: unitPrice,
+        } as any,
+      });
+
+      // Mirror active entitlement into `entitlements` + `officex_user_subscriptions` so all status checks stay synced
+      const canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase();
+      try {
+        const existingEnt = await db
+          .select({ id: entitlements.id })
+          .from(entitlements)
+          .where(and(eq(entitlements.orgId, resolvedOrgId), eq(entitlements.productCode, canonicalProduct)))
+          .limit(1);
+        if (existingEnt.length > 0) {
+          await db
+            .update(entitlements)
+            .set({ edition: "per_property", status: "active", validUntil: endsAt, updatedAt: startsAt })
+            .where(eq(entitlements.id, existingEnt[0].id));
+        } else {
+          await db.insert(entitlements).values({
+            orgId: resolvedOrgId,
+            productCode: canonicalProduct,
+            edition: "per_property",
+            status: "active",
+            validUntil: endsAt,
+            addons: [{ propertyCount, unitPrice, couponCode: verifiedCouponCode }],
+          });
+        }
+      } catch {}
+
+      if (auth.userEmail) {
+        try {
+          const { data: kvData } = await supabase
+            .from("system_kv_store")
+            .select("data")
+            .eq("key", "officex_user_subscriptions")
+            .maybeSingle();
+          const subsMap = (kvData?.data as Record<string, any>) || {};
+          subsMap[auth.userEmail] = {
+            status: "active",
+            plan: canonicalProduct.toLowerCase(),
+            plan_name: `${planName} (${propertyCount} Properties)`,
+            billing_cycle: cycle,
+            coupon: verifiedCouponCode,
+            propertyCount,
+            starts_at: startsAt.toISOString(),
+            ends_at: endsAt.toISOString(),
+            amount: 0,
+            updatedAt: startsAt.toISOString(),
+          };
+          await supabase
+            .from("system_kv_store")
+            .upsert({ key: "officex_user_subscriptions", data: subsMap, updated_at: startsAt.toISOString() }, { onConflict: "key" });
+        } catch {}
+      }
+
+      await incrementAdminCouponUsage(verifiedCouponCode);
+
+      const res = NextResponse.json({
         success: true,
         freeAccess: true,
-        message: "Coupon visitor001 accepted! 100% free access granted.",
+        propertyCount,
+        unitPrice,
+        message: `Coupon '${verifiedCouponCode}' applied cleanly (100% OFF). License activated for ${propertyCount} ${propertyCount === 1 ? "property" : "properties"}.`,
         subscription: newSub,
-        redirectUrl: "/vc/dashboard",
+        redirectUrl: canonicalProduct === "VISITOR" ? "/vc/visitors" : "/vc/compliance",
       });
+      res.cookies.set("officex_vc_sub_active", "active", { path: "/", maxAge: 2592000, sameSite: "lax" });
+      res.cookies.set("officex_subscription", "active", { path: "/", maxAge: 2592000, sameSite: "lax" });
+      return res;
     }
 
-    // Otherwise, create Razorpay Order
+    // Create live Razorpay Order
     const keyId = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
@@ -72,21 +189,19 @@ export async function POST(req: NextRequest) {
       key_secret: keySecret,
     });
 
-    // Amount in smallest currency unit (paise for INR: 999 * 100 = 99900)
-    const options = {
-      amount: finalAmount * 100,
+    const amountPaise = Math.max(100, Math.round(finalAmount * 100));
+    const order = await razorpay.orders.create({
+      amount: amountPaise,
       currency: "INR",
-      receipt: `rcpt_vc_${Date.now()}`,
+      receipt: `rcpt_vc_${Date.now()}`.slice(0, 40),
       notes: {
-        orgId,
-        orgName,
+        orgId: resolvedOrgId,
+        orgName: String(orgName || "Commercial Enterprise"),
         planName,
-        userEmail,
-        couponCode,
+        userEmail: auth.userEmail || "",
+        couponCode: verifiedCouponCode,
       },
-    };
-
-    const order = await razorpay.orders.create(options);
+    });
 
     return NextResponse.json({
       success: true,
@@ -96,7 +211,7 @@ export async function POST(req: NextRequest) {
       currency: order.currency,
       keyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || keyId,
       planName,
-      billingCycle,
+      billingCycle: cycle,
     });
   } catch (err: any) {
     console.error("Razorpay order creation error:", err);

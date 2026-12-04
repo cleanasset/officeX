@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, auditLogs } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and } from "drizzle-orm";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { eq, and, sql } from "drizzle-orm";
 
 /**
  * POST /api/invoices/[id]/reject — Reject Draft/Submitted Invoice (§S-05, §S-06)
@@ -13,14 +14,23 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot reject invoices" }, { status: 403 });
+    }
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
 
     const reason = body.reason || body.rejection_reason;
     if (!reason || !reason.trim()) {
       return NextResponse.json(
-        { error: "Reason for rejection is required (§S-06)." },
+        { error: "Reason for rejection is required." },
         { status: 400 }
       );
     }
@@ -28,7 +38,7 @@ export async function POST(
     const [existing] = await db
       .select()
       .from(invoice)
-      .where(and(eq(invoice.id, id), eq(invoice.org_id, auth.orgId)));
+      .where(and(eq(invoice.id, id), auth.isSuperAdmin ? sql`1=1` : eq(invoice.org_id, auth.orgId)));
 
     if (!existing) {
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
@@ -40,7 +50,7 @@ export async function POST(
         status: "cancelled",
         updated_at: new Date(),
       })
-      .where(eq(invoice.id, id))
+      .where(and(eq(invoice.id, id), existing.org_id ? eq(invoice.org_id, existing.org_id) : eq(invoice.org_id, auth.orgId)))
       .returning();
 
     // Audit log

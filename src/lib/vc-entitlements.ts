@@ -100,6 +100,9 @@ export const VISITOR_TIERS: Record<VisitorTier, VisitorEntitlements> = {
   },
 };
 
+export const COMPLIANCE_PRICE_PER_PROPERTY_INR = 1500;
+export const VISITOR_PRICE_PER_PROPERTY_INR = 1500;
+
 export const COMPLIANCE_TIERS: Record<ComplianceTier, ComplianceEntitlements> = {
   none: {
     tier: "none",
@@ -117,23 +120,23 @@ export const COMPLIANCE_TIERS: Record<ComplianceTier, ComplianceEntitlements> = 
   },
   essential: {
     tier: "essential",
-    tierName: "Core Statutory Radar",
-    monthlyPrice: 1999,
-    maxLicenses: 15,
+    tierName: "Compliance Per-Property",
+    monthlyPrice: 1500,
+    maxLicenses: 48,
     canAccessDashboard: true,
     canAccessRegister: true,
     canAccessCalendar: true,
     canAccessEvidence: true,
-    canAccessCapa: false, // Locked on essential
-    canAccessPermits: false, // Locked on essential
-    canExportDueDiligencePack: false, // Locked on essential
-    hasMultiEntityEscalation: false,
+    canAccessCapa: true,
+    canAccessPermits: true,
+    canExportDueDiligencePack: true,
+    hasMultiEntityEscalation: true,
   },
   enterprise: {
     tier: "enterprise",
-    tierName: "Institutional Governance",
-    monthlyPrice: 3499,
-    maxLicenses: 48,
+    tierName: "Compliance Per-Property Enterprise",
+    monthlyPrice: 1500,
+    maxLicenses: 99,
     canAccessDashboard: true,
     canAccessRegister: true,
     canAccessCalendar: true,
@@ -147,7 +150,7 @@ export const COMPLIANCE_TIERS: Record<ComplianceTier, ComplianceEntitlements> = 
     tier: "cafm",
     tierName: "CAFM Enterprise Suite",
     monthlyPrice: 19999,
-    maxLicenses: 48,
+    maxLicenses: 99,
     canAccessDashboard: true,
     canAccessRegister: true,
     canAccessCalendar: true,
@@ -163,24 +166,49 @@ export const COMPLIANCE_TIERS: Record<ComplianceTier, ComplianceEntitlements> = 
  * Determine Visitor Tier from plan string
  */
 export function resolveVisitorTier(planName?: string | null): VisitorTier {
-  if (!planName) return "starter"; // default fallback for active subscribers without specific plan
-  const lower = planName.toLowerCase();
-  if (lower.includes("cafm")) return "cafm";
-  if (lower.includes("pro") || lower.includes("speed-gate") || lower.includes("gate")) return "pro";
+  if (!planName) return "none";
+  const lower = planName.toLowerCase().trim();
+  if (!lower || lower === "none" || lower === "free" || lower === "unsubscribed" || lower === "inactive") {
+    return "none";
+  }
+  if (lower.includes("cafm") || lower.includes("sovereign")) return "cafm";
+  if (lower.includes("commercial pass") || lower === "vc") return "pro";
+  if (
+    lower.includes("compliance") ||
+    lower.includes("statutory") ||
+    lower.includes("radar") ||
+    lower.includes("governance")
+  ) {
+    // Compliance-only plan does not grant Visitor Management unless also explicitly Visitor/Bundle
+    if (!lower.includes("visitor")) return "none";
+  }
+  if (lower.includes("pro") || lower.includes("speed-gate") || lower.includes("gate") || lower.includes("enterprise")) return "pro";
   if (lower.includes("starter") || lower.includes("front-desk") || lower.includes("visitor")) return "starter";
-  return "starter";
+  return "none";
 }
 
 /**
  * Determine Compliance Tier from plan string
  */
 export function resolveComplianceTier(planName?: string | null): ComplianceTier {
-  if (!planName) return "essential"; // default fallback for active subscribers
-  const lower = planName.toLowerCase();
-  if (lower.includes("cafm")) return "cafm";
+  if (!planName) return "none";
+  const lower = planName.toLowerCase().trim();
+  if (!lower || lower === "none" || lower === "free" || lower === "unsubscribed" || lower === "inactive") {
+    return "none";
+  }
+  if (lower.includes("cafm") || lower.includes("sovereign")) return "cafm";
+  if (lower.includes("commercial pass") || lower === "vc") return "enterprise";
+  if (
+    lower.includes("visitor") ||
+    lower.includes("front-desk") ||
+    lower.includes("speed-gate")
+  ) {
+    // Visitor-only plan does not grant Compliance Management unless also explicitly Compliance/Bundle
+    if (!lower.includes("compliance")) return "none";
+  }
   if (lower.includes("enterprise") || lower.includes("institutional") || lower.includes("governance")) return "enterprise";
-  if (lower.includes("essential") || lower.includes("radar") || lower.includes("core")) return "essential";
-  return "essential";
+  if (lower.includes("compliance") || lower.includes("essential") || lower.includes("radar") || lower.includes("core")) return "essential";
+  return "none";
 }
 
 export function getVisitorEntitlements(planName?: string | null): VisitorEntitlements {

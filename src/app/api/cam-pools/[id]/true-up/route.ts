@@ -13,6 +13,7 @@ import {
   adjustmentNotes,
   auditLogs,
 } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql } from "drizzle-orm";
@@ -28,6 +29,9 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -111,25 +115,27 @@ export async function POST(
       })
     );
 
-    // If total area is 0, sum from spaces
+    // If total area is 0, sum from actual leased spaces
     if (totalArea <= 0) {
       totalArea = activeContracts.reduce(
-        (sum, c) => sum + parseFloat(c.spaceArea || "8500"),
+        (sum, c) => sum + (parseFloat(c.spaceArea || "0") || 0),
         0
       );
-    }
-    if (totalArea <= 0) {
-      totalArea = 110000; // Standard complex baseline 1.1 Lakh sq ft
     }
 
     // 4. Calculate True-Up per Occupant (Formula F-22)
     let totalGeneratedTrueUps = 0;
     const trueUpLines: any[] = [];
-    const todayStr = formatDate(new Date());
+    const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+    const { randomInt } = await import("crypto");
 
     for (const c of activeContracts) {
-      const occupantArea = parseFloat(c.spaceArea || "8500");
-      const areaRatio = occupantArea / totalArea;
+      const occupantArea = parseFloat(c.spaceArea || "0") || 0;
+      const areaRatio = totalArea > 0 && occupantArea > 0
+        ? occupantArea / totalArea
+        : activeContracts.length > 0
+          ? 1 / activeContracts.length
+          : 0;
 
       // Occupant share of actual CAM expenditure
       const occupantActualCam = Math.round(areaRatio * totalActual * 100) / 100;
@@ -147,7 +153,7 @@ export async function POST(
       const gstAmount = Math.round(absAmount * 0.18 * 100) / 100;
       const totalAdjustment = Math.round((absAmount + gstAmount) * 100) / 100;
 
-      const randomSuffix = Math.floor(100 + Math.random() * 900);
+      const randomSuffix = randomInt(100, 999);
       const noteNumber = `${isDebit ? "DN" : "CN"}-CAM-${pool.financial_year.replace(/\s+/g, "")}-${randomSuffix}`;
 
       let createdNote: any = null;
@@ -241,7 +247,7 @@ export async function POST(
         await db.insert(auditLogs).values({
           traceId: `CAM-TRUEUP-${poolId.slice(0, 8)}-${Date.now()}`,
           module: "Rent Roll CAM True-Up",
-          action: `Formula F-22 CAM reconciliation executed for pool "${pool.pool_name}" (${pool.financial_year}). Total actual: ₹${totalActual}, Total budget: ₹${totalBudget}, Net true-up: ₹${totalGeneratedTrueUps}. Notes generated: ${trueUpLines.length}`,
+          action: `CAM reconciliation executed for pool "${pool.pool_name}" (${pool.financial_year}). Total actual: ₹${totalActual}, Total budget: ₹${totalBudget}, Net true-up: ₹${totalGeneratedTrueUps}. Notes generated: ${trueUpLines.length}`,
           ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
           severity: "info",
         });
@@ -274,8 +280,8 @@ export async function POST(
       occupants_reconciled: trueUpLines,
       status: shouldExecute ? "reconciled" : "simulation_ready",
       message: shouldExecute
-        ? `Formula F-22 True-Up executed. ${trueUpLines.length} balancing notes issued.`
-        : `Formula F-22 True-Up simulation computed. Ready for reconciliation approval.`,
+        ? `CAM True-Up executed. ${trueUpLines.length} balancing notes issued.`
+        : `CAM True-Up simulation computed. Ready for reconciliation approval.`,
     });
   } catch (err: any) {
     console.error("POST /api/cam-pools/[id]/true-up error:", err);

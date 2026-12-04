@@ -1,10 +1,19 @@
 import { NextResponse } from "next/server";
 import Razorpay from "razorpay";
+import { isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const key_id = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
     const key_secret = process.env.RAZORPAY_KEY_SECRET;
 
@@ -65,10 +74,12 @@ export async function POST(request: Request) {
       { status: 201 }
     );
   } catch (error: any) {
+    const rzpDesc = error?.error?.description || error?.message || "Failed to create Razorpay order";
+    const statusCode = Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 500 ? Number(error.statusCode) : 500;
     console.error("Razorpay create-order error:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to create Razorpay order" },
-      { status: 500 }
+      { error: rzpDesc },
+      { status: statusCode }
     );
   }
 }

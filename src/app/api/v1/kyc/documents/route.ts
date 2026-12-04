@@ -1,12 +1,24 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { documents } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const body = await req.json();
     const {
-      organizationId,
       documentType,
       documentNumber,
       issueDate,
@@ -15,6 +27,7 @@ export async function POST(req: Request) {
       mimeType = "application/pdf",
       fileSizeBytes = 524288
     } = body;
+    const organizationId = auth.isSuperAdmin && body.organizationId ? String(body.organizationId) : auth.orgId;
 
     if (!organizationId || !documentType) {
       return NextResponse.json({ error: "organizationId and documentType are required." }, { status: 400 });

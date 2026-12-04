@@ -40,6 +40,11 @@ import { eq, and, sql, desc, or, ilike, ne, inArray } from "drizzle-orm";
  */
 export async function POST(req: Request) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required to create a lease contract" }, { status: 401 });
     }
@@ -54,8 +59,14 @@ export async function POST(req: Request) {
     const matchedDelegatedProp = body.property_id
       ? scope.delegatedProperties.find((d) => d.propertyId === body.property_id)
       : undefined;
-    const orgId = body.org_id || matchedDelegatedProp?.ownerOrgId || auth.orgId;
-    let clientAccountId = body.client_account_id || matchedDelegatedProp?.clientAccountId || auth.clientAccountId;
+    const orgId =
+      auth.isSuperAdmin && body.org_id
+        ? body.org_id
+        : matchedDelegatedProp?.ownerOrgId || auth.orgId;
+    let clientAccountId =
+      (auth.isSuperAdmin ? body.client_account_id : null) ||
+      matchedDelegatedProp?.clientAccountId ||
+      auth.clientAccountId;
 
     const ensured = await ensureTenantOrgRecord(orgId, clientAccountId, auth.userEmail);
     clientAccountId = ensured.clientAccountId;
@@ -305,6 +316,28 @@ export async function POST(req: Request) {
       );
     }
 
+    // Enforce delegated PM concessionLimit on rent-free / percentage discount concessions
+    if (pmRights) {
+      const concList = Array.isArray(body.concessions) ? body.concessions : [];
+      const bodyFitoutDays = Number(body.fitout_days || body.fitoutDays || 0);
+      if (pmRights.concessionLimit <= 0 && (concList.length > 0 || bodyFitoutDays > 0)) {
+        return NextResponse.json(
+          { error: "Restricted: Lease concessions / rent-free fit-out waivers are disabled for delegated role (limit 0%)." },
+          { status: 403 }
+        );
+      }
+      for (const conc of concList) {
+        const cType = String(conc.concession_type || "rent_free").toLowerCase();
+        const cVal = Number(conc.concession_value || 0);
+        if (cType === "percentage_discount" && cVal > pmRights.concessionLimit + 0.0001) {
+          return NextResponse.json(
+            { error: `Concession (${cVal}%) exceeds your delegated maximum concession limit of ${pmRights.concessionLimit}%.` },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const effectiveContractStatus =
       pmRights?.leaseIssuance === "requires_approval"
         ? "draft"
@@ -328,7 +361,7 @@ export async function POST(req: Request) {
       approval_status: effectiveApprovalStatus,
       is_evergreen: body.is_evergreen ?? false,
       is_template: body.is_template ?? false,
-      start_date: body.start_date || new Date().toISOString().split("T")[0],
+      start_date: body.start_date || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
       end_date: body.end_date || new Date(Date.now() + 365 * 24 * 3600 * 1000 * 3).toISOString().split("T")[0],
       version: 1,
       created_by: auth.userId,
@@ -548,7 +581,7 @@ export async function POST(req: Request) {
         console.warn(`[contract_space] Could not link space ${spId}:`, linkErr);
       }
 
-      const todayStr = new Date().toISOString().split("T")[0];
+      const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
       if (payload.start_date <= todayStr) {
         await db
           .update(space)
@@ -624,7 +657,7 @@ export async function POST(req: Request) {
 
           const contractStart = payload.start_date;
           const contractEnd = payload.end_date;
-          const todayStr = new Date().toISOString().split("T")[0];
+          const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
 
           // Step 1: Base initial rate at lease start
           await db.insert(rentStep).values({
@@ -709,7 +742,7 @@ export async function POST(req: Request) {
 
         const contractStart = payload.start_date;
         const contractEnd = payload.end_date;
-        const todayStr = new Date().toISOString().split("T")[0];
+        const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
 
         // Step 1: Base initial rate at lease start
         await db.insert(rentStep).values({

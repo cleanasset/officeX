@@ -157,10 +157,10 @@ export function getDaysInMonth(year: number, monthZeroBased: number): number {
 }
 
 /**
- * Format Date as YYYY-MM-DD
+ * Format Date as YYYY-MM-DD in IST (+05:30)
  */
 export function formatDate(d: Date): string {
-  return d.toISOString().split("T")[0];
+  return new Date(d.getTime() + 330 * 60 * 1000).toISOString().split("T")[0];
 }
 
 /**
@@ -237,8 +237,25 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
   let escalationAdjustmentTotal = 0;
   let concessionDeductionTotal = 0;
 
+  // Ensure rent/cam/fixed charges compute before any `percentage_of_rent` charge
+  const orderedCharges = [...params.charges].sort((a, b) => {
+    const aPct = (a.calc_basis || "").toLowerCase() === "percentage_of_rent" ? 1 : 0;
+    const bPct = (b.calc_basis || "").toLowerCase() === "percentage_of_rent" ? 1 : 0;
+    return aPct - bPct;
+  });
+
+  // Track exact rent sub-windows & unprorated monthly amounts for single-prorated percentage_of_rent charges
+  const rentLineWindows: Array<{ lineStart: string; lineEnd: string; unproratedMonthly: number }> = [];
+  // Track per-concession fixed deduction budget so multi-line rent charges never duplicate a fixed deduction
+  const concRemainingMap = new Map<string, number>();
+  (params.concessions || []).forEach((conc, idx) => {
+    if (conc.concession_type === "fixed_deduction" || conc.concession_type === "discount_amount") {
+      concRemainingMap.set(conc.id || `idx_${idx}`, round2(Number(conc.concession_value) || 0));
+    }
+  });
+
   // Process Each Contract Charge Rule
-  for (const ch of params.charges) {
+  for (const ch of orderedCharges) {
     if (ch.is_included) {
       // Included in base rent, zero out direct charge
       continue;
@@ -310,8 +327,12 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
       unproratedAmount = monthlyRate * quantity;
       appliedFormula = appliedFormula === "F-01" ? "F-16 (Seat Billing)" : `${appliedFormula} + F-16`;
     } else if (normalizedBasis === "percentage_of_rent") {
-      // Percentage of base rent
-      unproratedAmount = (baseRentTotal * monthlyRate) / 100;
+      // Percentage of base rent across exact overlapping active rent windows (single proration via overlap / daysInMonth)
+      unproratedAmount = rentLineWindows.reduce((sum, win) => {
+        const overlap = getOverlapDays(win.lineStart, win.lineEnd, lineStart, lineEnd);
+        if (overlap <= 0) return sum;
+        return sum + (win.unproratedMonthly * (overlap / daysInMonth) * monthlyRate) / 100;
+      }, 0);
       quantity = 1;
       appliedFormula = "F-15 (% of Rent)";
     } else {
@@ -321,16 +342,37 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
       appliedFormula = appliedFormula === "F-01" ? "F-01 (Fixed)" : appliedFormula;
     }
 
-    // Apply Proration: Formula F-22 (scoped to charge's active days in this billing month)
-    let lineAmount = round2(unproratedAmount * lineProrationFactor);
+    // Apply Proration: Formula F-22 (`percentage_of_rent` already incorporates exact overlap/daysInMonth)
+    let lineAmount =
+      normalizedBasis === "percentage_of_rent"
+        ? round2(unproratedAmount)
+        : round2(unproratedAmount * lineProrationFactor);
 
     if (override) {
       lineAmount = round2(override.custom_amount);
       appliedFormula += " [Overridden]";
     }
 
+    const chGroupPreCheck = (ch.invoice_group || "rent").toLowerCase();
+    const chCompPreCheck = (ch.component || "").toLowerCase();
+    if (
+      normalizedBasis !== "percentage_of_rent" &&
+      (chGroupPreCheck === "rent" || chCompPreCheck === "base_rent")
+    ) {
+      rentLineWindows.push({
+        lineStart,
+        lineEnd,
+        unproratedMonthly: unproratedAmount,
+      });
+    }
+
     // Calculate isolated escalation variance
-    const unescalatedAmount = round2((baseMonthlyRate * quantity) * lineProrationFactor);
+    const unescalatedAmount =
+      normalizedBasis === "percentage_of_rent"
+        ? monthlyRate > 0
+          ? round2((lineAmount * baseMonthlyRate) / monthlyRate)
+          : lineAmount
+        : round2(baseMonthlyRate * quantity * lineProrationFactor);
     escalationAmt = Math.max(0, round2(lineAmount - unescalatedAmount));
 
     // Concession & Fit-out Deduction Check (Formula F-23)
@@ -342,7 +384,8 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
     const isParkingLine = chGroupLower === "parking" || chCompLower === "parking" || chCompLower === "parking_slot";
 
     if (params.concessions && params.concessions.length > 0) {
-      for (const conc of params.concessions) {
+      for (let concIdx = 0; concIdx < params.concessions.length; concIdx++) {
+        const conc = params.concessions[concIdx];
         const overlap = getOverlapDays(lineStart, lineEnd, conc.start_date, conc.end_date);
         if (overlap <= 0) continue;
 
@@ -378,8 +421,15 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
           isRentLine &&
           (conc.concession_type === "fixed_deduction" || conc.concession_type === "discount_amount")
         ) {
-          lineConcession += round2(Number(conc.concession_value) || 0);
-          appliedFormula += " + F-23 (Fixed Deduction)";
+          const concKey = conc.id || `idx_${concIdx}`;
+          const rem = concRemainingMap.get(concKey) ?? 0;
+          const roomOnLine = Math.max(0, round2(lineAmount - lineConcession));
+          const applied = Math.min(rem, roomOnLine);
+          if (applied > 0) {
+            concRemainingMap.set(concKey, round2(rem - applied));
+            lineConcession += applied;
+            appliedFormula += " + F-23 (Fixed Deduction)";
+          }
         }
       }
     }

@@ -1,13 +1,26 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { organizations, organizationMemberships } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq } from "drizzle-orm";
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const body = await req.json();
+    const userId = auth.isSuperAdmin && body.userId ? String(body.userId) : auth.userId;
     const {
-      userId,
       legalName,
       tradeName,
       organizationType = "PRIVATE_LIMITED",

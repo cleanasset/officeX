@@ -11,31 +11,47 @@ import {
   auditLogs,
   expenses,
 } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { desc, eq, and, sql } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || "2026-10-01";
+    const orgScope = auth.isSuperAdmin ? sql`1=1` : eq(rentRollSnapshots.orgId, auth.orgId);
 
     const snapshots = await db
       .select()
       .from(rentRollSnapshots)
+      .where(orgScope)
       .orderBy(desc(rentRollSnapshots.snapshotMonth));
 
-    // Check pre-lock criteria for current period
+    // Check pre-lock criteria for current period scoped by org
     const [issuedInvCount] = await db
       .select({ count: sql<number>`count(*)` })
       .from(invoice)
-      .where(sql`${invoice.status} = 'issued'`);
+      .where(
+        and(
+          auth.isSuperAdmin ? sql`1=1` : eq(invoice.org_id, auth.orgId),
+          sql`${invoice.status} = 'issued'`
+        )
+      );
 
     const [unallocatedPayments] = await db
       .select({ count: sql<number>`count(*)` })
       .from(payment)
       .where(
         and(
+          auth.isSuperAdmin ? sql`1=1` : eq(payment.org_id, auth.orgId),
+          sql`${payment.deleted_at} IS NULL`,
           eq(payment.is_matched, false),
           sql`${payment.payment_date} < CURRENT_DATE - INTERVAL '7 days'`
         )
@@ -88,14 +104,33 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && ["occupant", "tenant", "auditor", "leasing_manager", "property_manager", "facility_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can lock financial snapshots" }, { status: 403 });
+    }
     const body = await req.json().catch(() => ({}));
     const monthStr = body.snapshot_month || "2026-10-01";
+    const orgId = auth.orgId;
 
-    // 1. Gather current live metrics
-    const [propCount] = await db.select({ count: sql<number>`count(*)` }).from(property);
-    const spaces = await db.select().from(space);
-    const contracts = await db.select().from(contract).where(sql`${contract.contract_status} = 'active'`);
+    // 1. Gather current live metrics strictly scoped to this organization
+    const [propCount] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(property)
+      .where(and(eq(property.org_id, orgId), sql`${property.deleted_at} IS NULL`));
+    const spaces = await db
+      .select()
+      .from(space)
+      .where(and(eq(space.org_id, orgId), sql`${space.deleted_at} IS NULL`));
+    const contracts = await db
+      .select()
+      .from(contract)
+      .where(and(eq(contract.org_id, orgId), sql`${contract.deleted_at} IS NULL`, sql`${contract.contract_status} = 'active'`));
 
     let totalArea = 0;
     let occupiedArea = 0;
@@ -108,10 +143,7 @@ export async function POST(req: Request) {
     const vacantArea = Math.max(0, totalArea - occupiedArea);
     const occupancyPct = totalArea > 0 ? Math.round((occupiedArea / totalArea) * 1000) / 10 : 0;
 
-    const [firstOrg] = await db.select().from(organizations).limit(1);
-    const orgId = firstOrg ? firstOrg.id : auth.orgId;
-
-    // Query real invoices
+    // Query real invoices scoped to orgId
     const invs = await db
       .select({
         baseRent: invoice.base_rent,
@@ -121,7 +153,8 @@ export async function POST(req: Request) {
         amountPaid: invoice.amount_paid,
         balanceDue: invoice.balance_due,
       })
-      .from(invoice);
+      .from(invoice)
+      .where(eq(invoice.org_id, orgId));
 
     let monthlyRevenue = 0;
     let monthlyCam = 0;
@@ -137,7 +170,10 @@ export async function POST(req: Request) {
 
     let totalExp = 0;
     try {
-      const allExp = await db.select({ total: expenses.totalAmount, amt: expenses.amount }).from(expenses);
+      const allExp = await db
+        .select({ total: expenses.totalAmount, amt: expenses.amount })
+        .from(expenses)
+        .where(eq(expenses.orgId, orgId));
       totalExp = allExp.reduce((sum, e) => sum + parseFloat(String(e.total || e.amt || 0)), 0);
     } catch (e) {}
 

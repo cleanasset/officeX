@@ -617,7 +617,6 @@ export default function LandingPage() {
         "visitors": "/operate/visitors",
         "compliance": "/operate/compliance",
         "helpdesk": "/operate/helpdesk",
-        "lease-crm": "/operate/lease-crm",
         "managed-services": "/managed-services",
         "all": "/operate",
       };
@@ -869,13 +868,6 @@ export default function LandingPage() {
                 >
                   <div className="text-xs font-bold text-slate-900">Visitor Flow &amp; Speed-Gates</div>
                   <div className="text-[11px] text-slate-500 font-normal">WhatsApp QR passes &amp; turnstile integration</div>
-                </Link>
-                <Link 
-                  href="/operate/lease-crm" 
-                  className="w-full text-left block p-2 rounded-xl hover:bg-teal-50/60 transition-colors"
-                >
-                  <div className="text-xs font-bold text-slate-900">Commercial Lease CRM</div>
-                  <div className="text-[11px] text-slate-500 font-normal">Stacking plans, LOI generator, deal velocity</div>
                 </Link>
                 <Link 
                   href="/operate/helpdesk" 
@@ -1265,7 +1257,6 @@ export default function LandingPage() {
                         <option value="visitors">Visitor Flow &amp; Turnstiles</option>
                         <option value="compliance">Statutory Compliance Vault</option>
                         <option value="helpdesk">Tenant Helpdesk &amp; SLA</option>
-                        <option value="lease-crm">Commercial Lease CRM</option>
                         <option value="managed-services">Integrated IFM Stewardship</option>
                       </select>
                     </div>

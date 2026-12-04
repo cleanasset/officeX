@@ -5,7 +5,8 @@ import {
   validateMakerCannotApprove,
   validateContractActivationDocs,
 } from "@/db/validation";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 
 /**
@@ -20,6 +21,13 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
@@ -31,7 +39,7 @@ export async function POST(
       return NextResponse.json(
         {
           error: "Permission denied",
-          message: `Role '${auth.role}' is not authorized to approve contracts. Approver, Finance Manager, or Owner role required (§5.14). Property Managers cannot approve contracts.`,
+          message: `Role '${auth.role}' is not authorized to approve contracts. Approver, Finance Manager, or Owner role required. Property Managers cannot approve contracts.`,
         },
         { status: 403 }
       );
@@ -69,7 +77,7 @@ export async function POST(
     }
 
     // 2. Determine target status based on dates
-    const todayStr = new Date().toISOString().split("T")[0];
+    const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     const startDateStr = existing.start_date;
     const targetStatus = startDateStr > todayStr ? "future" : "active";
 

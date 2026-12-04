@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
+import crypto from "crypto";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
+
+const TICKETS_KV_NS = "helpdesk_tickets";
 
 export type TicketPriority = "Critical" | "High" | "Medium" | "Low";
 export type TicketStatus = "open" | "assigned" | "in-progress" | "resolved" | "closed";
@@ -26,24 +31,30 @@ export interface Ticket {
   userEmail?: string;
 }
 
-// Global in-memory tickets store (shared across server runtime, zero mock data)
-const globalTickets: Ticket[] = [];
-
 export async function GET(request: Request) {
+  if (!isAuthenticated(request)) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
   const auth = getAuthContext(request);
   const { searchParams } = new URL(request.url);
+  const orgKey = auth.orgId || (auth.isSuperAdmin ? (searchParams.get("orgId") || "platform") : "");
+  if (!orgKey) {
+    return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+  }
+
   const status = searchParams.get("status");
   const priority = searchParams.get("priority");
   const unit = searchParams.get("unit");
 
-  let result = globalTickets.filter((t) => !t.orgId || !auth.orgId || t.orgId === auth.orgId);
+  const stored = await readOrgKv<Ticket[]>(TICKETS_KV_NS, orgKey, []);
+  let result = stored.filter((t) => auth.isSuperAdmin || !t.orgId || t.orgId === auth.orgId);
 
   // Strict role isolation: tenants only see tickets created by themselves or matching their email
   if (auth.role === "occupant" || auth.role === "tenant") {
     result = result.filter(
       (t) =>
         Boolean(auth.userEmail && t.userEmail?.toLowerCase() === auth.userEmail.toLowerCase()) ||
-        t.userId === auth.userId ||
+        (Boolean(auth.userId) && t.userId === auth.userId) ||
         Boolean(auth.userEmail && t.requester.toLowerCase().includes(auth.userEmail.toLowerCase()))
     );
   }
@@ -70,9 +81,23 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(request);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(request);
+    if (auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden: Auditors have read-only access" }, { status: 403 });
+    }
     const body = await request.json();
-    const { title, category, priority, unit, area, description, requester } = body;
+    const { title, category, priority, unit, area, description, requester, propertyName } = body;
+
+    const orgKey = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgKey) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
 
     if (!title || !category) {
       return NextResponse.json(
@@ -96,11 +121,13 @@ export async function POST(request: Request) {
     const deadlineTimeStr = deadlineDate.toLocaleTimeString("en-IN", {
       hour: "2-digit",
       minute: "2-digit",
-      hour12: false
+      hour12: false,
+      timeZone: "Asia/Kolkata",
     });
 
+    const locParts = [propertyName, unit, area].filter(Boolean);
     const newTicket: Ticket = {
-      id: `TK-${Math.floor(4500 + Math.random() * 500)}`,
+      id: `TK-${crypto.randomInt(1000, 9999)}`,
       title,
       category: category.includes("HVAC")
         ? "HVAC"
@@ -114,22 +141,24 @@ export async function POST(request: Request) {
       priority: priorityVal,
       status: "open",
       assignee: "Unassigned",
-      location: `One BKC · ${unit || "Floor 5"} · ${area || "General Area"}`,
+      location: locParts.length > 0 ? locParts.join(" · ") : "General Area",
       asset: category.includes("HVAC") ? "HVAC-ZONE-01" : "FAC-ELEC-01",
       slaDeadline: deadlineTimeStr,
       slaRemaining: `${slaHours}h 00m remaining`,
       slaState: priorityVal === "Critical" ? "At Risk" : "Normal",
-      created: "Just now",
+      created: new Date().toISOString(),
       requester: requester || auth.userEmail || "Tenant User",
       description: description || "Reported via Tenant Self-Service Portal.",
-      unit: unit || "Unit 5A",
+      unit: unit || "",
       createdAtTimestamp: Date.now(),
-      orgId: auth.orgId,
-      userId: auth.userId,
+      orgId: orgKey,
+      userId: auth.userId || undefined,
       userEmail: auth.userEmail || undefined,
     };
 
-    globalTickets.unshift(newTicket);
+    const existing = await readOrgKv<Ticket[]>(TICKETS_KV_NS, orgKey, []);
+    existing.unshift(newTicket);
+    await writeOrgKv(TICKETS_KV_NS, orgKey, existing);
 
     return NextResponse.json(
       {
@@ -147,20 +176,35 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(request);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(request);
+    if (auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden: Auditors have read-only access" }, { status: 403 });
+    }
     const body = await request.json();
     const { id, status, assignee } = body;
 
-    const ticket = globalTickets.find((t) => t.id === id);
+    const orgKey = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgKey) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+
+    const stored = await readOrgKv<Ticket[]>(TICKETS_KV_NS, orgKey, []);
+    const ticket = stored.find((t) => t.id === id);
     if (!ticket) {
       return NextResponse.json({ error: "Ticket not found" }, { status: 404 });
     }
 
-    if (ticket.orgId && auth.orgId && ticket.orgId !== auth.orgId) {
+    if (ticket.orgId && auth.orgId && ticket.orgId !== auth.orgId && !auth.isSuperAdmin) {
       return NextResponse.json({ error: "Access denied to this ticket" }, { status: 403 });
     }
 
-    // Role check: tenants can only mark resolved or add comments, cannot reassign to arbitrary staff
+    // Role check: tenants can only update their own tickets and cannot reassign
     if (auth.role === "occupant" || auth.role === "tenant") {
       const isOwner = Boolean(auth.userEmail && ticket.userEmail?.toLowerCase() === auth.userEmail.toLowerCase()) || ticket.userId === auth.userId;
       if (!isOwner) {
@@ -173,6 +217,8 @@ export async function PATCH(request: Request) {
 
     if (status) ticket.status = status;
     if (assignee && auth.role !== "occupant" && auth.role !== "tenant") ticket.assignee = assignee;
+
+    await writeOrgKv(TICKETS_KV_NS, orgKey, stored);
 
     return NextResponse.json({
       success: true,

@@ -304,21 +304,37 @@ export async function GET(
     const grossTotal = parseFloat(inv.gross_total || "0");
     const subtotal = parseFloat(inv.subtotal || "0") || (grossTotal / 1.18);
     const totalGst = parseFloat(inv.gst_amount || "0") || (grossTotal - subtotal);
-    const cgst = isIntraState ? totalGst / 2 : 0;
-    const sgst = isIntraState ? totalGst / 2 : 0;
-    const igst = isIntraState ? 0 : totalGst;
+    const cgst = isIntraState ? Math.round((totalGst / 2) * 100) / 100 : 0;
+    const sgst = isIntraState ? Math.round((totalGst - cgst) * 100) / 100 : 0;
+    const igst = isIntraState ? 0 : Math.round(totalGst * 100) / 100;
 
-    const configuredTdsEnabled = contractMeta.tds_policy?.enabled !== false && (contractMeta.tds_policy?.rentRatePercent || 0) > 0;
-    const tdsRate = contractMeta.tds_policy?.enabled
-      ? Number(contractMeta.tds_policy.rentRatePercent || 0)
-      : contractMeta.tds_policy?.presetMode === "no_tds_exempt"
-      ? 0
-      : 0;
-    const expectedTds = configuredTdsEnabled ? (subtotal * tdsRate) / 100 : 0;
-    const netPayable = grossTotal - expectedTds;
-    const tdsNoteText = configuredTdsEnabled
-      ? `Applicable TDS @ ${tdsRate}%: <span style="font-weight: 700; color: #b45309;">₹${expectedTds.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span><br>Expected Net Remittance: <span style="font-weight: 700; color: #0f172a;">₹${netPayable.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`
-      : `${escHtml(contractMeta.tds_policy?.sectionNote || "No TDS Deduction (0%)")}<br>Net Remittance Payable: <span style="font-weight: 700; color: #0f172a;">₹${grossTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`;
+    const tdsPolicy = contractMeta.tds_policy;
+    const persistedTds = parseFloat(inv.tds_deducted || "0") || 0;
+    const baseRentComp = parseFloat(inv.base_rent || "0") || 0;
+    const camComp = parseFloat(inv.cam_charges || "0") || 0;
+    const utilComp = parseFloat(inv.utility_charges || "0") || 0;
+    const otherComp = parseFloat(inv.other_charges || "0") || 0;
+    const computedComponentTds =
+      tdsPolicy?.enabled && (baseRentComp > 0 || camComp > 0 || utilComp > 0)
+        ? Math.round(
+            (baseRentComp * Number(tdsPolicy.rentRatePercent || 0) +
+              camComp * Number(tdsPolicy.camRatePercent || 0) +
+              utilComp * Number(tdsPolicy.utilityRatePercent || 0) +
+              Math.max(0, otherComp) * Number(tdsPolicy.rentRatePercent || 0))
+          ) / 100
+        : tdsPolicy?.enabled && tdsPolicy.rentRatePercent > 0
+          ? Math.round((subtotal * Number(tdsPolicy.rentRatePercent)) / 100 * 100) / 100
+          : 0;
+    const expectedTds = persistedTds > 0 ? persistedTds : computedComponentTds;
+    const effectiveTdsPct = subtotal > 0 && expectedTds > 0
+      ? Math.round((expectedTds / subtotal) * 10000) / 100
+      : (tdsPolicy?.enabled ? Number(tdsPolicy.rentRatePercent || 0) : 0);
+    const netPayable = inv.net_payable != null && parseFloat(inv.net_payable) > 0 && persistedTds > 0
+      ? parseFloat(inv.net_payable)
+      : Math.max(0, Math.round((grossTotal - expectedTds) * 100) / 100);
+    const tdsNoteText = expectedTds > 0
+      ? `Applicable TDS (${tdsPolicy?.sectionNote ? escHtml(tdsPolicy.sectionNote) : `${effectiveTdsPct}%`}): <span style="font-weight: 700; color: #b45309;">₹${expectedTds.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span><br>Expected Net Remittance: <span style="font-weight: 700; color: #0f172a;">₹${netPayable.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`
+      : `${escHtml(tdsPolicy?.sectionNote || "No TDS Deduction (0%)")}<br>Net Remittance Payable: <span style="font-weight: 700; color: #0f172a;">₹${grossTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`;
 
     const amountInWords = numberToIndianWords(grossTotal);
 
@@ -371,7 +387,7 @@ export async function GET(
           igst_amount: igst.toFixed(2),
           total_gst: totalGst.toFixed(2),
           gross_total: grossTotal.toFixed(2),
-          tds_rate_section_194_i: "10.00%",
+          tds_rate_section_194_i: `${effectiveTdsPct.toFixed(2)}%`,
           expected_tds_deduction: expectedTds.toFixed(2),
           net_payable_post_tds: netPayable.toFixed(2),
           amount_in_words: amountInWords,

@@ -124,7 +124,7 @@ export default function PropertyPnlPage() {
         <div className="bg-slate-900 text-white p-3.5 sm:p-5 rounded-2xl shadow-sm">
           <div className="flex items-center justify-between mb-1">
             <span className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Formula F-19 NOI
+              Net Operating Income (NOI)
             </span>
             <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-emerald-500/20 text-emerald-400">
               Rev &minus; Opex
@@ -163,7 +163,7 @@ export default function PropertyPnlPage() {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <h3 className="font-bold text-slate-900 text-base">
-              Property Revenue Inflow (§RR-ANL-07)
+              Property Revenue Inflow
             </h3>
             <span className="text-xs font-bold text-blue-600">
               ₹{(rev?.total_revenue || 0).toLocaleString("en-IN")}

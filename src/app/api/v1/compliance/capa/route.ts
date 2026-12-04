@@ -1,17 +1,30 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getVisitorComplianceDb, closeCapa, saveVisitorComplianceDb, CapaEntity } from "@/lib/visitor-compliance-store";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (searchParams.get("orgId") || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
     const propertyId = searchParams.get("propertyId") || "";
 
-    const db = getVisitorComplianceDb();
+    const db = await getVisitorComplianceDb(orgId);
     let capas = db.capas || [];
 
     if (propertyId && propertyId !== "ALL" && propertyId !== "Commercial Asset") {
       const p = propertyId.toLowerCase().trim();
-      capas = capas.filter(c => !c.propertyId || c.propertyId.toLowerCase() === p || c.propertyId === "prop-001" || p.includes("devasya") || p.includes("commercial"));
+      capas = capas.filter(c => !c.propertyId || c.propertyId.toLowerCase() === p);
     }
 
     return NextResponse.json({
@@ -27,6 +40,16 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
     const {
       action,
@@ -44,19 +67,24 @@ export async function POST(req: Request) {
       verifiedBy = "Compliance Director"
     } = body;
 
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+
     // BR-C08 / C-022: Block closure if evidence or verification is missing
     if (isCloseRequest && capaId) {
       if (!evidenceFileName) {
         return NextResponse.json(
           {
-            error: "BR-C08 Violation: CAPA cannot be closed until verification evidence is uploaded and approved by Compliance Manager.",
+            error: "CAPA cannot be closed until verification evidence is uploaded and approved by Compliance Manager.",
             code: "MISSING_EVIDENCE_OR_VERIFICATION"
           },
           { status: 400 }
         );
       }
 
-      const closed = closeCapa({
+      const closed = await closeCapa(orgId, {
         capaId,
         evidenceFileName,
         verifiedBy
@@ -76,10 +104,10 @@ export async function POST(req: Request) {
       );
     }
 
-    const db = getVisitorComplianceDb();
+    const db = await getVisitorComplianceDb(orgId);
     const newCapa: CapaEntity = {
       id: `CAPA-${Date.now()}`,
-      propertyId: "prop-001",
+      propertyId: body?.propertyId || "",
       action: action.trim(),
       actionType,
       rootCause: rootCause?.trim(),
@@ -95,7 +123,7 @@ export async function POST(req: Request) {
     };
 
     db.capas.unshift(newCapa);
-    saveVisitorComplianceDb(db);
+    await saveVisitorComplianceDb(orgId, db);
 
     return NextResponse.json({
       success: true,

@@ -3,42 +3,19 @@ import { supabase } from "@/lib/supabase";
 import { db } from "@/db";
 import { entitlements } from "@/db/schema";
 import { vcSubscriptions } from "@/db/visitor-compliance-schema";
-import { eq, and, gt, desc, inArray } from "drizzle-orm";
+import { eq, and, desc, inArray } from "drizzle-orm";
 import { getDeterministicOrgId } from "@/lib/rent-roll/ensure-org";
 import { resolveWorkspaceDelegationScopeByEmail } from "@/lib/rent-roll/delegation-access";
 import { extractVerifiedSession } from "@/lib/auth-server";
-import fs from "fs";
-import path from "path";
+import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
+import {
+  incrementAdminCouponUsage,
+  validateAdminCouponForUser,
+  verifyRazorpayTransaction,
+} from "@/lib/subscription-billing";
 
 export const dynamic = "force-dynamic";
-
-// Persistent file cache path for verified paid subscriptions
-const SUBS_FILE = path.join(process.cwd(), ".officex_subscriptions.json");
-
-function getPersistentSubscribedSet(): Set<string> {
-  const set = new Set<string>();
-  try {
-    if (fs.existsSync(SUBS_FILE)) {
-      const data = JSON.parse(fs.readFileSync(SUBS_FILE, "utf-8"));
-      if (Array.isArray(data)) {
-        data.forEach((e) => set.add(String(e).toLowerCase().trim()));
-      }
-    }
-  } catch {
-    // Non-blocking
-  }
-  return set;
-}
-
-function savePersistentSubscribed(email: string) {
-  try {
-    const set = getPersistentSubscribedSet();
-    set.add(email.toLowerCase().trim());
-    fs.writeFileSync(SUBS_FILE, JSON.stringify(Array.from(set)), "utf-8");
-  } catch {
-    // Non-blocking
-  }
-}
 
 type ModuleEntitlements = {
   allInOne: boolean;
@@ -111,38 +88,19 @@ const EMPTY_MODULES = {
 
 export async function GET(request: Request) {
   try {
-    const headers = request.headers;
-    const cookieHeader = headers.get("cookie") || "";
     const verifiedSession = extractVerifiedSession(request);
-    const emailCookie = cookieHeader
-      .split(";")
-      .find((c) => c.trim().startsWith("officex_user_email="));
-    const headerEmail = headers.get("x-user-email");
-    const callerEmail =
-      verifiedSession.email ||
-      (emailCookie
-        ? decodeURIComponent(emailCookie.split("=")[1].trim()).toLowerCase()
-        : headerEmail
-        ? headerEmail.toLowerCase().trim()
-        : null);
-
-    const hasAuthCookie = cookieHeader.split(";").some(c => c.trim().startsWith("officex_auth=1") || c.trim().startsWith("officex_session_active=1"));
-    const hasAuth = verifiedSession.authenticated || hasAuthCookie || Boolean(headers.get("authorization")) || (callerEmail && callerEmail.includes("@"));
+    const auth = getAuthContext(request);
+    const hasAuth = verifiedSession.authenticated || auth.isAuthenticated;
 
     if (!hasAuth) {
       return NextResponse.json({ error: "Authentication required to view subscription status." }, { status: 401 });
     }
 
+    const callerEmail = (verifiedSession.email || auth.userEmail || "").toLowerCase().trim() || null;
+    const isMasterAdmin = verifiedSession.isSuperAdmin || auth.isSuperAdmin;
+
     const { searchParams } = new URL(request.url);
     const requestedEmail = searchParams.get("email")?.toLowerCase().trim();
-
-    const isMasterAdmin =
-      verifiedSession.isSuperAdmin ||
-      callerEmail === "admin@gmail.com" ||
-      callerEmail === "medistationlifecare@gmail.com" ||
-      (!verifiedSession.authenticated &&
-        (cookieHeader.includes("officex_role=super_admin") ||
-          cookieHeader.includes("officex_admin=1")));
 
     // Prevent cross-user subscription probing
     if (requestedEmail && callerEmail && requestedEmail !== callerEmail && !isMasterAdmin) {
@@ -154,12 +112,7 @@ export async function GET(request: Request) {
 
     const email = requestedEmail || callerEmail;
 
-    // 1. Super Admin and Sovereign Property Owner accounts ALWAYS retain enterprise sovereign access
-    const isSuperAdminEmail =
-      email === "admin@gmail.com" ||
-      email === "medistationlifecare@gmail.com";
-
-    if (isSuperAdminEmail) {
+    if (isMasterAdmin && (!requestedEmail || requestedEmail === callerEmail)) {
       const adminModules = resolveModules("reit-mega", true);
       const res = NextResponse.json({
         subscribed: true,
@@ -517,16 +470,6 @@ export async function GET(request: Request) {
             } catch {}
           }
 
-          if (!ownerSubscribed) {
-            for (const subEmail of getPersistentSubscribedSet()) {
-              if (ownerOrgSet.has(getDeterministicOrgId(subEmail))) {
-                ownerSubscribed = true;
-                maxEndsAtMs = Math.max(maxEndsAtMs, Date.now() + 30 * 86400000);
-                break;
-              }
-            }
-          }
-
           if (ownerSubscribed) {
             const delegatedModules = resolveModules("commercial-suite", false);
             const activeKeys = Object.entries(delegatedModules)
@@ -595,20 +538,113 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+
+    const verifiedSession = extractVerifiedSession(request);
+    const auth = getAuthContext(request);
+    if (!verifiedSession.authenticated && !auth.isAuthenticated) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
+    const callerEmail = (verifiedSession.email || auth.userEmail || "").toLowerCase().trim();
+    const isMasterAdmin = verifiedSession.isSuperAdmin || auth.isSuperAdmin;
+
     const body = await request.json();
-    const email = (body.email || "").toLowerCase().trim();
-    const coupon = (body.coupon || "").toUpperCase().trim();
-    const paymentId = body.paymentId || `PAY_${Date.now()}`;
+    const email = isMasterAdmin && body.email
+      ? String(body.email).toLowerCase().trim()
+      : callerEmail;
+
+    if (!email) {
+      return NextResponse.json({ error: "Authenticated email is required" }, { status: 400 });
+    }
+
+    const rawCoupon = String(body.coupon || "").trim().toUpperCase();
+    const rawOrderId = String(body.razorpay_order_id || body.orderId || "").trim();
+    const rawPaymentId = String(body.razorpay_payment_id || body.paymentId || "").trim();
+    const rawSignature = String(body.razorpay_signature || body.signature || "").trim();
+
+    let verifiedAmount = Number(body.amount) || 0;
+    let verifiedPaymentId = rawPaymentId;
+    let verifiedOrderId = rawOrderId;
+    let appliedCouponCode = "";
+
+    if (isMasterAdmin && rawCoupon === "ADMIN_GRANT") {
+      verifiedPaymentId = verifiedPaymentId || `ADMIN_GRANT_${Date.now()}`;
+      verifiedOrderId = verifiedOrderId || `ORD_${verifiedPaymentId}`;
+      appliedCouponCode = "ADMIN_GRANT";
+    } else if (rawPaymentId && rawOrderId && rawSignature) {
+      // Idempotency guard against replay of previously consumed Razorpay payment IDs
+      const { data: dupRows } = await supabase
+        .from("user_subscriptions")
+        .select("id")
+        .eq("payment_id", rawPaymentId)
+        .limit(1);
+      if (Array.isArray(dupRows) && dupRows.length > 0) {
+        return NextResponse.json(
+          { error: "This Razorpay payment has already been used for a subscription." },
+          { status: 409 }
+        );
+      }
+
+      const rzpVerify = await verifyRazorpayTransaction({
+        orderId: rawOrderId,
+        paymentId: rawPaymentId,
+        signature: rawSignature,
+        minAmountPaise: 100,
+      });
+      if (!rzpVerify.verified) {
+        return NextResponse.json(
+          { error: rzpVerify.error || "Razorpay payment verification failed." },
+          { status: 400 }
+        );
+      }
+      verifiedAmount = rzpVerify.amountInr;
+      verifiedPaymentId = rzpVerify.paymentId;
+      verifiedOrderId = rzpVerify.orderId;
+
+      if (rawCoupon && rawCoupon !== "NONE") {
+        const cOutcome = await validateAdminCouponForUser({
+          code: rawCoupon,
+          userEmail: email,
+          planId: body.plan,
+        });
+        if (cOutcome.valid) {
+          appliedCouponCode = cOutcome.code;
+          await incrementAdminCouponUsage(cOutcome.code);
+        }
+      }
+    } else if (rawCoupon && rawCoupon !== "NONE") {
+      const cOutcome = await validateAdminCouponForUser({
+        code: rawCoupon,
+        userEmail: email,
+        planId: body.plan,
+      });
+      if (!cOutcome.valid || cOutcome.discountPct < 100) {
+        return NextResponse.json(
+          { error: cOutcome.valid ? "Partial coupons require verified Razorpay checkout." : cOutcome.message },
+          { status: 400 }
+        );
+      }
+      verifiedAmount = 0;
+      appliedCouponCode = cOutcome.code;
+      verifiedPaymentId = `COUPON_${cOutcome.code}_${Date.now()}`;
+      verifiedOrderId = `ORD_${verifiedPaymentId}`;
+      await incrementAdminCouponUsage(cOutcome.code);
+    } else if (!isMasterAdmin) {
+      return NextResponse.json(
+        { error: "Payment verification required: supply Razorpay order, payment ID, and signature or a valid 100% admin coupon." },
+        { status: 402 }
+      );
+    }
+
     const plan = (body.plan || "commercial-suite").toLowerCase().trim();
     const planName = body.plan_name || (plan === "commercial-suite" ? "OfficeX Commercial Suite" : plan === "starter" ? "Commercial Starter" : plan === "reit-mega" ? "REIT Mega-Portfolio" : "Commercial Operating Suite");
 
     const durationMonths = Number(body.duration_months) || (body.billing_cycle === "annual" ? 12 : body.billing_cycle === "half_yearly" ? 6 : body.billing_cycle === "quarterly" ? 3 : 1);
     const billingCycle = body.billing_cycle || (durationMonths === 12 ? "annual" : durationMonths === 6 ? "half_yearly" : durationMonths === 3 ? "quarterly" : "monthly");
-    const amount = Number(body.amount) || 0;
-
-    if (!email) {
-      return NextResponse.json({ error: "Email is required" }, { status: 400 });
-    }
 
     // Calculate exact start and expiration dates (30 days/mo, 365 days for 1 year)
     const startsAt = new Date();
@@ -626,11 +662,11 @@ export async function POST(request: Request) {
         status: "active",
         starts_at: startsAt.toISOString(),
         ends_at: endsAt.toISOString(),
-        amount: amount,
+        amount: verifiedAmount,
         currency: "INR",
-        payment_id: paymentId,
-        razorpay_order_id: body.orderId || `ORD_${paymentId}`,
-        coupon_code: coupon || null,
+        payment_id: verifiedPaymentId,
+        razorpay_order_id: verifiedOrderId,
+        coupon_code: appliedCouponCode || null,
         metadata: {
           userAgent: request.headers.get("user-agent") || "",
           subscribedAt: startsAt.toISOString(),
@@ -657,11 +693,11 @@ export async function POST(request: Request) {
         plan_name: planName,
         billing_cycle: billingCycle,
         duration_months: durationMonths,
-        coupon: coupon || "PAID_CHECKOUT",
-        paymentId: paymentId,
+        coupon: appliedCouponCode || "PAID_CHECKOUT",
+        paymentId: verifiedPaymentId,
         starts_at: startsAt.toISOString(),
         ends_at: endsAt.toISOString(),
-        amount: amount,
+        amount: verifiedAmount,
         subscribed_sqft: body.subscribed_sqft ? Number(body.subscribed_sqft) : null,
         updatedAt: startsAt.toISOString()
       };
@@ -676,9 +712,6 @@ export async function POST(request: Request) {
     } catch (kvErr) {
       console.error("system_kv_store sync error:", kvErr);
     }
-
-    // 3. Save to local disk cache for fast offline access
-    savePersistentSubscribed(email);
 
     const response = NextResponse.json({
       success: true,

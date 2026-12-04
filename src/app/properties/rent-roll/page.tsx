@@ -1900,7 +1900,7 @@ export default function RentRollRegisterPage() {
                         OfficeX Commercial Grace Period Policy
                       </h3>
                       <span className="text-xs text-slate-500 font-medium">
-                        Statutory Rule §OI-8 · Zero Hard Lock Guarantee
+                        Protected Lease Terms · Zero Hard Lock Guarantee
                       </span>
                     </div>
                   </div>

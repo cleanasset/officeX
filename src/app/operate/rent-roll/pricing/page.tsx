@@ -34,7 +34,7 @@ export default function RentRollPricingPage() {
 
   const COMPARISON_ROWS = [
     {
-      category: "Platform Core & Masters (§1.1 & §4)",
+      category: "Platform Core & Masters",
       items: [
         { name: "Single Organization & User Masters", essentials: true, pro: true, enterprise: true },
         { name: "Property, Building, Floor & Space Hierarchy", essentials: true, pro: true, enterprise: true },
@@ -44,7 +44,7 @@ export default function RentRollPricingPage() {
       ],
     },
     {
-      category: "Lease & Contract Management (§4.8 & S-21)",
+      category: "Lease & Contract Management",
       items: [
         { name: "39-Point Canonical Lease Contract Master", essentials: true, pro: true, enterprise: true },
         { name: "Real-Time Rent Roll Register with As-Of Date", essentials: true, pro: true, enterprise: true },
@@ -57,7 +57,7 @@ export default function RentRollPricingPage() {
       ],
     },
     {
-      category: "Billing, Tax & Invoicing (§4.9 & S-30)",
+      category: "Billing, Tax & Invoicing",
       items: [
         { name: "Single & Bulk Automated Monthly Billing Runs", essentials: false, pro: true, enterprise: true },
         { name: "Statutory 18% GST (SAC 997212) Calculation", essentials: false, pro: true, enterprise: true },
@@ -69,7 +69,7 @@ export default function RentRollPricingPage() {
       ],
     },
     {
-      category: "Payments, Collections & Escrow (§4.11 & S-40)",
+      category: "Payments, Collections & Escrow",
       items: [
         { name: "Payment Modes (NEFT/RTGS, UPI, Cheque, Wire)", essentials: false, pro: true, enterprise: true },
         { name: "Payment Allocations (Pay All, Selected, Partial)", essentials: false, pro: true, enterprise: true },
@@ -81,7 +81,7 @@ export default function RentRollPricingPage() {
       ],
     },
     {
-      category: "Occupant Experience & Financial MIS (§5 & §10)",
+      category: "Occupant Experience & Financial MIS",
       items: [
         { name: "Tenant Self-Service Portal (View Invoices & Pay)", essentials: false, pro: true, enterprise: true },
         { name: "Form 16A TDS Certificate Upload & Reconciliation", essentials: false, pro: true, enterprise: true },
@@ -91,9 +91,9 @@ export default function RentRollPricingPage() {
       ],
     },
     {
-      category: "Enterprise Security & Infrastructure (§2.3 & §6)",
+      category: "Enterprise Security & Infrastructure",
       items: [
-        { name: "Role-Based Access Control (§5.14 Matrix)", essentials: "Standard", pro: "Standard", enterprise: "Custom Roles" },
+        { name: "Role-Based Access Control", essentials: "Standard", pro: "Standard", enterprise: "Custom Roles" },
         { name: "RESTful API Access & Webhooks", essentials: false, pro: false, enterprise: true },
         { name: "Enterprise Single Sign-On (SAML / Okta / Azure)", essentials: false, pro: false, enterprise: true },
         { name: "Dedicated Subdomain / Custom Domain", essentials: "Subdomain", pro: "Subdomain", enterprise: "Custom Domain" },

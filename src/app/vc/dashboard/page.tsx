@@ -33,6 +33,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import SubscriptionGateModal from "@/components/visitor/SubscriptionGateModal";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 function VisitorComplianceDashboardContent() {
   const searchParams = useSearchParams();
@@ -55,8 +56,9 @@ function VisitorComplianceDashboardContent() {
 
   const fetchDashboardData = async () => {
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/dashboard?orgId=${encodeURIComponent(org)}`);
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const url = org ? `/api/vc/dashboard?orgId=${encodeURIComponent(org)}` : "/api/vc/dashboard";
+      const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success) {
         setData(json.data);
@@ -82,24 +84,24 @@ function VisitorComplianceDashboardContent() {
   }, []);
 
   const stats = data?.visitorStats || {
-    expectedToday: 8,
-    checkedIn: 5,
-    insideNow: 3,
-    checkedOut: 4,
+    expectedToday: 0,
+    checkedIn: 0,
+    insideNow: 0,
+    checkedOut: 0,
     overstays: 0,
-    vipCount: 1,
+    vipCount: 0,
     deniedCount: 0,
   };
 
   const compStats = data?.complianceStats || {
-    score: 94.5,
-    totalObligations: 5,
-    compliantCount: 3,
-    dueSoonCount: 2,
+    score: 0,
+    totalObligations: 0,
+    compliantCount: 0,
+    dueSoonCount: 0,
     overdueCount: 0,
-    openIncidents: 1,
-    openCapa: 2,
-    activePermits: 1,
+    openIncidents: 0,
+    openCapa: 0,
+    activePermits: 0,
   };
 
   const visits = data?.recentVisits || [];
@@ -120,18 +122,63 @@ function VisitorComplianceDashboardContent() {
 
   const handleQuickCheckin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!quickVisitorName || !quickVisitorMobile) return;
+    if (!quickVisitorName.trim() || !quickVisitorMobile.trim()) return;
     setIsSubmittingQuick(true);
-    setTimeout(() => {
-      setIsSubmittingQuick(false);
-      setQuickCheckinOpen(false);
-      setActionSuccessMsg(`Pass issued & guest ${quickVisitorName} checked-in!`);
+    try {
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const regRes = await fetch("/api/vc/visitors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          orgId: org || undefined,
+          name: quickVisitorName.trim(),
+          mobile: quickVisitorMobile.trim(),
+          company: quickVisitorCompany.trim() || "Walk-In Guest",
+          visitorType: "guest",
+          isWalkIn: false,
+          purpose: "Express Front-Desk Check-In",
+        }),
+      });
+      const regJson = await regRes.json();
+      if (!regRes.ok || !regJson.success) {
+        alert(regJson.message || "Failed to register visitor");
+        return;
+      }
+      if (regJson.data.approvalStatus === "pending") {
+        setQuickCheckinOpen(false);
+        setActionSuccessMsg(
+          regJson.data.isWatchlisted
+            ? `SECURITY ALERT: ${quickVisitorName} matched watchlist and was routed to Approval Queue.`
+            : `${quickVisitorName} registered (${regJson.data.passNumber}) and routed to Approval Queue.`
+        );
+      } else {
+        const ciRes = await fetch("/api/vc/visitors/check-in", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+          body: JSON.stringify({
+            visitId: regJson.data.visitId,
+            checkinMethod: "express_desk",
+            accessPoint: "Main Lobby Speed-Gate #1",
+          }),
+        });
+        const ciJson = await ciRes.json();
+        if (!ciRes.ok || !ciJson.success) {
+          alert(ciJson.message || "Registered pass, but check-in was blocked.");
+        } else {
+          setActionSuccessMsg(`Pass ${regJson.data.passNumber} issued & ${quickVisitorName} checked in!`);
+        }
+        setQuickCheckinOpen(false);
+      }
       setQuickVisitorName("");
       setQuickVisitorMobile("");
       setQuickVisitorCompany("");
-      fetchDashboardData();
-      setTimeout(() => setActionSuccessMsg(""), 4000);
-    }, 800);
+      await fetchDashboardData();
+      setTimeout(() => setActionSuccessMsg(""), 5000);
+    } catch (err: any) {
+      alert(err?.message || "Network error during express check-in");
+    } finally {
+      setIsSubmittingQuick(false);
+    }
   };
 
   return (
@@ -187,7 +234,7 @@ function VisitorComplianceDashboardContent() {
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 mt-1 max-w-3xl leading-relaxed">
-                  Welcome to OFFICEX Visitor &amp; Compliance. All 31 commercial modules, optical speed-gate turnstiles, WhatsApp QR passes, contractor PTW workflows, and 48 statutory fire/elevator compliance radars are active for CyberCity Tech Tower A.
+                  Welcome to OFFICEX Visitor &amp; Compliance. All visitor desk workflows, speed-gate QR verification, contractor PTW checks, and compliance radars are active for your workspace.
                 </p>
               </div>
             </div>
@@ -208,7 +255,7 @@ function VisitorComplianceDashboardContent() {
           <div className="flex items-center gap-2.5 text-slate-300">
             <Zap className="w-4 h-4 text-cyan-400 shrink-0" />
             <span>
-              <strong>Demo Preview Mode:</strong> Viewing live simulated commercial telemetry for CyberCity Tech Tower A.
+              <strong>Trial / Preview Mode:</strong> Activate a commercial license in billing or use any registered Visitor Management pass workflow below.
             </span>
           </div>
           <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
@@ -241,7 +288,7 @@ function VisitorComplianceDashboardContent() {
             Live Facility Operations
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-            CyberCity Tech Tower A — Command Center
+            {data?.orgName ? `${data.orgName} — Visitor & Compliance Hub` : "Visitor & Compliance Command Center"}
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
             Real-time commercial front-desk activity reconciled with statutory EHS compliance radar.
@@ -536,7 +583,7 @@ function VisitorComplianceDashboardContent() {
           <div className="flex items-center gap-2">
             <FileCheck2 className="w-5 h-5 text-emerald-400" />
             <h2 className="text-base sm:text-lg font-extrabold text-white">
-              Statutory Compliance & EHS Health (CM-01)
+              Statutory Compliance & EHS Health
             </h2>
           </div>
           <Link
@@ -556,7 +603,11 @@ function VisitorComplianceDashboardContent() {
                 Facility Health Index
               </span>
               <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-extrabold px-2 py-0.5 rounded border border-emerald-500/30">
-                Grade A+ Audit Ready
+                {compStats.totalObligations === 0
+                  ? "Setup Pending"
+                  : compStats.score >= 85
+                    ? "Audit Ready"
+                    : "Attention Needed"}
               </span>
             </div>
 
@@ -570,10 +621,10 @@ function VisitorComplianceDashboardContent() {
 
                 <div className="text-center relative z-10 space-y-0.5">
                   <div className="text-3xl font-black text-white">
-                    {compStats.score}%
+                    {compStats.totalObligations === 0 ? "—" : `${compStats.score}%`}
                   </div>
                   <div className="text-[11px] text-emerald-400 font-bold uppercase tracking-wider">
-                    Compliant
+                    {compStats.totalObligations === 0 ? "Not Started" : "Compliant"}
                   </div>
                   <div className="text-[9px] text-slate-500">
                     {compStats.compliantCount} of {compStats.totalObligations} Obligations

@@ -1,10 +1,24 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getVisitorComplianceDb, updateEmergencyEvacuationStatus } from "@/lib/visitor-compliance-store";
 import { computeEmergencyRollCall } from "@/lib/visitor-compliance-engine";
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
-    const db = getVisitorComplianceDb();
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const { searchParams } = new URL(req.url);
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (searchParams.get("orgId") || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+    const db = await getVisitorComplianceDb(orgId);
     const activeVisits = (db.visits || []).filter(v => v.status === "checked_in" || v.status === "overstay");
     
     const rollCall = computeEmergencyRollCall(
@@ -34,6 +48,16 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
     const { active, markedSafeVisits } = body;
 
@@ -41,7 +65,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "'active' boolean flag is required." }, { status: 400 });
     }
 
-    const result = updateEmergencyEvacuationStatus(active, markedSafeVisits);
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+
+    const result = await updateEmergencyEvacuationStatus(orgId, active, markedSafeVisits);
     return NextResponse.json({
       success: true,
       message: active ? "🚨 EMERGENCY EVACUATION PROTOCOL ACTIVATED. Live roll call initiated." : "Emergency evacuation stood down.",

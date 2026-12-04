@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, auditLogs, occupant, contract, space, building, property } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   resolveWorkspaceDelegationScope,
   resolvePropertyRightsForScope,
 } from "@/lib/rent-roll/delegation-access";
 import { issueAndNotifyInvoice } from "@/lib/rent-roll/billing/auto-billing-engine";
+import { getOrgHostBooksConfig, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
 import { eq, and, inArray, sql } from "drizzle-orm";
 
 /**
@@ -18,6 +20,9 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -149,6 +154,31 @@ export async function POST(
     } catch (e) {
       // safe fallback
     }
+
+    try {
+      if (existing.org_id) {
+        const hbCfg = await getOrgHostBooksConfig(existing.org_id);
+        if (hbCfg.enabled && hbCfg.auto_sync && hbCfg.api_base_url) {
+          await pushHostBooksEvent({
+            orgId: existing.org_id,
+            eventType: "invoice.issued",
+            forceCfg: hbCfg,
+            payload: {
+              invoice_id: existing.id,
+              invoice_number: existing.invoice_number,
+              invoice_date: existing.invoice_date,
+              due_date: existing.due_date,
+              party_name: row.occupant_name,
+              sac_code: "997212",
+              subtotal: Number(existing.subtotal || 0),
+              gst_amount: Number(existing.gst_amount || 0),
+              gross_total: Number(existing.gross_total || 0),
+              status: "issued",
+            },
+          });
+        }
+      }
+    } catch {}
 
     return NextResponse.json({
       success: true,

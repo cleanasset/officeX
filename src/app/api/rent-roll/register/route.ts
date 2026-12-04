@@ -310,6 +310,8 @@ export async function GET(req: Request) {
     const unpaidInvoices = await db
       .select({
         contract_id: invoice.contract_id,
+        balance_due: invoice.balance_due,
+        net_payable: invoice.net_payable,
         gross_total: invoice.gross_total,
         due_date: invoice.due_date,
         status: invoice.status,
@@ -323,6 +325,7 @@ export async function GET(req: Request) {
         and(
           invOrgFilter,
           sql`${invoice.status} IN ('issued', 'partially_paid', 'overdue')`,
+          sql`CAST(COALESCE(${invoice.balance_due}, ${invoice.net_payable}, ${invoice.gross_total}) AS numeric) > 0`,
           sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`,
           sql`(${contract.id} IS NULL OR (${contract.deleted_at} IS NULL AND ${contract.contract_status} != 'terminated'))`
         )
@@ -331,7 +334,8 @@ export async function GET(req: Request) {
     const contractArrearsMap: Record<string, { total: number; oldestDueDate: string | null }> = {};
     for (const inv of unpaidInvoices) {
       if (!inv.contract_id) continue;
-      const amount = parseFloat(inv.gross_total || "0");
+      const amount = Math.max(0, parseFloat(inv.balance_due ?? inv.net_payable ?? inv.gross_total ?? "0") || 0);
+      if (amount <= 0) continue;
       if (!contractArrearsMap[inv.contract_id]) {
         contractArrearsMap[inv.contract_id] = { total: 0, oldestDueDate: null };
       }

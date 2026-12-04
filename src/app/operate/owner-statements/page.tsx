@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -97,7 +99,7 @@ export default function OwnerStatementsPage() {
     setLoading(true);
     try {
       const url = `/api/owner-statements?period=${selectedPeriod}${selectedClientId ? `&client_account_id=${selectedClientId}` : ""}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.data) {
         setData(json.data);
@@ -118,7 +120,7 @@ export default function OwnerStatementsPage() {
     try {
       const res = await fetch("/api/owner-statements", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           client_account_id: data.client_account_id,
           period_month: selectedPeriod,
@@ -126,7 +128,7 @@ export default function OwnerStatementsPage() {
       });
       const json = await res.json();
       if (json.success) {
-        setMessage("Statement issued and frozen successfully per Formula F-21 & RR-OPR-06.");
+        setMessage("Statement issued and frozen successfully.");
         fetchStatement();
       }
     } catch (e) {
@@ -141,7 +143,7 @@ export default function OwnerStatementsPage() {
     try {
       const res = await fetch("/api/owner-statements", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           statement_id: data.statement_id,
           remittance_utr: utrNumber,
@@ -176,7 +178,7 @@ export default function OwnerStatementsPage() {
               Owner Statements Engine
             </h1>
             <p className="text-sm text-slate-500 mt-1">
-              Monthly portfolio accounting, management fee calculation (Formula F-20), and net owner remittance ledger (Formula F-21).
+              Monthly portfolio accounting, management fee calculation, and net owner remittance ledger.
             </p>
           </div>
 
@@ -373,7 +375,7 @@ export default function OwnerStatementsPage() {
 
                 <div className="px-6 py-3.5 flex justify-between items-center hover:bg-slate-50 bg-red-50/20">
                   <div className="space-y-0.5">
-                    <span className="font-semibold text-slate-800">4. Operator Management Fee (Formula F-20)</span>
+                    <span className="font-semibold text-slate-800">4. Operator Management Fee</span>
                     <p className="text-xs text-slate-500">4.00% applied on collections</p>
                   </div>
                   <span className="font-bold text-red-600">-₹{data.financials.operator_management_fee.toLocaleString()}</span>
@@ -399,7 +401,7 @@ export default function OwnerStatementsPage() {
                 <div className="px-6 py-4.5 bg-emerald-50/70 border-t-2 border-emerald-500 flex justify-between items-center">
                   <div>
                     <span className="text-base font-extrabold text-emerald-950 uppercase tracking-wide">
-                      Net Remittance to Owner (Formula F-21)
+                      Net Remittance to Owner
                     </span>
                     <p className="text-xs text-emerald-700 mt-0.5">
                       Bank Transfer to HDFC Bank A/c {data.bank_account.account_number} (IFSC: {data.bank_account.ifsc_code})

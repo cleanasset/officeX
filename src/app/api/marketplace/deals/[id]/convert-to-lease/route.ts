@@ -3,12 +3,22 @@ import { db } from "@/db";
 import { marketplaceDeals, marketplaceEnquiries, marketplaceListings } from "@/db/marketplace-schema";
 import { leases, properties, tenants } from "@/db/schema";
 import { eq } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
 
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(request);
     const { id: dealId } = await params;
 
     // 1. Fetch deal
@@ -32,6 +42,28 @@ export async function POST(
         ? db.select().from(marketplaceListings).where(eq(marketplaceListings.id, deal.listingId)).limit(1).then(r => r[0])
         : null
     ]);
+
+    if (!auth.isSuperAdmin) {
+      let authorized = false;
+      if (listing?.marketplaceOwnerId) {
+        const { marketplaceOwners } = await import("@/db/marketplace-schema");
+        const [ownerRow] = await db
+          .select({ userId: marketplaceOwners.userId, email: marketplaceOwners.email })
+          .from(marketplaceOwners)
+          .where(eq(marketplaceOwners.id, listing.marketplaceOwnerId))
+          .limit(1);
+        if (
+          ownerRow &&
+          ((ownerRow.userId && ownerRow.userId === auth.userId) ||
+            (ownerRow.email && auth.userEmail && ownerRow.email.toLowerCase() === auth.userEmail.toLowerCase()))
+        ) {
+          authorized = true;
+        }
+      }
+      if (!authorized) {
+        return NextResponse.json({ error: "Forbidden: Only the listing host or Super Admin can convert this deal." }, { status: 403 });
+      }
+    }
 
     // 3. Find or create matching property in SaaS properties table
     let propId: string | null = null;
@@ -90,7 +122,7 @@ export async function POST(
         unitNumber: "Suite-MP-101",
         chargeableArea: "3500.00",
         carpetArea: "2800.00",
-        startDate: new Date().toISOString().split("T")[0],
+        startDate: new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         endDate: new Date(Date.now() + 365 * 24 * 3600 * 1000 * 3).toISOString().split("T")[0],
         billingFrequency: "monthly",
         baseRentPsf: "125.00",

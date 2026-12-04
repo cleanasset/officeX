@@ -10,6 +10,7 @@ import {
   Compass, Building2
 } from "lucide-react";
 import { getComplianceEntitlements, ComplianceEntitlements } from "@/lib/vc-entitlements";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 interface ComplianceOperationsCenterProps {
   portalRole?: "owner" | "fm" | "admin";
@@ -167,17 +168,19 @@ export default function ComplianceOperationsCenter({
 
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
   const [selectedProperty, setSelectedProperty] = useState(defaultProperty);
+  const [propertiesList, setPropertiesList] = useState<any[]>([]);
+  const [selectedPropertyId, setSelectedPropertyId] = useState<string>("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
 
   // Package Entitlements & Feature Restrictions State
-  const [entitlements, setEntitlements] = useState<ComplianceEntitlements>(getComplianceEntitlements("essential"));
+  const [entitlements, setEntitlements] = useState<ComplianceEntitlements>(getComplianceEntitlements("none"));
   const [showUpgradeModal, setShowUpgradeModal] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadSub() {
       try {
-        const res = await fetch("/api/vc/subscription/status");
+        const res = await fetch("/api/vc/subscription/status", { headers: getClientAuthHeaders() });
         if (res.ok) {
           const data = await res.json();
           if (data.complianceEntitlements) {
@@ -224,14 +227,114 @@ export default function ComplianceOperationsCenter({
   const fetchComplianceData = async () => {
     try {
       setIsLoading(true);
-      const res = await fetch(`/api/v1/compliance/obligations?propertyId=${encodeURIComponent(selectedProperty)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.obligations) setObligations(data.obligations);
-        if (data.incidents) setIncidents(data.incidents);
-        if (data.capas) setCapas(data.capas);
-        if (data.permits) setPermits(data.permits);
-        if (data.risks) setRisks(data.risks);
+      const headers = getClientAuthHeaders();
+      const propQuery = selectedPropertyId ? `?propertyId=${encodeURIComponent(selectedPropertyId)}` : "";
+      const [propRes, oblRes, evRes, incRes, capaRes, permRes, riskRes] = await Promise.all([
+        fetch("/api/cm/properties", { headers }),
+        fetch(`/api/cm/obligations${propQuery}`, { headers }),
+        fetch(`/api/cm/evidence${propQuery}`, { headers }),
+        fetch(`/api/cm/incidents${propQuery}`, { headers }),
+        fetch("/api/cm/capa", { headers }),
+        fetch(`/api/cm/permits${propQuery}`, { headers }),
+        fetch(`/api/cm/risks${propQuery}`, { headers }),
+      ]);
+
+      if (propRes.ok) {
+        const propJson = await propRes.json();
+        const propsArr = Array.isArray(propJson.data) ? propJson.data : [];
+        setPropertiesList(propsArr);
+        if (propsArr.length > 0 && !selectedPropertyId) {
+          setSelectedPropertyId(propsArr[0].id);
+          setSelectedProperty(propsArr[0].propertyName);
+        }
+      }
+
+      const evRows = evRes.ok ? (await evRes.json()).data || [] : [];
+      if (oblRes.ok) {
+        const oblJson = await oblRes.json();
+        const rawObs = Array.isArray(oblJson.data) ? oblJson.data : [];
+        const weightMap: Record<string, number> = { critical: 25, high: 15, medium: 10, low: 5 };
+        setObligations(
+          rawObs.map((o: any) => {
+            const matchedEv = evRows.find((e: any) => e.obligationId === o.id);
+            const effStatus = o.computedStatus || o.status;
+            return {
+              id: o.id,
+              name: o.requirement,
+              requirementKey: o.subcategory || o.id,
+              category: o.category,
+              authority: o.authority || "Regulatory Authority",
+              frequency: String(o.frequency || "annual").toUpperCase(),
+              criticality: String(o.criticality || "medium").toUpperCase(),
+              weight: weightMap[String(o.criticality || "medium").toLowerCase()] || 10,
+              status: effStatus === "due_soon" ? "expiring_soon" : effStatus === "critical_overdue" ? "overdue" : effStatus,
+              dueDate: o.nextDueDate || "",
+              expiryDate: o.nextDueDate || "",
+              issueDate: matchedEv?.issueDate || "",
+              certificateNumber: matchedEv?.documentName || o.subcategory || "Registered",
+              fileName: matchedEv?.documentUrl || "",
+              verified: Boolean(matchedEv?.verificationStatus === "verified" || effStatus === "compliant"),
+              ownerName: o.ownerName || "Compliance Lead",
+              propertyName: o.propertyName || selectedProperty,
+            };
+          })
+        );
+      }
+
+      if (incRes.ok) {
+        const incJson = await incRes.json();
+        setIncidents(
+          (Array.isArray(incJson.data) ? incJson.data : []).map((inc: any) => ({
+            id: inc.id,
+            title: `${String(inc.incidentType).replace("_", " ")} — ${String(inc.description || "").slice(0, 80)}`,
+            severity: inc.severity,
+            location: inc.location,
+            immediateAction: inc.immediateAction || "Logged for investigation",
+            status: inc.status,
+          }))
+        );
+      }
+
+      if (capaRes.ok) {
+        const capaJson = await capaRes.json();
+        setCapas(
+          (Array.isArray(capaJson.data) ? capaJson.data : []).map((c: any) => ({
+            id: c.id,
+            action: c.action || c.title,
+            owner: c.ownerName,
+            dueDate: c.dueDate,
+            status: c.status,
+            evidenceAttached: Boolean(c.evidenceUrl),
+            evidenceFileName: c.evidenceUrl || "",
+          }))
+        );
+      }
+
+      if (permRes.ok) {
+        const permJson = await permRes.json();
+        setPermits(
+          (Array.isArray(permJson.data) ? permJson.data : []).map((p: any) => ({
+            id: p.id,
+            permitNumber: p.permitNumber,
+            permitType: p.permitType,
+            contractor: p.contractorName,
+            location: p.propertyName || "Facility",
+            riskControls: p.riskControls,
+            vendorPrerequisiteValid: true,
+            status: p.status === "pending" ? "pending_approval" : p.status,
+          }))
+        );
+      }
+
+      if (riskRes.ok) {
+        const riskJson = await riskRes.json();
+        setRisks(
+          (Array.isArray(riskJson.data) ? riskJson.data : []).map((r: any) => ({
+            ...r,
+            rating: r.inherentScore >= 15 ? "CRITICAL" : r.inherentScore >= 10 ? "HIGH" : "MEDIUM",
+            owner: r.ownerName || "Safety Officer",
+          }))
+        );
       }
     } catch (err) {
       console.error("Failed to load compliance data:", err);
@@ -242,7 +345,7 @@ export default function ComplianceOperationsCenter({
 
   useEffect(() => {
     fetchComplianceData();
-  }, [selectedProperty]);
+  }, [selectedPropertyId]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -278,7 +381,7 @@ export default function ComplianceOperationsCenter({
     setShowUploadModal(true);
   };
 
-  // Handle saving real user-uploaded certificate to persistent backend vault
+  // Handle saving real user-uploaded certificate to persistent PostgreSQL vault
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uploadFormData.name.trim()) return;
@@ -286,41 +389,63 @@ export default function ComplianceOperationsCenter({
     const expiry = uploadFormData.isPermanent ? "2099-12-31" : (uploadFormData.expiryDate || "2099-12-31");
     const certNum = uploadFormData.certificateNumber.trim() || `CERT-${Date.now().toString().slice(-6)}`;
     const fileName = uploadFormData.fileName || `${uploadFormData.name.replace(/[^a-zA-Z0-9]/g, "_")}.pdf`;
+    const headers = { "Content-Type": "application/json", ...getClientAuthHeaders() };
+
+    const catLower = uploadFormData.category.toLowerCase();
+    const mappedCategory = catLower.includes("fire")
+      ? "fire_safety"
+      : catLower.includes("lift") || catLower.includes("electrical") || catLower.includes("power")
+      ? "hvac_lift"
+      : catLower.includes("env") || catLower.includes("water")
+      ? "environmental"
+      : catLower.includes("structural")
+      ? "structural"
+      : "statutory";
 
     try {
-      const res = await fetch("/api/v1/compliance/evidence", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          obligationId: uploadFormData.requirementKey || "custom",
-          certificateNumber: certNum,
-          issuedDate: uploadFormData.issueDate,
-          validUntilDate: expiry,
-          fileName,
-          uploadedBy: "Compliance Manager",
-          autoVerify: true
-        })
-      });
-
-      if (!res.ok) {
-        // Fallback: create obligation if not existing
-        await fetch("/api/v1/compliance/obligations", {
+      let targetObId = uploadObligationId;
+      if (!targetObId) {
+        const oblRes = await fetch("/api/cm/obligations", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
-            name: uploadFormData.name.trim(),
-            category: uploadFormData.category,
+            propertyId: selectedPropertyId || undefined,
+            propertyName: selectedProperty,
+            requirement: uploadFormData.name.trim(),
+            subcategory: uploadFormData.requirementKey || undefined,
+            category: mappedCategory,
             authority: uploadFormData.authority.trim() || "Government Regulatory Authority",
-            frequency: uploadFormData.frequency,
-            criticality: uploadFormData.criticality,
-            dueDate: expiry,
-            ownerName: "Compliance Manager",
-            propertyName: selectedProperty
-          })
+            frequency: uploadFormData.frequency.toLowerCase(),
+            criticality: uploadFormData.criticality.toLowerCase(),
+            nextDueDate: expiry,
+          }),
         });
+        const oblJson = await oblRes.json();
+        if (!oblRes.ok || !oblJson.success) {
+          showToast(oblJson.message || "Failed to register obligation", "error");
+          return;
+        }
+        targetObId = oblJson.data.id;
       }
 
-      showToast(`✓ "${uploadFormData.name}" uploaded to Compliance Vault!`, "success");
+      const evRes = await fetch("/api/cm/evidence", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          obligationId: targetObId,
+          documentName: `${certNum} (${fileName})`,
+          documentUrl: fileName,
+          issueDate: uploadFormData.issueDate,
+          expiryDate: expiry,
+        }),
+      });
+      const evJson = await evRes.json();
+      if (!evRes.ok || !evJson.success) {
+        showToast(evJson.message || "Obligation saved, but evidence attachment failed", "error");
+        return;
+      }
+
+      showToast(`✓ "${uploadFormData.name}" saved to Compliance Vault!`, "success");
       setShowUploadModal(false);
       setUploadObligationId(null);
       await fetchComplianceData();
@@ -420,30 +545,43 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
     };
   }, [obligations]);
 
-  // Handle Evidence Verification (C-012)
-  const handleVerifyEvidence = (oblId: string) => {
-    setObligations(prev =>
-      prev.map(o => (o.id === oblId ? { ...o, verified: true, status: "compliant" } : o))
-    );
-    showToast("Evidence verified by Compliance Manager. Obligation marked compliant.", "success");
+  // Handle Evidence Verification (C-012 / BR-C06)
+  const handleVerifyEvidence = async (oblId: string) => {
+    try {
+      const res = await fetch("/api/cm/obligations", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ id: oblId, status: "compliant" }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.message || "Mandatory verified evidence required first.", "error");
+        return;
+      }
+      showToast(data.message || "Obligation marked compliant.", "success");
+      await fetchComplianceData();
+    } catch (err: any) {
+      showToast(err.message || "Verification failed", "error");
+    }
   };
 
   // Handle CAPA Closure (BR-C08, C-022, C-023)
   const handleCloseCapa = async (capa: any) => {
+    const proof = capa.evidenceFileName || prompt("Enter resolution evidence URL / proof reference to close CAPA:");
+    if (!proof) return;
     try {
-      const res = await fetch("/api/v1/compliance/capa", {
+      const res = await fetch("/api/cm/capa", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          isCloseRequest: true,
-          capaId: capa.id,
-          evidenceFileName: capa.evidenceFileName || "Audit_Completion_Evidence.pdf",
-          verifiedBy: "Compliance Director"
+          id: capa.id,
+          status: "closed",
+          evidenceUrl: proof,
         })
       });
       const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || "BR-C08 Violation: CAPA cannot close without attached evidence and verified status (C-022).", "error");
+      if (!res.ok || !data.success) {
+        showToast(data.message || data.error || "CAPA cannot close without attached evidence.", "error");
         return;
       }
       showToast("✓ CAPA closed with validated audit evidence.", "success");
@@ -456,19 +594,17 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
   // Handle Permit Approval (BR-C11, C-029)
   const handleApprovePermit = async (permit: any) => {
     try {
-      const res = await fetch("/api/v1/compliance/permits", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+      const res = await fetch("/api/cm/permits", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          isApprovalAction: true,
-          permitId: permit.id,
-          vendorPrerequisiteValid: permit.vendorPrerequisiteValid !== false,
-          approver: "Chief Safety Officer"
+          id: permit.id,
+          status: "approved",
         })
       });
       const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || "BR-C11 Violation: Approval blocked. Contractor certificate is expired (C-029).", "error");
+      if (!res.ok || !data.success) {
+        showToast(data.message || data.error || "Approval blocked: Contractor prerequisite expired.", "error");
         return;
       }
       showToast("Permit to Work approved and active.", "success");
@@ -496,7 +632,7 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
         <div>
           <div className="flex items-center gap-2">
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-teal-50 text-[#0F8B7D] border border-teal-200">
-              INSTITUTIONAL SAAS CORE · CM-01 TO CM-16
+              INSTITUTIONAL GOVERNANCE SUITE
             </span>
             <span className="text-xs font-bold text-slate-400">|</span>
             <span className="text-xs font-bold text-slate-600">{selectedProperty}</span>
@@ -510,6 +646,51 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
+          {propertiesList.length > 0 && (
+            <select
+              value={selectedPropertyId}
+              onChange={(e) => {
+                const pid = e.target.value;
+                setSelectedPropertyId(pid);
+                const found = propertiesList.find((p) => p.id === pid);
+                if (found) setSelectedProperty(found.propertyName);
+              }}
+              className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-bold"
+            >
+              {propertiesList.map((p) => (
+                <option key={p.id} value={p.id}>{p.propertyName}</option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            onClick={async () => {
+              const pName = prompt("Enter New Property / Site Name:");
+              if (!pName || !pName.trim()) return;
+              const pCity = prompt("City (optional):") || "";
+              try {
+                const res = await fetch("/api/cm/properties", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                  body: JSON.stringify({ propertyName: pName.trim(), city: pCity.trim() }),
+                });
+                const json = await res.json();
+                if (!res.ok || !json.success) {
+                  showToast(json.message || "Could not add property", "error");
+                  return;
+                }
+                setSelectedPropertyId(json.data.id);
+                setSelectedProperty(json.data.propertyName);
+                showToast(`✓ Property "${json.data.propertyName}" added!`, "success");
+                await fetchComplianceData();
+              } catch {
+                showToast("Failed to add property", "error");
+              }
+            }}
+            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus size={14} className="text-teal-700" /> Add Property
+          </button>
           <button
             onClick={() => fetchComplianceData()}
             disabled={isLoading}
@@ -548,25 +729,25 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
               const location = prompt("Enter Location (e.g. Basement 1 Chiller Plant):") || "Main Facility";
               const action = prompt("Enter Immediate Action Taken (e.g. Isolated line, activated exhaust):") || "Immediate isolation";
               try {
-                const res = await fetch("/api/v1/compliance/incidents", {
+                const res = await fetch("/api/cm/incidents", {
                   method: "POST",
-                  headers: { "Content-Type": "application/json" },
+                  headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
                   body: JSON.stringify({
-                    title,
+                    propertyId: selectedPropertyId || undefined,
+                    propertyName: selectedProperty,
                     location,
-                    type: "Safety Hazard",
-                    severity: "moderate",
+                    incidentType: "safety",
+                    severity: "high",
+                    description: title,
                     immediateAction: action,
-                    reportedBy: "Operations Staff",
-                    propertyId: "prop-001"
                   })
                 });
                 const data = await res.json();
-                if (res.ok) {
+                if (res.ok && data.success) {
                   showToast(data.message || "Incident logged. Linked CAPA initialized.", "success");
                   await fetchComplianceData();
                 } else {
-                  showToast(data.error || "Failed to log incident", "error");
+                  showToast(data.message || data.error || "Failed to log incident", "error");
                 }
               } catch (err: any) {
                 showToast(err.message || "Error logging incident", "error");
@@ -587,7 +768,7 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
               <Flame size={18} />
             </div>
             <div>
-              <p className="text-xs font-black">CRITICAL STATUTORY COMPLIANCE OVERDUE (BR-C04)</p>
+              <p className="text-xs font-black">CRITICAL STATUTORY COMPLIANCE OVERDUE</p>
               <p className="text-[11px] text-red-800">
                 1 or more critical obligations are past renewal date. Municipal audit liability active.
               </p>
@@ -660,7 +841,7 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
               <div>
                 <span className="text-[10px] font-black uppercase tracking-widest text-teal-200">WEIGHTED COMPLIANCE SCORE</span>
                 <p className="text-4xl font-black mt-1">{complianceScore}%</p>
-                <span className="text-[10px] text-teal-100 font-bold block mt-1">BR-C03 Formula Active</span>
+                <span className="text-[10px] text-teal-100 font-bold block mt-1">Weighted Score Active</span>
               </div>
               <div className="w-14 h-14 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center text-white">
                 <Award size={28} />
@@ -773,7 +954,7 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
             <div>
-              <h3 className="text-sm font-black text-slate-900">Compliance Obligation Register (CM-02)</h3>
+              <h3 className="text-sm font-black text-slate-900">Compliance Obligation Register</h3>
               <p className="text-xs text-slate-500">Master register of all statutory, contractual, and safety obligations.</p>
             </div>
 
@@ -883,7 +1064,7 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-black text-slate-900">52-Week Compliance Renewal Pipeline (CM-04)</h3>
+              <h3 className="text-sm font-black text-slate-900">52-Week Compliance Renewal Pipeline</h3>
               <p className="text-xs text-slate-500">Upcoming municipal statutory milestones, audits, and OEM renewals.</p>
             </div>
             <span className="text-xs font-bold text-teal-800 bg-teal-50 px-3 py-1 rounded-full border border-teal-200">
@@ -960,7 +1141,7 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-black text-slate-900">Statutory Evidence &amp; Certificate Vault (CM-05)</h3>
+                <h3 className="text-base font-black text-slate-900">Statutory Evidence &amp; Certificate Vault</h3>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-[#0F8B7D] border border-teal-200">
                   {obligations.length} / {MANDATORY_STATUTORY_DOCUMENTS.length} Uploaded
                 </span>
@@ -1125,7 +1306,7 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h3 className="text-sm font-black text-slate-900">Incident Register (CM-07)</h3>
+                <h3 className="text-sm font-black text-slate-900">Incident Register</h3>
                 <p className="text-xs text-slate-500">Safety, environmental, and equipment failure incidents.</p>
               </div>
               <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2.5 py-0.5 rounded-full">
@@ -1163,8 +1344,8 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h3 className="text-sm font-black text-slate-900">CAPA Management (CM-08)</h3>
-                <p className="text-xs text-slate-500">Corrective actions with BR-C08 verification closure rules.</p>
+                <h3 className="text-sm font-black text-slate-900">CAPA Management</h3>
+                <p className="text-xs text-slate-500">Corrective actions with evidence verification closure rules.</p>
               </div>
               <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full">
                 {capas.filter(c => c.status !== "closed").length} Open Actions
@@ -1219,8 +1400,8 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
           <div className="flex items-center justify-between mb-5">
             <div>
-              <h3 className="text-sm font-black text-slate-900">Permit to Work (PTW) Governance (CM-09)</h3>
-              <p className="text-xs text-slate-500">Hot work, height work, and confined space permits with BR-C11 contractor prerequisite checks.</p>
+              <h3 className="text-sm font-black text-slate-900">Permit to Work (PTW) Governance</h3>
+              <p className="text-xs text-slate-500">Hot work, height work, and confined space permits with contractor prerequisite checks.</p>
             </div>
             <button
               onClick={() => showToast("Permit request dialog initialized.", "info")}
@@ -1295,31 +1476,38 @@ Vault Timestamp: ${o.uploadedAt || new Date().toISOString()}
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
           <div className="flex items-center justify-between mb-5">
             <div>
-              <h3 className="text-sm font-black text-slate-900">5×5 EHS Risk Register (CM-13)</h3>
-              <p className="text-xs text-slate-500">Inherent risk score = Likelihood × Impact (BR-C10); residual risk calculated post-mitigation.</p>
+              <h3 className="text-sm font-black text-slate-900">5×5 EHS Risk Register</h3>
+              <p className="text-xs text-slate-500">Inherent risk score = Likelihood × Impact; residual risk calculated post-mitigation.</p>
             </div>
             <button
-              onClick={() => {
+              type="button"
+              onClick={async () => {
                 const stmt = prompt("Enter Risk Statement:");
-                const cat = prompt("Enter Risk Category (Fire, Structural, Environmental):");
-                if (stmt && cat) {
-                  const newR = {
-                    id: `RSK-00${risks.length + 1}`,
-                    category: cat,
-                    statement: stmt,
-                    likelihood: 3,
-                    impact: 4,
-                    inherentScore: 12,
-                    rating: "HIGH",
-                    mitigation: "Standard preventive engineering controls.",
-                    residualLikelihood: 1,
-                    residualImpact: 3,
-                    residualScore: 3,
-                    owner: "Safety Officer",
-                    status: "mitigated"
-                  };
-                  setRisks(prev => [newR, ...prev]);
-                  showToast("New risk recorded with 5x5 matrix scoring.", "success");
+                const cat = prompt("Enter Risk Category (fire_life_safety, statutory, environmental, operational):") || "statutory";
+                if (!stmt) return;
+                const mit = prompt("Enter Control Mitigation Plan:") || "Preventive engineering controls & inspection monitoring.";
+                try {
+                  const res = await fetch("/api/cm/risks", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                    body: JSON.stringify({
+                      propertyId: selectedPropertyId || undefined,
+                      category: cat,
+                      statement: stmt,
+                      likelihood: 3,
+                      impact: 4,
+                      mitigation: mit,
+                    }),
+                  });
+                  const json = await res.json();
+                  if (!res.ok || !json.success) {
+                    showToast(json.message || "Failed to save risk", "error");
+                    return;
+                  }
+                  showToast(json.message || "Risk recorded in PostgreSQL matrix.", "success");
+                  await fetchComplianceData();
+                } catch {
+                  showToast("Network error saving risk", "error");
                 }
               }}
               className="px-3.5 py-2 bg-slate-900 hover:bg-black text-white text-xs font-bold rounded-xl cursor-pointer"

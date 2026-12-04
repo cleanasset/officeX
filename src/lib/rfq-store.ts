@@ -1,6 +1,10 @@
+import { readPlatformKv, writePlatformKv } from "./org-kv-store";
+import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+
 export interface RFQQuote {
   id: string;
   rfqId: string;
+  orgId?: string;
   vendorName: string;
   verified: boolean;
   score: number; // 0-100
@@ -33,6 +37,8 @@ export interface RFQQuote {
 
 export interface RFQItem {
   id: string;
+  orgId?: string;
+  propertyId?: string;
   title: string;
   category: string;
   subCategory?: string;
@@ -57,6 +63,8 @@ export interface RFQItem {
 
 export interface WorkOrderItem {
   id: string;
+  orgId?: string;
+  propertyId?: string;
   rfqId?: string;
   title?: string;
   client: string;
@@ -74,28 +82,42 @@ export interface WorkOrderItem {
   leadTechnician?: string;
 }
 
-// Canonical Initial RFQs and Work Orders (Zero Mock Data)
-const initialRfqs: RFQItem[] = [];
-const initialWorkOrders: WorkOrderItem[] = [];
+const RFQS_KEY = "marketplace_rfqs_v2";
+const WORK_ORDERS_KEY = "marketplace_work_orders_v2";
 
-// Attach to globalThis for shared memory persistence across Next.js Turbopack route modules
-const globalForOfficeX = globalThis as unknown as {
-  globalRfqs?: RFQItem[];
-  globalWorkOrders?: WorkOrderItem[];
-};
-
-if (!globalForOfficeX.globalRfqs) {
-  globalForOfficeX.globalRfqs = [...initialRfqs];
-}
-if (!globalForOfficeX.globalWorkOrders) {
-  globalForOfficeX.globalWorkOrders = [...initialWorkOrders];
+async function loadRfqs(): Promise<RFQItem[]> {
+  return readPlatformKv<RFQItem[]>(RFQS_KEY, []);
 }
 
-const globalRfqs = globalForOfficeX.globalRfqs;
-const globalWorkOrders = globalForOfficeX.globalWorkOrders;
+async function saveRfqs(list: RFQItem[]): Promise<void> {
+  await writePlatformKv(RFQS_KEY, list);
+}
 
-export function getAllRfqs(filters?: { category?: string; city?: string; id?: string }): RFQItem[] {
-  let list = [...globalRfqs];
+async function loadWorkOrders(): Promise<WorkOrderItem[]> {
+  return readPlatformKv<WorkOrderItem[]>(WORK_ORDERS_KEY, []);
+}
+
+async function saveWorkOrders(list: WorkOrderItem[]): Promise<void> {
+  await writePlatformKv(WORK_ORDERS_KEY, list);
+}
+
+export async function getAllRfqs(filters?: {
+  category?: string;
+  city?: string;
+  id?: string;
+  orgId?: string;
+  includeOpenForVendor?: boolean;
+  isSuperAdmin?: boolean;
+}): Promise<RFQItem[]> {
+  let list = await loadRfqs();
+
+  if (!filters?.isSuperAdmin) {
+    list = list.filter((r) => {
+      if (filters?.orgId && r.orgId === filters.orgId) return true;
+      if (filters?.includeOpenForVendor && (r.status === "open" || r.status === "evaluating")) return true;
+      return false;
+    });
+  }
 
   if (filters?.id) {
     const found = list.find((r) => r.id === filters.id);
@@ -108,16 +130,19 @@ export function getAllRfqs(filters?: { category?: string; city?: string; id?: st
     list = list.filter((r) => r.property.toLowerCase().includes(filters.city!.toLowerCase()));
   }
 
-  // Sort newest first
   list.sort((a, b) => b.createdAtTimestamp - a.createdAtTimestamp);
   return list;
 }
 
-export function getRfqById(id: string): RFQItem | undefined {
-  return globalRfqs.find((r) => r.id === id);
+export async function getRfqById(
+  id: string,
+  access?: { orgId?: string; includeOpenForVendor?: boolean; isSuperAdmin?: boolean }
+): Promise<RFQItem | undefined> {
+  const list = await getAllRfqs({ ...access, id });
+  return list[0];
 }
 
-export function createRfq(data: Partial<RFQItem>): RFQItem {
+export async function createRfq(data: Partial<RFQItem> & { orgId: string }): Promise<RFQItem> {
   const rfqId = `RFQ-2026-${Math.floor(1000 + Math.random() * 9000)}`;
   const title = data.title || "Facility Management Tender";
   const property = data.property || "Commercial Property Asset";
@@ -126,6 +151,8 @@ export function createRfq(data: Partial<RFQItem>): RFQItem {
 
   const newRfq: RFQItem = {
     id: rfqId,
+    orgId: data.orgId,
+    propertyId: data.propertyId,
     title,
     category,
     subCategory: data.subCategory || "General Maintenance",
@@ -136,7 +163,7 @@ export function createRfq(data: Partial<RFQItem>): RFQItem {
     manpowerRequired: data.manpowerRequired || 3,
     frequency: data.frequency || "Monthly",
     contractDuration: data.contractDuration || "1 Year",
-    deadline: data.deadline || "2026-10-30",
+    deadline: data.deadline || getTodayYmdIst(),
     timeRemaining: "6d : 23h : 59m",
     status: "open",
     quotesCount: 0,
@@ -145,21 +172,25 @@ export function createRfq(data: Partial<RFQItem>): RFQItem {
     quotes: []
   };
 
-  globalRfqs.unshift(newRfq);
+  const list = await loadRfqs();
+  list.unshift(newRfq);
+  await saveRfqs(list);
   return newRfq;
 }
 
-export function submitQuoteToRfq(
+export async function submitQuoteToRfq(
   rfqId: string,
   quoteData: {
+    orgId?: string;
     vendorName?: string;
     bidAmount?: string;
     timeline?: string;
     warranty?: string;
     notes?: string;
   }
-): { quote: RFQQuote; rfq: RFQItem } | null {
-  const rfq = globalRfqs.find((r) => r.id === rfqId);
+): Promise<{ quote: RFQQuote; rfq: RFQItem } | null> {
+  const list = await loadRfqs();
+  const rfq = list.find((r) => r.id === rfqId);
   if (!rfq) return null;
 
   const quoteId = `QT-2026-${Math.floor(100 + Math.random() * 900)}`;
@@ -173,9 +204,10 @@ export function submitQuoteToRfq(
   const newQuote: RFQQuote = {
     id: quoteId,
     rfqId,
+    orgId: quoteData.orgId,
     vendorName,
     verified: true,
-    score: Math.floor(85 + Math.random() * 11), // 85 - 95
+    score: 90,
     badge: "Verified Bidder",
     tagColor: "bg-teal-50 text-teal-800",
     bidAmount: rawBid,
@@ -190,7 +222,7 @@ export function submitQuoteToRfq(
     statutoryCompliance: "100% Verified (PF/ESIC)",
     tco12Month: `₹${(grossNum * 12).toLocaleString("en-IN")}`,
     notes: quoteData.notes || "Official quotation submitted through OfficeX Vendor Hub.",
-    submittedAt: new Date().toISOString().split("T")[0],
+    submittedAt: getTodayYmdIst(),
     status: "submitted",
     scoreBreakdown: {
       priceScore: "23 / 25",
@@ -206,23 +238,29 @@ export function submitQuoteToRfq(
   rfq.quotes.unshift(newQuote);
   rfq.quotesCount = rfq.quotes.length;
   rfq.status = "evaluating";
+  await saveRfqs(list);
 
   return { quote: newQuote, rfq };
 }
 
-export function awardRfq(
+export async function awardRfq(
   rfqId: string,
   vendorName: string,
   auditNotes?: string,
   milestoneSplit?: string,
-  escrowHold: boolean = true
-): { rfq: RFQItem; workOrder: WorkOrderItem } | null {
-  const rfq = globalRfqs.find((r) => r.id === rfqId);
+  escrowHold: boolean = true,
+  callerAccess?: { orgId?: string; isSuperAdmin?: boolean }
+): Promise<{ rfq: RFQItem; workOrder: WorkOrderItem } | null> {
+  const list = await loadRfqs();
+  const rfq = list.find((r) => r.id === rfqId);
   if (!rfq) return null;
+  if (!callerAccess?.isSuperAdmin && rfq.orgId && callerAccess?.orgId && rfq.orgId !== callerAccess.orgId) {
+    return null;
+  }
 
   rfq.status = "awarded";
   rfq.awardedTo = vendorName;
-  rfq.awardedAt = new Date().toISOString().split("T")[0];
+  rfq.awardedAt = getTodayYmdIst();
 
   const matchedQuote = rfq.quotes.find((q) => q.vendorName.toLowerCase() === vendorName.toLowerCase()) || rfq.quotes[0];
   if (matchedQuote) {
@@ -231,58 +269,78 @@ export function awardRfq(
 
   const woId = `#WO-2026-${Math.floor(100 + Math.random() * 900)}`;
   rfq.awardedWorkOrderId = woId;
+  await saveRfqs(list);
 
   const newWorkOrder: WorkOrderItem = {
     id: woId,
+    orgId: rfq.orgId || callerAccess?.orgId,
+    propertyId: rfq.propertyId,
     rfqId: rfq.id,
     title: rfq.title,
     client: rfq.property ? `${rfq.property} Management` : "Property Management",
     vendor: vendorName,
     property: rfq.property,
-    startDate: "01 Nov 2026",
+    startDate: getTodayYmdIst(),
     progress: "Month 1 of 12",
     pct: 8,
     status: "Active",
     statusClass: "bg-emerald-50 text-emerald-700 border border-emerald-200",
-    contractValue: matchedQuote ? `${matchedQuote.grossAmount} / mo` : "₹2,18,300 / mo",
+    contractValue: matchedQuote ? `${matchedQuote.grossAmount} / mo` : "₹0 / mo",
     escrowStatus: escrowHold ? "Escrow Funded (Razorpay Live Mode)" : "Direct Billing",
     milestoneRule: milestoneSplit || "80% Monthly Base + 20% Outcome Milestone",
     manpowerCount: rfq.manpowerRequired || 4,
     leadTechnician: `${vendorName.split(" ")[0]} Lead Engineer`
   };
 
-  globalWorkOrders.unshift(newWorkOrder);
+  const wos = await loadWorkOrders();
+  wos.unshift(newWorkOrder);
+  await saveWorkOrders(wos);
   return { rfq, workOrder: newWorkOrder };
 }
 
-export function getAllWorkOrders(): WorkOrderItem[] {
-  return [...globalWorkOrders];
+export async function getAllWorkOrders(access?: {
+  orgId?: string;
+  isSuperAdmin?: boolean;
+  vendorEmail?: string | null;
+}): Promise<WorkOrderItem[]> {
+  const wos = await loadWorkOrders();
+  if (access?.isSuperAdmin) return wos;
+  if (!access?.orgId) return [];
+  return wos.filter((w) => w.orgId === access.orgId);
 }
 
-export function getWorkOrderById(id: string): WorkOrderItem | undefined {
-  return globalWorkOrders.find((w) => w.id === id);
+export async function getWorkOrderById(
+  id: string,
+  access?: { orgId?: string; isSuperAdmin?: boolean }
+): Promise<WorkOrderItem | undefined> {
+  const wos = await getAllWorkOrders(access);
+  return wos.find((w) => w.id === id);
 }
 
-export function createWorkOrder(wo: Partial<WorkOrderItem>): WorkOrderItem {
+export async function createWorkOrder(wo: Partial<WorkOrderItem> & { orgId: string }): Promise<WorkOrderItem> {
   const newWo: WorkOrderItem = {
     id: wo.id || `#WO-2026-${Math.floor(100 + Math.random() * 900)}`,
+    orgId: wo.orgId,
+    propertyId: wo.propertyId,
     rfqId: wo.rfqId,
     title: wo.title || "Facility Maintenance Contract",
-    client: wo.client || "OfficeX Commercial Tenant",
-    vendor: wo.vendor || "TechServe Solutions",
+    client: wo.client || "Commercial Client",
+    vendor: wo.vendor || "Verified Vendor",
     property: wo.property || "Commercial Hub",
-    startDate: wo.startDate || "01 Nov 2026",
+    startDate: wo.startDate || getTodayYmdIst(),
     progress: wo.progress || "Month 1 of 12",
     pct: wo.pct || 8,
     status: wo.status || "Active",
     statusClass: wo.statusClass || "bg-emerald-50 text-emerald-700 border border-emerald-200",
-    contractValue: wo.contractValue || "₹2,18,300 / mo",
-    escrowStatus: wo.escrowStatus || "Escrow Funded (Razorpay)",
+    contractValue: wo.contractValue || "₹0 / mo",
+    escrowStatus: wo.escrowStatus || "Pending",
     milestoneRule: wo.milestoneRule || "80% Monthly Base + 20% Outcome Milestone",
     manpowerCount: wo.manpowerCount || 4,
     leadTechnician: wo.leadTechnician || "Lead Site Engineer"
   };
 
-  globalWorkOrders.unshift(newWo);
+  const wos = await loadWorkOrders();
+  wos.unshift(newWo);
+  await saveWorkOrders(wos);
   return newWo;
 }

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { building } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 
 export async function GET(
@@ -9,13 +10,22 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { id } = await params;
 
     const [b] = await db
       .select()
       .from(building)
-      .where(and(eq(building.id, id), eq(building.org_id, auth.orgId), sql`${building.deleted_at} IS NULL`));
+      .where(
+        and(
+          eq(building.id, id),
+          auth.isSuperAdmin ? sql`1=1` : eq(building.org_id, auth.orgId),
+          sql`${building.deleted_at} IS NULL`
+        )
+      );
 
     if (!b) return NextResponse.json({ error: "Building not found" }, { status: 404 });
     return NextResponse.json({ success: true, data: b });
@@ -29,7 +39,16 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to update building" }, { status: 403 });
+    }
     const { id } = await params;
     const body = await req.json();
 
@@ -43,8 +62,18 @@ export async function PATCH(
         updated_by: auth.userId,
         updated_at: new Date(),
       })
-      .where(and(eq(building.id, id), eq(building.org_id, auth.orgId)))
+      .where(
+        and(
+          eq(building.id, id),
+          auth.isSuperAdmin ? sql`1=1` : eq(building.org_id, auth.orgId),
+          sql`${building.deleted_at} IS NULL`
+        )
+      )
       .returning();
+
+    if (!updated) {
+      return NextResponse.json({ error: "Building not found" }, { status: 404 });
+    }
 
     return NextResponse.json({ success: true, data: updated });
   } catch (err: any) {
@@ -57,13 +86,33 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete building" }, { status: 403 });
+    }
     const { id } = await params;
 
-    await db
+    const deleted = await db
       .update(building)
       .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(building.id, id), eq(building.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(building.id, id),
+          auth.isSuperAdmin ? sql`1=1` : eq(building.org_id, auth.orgId),
+          sql`${building.deleted_at} IS NULL`
+        )
+      )
+      .returning({ id: building.id });
+
+    if (deleted.length === 0) {
+      return NextResponse.json({ error: "Building not found" }, { status: 404 });
+    }
 
     return NextResponse.json({ success: true, message: "Building deleted successfully" });
   } catch (err: any) {

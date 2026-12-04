@@ -121,6 +121,8 @@ function TenantInvoicesContent() {
   const [submittingTransfer, setSubmittingTransfer] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [netBankingSuccessResult, setNetBankingSuccessResult] = useState<any | null>(null);
+  const [requestingBankDetails, setRequestingBankDetails] = useState(false);
+  const [bankRequestNotice, setBankRequestNotice] = useState<string | null>(null);
 
   // Dynamic Landlord Brand Logo & Entity State
   const [brandLogo, setBrandLogo] = useState<string>("");
@@ -232,10 +234,8 @@ function TenantInvoicesContent() {
             .catch(() => {});
         }
 
-        // Pre-selection rule from §T-02:
-        // Default: all overdue + due within 7 days pre-selected.
-        const todayStr = new Date().toISOString().split("T")[0];
-        const in7Days = new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0];
+        // Pre-select ONLY the requested invoice or overdue invoices on load (so future-due invoices aren't bundled automatically)
+        const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
 
         const preselected = new Set<string>();
         list.forEach((inv) => {
@@ -244,7 +244,7 @@ function TenantInvoicesContent() {
             const dueDate = inv.due_date ? String(inv.due_date).split("T")[0] : "";
             if (preselectId && inv.id === preselectId) {
               preselected.add(inv.id);
-            } else if (!preselectId && dueDate && dueDate <= in7Days) {
+            } else if (!preselectId && dueDate && dueDate < todayStr) {
               preselected.add(inv.id);
             }
           }
@@ -314,7 +314,7 @@ function TenantInvoicesContent() {
     if (selectedIds.size === 0 || finalPayAmount <= 0) return;
 
     if (payMode === "custom" && Number(customAmount) < 1000) {
-      alert("Minimum partial payment amount is ₹1,000 (§T-02).");
+      alert("Minimum partial payment amount is ₹1,000.");
       return;
     }
 
@@ -334,26 +334,32 @@ function TenantInvoicesContent() {
           ...(occId ? { occupant_id: occId } : {}),
         }),
       });
-      const orderJson = await orderRes.json();
-      if (!orderJson.success) {
-        throw new Error(orderJson.error || "Failed to create payment order");
+      const orderJson = await orderRes.json().catch(() => ({}));
+      if (!orderRes.ok || !orderJson.success) {
+        alert(orderJson.error || "Failed to create payment order. Please try custom partial payment or Net Banking UTR.");
+        return;
       }
 
       // 2. Launch Razorpay Checkout
       await initiateRazorpayPayment({
+        orderId: orderJson.order_id,
+        razorpayKey: orderJson.key,
+        skipDefaultVerify: true,
         amount: orderJson.amount_paise,
         receipt: orderJson.receipt,
         description: `Settlement for ${selectedIds.size} lease invoice(s)`,
         onSuccess: async (res) => {
-          // 3. Verify on server and auto-allocate
+          // 3. Verify signature + capture on server and auto-allocate
           const verifyRes = await fetch("/api/portal/payments/verify", {
             method: "POST",
             headers: { "Content-Type": "application/json", ...authHeaders },
             body: JSON.stringify({
               razorpay_payment_id: res.razorpay_payment_id,
+              razorpay_order_id: res.razorpay_order_id,
               order_id: res.razorpay_order_id,
+              razorpay_signature: res.razorpay_signature,
               invoice_ids: Array.from(selectedIds),
-              amount_inr: finalPayAmount,
+              amount_inr: orderJson.amount_inr || finalPayAmount,
               payment_mode: "online",
               ...(occId ? { occupant_id: occId } : {}),
             }),
@@ -361,24 +367,25 @@ function TenantInvoicesContent() {
           const verifyJson = await verifyRes.json();
           if (verifyJson.success) {
             setPaymentResult({
-              amount_paid: finalPayAmount,
+              amount_paid: orderJson.amount_inr || finalPayAmount,
               payment_ref: res.razorpay_payment_id,
-              date: new Date().toLocaleString("en-IN"),
+              date: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
               allocations: verifyJson.allocations || [],
             });
             loadInvoices();
-    fetchLandlordBankDetails();
+            fetchLandlordBankDetails();
           } else {
-            alert(`Payment recorded but allocation error: ${verifyJson.error}`);
+            alert(`Payment verification failed: ${verifyJson.error || "Please contact support."}`);
           }
         },
         onFailure: (err) => {
           console.error("Razorpay failure callback", err);
+          if (err?.description) alert(err.description);
         },
       });
     } catch (e: any) {
-      console.error("Payment initiation failed", e);
-      alert(e.message || "Failed to launch payment checkout");
+      console.warn("Payment initiation halted:", e?.message || e);
+      alert(e?.message || "Failed to launch payment checkout");
     } finally {
       setIsProcessingPayment(false);
     }
@@ -387,8 +394,8 @@ function TenantInvoicesContent() {
   // Dispute submission (§T-05)
   async function handleSubmitDispute() {
     if (!disputeInvoice) return;
-    if (disputeDescription.trim().length < 20) {
-      alert("Please provide a description of at least 20 characters detailing the discrepancy (§T-05).");
+    if (disputeDescription.trim().length < 5) {
+      alert("Please provide a description of at least 5 characters explaining the discrepancy.");
       return;
     }
 
@@ -496,7 +503,7 @@ function TenantInvoicesContent() {
   // Submit Net Banking Direct Payment Proof (§T-03)
   async function handleSubmitNetBankingTransfer() {
     if (!utrNumber || utrNumber.trim().length === 0) {
-      alert("Please enter the Bank Transaction / UTR reference number (§T-02).");
+      alert("Please enter the Bank Transaction / UTR reference number.");
       return;
     }
 
@@ -553,9 +560,22 @@ function TenantInvoicesContent() {
         <div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">Invoices & Settlement</h1>
           <p className="text-xs font-medium text-slate-500 mt-1">
-            Review monthly lease invoices, verify charges, or settle online via Razorpay.
+            Review monthly lease invoices, pay via Corporate Net Banking, or export Purchase Bills for HostBooks.
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            const occId = getActiveOccupantId();
+            const q = occId ? `?occupant_id=${encodeURIComponent(occId)}` : "";
+            window.open(`/api/portal/invoices/export-hostbooks${q}`, "_blank");
+          }}
+          className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 text-xs font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer self-start sm:self-auto"
+          title="Download Purchase Bills & Paid UTRs formatted for HostBooks"
+        >
+          <Download size={14} className="text-emerald-600" />
+          <span>Export for HostBooks (CSV)</span>
+        </button>
       </div>
 
       {/* Filter Tabs & Search (§T-02 Wireframe) */}
@@ -733,6 +753,24 @@ function TenantInvoicesContent() {
 
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          {!isPaid && Number(inv.balance_due || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedIds(new Set([inv.id]));
+                                setPayMode("full");
+                                setCustomAmount("");
+                                fetchLandlordBankDetails();
+                                setNetBankingModalOpen(true);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#0F8B7D] hover:bg-[#0c7267] text-white text-[11px] font-bold transition-colors inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                              title="Pay this invoice via Net Banking"
+                            >
+                              <Landmark size={12} />
+                              <span>Pay</span>
+                            </button>
+                          )}
+
                           <button
                             onClick={() => setSelectedInvoice(inv)}
                             className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
@@ -822,21 +860,32 @@ function TenantInvoicesContent() {
                 )}
               </div>
               <p className="text-[10px] text-slate-400">
-                Allocation Rule: Applies sequentially to oldest due date first (§T-02).
+                Allocation Rule: Applies sequentially to oldest due date first.
               </p>
             </div>
 
               <div className="flex flex-col sm:flex-row items-center gap-2.5">
+                {finalPayAmount > 0 && finalPayAmount <= 500000 && (
+                  <button
+                    disabled={isProcessingPayment}
+                    onClick={handleProceedPayment}
+                    className="w-full sm:w-auto px-4 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                    title="Pay online via Razorpay UPI / Cards"
+                  >
+                    <CreditCard size={14} />
+                    {isProcessingPayment ? "Launching..." : "Pay Online (Card / UPI)"}
+                  </button>
+                )}
                 <button
-                  disabled={finalPayAmount <= 0}
+                  disabled={finalPayAmount <= 0 || isProcessingPayment}
                   onClick={() => {
                     fetchLandlordBankDetails();
                     setNetBankingModalOpen(true);
                   }}
                   className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-[#0F8B7D] hover:bg-[#0c7267] text-white font-black text-sm tracking-wide shadow-lg shadow-teal-700/25 flex items-center justify-center gap-2 cursor-pointer transition-transform active:scale-95 disabled:opacity-50"
-                  title="Direct bank transfer (NEFT/RTGS/IMPS) to Landlord Bank Account (§T-02)"
+                  title="Transfer via Corporate Net Banking (NEFT / RTGS / IMPS) & submit UTR"
                 >
-                  <Landmark size={16} /> Pay ₹{finalPayAmount.toLocaleString("en-IN")} via Direct Bank Wire (NEFT / RTGS)
+                  <Landmark size={16} /> Pay ₹{finalPayAmount.toLocaleString("en-IN")} via Net Banking
                 </button>
               </div>
             </div>
@@ -1093,7 +1142,7 @@ function TenantInvoicesContent() {
               </div>
               <div className="sm:text-right shrink-0">
                 <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-white text-teal-800 border border-teal-200 font-mono">
-                  {selectedInvoice.tds_policy?.sectionNote || "SAC 997212 (TDS §194-I)"}
+                  {selectedInvoice.tds_policy?.sectionNote || "SAC 997212 (TDS Sec 194-I)"}
                 </span>
               </div>
             </div>
@@ -1153,7 +1202,7 @@ function TenantInvoicesContent() {
                     onChange={(e) => setDisputeReason(e.target.value)}
                     className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-800 outline-none"
                   >
-                    <option value="wrong_rate">Wrong rate charged (§T-05)</option>
+                    <option value="wrong_rate">Wrong rate charged</option>
                     <option value="wrong_area">Wrong quantity / chargeable area</option>
                     <option value="meter_reading">Discrepancy in utility sub-meter reading</option>
                     <option value="already_paid">Already paid via bank RTGS/NEFT</option>
@@ -1331,7 +1380,7 @@ function TenantInvoicesContent() {
               <div>
                 <div className="flex items-center gap-2">
                   <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-teal-50 text-teal-800 border border-teal-200">
-                    §T-02 Direct Settlement
+                    Direct Settlement
                   </span>
                   <span className="text-xs font-bold text-slate-400">Owner Bank Transfer</span>
                 </div>
@@ -1439,11 +1488,62 @@ function TenantInvoicesContent() {
                   </div>
                 </div>
               ) : (
-                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium space-y-1">
-                  <p className="font-bold">Beneficiary bank account details pending setup by Property Owner</p>
-                  <p className="text-[11px] text-amber-800">
-                    Direct NEFT/RTGS bank details have not been configured for this property SPV yet. Please use Online Gateway or contact Asset Management.
-                  </p>
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs font-medium space-y-2.5">
+                  <div>
+                    <p className="font-bold">Property Owner has not added bank details yet</p>
+                    <p className="text-[11px] text-amber-800 mt-0.5">
+                      Ask the Property Owner to configure their beneficiary account &amp; IFSC so you can transfer rent directly via Net Banking (NEFT / RTGS / IMPS).
+                    </p>
+                  </div>
+                  {bankRequestNotice ? (
+                    <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                      {bankRequestNotice}
+                    </div>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={requestingBankDetails}
+                      onClick={async () => {
+                        try {
+                          setRequestingBankDetails(true);
+                          setBankRequestNotice(null);
+                          const occId = getActiveOccupantId();
+                          const res = await fetch("/api/portal/payments/request-bank-details", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                            body: JSON.stringify({
+                              ...(occId ? { occupant_id: occId } : {}),
+                              invoice_ids: Array.from(selectedIds),
+                              amount_inr: finalPayAmount,
+                            }),
+                          });
+                          const j = await res.json().catch(() => ({}));
+                          if (!res.ok) throw new Error(j.error || "Failed to send request");
+                          if (j.already_configured && j.bank_details?.bankAccountNumber) {
+                            await fetchLandlordBankDetails();
+                            setBankRequestNotice("Owner bank details are now loaded!");
+                          } else {
+                            setBankRequestNotice(j.message || "Request sent to Property Owner!");
+                          }
+                        } catch (err: any) {
+                          alert(err?.message || "Could not send bank details request");
+                        } finally {
+                          setRequestingBankDetails(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition cursor-pointer disabled:opacity-50"
+                    >
+                      {requestingBankDetails ? "Sending Request..." : "Request Bank Details from Owner"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fetchLandlordBankDetails()}
+                      className="px-3 py-2 rounded-lg bg-white hover:bg-slate-50 border border-amber-300 text-amber-900 font-bold text-[11px] transition cursor-pointer"
+                    >
+                      Refresh Bank Details
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1487,6 +1587,7 @@ function TenantInvoicesContent() {
                     <option value="NEFT">NEFT (National Electronic Fund)</option>
                     <option value="RTGS">RTGS (Real-Time Gross Settlement)</option>
                     <option value="IMPS">IMPS (Immediate Payment)</option>
+                    <option value="UPI">Corporate UPI</option>
                     <option value="BANK_TRANSFER">Direct Account Transfer</option>
                   </select>
                 </div>
@@ -1602,25 +1703,25 @@ function TenantInvoicesContent() {
               </div>
 
               <div className="text-right">
-                <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-800 border border-emerald-200 block">
-                  Official Receipt
+                <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-50 text-amber-900 border border-amber-300 block">
+                  Pending Verification
                 </span>
                 <span className="text-[10px] font-mono font-bold text-slate-400 block mt-1">
-                  RCT-2026-10-{Date.now().toString().slice(-5)}
+                  {netBankingSuccessResult.payment_id || `UTR-${netBankingSuccessResult.utr?.slice(-6) || "SUBMIT"}`}
                 </span>
               </div>
             </div>
 
             {/* Receipt Summary Card */}
-            <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-5 text-center space-y-1">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                Commercial Rent Payment Settled
+            <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-5 text-center space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-900">
+                Bank Wire UTR Proof Submitted
               </span>
-              <div className="text-3xl font-black text-emerald-950">
+              <div className="text-3xl font-black text-amber-950">
                 ₹{Number(netBankingSuccessResult.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
               </div>
-              <p className="text-xs text-emerald-700 font-medium">
-                Allocated to Rent Roll Invoices
+              <p className="text-xs text-amber-800 font-medium">
+                Pending Property Owner / Finance bank statement reconciliation
               </p>
             </div>
 
@@ -1661,9 +1762,9 @@ function TenantInvoicesContent() {
               </div>
 
               <div className="flex justify-between items-center py-1">
-                <span className="text-slate-500 font-semibold">Settlement Status:</span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                  Recorded in Ledger · Rule 46 CGST
+                <span className="text-slate-500 font-semibold">Reconciliation Status:</span>
+                <span className="px-2 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                  Pending Owner Verification
                 </span>
               </div>
             </div>
@@ -1671,8 +1772,8 @@ function TenantInvoicesContent() {
             {/* Statutory Compliance Footer Strip */}
             <div className="p-3 bg-white rounded-xl border border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
               <span className="flex items-center gap-1.5 font-semibold text-slate-700">
-                <ShieldCheck size={14} className="text-emerald-600" />
-                Verified & Recorded in PostgreSQL Rent Roll Ledger
+                <Clock size={14} className="text-amber-600" />
+                Invoice marks PAID after Owner confirms bank credit
               </span>
               <span className="font-mono text-[10px] text-slate-400">Rule 46 CGST Compliant</span>
             </div>

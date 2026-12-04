@@ -259,7 +259,7 @@ export default function ApprovalsInboxPage() {
       if (!res.ok) {
         setAlertMessage({
           type: "error",
-          text: data.error || data.message || "Approval failed (RR-CON-09 maker-checker constraint).",
+          text: data.error || data.message || "Approval failed (maker-checker separation rule).",
         });
         setIsSubmittingContract(false);
         return;
@@ -1296,7 +1296,7 @@ export default function ApprovalsInboxPage() {
               </div>
 
               <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between">
-                <span className="text-[11px] text-slate-500">Enforces RR-CON-09 maker-checker</span>
+                <span className="text-[11px] text-slate-500">Enforces maker-checker governance</span>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => setIsApproveOpen(false)}

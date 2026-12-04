@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contractCharge, rentStep } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 
 /**
@@ -13,6 +14,9 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { id } = await params;
 
@@ -25,7 +29,7 @@ export async function GET(
       .where(
         and(
           eq(contractCharge.contract_id, id),
-          eq(rentStep.org_id, auth.orgId),
+          auth.isSuperAdmin ? sql`1=1` : eq(rentStep.org_id, auth.orgId),
           sql`${rentStep.deleted_at} IS NULL`
         )
       )
@@ -42,7 +46,16 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to modify rent steps" }, { status: 403 });
+    }
     const { id } = await params;
     const body = await req.json();
 
@@ -105,7 +118,16 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete rent steps" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const stepId = searchParams.get("step_id");
 
@@ -116,7 +138,7 @@ export async function DELETE(
     await db
       .update(rentStep)
       .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(rentStep.id, stepId), eq(rentStep.org_id, auth.orgId)));
+      .where(and(eq(rentStep.id, stepId), auth.isSuperAdmin ? sql`1=1` : eq(rentStep.org_id, auth.orgId)));
 
     return NextResponse.json({ success: true, message: "Rent step deleted successfully" });
   } catch (err: any) {

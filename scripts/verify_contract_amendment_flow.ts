@@ -49,6 +49,8 @@ import { GET as escalationsCalendarGet } from "@/app/api/escalations/calendar/ro
 import { GET as billingRunsGet } from "@/app/api/billing-runs/route";
 import { GET as portalContractGet } from "@/app/api/portal/contract/route";
 import { GET as adminSaasGet } from "@/app/api/admin/saas/route";
+import { signSessionToken } from "@/lib/auth-server";
+import { calculateBilling } from "@/lib/rent-roll/billing/billing-calculator";
 
 let passed = 0;
 let failed = 0;
@@ -73,7 +75,10 @@ function makeReq(
     headers?: Record<string, string>;
   } = {}
 ): Request {
-  const headers: Record<string, string> = { ...(opts.headers || {}) };
+  const headers: Record<string, string> = {
+    origin: "http://localhost",
+    ...(opts.headers || {}),
+  };
   if (opts.cookies && Object.keys(opts.cookies).length > 0) {
     headers.cookie = Object.entries(opts.cookies)
       .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
@@ -116,11 +121,12 @@ async function run() {
   const ownerAuth = {
     cookies: {
       officex_auth: "1",
+      officex_session_active: "1",
+      officex_session_token: signSessionToken({ email: ownerEmail, roleKey: "owner", isSuperAdmin: false }),
       officex_user_email: ownerEmail,
       officex_role_key: "owner",
     },
     headers: {
-      "x-user-email": ownerEmail,
       "x-org-id": orgId,
       "x-client-account-id": clientAccountId,
     },
@@ -129,38 +135,48 @@ async function run() {
   const otherAuth = {
     cookies: {
       officex_auth: "1",
+      officex_session_active: "1",
+      officex_session_token: signSessionToken({ email: otherEmail, roleKey: "owner", isSuperAdmin: false }),
       officex_user_email: otherEmail,
       officex_role_key: "owner",
     },
-    headers: {
-      "x-user-email": otherEmail,
-    },
+    headers: {},
   };
 
   const adminAuth = {
     cookies: {
       officex_auth: "1",
+      officex_session_active: "1",
       officex_admin: "1",
+      officex_session_token: signSessionToken({ email: adminEmail, roleKey: "super_admin", isSuperAdmin: true }),
       officex_role: "super_admin",
       officex_role_key: "super_admin",
       officex_user_email: adminEmail,
     },
-    headers: {
-      "x-user-email": adminEmail,
-      "x-user-role": "super_admin",
-    },
+    headers: {},
   };
 
   const pmAuth = {
     cookies: {
       officex_auth: "1",
+      officex_session_active: "1",
+      officex_session_token: signSessionToken({ email: pmEmail, roleKey: "property_manager", isSuperAdmin: false }),
       officex_user_email: pmEmail,
       officex_role_key: "property_manager",
     },
-    headers: {
-      "x-user-email": pmEmail,
-      "x-user-role": "property_manager",
+    headers: {},
+  };
+
+  const tenantAuth = {
+    cookies: {
+      officex_auth: "1",
+      officex_session_active: "1",
+      officex_session_token: signSessionToken({ email: tenantEmail, roleKey: "tenant", isSuperAdmin: false }),
+      officex_user_email: tenantEmail,
+      officex_role_key: "tenant",
+      officex_tenant_occupant_id: "",
     },
+    headers: {},
   };
 
   try {
@@ -568,12 +584,9 @@ async function run() {
       const pRes = await portalContractGet(
         makeReq(`http://localhost/api/portal/contract?occupant_id=${occId}`, {
           cookies: {
-            officex_auth: "1",
-            officex_user_email: tenantEmail,
-            officex_role_key: "tenant",
+            ...tenantAuth.cookies,
             officex_tenant_occupant_id: occId,
           },
-          headers: { "x-user-email": tenantEmail },
         }) as any
       );
       assert.equal(pRes.status, 200);
@@ -749,12 +762,9 @@ async function run() {
         portalContractGet(
           makeReq(`http://localhost/api/portal/contract?occupant_id=${occId}`, {
             cookies: {
-              officex_auth: "1",
-              officex_user_email: tenantEmail,
-              officex_role_key: "tenant",
+              ...tenantAuth.cookies,
               officex_tenant_occupant_id: occId,
             },
-            headers: { "x-user-email": tenantEmail },
           }) as any
         ),
       ]);
@@ -771,6 +781,66 @@ async function run() {
       assert.equal(portalJson.contract.lock_in_end_date, "2027-10-30");
       assert.equal(regRow.next_escalation_date, "2027-10-31");
       assert.equal(portalJson.contract.next_escalation.effective_date, "2027-10-31");
+    });
+
+    // 14. Regression check for fixed_deduction non-duplication, single proration on percentage_of_rent, and Section 194-I TDS
+    await test("14. Billing calculator avoids duplicating fixed_deduction & double-prorating percentage_of_rent while applying Section 194-I TDS", async () => {
+      const calc = calculateBilling({
+        billing_month: "2026-11", // 30 days
+        billing_model: "fixed",
+        charges: [
+          {
+            id: "r1",
+            component: "base_rent",
+            calc_basis: "fixed",
+            rate: 100000,
+            start_date: "2026-11-01",
+            end_date: "2026-11-15", // 15 days => 50,000
+          },
+          {
+            id: "r2",
+            component: "base_rent",
+            calc_basis: "fixed",
+            rate: 120000,
+            start_date: "2026-11-16",
+            end_date: "2026-11-30", // 15 days => 60,000
+          },
+          {
+            id: "pct1",
+            component: "maintenance_surcharge",
+            calc_basis: "percentage_of_rent",
+            rate: 10, // 10% of prorated rent (50k + 60k - 10k? percentage_of_rent uses unprorated rent windows)
+            start_date: "2026-11-01",
+            end_date: "2026-11-30",
+          },
+        ],
+        concessions: [
+          {
+            id: "conc-fixed-1",
+            concession_type: "fixed_deduction",
+            start_date: "2026-11-01",
+            end_date: "2026-11-30",
+            concession_value: 10000, // Should deduct 10,000 ONCE across both rent lines!
+          },
+        ],
+        default_tax_rate_percent: 18,
+        tds_policy: {
+          tds_applicable: true,
+          rent_tds_rate_pct: 10,
+          cam_tds_rate_pct: 2,
+        },
+      });
+
+      const rentGross = 50000 + 60000; // 110,000 before fixed deduction
+      const expectedTotalConcession = 10000;
+      assert.equal(Math.round(calc.concession_amount), expectedTotalConcession, "fixed_deduction must apply once across multi-line rent");
+
+      const pctLine = calc.breakdown.find((l) => l.description === "maintenance_surcharge");
+      assert.ok(pctLine, "percentage_of_rent line must be generated");
+      // 10% of (50k + 60k) = 11,000 (not double-prorated)
+      assert.equal(Math.round(pctLine.amount_inr), Math.round(rentGross * 0.1), "percentage_of_rent must only prorate once");
+      assert.ok(calc.tds_deducted > 0, "Section 194-I TDS must be deducted");
+      assert.equal(Math.round((calc.gross_total - calc.tds_deducted - calc.net_receivable) * 100), 0, "gross - tds = net_receivable");
     });
   } finally {
     // Cleanup synthetic test records in FK order

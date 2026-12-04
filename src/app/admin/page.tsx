@@ -67,10 +67,10 @@ function SuperAdminDashboardContent() {
 
   // Platform stats
   const [stats, setStats] = useState<any>({
-    totalMarketplaceListings: 6767,
-    activeMarketplaceListings: 6098,
+    totalMarketplaceListings: 0,
+    activeMarketplaceListings: 0,
     totalRegisteredUsers: 0,
-    totalOrganizations: 1,
+    totalOrganizations: 0,
     totalRentRollProperties: 0,
     totalActiveContracts: 0,
     platformArrEstimate: "₹0",
@@ -192,6 +192,9 @@ function SuperAdminDashboardContent() {
     "package" | "rent_roll" | "marketplace" | "cafm" | "visitor" | "compliance" | "crm"
   >("package");
   const [userFilterRole, setUserFilterRole] = useState<string>("all");
+  const [userExactRoleFilter, setUserExactRoleFilter] = useState<string>("all");
+  const [userSearchQuery, setUserSearchQuery] = useState<string>("");
+  const [userCounts, setUserCounts] = useState<Record<string, number>>({});
   const [inspectingUser, setInspectingUser] = useState<any | null>(null);
   const [inspectingTargetEmail, setInspectingTargetEmail] = useState<any | null>(null);
 
@@ -852,11 +855,21 @@ function SuperAdminDashboardContent() {
   async function loadUsersAndOrgs() {
     setUsersLoading(true);
     try {
-      const res = await fetch("/api/admin/users");
+      const res = await fetch("/api/admin/users", {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+      });
       const data = await res.json();
       if (data.success) {
         setUsersList(data.users || []);
         setOrgsList(data.organizations || []);
+        setUserCounts(data.counts || {});
+        setStats((prev: any) => ({
+          ...prev,
+          totalRegisteredUsers: data.totalUsers ?? prev.totalRegisteredUsers,
+          totalOrganizations: data.totalOrganizations ?? prev.totalOrganizations,
+          totalMarketplaceListings: data.totalMarketplaceListings ?? prev.totalMarketplaceListings,
+        }));
       }
     } catch (e) {
       console.error("Failed to load users:", e);
@@ -932,7 +945,7 @@ function SuperAdminDashboardContent() {
     try {
       const res = await fetch("/api/admin/users", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ orgId, subscriptionStatus: nextStatus })
       });
       if (res.ok) {
@@ -4470,59 +4483,69 @@ function SuperAdminDashboardContent() {
                             <div className="font-bold text-slate-900 text-sm">{org.name}</div>
                             <div className="flex items-center gap-1.5 mt-1">
                               <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${
-                                (org.planTier || "").includes("Enterprise") ? "bg-indigo-50 text-indigo-700 border border-indigo-200" :
-                                (org.planTier || "").includes("Growth") ? "bg-teal-50 text-teal-800 border border-teal-200" :
-                                "bg-slate-100 text-slate-700"
+                                (org.planTier || "").includes("Mega") || (org.planTier || "").includes("Suite") ? "bg-indigo-50 text-indigo-700 border border-indigo-200" :
+                                (org.daysRemaining > 0) ? "bg-teal-50 text-teal-800 border border-teal-200" :
+                                "bg-slate-100 text-slate-600"
                               }`}>
-                                {org.planTier || "Enterprise Institutional Tier"}
+                                {org.planTier || "No Active Paid Plan"}
                               </span>
                               <span className="font-mono text-slate-400 text-[10px]">slug: {org.slug || "org"}</span>
                             </div>
                             <div className="text-[10px] text-slate-500 mt-0.5">
-                              Quota: {org.licensedCapacitySqft || "Up to 5,000,000 Sq.Ft"}
+                              {org.propertyCount || 0} Properties · {org.activeLeasesCount || 0} Active Leases · Quota: {org.licensedCapacitySqft || "Standard"}
                             </div>
                           </td>
 
                           <td className="p-3">
                             <div className="font-mono text-sm font-black text-slate-900">
-                              ₹{Number(org.amountPaid || (org.planTier?.includes("Enterprise") ? 479988 : 179988)).toLocaleString("en-IN")}
+                              ₹{Number(org.amountPaid || 0).toLocaleString("en-IN")}
                             </div>
                             <div className="text-[10px] text-teal-800 font-bold uppercase mt-0.5">
-                              {org.billingCycle || "Annual Prepaid"}
+                              {org.billingCycle || "—"}
                             </div>
                             <div className="text-[10px] text-slate-400">
-                              {org.paymentMethod || "Corporate NetBanking / NEFT"}
+                              {org.paymentMethod || "—"}
                             </div>
                           </td>
 
                           <td className="p-3 font-mono text-[11px]">
-                            <div className="text-slate-700">Started: <span className="font-bold text-slate-900">{org.startDate || "2026-04-01"}</span></div>
-                            <div className="text-slate-700 mt-0.5">Renews / Expiry: <span className="font-bold text-slate-900">{org.expiryDate || "2027-03-31"}</span></div>
+                            <div className="text-slate-700">Started: <span className="font-bold text-slate-900">{org.startDate || "—"}</span></div>
+                            <div className="text-slate-700 mt-0.5">Renews / Expiry: <span className="font-bold text-slate-900">{org.expiryDate || "—"}</span></div>
                             <div className="mt-1">
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                 org.subscriptionStatus === "suspended"
                                   ? "bg-rose-100 text-rose-800"
-                                  : "bg-emerald-100 text-emerald-800"
+                                  : org.daysRemaining > 0
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-slate-100 text-slate-600"
                               }`}>
-                                {org.subscriptionStatus === "suspended" ? "Access Suspended" : `${org.daysRemaining != null ? org.daysRemaining : 146} days remaining`}
+                                {org.subscriptionStatus === "suspended"
+                                  ? "Access Suspended"
+                                  : org.daysRemaining > 0
+                                  ? `${org.daysRemaining} days remaining`
+                                  : "No active term"}
                               </span>
                             </div>
                           </td>
 
                           <td className="p-3 font-mono text-[11px] text-slate-600">
-                            <div>PAN: <span className="font-bold text-slate-900">{org.pan || "AAACP1234F"}</span></div>
-                            <div>GST: <span className="font-bold text-slate-900">{org.gstin || "07AAACP1234F1Z5"}</span></div>
-                            <div className="text-[10px] text-teal-700 font-bold mt-1">{org.invoiceNumber || "INV-SUB-2026-001"}</div>
+                            <div>PAN: <span className="font-bold text-slate-900">{org.pan || "Not Provided"}</span></div>
+                            <div>GST: <span className="font-bold text-slate-900">{org.gstin || "Not Provided"}</span></div>
+                            <div className="text-[10px] text-teal-700 font-bold mt-1">{org.invoiceNumber || "—"}</div>
                           </td>
 
                           <td className="p-3">
                             <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                              org.subscriptionStatus === "active" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                              org.subscriptionStatus === "active"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : org.subscriptionStatus === "suspended"
+                                ? "bg-rose-100 text-rose-800"
+                                : "bg-slate-100 text-slate-600"
                             }`}>
-                              {org.subscriptionStatus || "active"}
+                              {org.subscriptionStatus || "unsubscribed"}
                             </span>
                             <div className="text-[10px] text-slate-400 mt-1">
-                              {org.paymentStatus || "Paid & Invoiced"}
+                              {org.paymentStatus || "Unsubscribed"}
                             </div>
                           </td>
 
@@ -4945,12 +4968,12 @@ function SuperAdminDashboardContent() {
                     Calculated headcounts of all tenants, visitors, and contractors currently past turnstile perimeter.
                   </p>
                 </div>
-                <button
-                  onClick={() => alert("🚨 Emergency Evacuation Drill Alert Broadcast Triggered to all building occupants via WhatsApp and SMS.")}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition shadow-md cursor-pointer"
+                <Link
+                  href="/vc/visitors/emergency"
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition shadow-md cursor-pointer inline-block"
                 >
-                  Broadcast Emergency WhatsApp Drill
-                </button>
+                  Open Live Evacuation Roster
+                </Link>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -5078,12 +5101,12 @@ function SuperAdminDashboardContent() {
                     Immutable certificate repository with SHA-256 integrity verification for institutional audits.
                   </p>
                 </div>
-                <button
-                  onClick={() => alert("✓ REIT Compliance Disclosure Pack generated. Audit ledger downloaded.")}
-                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold transition shadow-xs cursor-pointer"
+                <Link
+                  href="/vc/compliance/audit"
+                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold transition shadow-xs cursor-pointer inline-block"
                 >
-                  Generate REIT Audit Pack (ZIP)
-                </button>
+                  Open Compliance Audit Vault
+                </Link>
               </div>
 
               <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-2">
@@ -5897,147 +5920,6 @@ function SuperAdminDashboardContent() {
             </div>
           )}
 
-          {/* SAAS SUBSCRIPTION & LICENSE DOSSIER MODAL */}
-          {inspectingOrgSubscription && (
-            <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-fadeIn">
-              <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-5 animate-scaleUp">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center font-bold">
-                      <CreditCard size={22} />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-base font-black text-slate-900">
-                          {inspectingOrgSubscription.name}
-                        </h3>
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                          inspectingOrgSubscription.subscriptionStatus === "active" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
-                        }`}>
-                          {inspectingOrgSubscription.subscriptionStatus || "active"}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        Commercial SaaS License Certificate &amp; Payment Ledger
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => setInspectingOrgSubscription(null)}
-                    className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
-                  >
-                    <X size={18} />
-                  </button>
-                </div>
-
-                {/* Subscription Key Metrics Banner */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Plan Tier</span>
-                    <div className="font-black text-slate-900 text-sm mt-0.5">
-                      {inspectingOrgSubscription.planTier?.replace(" Tier", "") || "Enterprise"}
-                    </div>
-                    <span className="text-[10px] text-indigo-700 font-bold">{inspectingOrgSubscription.billingCycle || "Annual Prepaid"}</span>
-                  </div>
-
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Plan Fee Paid</span>
-                    <div className="font-black text-slate-900 text-sm mt-0.5">
-                      ₹{Number(inspectingOrgSubscription.amountPaid || 479988).toLocaleString("en-IN")}
-                    </div>
-                    <span className="text-[10px] text-emerald-700 font-bold">✓ Paid &amp; Invoiced</span>
-                  </div>
-
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Activation Date</span>
-                    <div className="font-bold text-slate-900 text-sm mt-0.5">
-                      {inspectingOrgSubscription.startDate || "2026-04-01"}
-                    </div>
-                    <span className="text-[10px] text-slate-500 font-mono">FY 2026-27</span>
-                  </div>
-
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Expiry / Renewal</span>
-                    <div className="font-bold text-slate-900 text-sm mt-0.5">
-                      {inspectingOrgSubscription.expiryDate || "2027-03-31"}
-                    </div>
-                    <span className="text-[10px] text-teal-700 font-bold">
-                      {inspectingOrgSubscription.daysRemaining != null ? `${inspectingOrgSubscription.daysRemaining} days left` : "Active"}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Tax & Billing Entity Identifiers */}
-                <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase">Tax Identification</span>
-                    <div className="font-mono text-[11px] text-slate-700 mt-1 space-y-0.5">
-                      <div>PAN: <span className="font-bold text-slate-900">{inspectingOrgSubscription.pan || "AAACP1234F"}</span></div>
-                      <div>GSTIN: <span className="font-bold text-slate-900">{inspectingOrgSubscription.gstin || "07AAACP1234F1Z5"}</span></div>
-                      <div>Slug: <span className="font-bold text-slate-900">{inspectingOrgSubscription.slug || "master-org"}</span></div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase">Billing &amp; Invoice Reference</span>
-                    <div className="font-mono text-[11px] text-slate-700 mt-1 space-y-0.5">
-                      <div>Invoice Ref: <span className="font-bold text-teal-800">{inspectingOrgSubscription.invoiceNumber || "INV-SUB-2026-001"}</span></div>
-                      <div>Method: <span className="font-bold text-slate-900">{inspectingOrgSubscription.paymentMethod || "Corporate NetBanking / NEFT"}</span></div>
-                      <div>Quota: <span className="font-bold text-slate-900">{inspectingOrgSubscription.licensedCapacitySqft || "Up to 5,000,000 Sq.Ft"}</span></div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Licensed Platform Modules */}
-                <div className="p-4 rounded-2xl border border-slate-200 bg-white space-y-2 text-xs">
-                  <h4 className="font-bold text-slate-900 text-xs">Included Institutional Modules in License:</h4>
-                  <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="flex items-center gap-1.5 p-2 rounded-xl bg-slate-50 text-slate-800 font-medium">
-                      <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                      <span>Rent Roll Register (39-point Schedule)</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 p-2 rounded-xl bg-slate-50 text-slate-800 font-medium">
-                      <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                      <span>Automated Monthly Invoicing &amp; GST</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 p-2 rounded-xl bg-slate-50 text-slate-800 font-medium">
-                      <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                      <span>CAM Pooling &amp; Year-End True-Up</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 p-2 rounded-xl bg-slate-50 text-slate-800 font-medium">
-                      <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                      <span>Smart Submetering &amp; Utility Splitter</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 p-2 rounded-xl bg-slate-50 text-slate-800 font-medium">
-                      <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                      <span>CAFM &amp; Preventive Maintenance</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 p-2 rounded-xl bg-slate-50 text-slate-800 font-medium">
-                      <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                      <span>Visitor Compliance &amp; Digital Clearance</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Footer Controls */}
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                  <button
-                    onClick={() => window.print()}
-                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download size={13} />
-                    <span>Print License Receipt</span>
-                  </button>
-                  <button
-                    onClick={() => setInspectingOrgSubscription(null)}
-                    className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition cursor-pointer"
-                  >
-                    Close Dossier
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -6136,7 +6018,7 @@ function SuperAdminDashboardContent() {
                         <div className="font-bold text-slate-900">{org.name}</div>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
-                            {org.planTier || "Enterprise Institutional Tier"}
+                            {org.planTier || "No Active Plan"}
                           </span>
                           <span className="font-mono text-slate-400 text-[10px]">{org.slug || "org"}</span>
                         </div>
@@ -6144,29 +6026,33 @@ function SuperAdminDashboardContent() {
 
                       <td className="p-3">
                         <div className="font-mono font-bold text-slate-900 text-sm">
-                          ₹{Number(org.amountPaid || 479988).toLocaleString("en-IN")}
+                          ₹{Number(org.amountPaid || 0).toLocaleString("en-IN")}
                         </div>
                         <div className="text-[10px] text-teal-800 font-bold">
-                          {org.billingCycle || "Annual Prepaid"}
+                          {org.billingCycle || "—"}
                         </div>
                       </td>
 
                       <td className="p-3 font-mono text-[11px]">
-                        <div>From: <span className="font-bold text-slate-900">{org.startDate || "2026-04-01"}</span></div>
-                        <div>To: <span className="font-bold text-slate-900">{org.expiryDate || "2027-03-31"}</span></div>
+                        <div>From: <span className="font-bold text-slate-900">{org.startDate || "—"}</span></div>
+                        <div>To: <span className="font-bold text-slate-900">{org.expiryDate || "—"}</span></div>
                         <div className="text-[10px] text-emerald-700 font-bold mt-0.5">
-                          {org.daysRemaining != null ? `${org.daysRemaining} days remaining` : "Active Term"}
+                          {org.daysRemaining > 0 ? `${org.daysRemaining} days remaining` : "—"}
                         </div>
                       </td>
 
                       <td className="p-3">
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                          org.subscriptionStatus === "active" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                          org.subscriptionStatus === "active"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : org.subscriptionStatus === "suspended"
+                            ? "bg-rose-100 text-rose-800"
+                            : "bg-slate-100 text-slate-600"
                         }`}>
-                          {org.subscriptionStatus || "active"}
+                          {org.subscriptionStatus || "unsubscribed"}
                         </span>
                         <div className="text-[10px] text-slate-500 mt-1">
-                          {org.paymentStatus || "Paid & Invoiced"}
+                          {org.paymentStatus || "Unsubscribed"}
                         </div>
                       </td>
 
@@ -6205,32 +6091,89 @@ function SuperAdminDashboardContent() {
               <div>
                 <h3 className="text-base font-bold text-slate-900">Platform Users &amp; Multi-Tenant Classification</h3>
                 <p className="text-xs text-slate-500">
-                  Categorized view of individual SaaS subscribers, full suite package owners, marketplace operators, and corporate tenants.
+                  Real-time breakdown of all OfficeX accounts segmented by Rent Roll roles, Office Marketplace hosts, and subscriptions.
                 </p>
               </div>
-
-              {/* Classification Filter Tabs */}
-              <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-bold">
-                {[
-                  { id: "all", label: `All Users (${usersList.length})` },
-                  { id: "package", label: "Full Package Suites" },
-                  { id: "rent_roll", label: "Rent Roll SaaS" },
-                  { id: "marketplace", label: "Marketplace Hosts" },
-                  { id: "tenant", label: "Tenants" },
-                ].map((f) => (
-                  <button
-                    key={f.id}
-                    onClick={() => setUserFilterRole(f.id)}
-                    className={`px-3 py-1.5 rounded-xl transition cursor-pointer text-xs ${
-                      userFilterRole === f.id
-                        ? "bg-[#0F8B7D] text-white shadow-2xs font-extrabold"
-                        : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
+              <div className="relative w-full md:w-72">
+                <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={userSearchQuery}
+                  onChange={(e) => setUserSearchQuery(e.target.value)}
+                  placeholder="Search user name, email, org..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs outline-none focus:border-[#0F8B7D]"
+                />
               </div>
+            </div>
+
+            {/* Real Platform User Totals Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              {[
+                { label: "Total Users", val: userCounts.all ?? usersList.length, tone: "text-slate-900" },
+                { label: "Property Owners", val: userCounts.property_owner ?? 0, tone: "text-teal-700" },
+                { label: "Property Managers", val: userCounts.property_manager ?? 0, tone: "text-indigo-700" },
+                { label: "Tenants / Occupants", val: userCounts.tenant ?? 0, tone: "text-amber-700" },
+                { label: "Marketplace Hosts", val: userCounts.marketplace_owner ?? 0, tone: "text-blue-700" },
+                { label: "Active Subscriptions", val: userCounts.subscribed ?? 0, tone: "text-emerald-700" },
+              ].map((tile) => (
+                <div key={tile.label} className="bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">{tile.label}</span>
+                  <div className={`text-lg font-black mt-0.5 ${tile.tone}`}>{tile.val}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Ecosystem / Subscription Filter Bar */}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+              <span className="text-[10px] font-black uppercase text-slate-400 mr-1">Module / Plan:</span>
+              {[
+                { id: "all", label: `All Users (${userCounts.all ?? usersList.length})` },
+                { id: "rent_roll", label: `Rent Roll Ecosystem (${userCounts.rent_roll_all ?? 0})` },
+                { id: "marketplace", label: `Office Marketplace (${userCounts.marketplace_owner ?? 0})` },
+                { id: "package", label: `Full Suite Package (${userCounts.package ?? 0})` },
+                { id: "subscribed", label: `Subscribed (${userCounts.subscribed ?? 0})` },
+                { id: "unsubscribed", label: `Unsubscribed (${userCounts.unsubscribed ?? 0})` },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => setUserFilterRole(f.id)}
+                  className={`px-3 py-1.5 rounded-xl transition cursor-pointer text-xs ${
+                    userFilterRole === f.id
+                      ? "bg-[#0F8B7D] text-white shadow-2xs font-extrabold"
+                      : "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Role-wise Filter Bar */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold pt-2 border-t border-slate-100">
+              <span className="text-[10px] font-black uppercase text-slate-400 mr-1">Role Filter:</span>
+              {[
+                { id: "all", label: `All Roles (${usersList.length})` },
+                { id: "property_owner", label: `Property Owners (${userCounts.property_owner ?? 0})` },
+                { id: "property_manager", label: `Property Managers (${userCounts.property_manager ?? 0})` },
+                { id: "facility_manager", label: `Facility Managers (${userCounts.facility_manager ?? 0})` },
+                { id: "finance_manager", label: `Finance (${userCounts.finance_manager ?? 0})` },
+                { id: "leasing_manager", label: `Leasing / Brokers (${userCounts.leasing_manager ?? 0})` },
+                { id: "tenant", label: `Tenants (${userCounts.tenant ?? 0})` },
+                { id: "marketplace_owner", label: `Marketplace Hosts (${usersList.filter((u) => u.isMarketplaceHost).length})` },
+                { id: "super_admin", label: `Super Admins (${userCounts.super_admin ?? 0})` },
+              ].map((rf) => (
+                <button
+                  key={rf.id}
+                  onClick={() => setUserExactRoleFilter(rf.id)}
+                  className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                    userExactRoleFilter === rf.id
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 hover:bg-slate-200 text-slate-600"
+                  }`}
+                >
+                  {rf.label}
+                </button>
+              ))}
             </div>
 
             <div className="overflow-x-auto border border-slate-200 rounded-2xl">
@@ -6248,47 +6191,86 @@ function SuperAdminDashboardContent() {
                 <tbody className="divide-y divide-slate-100">
                   {usersList
                     .filter((u) => {
-                      if (userFilterRole === "all") return true;
-                      if (userFilterRole === "package") return u.role === "owner" || u.role === "super_admin";
-                      if (userFilterRole === "rent_roll") return u.role === "owner" || u.role === "property_manager" || u.role === "finance_manager";
-                      if (userFilterRole === "marketplace") return u.role === "marketplace_owner" || u.role === "broker";
-                      if (userFilterRole === "tenant") return u.role === "tenant" || u.role === "occupant";
+                      if (userFilterRole === "package" && !u.modules?.allInOne && u.effectiveRole !== "super_admin") return false;
+                      if (userFilterRole === "rent_roll" && !u.isRentRollUser) return false;
+                      if (userFilterRole === "marketplace" && !u.isMarketplaceHost) return false;
+                      if (userFilterRole === "subscribed" && !u.activeSubscription && !u.vcSubscription && !(u.entitlements?.length > 0)) return false;
+                      if (userFilterRole === "unsubscribed" && (u.activeSubscription || u.vcSubscription || u.entitlements?.length > 0 || u.effectiveRole === "super_admin")) return false;
+
+                      if (userExactRoleFilter !== "all") {
+                        if (userExactRoleFilter === "marketplace_owner") {
+                          if (!u.isMarketplaceHost) return false;
+                        } else if (u.effectiveRole !== userExactRoleFilter) {
+                          return false;
+                        }
+                      }
+
+                      if (userSearchQuery.trim()) {
+                        const q = userSearchQuery.trim().toLowerCase();
+                        const hay = `${u.fullName || ""} ${u.email || ""} ${u.orgName || ""} ${u.effectiveRoleLabel || ""}`.toLowerCase();
+                        if (!hay.includes(q)) return false;
+                      }
                       return true;
                     })
                     .map((u) => {
-                      const userProps = saasProperties.filter((p) => p.orgId === u.orgId);
-                      const totalArea = userProps.reduce((acc, p) => acc + Number(p.totalAreaSqft || 0), 0);
-                      const isFullSuite = u.role === "super_admin" || u.role === "owner";
+                      const userProps = Array.isArray(u.properties) && u.properties.length > 0
+                        ? u.properties
+                        : saasProperties.filter((p) => p.orgId === u.orgId);
+                      const totalArea = Number(u.totalAreaSqft || userProps.reduce((acc: number, p: any) => acc + Number(p.totalAreaSqft || 0), 0));
+                      const activeModulesList: string[] = [];
+                      if (u.modules?.rentRoll) activeModulesList.push("Rent Roll");
+                      if (u.modules?.visitors) activeModulesList.push("Visitors");
+                      if (u.modules?.compliance) activeModulesList.push("Compliance");
+                      if (u.modules?.ppm) activeModulesList.push("PPM");
+                      if (u.modules?.helpdesk) activeModulesList.push("Helpdesk");
+                      if (u.modules?.leaseCrm) activeModulesList.push("Lease CRM");
 
                       return (
-                        <tr key={u.id} className="hover:bg-slate-50/60 transition">
+                        <tr key={`${u.id}-${u.email}`} className="hover:bg-slate-50/60 transition">
                           <td className="p-3">
                             <div className="font-bold text-slate-900">{u.fullName || "User Account"}</div>
-                            <div className="text-[10px] text-slate-400 font-mono">Org: {u.orgName || "Default SPV"}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">Org: {u.orgName || "Personal Workspace"}</div>
                           </td>
                           <td className="p-3">
                             <div className="font-mono text-slate-700">{u.email}</div>
-                            <span className="inline-block mt-0.5 px-2 py-0.2 rounded text-[10px] font-bold bg-slate-100 text-slate-700 uppercase">
-                              {u.role}
-                            </span>
+                            <div className="flex flex-wrap gap-1 mt-0.5">
+                              <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                                {u.effectiveRoleLabel || u.role}
+                              </span>
+                              {u.isMarketplaceHost && u.effectiveRole !== "marketplace_owner" && (
+                                <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                  Marketplace Host
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="p-3">
                             <div className="flex flex-wrap gap-1">
-                              {isFullSuite ? (
-                                <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-purple-50 text-purple-800 border border-purple-200">
-                                  Full Enterprise Package
+                              {u.activeSubscription ? (
+                                <div className="space-y-0.5">
+                                  <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 inline-block">
+                                    {u.activeSubscription.planName} · ₹{Number(u.activeSubscription.amount || 0).toLocaleString("en-IN")}
+                                  </span>
+                                  <div className="text-[10px] text-slate-500 font-mono">
+                                    {u.activeSubscription.durationMonths || 1} mo · {u.activeSubscription.daysRemaining}d left
+                                  </div>
+                                </div>
+                              ) : u.vcSubscription ? (
+                                <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  VC Pass Active ({u.vcSubscription.daysRemaining}d left)
                                 </span>
-                              ) : u.role === "marketplace_owner" ? (
-                                <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-amber-50 text-amber-800 border border-amber-200">
-                                  Marketplace Listing Host
-                                </span>
-                              ) : u.role === "tenant" ? (
-                                <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-blue-50 text-blue-800 border border-blue-200">
-                                  Occupant / Corporate Tenant
+                              ) : activeModulesList.length > 0 ? (
+                                <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-teal-50 text-teal-800 border border-teal-200">
+                                  {activeModulesList.join(", ")}
                                 </span>
                               ) : (
-                                <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-teal-50 text-teal-800 border border-teal-200">
-                                  Rent Roll Standalone
+                                <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-slate-100 text-slate-600 border border-slate-200">
+                                  {u.effectiveRole === "tenant" ? "Tenant Portal" : u.effectiveRole === "property_manager" ? "Delegated Access" : "No Paid Subscription"}
+                                </span>
+                              )}
+                              {u.marketplace?.isHost && (
+                                <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-amber-50 text-amber-800 border border-amber-200">
+                                  Marketplace ({u.marketplace?.listingsCount || 0} listings)
                                 </span>
                               )}
                             </div>
@@ -6298,11 +6280,11 @@ function SuperAdminDashboardContent() {
                               {userProps.length > 0 ? `${userProps.length} Props · ${totalArea.toLocaleString("en-IN")} sq.ft` : "0 Assets"}
                             </div>
                             <div className="text-[10px] text-slate-400">
-                              {saasContracts.filter((c) => c.orgId === u.orgId).length} Active Leases
+                              {u.activeLeasesCount ?? saasContracts.filter((c) => c.orgId === u.orgId).length} Active Leases
                             </div>
                           </td>
                           <td className="p-3 text-slate-500 font-mono text-[11px]">
-                            {new Date(u.createdAt).toLocaleDateString("en-IN")}
+                            {u.createdAt ? new Date(u.createdAt).toLocaleDateString("en-IN") : "—"}
                           </td>
                           <td className="p-3 text-right">
                             <button
@@ -6311,7 +6293,7 @@ function SuperAdminDashboardContent() {
                               className="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-bold transition flex items-center gap-1.5 ml-auto cursor-pointer"
                             >
                               <Eye size={12} />
-                              <span>View Dossier</span>
+                              <span>User Detail</span>
                             </button>
                           </td>
                         </tr>
@@ -7204,10 +7186,172 @@ function SuperAdminDashboardContent() {
         </div>
       )}
 
+      {/* SAAS SUBSCRIPTION & LICENSE DOSSIER MODAL (Accessible from both SaaS & Users tabs) */}
+      {inspectingOrgSubscription && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-5 animate-scaleUp max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center font-bold">
+                  <CreditCard size={22} />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-black text-slate-900">
+                      {inspectingOrgSubscription.name}
+                    </h3>
+                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                      inspectingOrgSubscription.subscriptionStatus === "active"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : inspectingOrgSubscription.subscriptionStatus === "suspended"
+                        ? "bg-rose-100 text-rose-800"
+                        : "bg-slate-100 text-slate-600"
+                    }`}>
+                      {inspectingOrgSubscription.subscriptionStatus || "unsubscribed"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {inspectingOrgSubscription.ownerName ? `Owner: ${inspectingOrgSubscription.ownerName} (${inspectingOrgSubscription.ownerEmail})` : "Commercial SaaS License Certificate & Payment Ledger"}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setInspectingOrgSubscription(null)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Plan Tier</span>
+                <div className="font-black text-slate-900 text-sm mt-0.5">
+                  {inspectingOrgSubscription.planTier || "No Active Paid Plan"}
+                </div>
+                <span className="text-[10px] text-indigo-700 font-bold">{inspectingOrgSubscription.billingCycle || "—"}</span>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Amount Paid</span>
+                <div className="font-black text-slate-900 text-sm mt-0.5">
+                  ₹{Number(inspectingOrgSubscription.amountPaid || 0).toLocaleString("en-IN")}
+                </div>
+                <span className="text-[10px] text-emerald-700 font-bold">{inspectingOrgSubscription.paymentStatus || "Unsubscribed"}</span>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Activation Date</span>
+                <div className="font-bold text-slate-900 text-sm mt-0.5">
+                  {inspectingOrgSubscription.startDate || "—"}
+                </div>
+                <span className="text-[10px] text-slate-500 font-mono">
+                  {inspectingOrgSubscription.propertyCount || 0} Props · {inspectingOrgSubscription.activeLeasesCount || 0} Leases
+                </span>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Expiry / Remaining</span>
+                <div className="font-bold text-slate-900 text-sm mt-0.5">
+                  {inspectingOrgSubscription.expiryDate || "—"}
+                </div>
+                <span className="text-[10px] text-teal-700 font-bold">
+                  {inspectingOrgSubscription.daysRemaining > 0 ? `${inspectingOrgSubscription.daysRemaining} days left` : "No active term"}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <div>
+                <span className="text-[10px] font-bold text-slate-400 uppercase">Tax &amp; Entity Identifiers</span>
+                <div className="font-mono text-[11px] text-slate-700 mt-1 space-y-0.5">
+                  <div>PAN: <span className="font-bold text-slate-900">{inspectingOrgSubscription.pan || "Not Provided"}</span></div>
+                  <div>GSTIN: <span className="font-bold text-slate-900">{inspectingOrgSubscription.gstin || "Not Provided"}</span></div>
+                  <div>Slug: <span className="font-bold text-slate-900">{inspectingOrgSubscription.slug || "—"}</span></div>
+                </div>
+              </div>
+
+              <div>
+                <span className="text-[10px] font-bold text-slate-400 uppercase">Billing &amp; Payment Reference</span>
+                <div className="font-mono text-[11px] text-slate-700 mt-1 space-y-0.5">
+                  <div>Payment Ref: <span className="font-bold text-teal-800">{inspectingOrgSubscription.invoiceNumber || "—"}</span></div>
+                  <div>Channel: <span className="font-bold text-slate-900">{inspectingOrgSubscription.paymentMethod || "—"}</span></div>
+                  <div>Quota: <span className="font-bold text-slate-900">{inspectingOrgSubscription.licensedCapacitySqft || "Standard"}</span></div>
+                </div>
+              </div>
+            </div>
+
+            {Array.isArray(inspectingOrgSubscription.subscriptions) && inspectingOrgSubscription.subscriptions.length > 0 && (
+              <div className="border border-slate-200 rounded-2xl overflow-hidden text-xs">
+                <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
+                  Subscription Records ({inspectingOrgSubscription.subscriptions.length})
+                </div>
+                <table className="w-full text-left">
+                  <thead className="text-[10px] text-slate-400 uppercase border-b border-slate-100">
+                    <tr>
+                      <th className="p-2.5">Plan</th>
+                      <th className="p-2.5">Cycle &amp; Term</th>
+                      <th className="p-2.5">Left</th>
+                      <th className="p-2.5">Amount</th>
+                      <th className="p-2.5">Coupon / Payment</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {inspectingOrgSubscription.subscriptions.map((subRow: any, idx: number) => (
+                      <tr key={idx}>
+                        <td className="p-2.5 font-bold text-slate-900">{subRow.planName}</td>
+                        <td className="p-2.5 font-mono text-[11px] text-slate-600">
+                          {subRow.billingCycle} ({subRow.durationMonths || 1} mo) · {subRow.startsAt} → {subRow.endsAt}
+                        </td>
+                        <td className="p-2.5 font-mono font-bold text-teal-700">{subRow.daysRemaining}d</td>
+                        <td className="p-2.5 font-mono font-bold">₹{Number(subRow.amount || 0).toLocaleString("en-IN")}</td>
+                        <td className="p-2.5 font-mono text-[10px] text-slate-500">{subRow.couponCode || subRow.paymentId || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="p-4 rounded-2xl border border-slate-200 bg-white space-y-2 text-xs">
+              <h4 className="font-bold text-slate-900 text-xs">Active Licensed Modules:</h4>
+              {(inspectingOrgSubscription.licensedModules || []).length === 0 ? (
+                <p className="text-xs text-slate-400">No active paid modules provisioned for this organization.</p>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  {(inspectingOrgSubscription.licensedModules || []).map((modName: string) => (
+                    <div key={modName} className="flex items-center gap-1.5 p-2 rounded-xl bg-slate-50 text-slate-800 font-medium">
+                      <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
+                      <span>{modName}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+              <button
+                onClick={() => window.print()}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download size={13} />
+                <span>Print License Receipt</span>
+              </button>
+              <button
+                onClick={() => setInspectingOrgSubscription(null)}
+                className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition cursor-pointer"
+              >
+                Close Dossier
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal: Comprehensive User Full Dossier (Point 10) */}
       {inspectingUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 space-y-5 shadow-2xl animate-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-3xl w-full p-6 space-y-5 shadow-2xl animate-in zoom-in-95 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-teal-500/20 text-teal-800 border border-teal-500/30 flex items-center justify-center font-black text-base">
@@ -7215,7 +7359,7 @@ function SuperAdminDashboardContent() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900">{inspectingUser.fullName || "User Account"}</h3>
-                  <p className="text-xs text-slate-500 font-mono">{inspectingUser.email}</p>
+                  <p className="text-xs text-slate-500 font-mono">{inspectingUser.email} · Org: {inspectingUser.orgName || "Personal Workspace"}</p>
                 </div>
               </div>
               <button
@@ -7227,10 +7371,10 @@ function SuperAdminDashboardContent() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                <span className="text-[10px] text-slate-400 uppercase font-bold block">Assigned Role</span>
-                <span className="font-bold text-slate-900 uppercase mt-0.5 block">{inspectingUser.role}</span>
+                <span className="text-[10px] text-slate-400 uppercase font-bold block">Effective Role</span>
+                <span className="font-bold text-slate-900 mt-0.5 block">{inspectingUser.effectiveRoleLabel || inspectingUser.role}</span>
               </div>
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
                 <span className="text-[10px] text-slate-400 uppercase font-bold block">Properties</span>
@@ -7243,6 +7387,12 @@ function SuperAdminDashboardContent() {
                 </span>
               </div>
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                <span className="text-[10px] text-slate-400 uppercase font-bold block">Total Paid</span>
+                <span className="font-bold text-emerald-700 font-mono mt-0.5 block">
+                  ₹{Number(inspectingUser.totalPaidAmount || 0).toLocaleString("en-IN")}
+                </span>
+              </div>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
                 <span className="text-[10px] text-slate-400 uppercase font-bold block">Registered On</span>
                 <span className="font-mono text-slate-700 mt-0.5 block">
                   {new Date(inspectingUser.createdAt).toLocaleDateString("en-IN")}
@@ -7250,39 +7400,132 @@ function SuperAdminDashboardContent() {
               </div>
             </div>
 
-            {/* Subscribed Marketplaces & SaaS Packages */}
+            {/* Active Subscriptions & Payment History */}
             <div className="space-y-2">
-              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Subscribed Marketplaces &amp; Entitlements</h4>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Building2 size={16} className="text-teal-600" />
-                    <span className="font-semibold text-slate-800">Commercial Rent Roll SaaS</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">ACTIVE</span>
+              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">SaaS Subscriptions &amp; Payment History</h4>
+              {(!inspectingUser.subscriptions || inspectingUser.subscriptions.length === 0) && !inspectingUser.vcSubscription ? (
+                <div className="p-3 rounded-xl border border-dashed border-slate-200 text-xs text-slate-500">
+                  No paid subscription records found for this user.
                 </div>
-                <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Store size={16} className="text-blue-600" />
-                    <span className="font-semibold text-slate-800">Office Marketplace</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700">OPTIONAL</span>
+              ) : (
+                <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="p-2.5">Plan</th>
+                        <th className="p-2.5">Cycle &amp; Period</th>
+                        <th className="p-2.5">Amount Paid</th>
+                        <th className="p-2.5">Payment / Coupon Ref</th>
+                        <th className="p-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(inspectingUser.subscriptions || []).map((s: any, idx: number) => (
+                        <tr key={`sub-${idx}`}>
+                          <td className="p-2.5 font-bold text-slate-900">
+                            {s.planName}
+                            {s.subscribedSqft ? <span className="block text-[10px] text-slate-500 font-mono">{Number(s.subscribedSqft).toLocaleString("en-IN")} sq.ft</span> : null}
+                          </td>
+                          <td className="p-2.5 font-mono text-[11px] text-slate-600">
+                            {s.billingCycle} ({s.durationMonths || 1} mo · {s.daysRemaining}d left) · {s.startsAt || "—"} &rarr; {s.endsAt || "—"}
+                          </td>
+                          <td className="p-2.5 font-mono font-bold text-slate-900">₹{Number(s.amount || 0).toLocaleString("en-IN")}</td>
+                          <td className="p-2.5 font-mono text-[10px] text-slate-600">
+                            {s.paymentId || "—"}{s.couponCode ? ` · Coupon: ${s.couponCode}` : ""}
+                          </td>
+                          <td className="p-2.5">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${s.status === "active" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                              {s.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                      {inspectingUser.vcSubscription && (
+                        <tr>
+                          <td className="p-2.5 font-bold text-slate-900">Visitor &amp; Compliance: {inspectingUser.vcSubscription.planName}</td>
+                          <td className="p-2.5 font-mono text-[11px] text-slate-600">
+                            {inspectingUser.vcSubscription.billingCycle} ({inspectingUser.vcSubscription.startsAt || "—"} &rarr; {inspectingUser.vcSubscription.endsAt || "—"})
+                          </td>
+                          <td className="p-2.5 font-mono font-bold text-slate-900">₹{Number(inspectingUser.vcSubscription.amount || 0).toLocaleString("en-IN")}</td>
+                          <td className="p-2.5 font-mono text-[10px] text-slate-600">{inspectingUser.vcSubscription.paymentId || inspectingUser.vcSubscription.couponCode || "—"}</td>
+                          <td className="p-2.5">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800">
+                              {inspectingUser.vcSubscription.status}
+                            </span>
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
-                <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Layers size={16} className="text-purple-600" />
-                    <span className="font-semibold text-slate-800">Flex / Coworking Network</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700">INCLUDED</span>
-                </div>
-                <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck size={16} className="text-amber-600" />
-                    <span className="font-semibold text-slate-800">FM &amp; Statutory Compliance</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">ACTIVE</span>
-                </div>
+              )}
+            </div>
+
+            {/* Live Module Entitlements */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Module Entitlements &amp; Marketplace Access</h4>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                {[
+                  { label: "Commercial Rent Roll", active: Boolean(inspectingUser.modules?.rentRoll), icon: Building2 },
+                  { label: "Visitor Management", active: Boolean(inspectingUser.modules?.visitors), icon: UserCheck },
+                  { label: "Statutory Compliance", active: Boolean(inspectingUser.modules?.compliance), icon: ShieldCheck },
+                  { label: "CAFM & PPM Work Orders", active: Boolean(inspectingUser.modules?.ppm), icon: Wrench },
+                  { label: "Tenant Helpdesk", active: Boolean(inspectingUser.modules?.helpdesk), icon: MessageSquare },
+                  { label: "Lease Dealflow CRM", active: Boolean(inspectingUser.modules?.leaseCrm), icon: Briefcase },
+                ].map((mod) => {
+                  const Icon = mod.icon;
+                  return (
+                    <div key={mod.label} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Icon size={15} className={mod.active ? "text-teal-600 shrink-0" : "text-slate-400 shrink-0"} />
+                        <span className="font-semibold text-slate-800 truncate">{mod.label}</span>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${mod.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}>
+                        {mod.active ? "ACTIVE" : "LOCKED"}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
+            </div>
+
+            {/* Marketplace Activity */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                Office Marketplace Presence ({inspectingUser.marketplace?.listingsCount || 0} Listings)
+              </h4>
+              {(!inspectingUser.marketplace?.listings || inspectingUser.marketplace.listings.length === 0) ? (
+                <div className="p-3 rounded-xl border border-dashed border-slate-200 text-xs text-slate-500">
+                  {inspectingUser.marketplace?.isHost
+                    ? "Marketplace host profile registered with 0 active listings."
+                    : "No marketplace operator listings registered under this user."}
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="p-2.5">Space Name</th>
+                        <th className="p-2.5">Vertical &amp; City</th>
+                        <th className="p-2.5">Starting Price</th>
+                        <th className="p-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {inspectingUser.marketplace.listings.map((ml: any) => (
+                        <tr key={ml.id}>
+                          <td className="p-2.5 font-bold text-slate-900">{ml.name}</td>
+                          <td className="p-2.5 text-slate-600">{ml.vertical} · {ml.city}</td>
+                          <td className="p-2.5 font-mono font-bold text-slate-800">₹{Number(ml.startingPrice || 0).toLocaleString("en-IN")}</td>
+                          <td className="p-2.5">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 uppercase">{ml.status}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             {/* Registered Properties List */}

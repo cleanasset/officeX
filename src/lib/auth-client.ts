@@ -147,6 +147,9 @@ export function getExitDashboardRedirect(currentPath?: string): string {
   if (path.startsWith("/dashboard/pm") || path.startsWith("/vendor") || path.includes("fm-marketplace")) {
     return "/fm-marketplace";
   }
+  if (path.startsWith("/vc/compliance")) {
+    return "/operate/compliance";
+  }
   if (path.startsWith("/vc")) {
     return "/operate/visitors";
   }

@@ -433,7 +433,7 @@ export default function ContractDetailDrawer({
 
               {data.approval_status === "submitted" && !canApprove && isMaker && (
                 <div className="flex-1 text-[11px] text-amber-700 bg-amber-50 p-2 rounded-lg border border-amber-200 text-center font-medium">
-                  Awaiting Approver Action (RR-CON-09: Maker cannot self-approve)
+                  Awaiting Approver Action (Maker cannot self-approve)
                 </div>
               )}
 
@@ -880,7 +880,7 @@ export default function ContractDetailDrawer({
                   </div>
                   {data.documents?.length === 0 ? (
                     <div className="p-6 text-center text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                      No documents uploaded yet. Contract activation requires an executed lease deed (RR-CON-05).
+                      No documents uploaded yet. Contract activation requires an executed lease deed.
                     </div>
                   ) : (
                     data.documents?.map((doc: any) => (

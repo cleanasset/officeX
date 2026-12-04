@@ -76,7 +76,7 @@ function OperatePricingInner({
   const [showAllStandalone, setShowAllStandalone] = useState<boolean>(!activeParamModule);
 
   const cleanActiveModule = (activeParamModule || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  const knownStandaloneModules = ["rentroll", "ppm", "visitor", "visitors", "compliance", "leasecrm", "crm", "helpdesk"];
+  const knownStandaloneModules = ["rentroll", "ppm", "visitor", "visitors", "compliance", "helpdesk"];
   const isFocusedSingleModule = Boolean(
     pricingMode === "standalone" &&
     cleanActiveModule &&
@@ -107,6 +107,7 @@ function OperatePricingInner({
 
   // Billing cycle: "monthly" vs "annual" (15% discount)
   const [billingCycle, setBillingCycle] = useState<"monthly" | "annual">("monthly");
+  const [compliancePropCount, setCompliancePropCount] = useState<number>(1);
   
   // Portfolio Floor + Property square footage
   const { minAllowedSqft, totalPortfolioSqft } = useUniversalPortfolioSqft(1000);
@@ -180,7 +181,7 @@ function OperatePricingInner({
   const [appliedPromo, setAppliedPromo] = useState<string | null>(null);
   const [promoError, setPromoError] = useState<string | null>(null);
 
-  const handleApplyPromo = (e?: React.FormEvent) => {
+  const handleApplyPromo = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setPromoError(null);
     const code = promoCode.trim().toUpperCase();
@@ -189,16 +190,25 @@ function OperatePricingInner({
       return;
     }
 
-    if (code === "OFFICEX100" || code === "RENTROLL12" || code === "FREE100") {
-      setAppliedPromo(code);
-      setPromoError(null);
-      if (typeof window !== "undefined") {
-        localStorage.setItem("officex_applied_coupon", code);
-        sessionStorage.setItem("officex_applied_coupon", code);
+    try {
+      const res = await fetch(`/api/subscription/coupons/validate?code=${encodeURIComponent(code)}`, {
+        headers: { ...getClientAuthHeaders() },
+      });
+      const data = await res.json();
+      if (res.ok && data.valid && Number(data.discountPct) >= 100) {
+        setAppliedPromo(code);
+        setPromoError(null);
+        showToast(`Discount '${code}' applied (${data.discountPct}% off). Click Activate to confirm.`, "success");
+      } else if (res.ok && data.valid) {
+        setAppliedPromo(null);
+        setPromoError(data.message || `Partial coupon (${data.discountPct}%) validated; full checkout still required.`);
+      } else {
+        setAppliedPromo(null);
+        setPromoError(data.message || "Invalid or expired code.");
       }
-      showToast("🎉 Launch voucher applied! Click Activate to enable access.", "success");
-    } else {
-      setPromoError("Invalid or expired code. Please check and try again.");
+    } catch {
+      setAppliedPromo(null);
+      setPromoError("Unable to validate promo code. Please sign in first.");
     }
   };
 
@@ -224,6 +234,61 @@ function OperatePricingInner({
     setTimeout(() => setToastMessage(null), 5000);
   };
 
+  const renderPromoVoucherBox = () => (
+    <div className="pt-3 pb-2 border-t border-slate-100 my-2">
+      {!showPromo && !appliedPromo ? (
+        <button
+          type="button"
+          onClick={() => setShowPromo(true)}
+          className="text-[11px] font-semibold text-[#0D7B6C] hover:underline flex items-center gap-1 cursor-pointer"
+        >
+          <Tag className="w-3 h-3" />
+          <span>Have a promo or voucher code?</span>
+        </button>
+      ) : appliedPromo ? (
+        <div className="flex items-center justify-between p-2 rounded-xl bg-emerald-50 border border-emerald-200">
+          <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            Code {appliedPromo} Applied (100% Free Access)
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setAppliedPromo(null);
+              setPromoCode("");
+            }}
+            className="text-[10px] text-slate-500 hover:text-slate-800 underline cursor-pointer"
+          >
+            Remove
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={promoCode}
+              onChange={(e) => {
+                setPromoCode(e.target.value);
+                setPromoError(null);
+              }}
+              placeholder="Enter promo code"
+              className="flex-1 px-2.5 py-1 text-xs border border-slate-300 rounded-lg uppercase font-mono tracking-wider focus:outline-none focus:ring-1 focus:ring-[#0D7B6C]"
+            />
+            <button
+              type="button"
+              onClick={() => handleApplyPromo()}
+              className="px-3 py-1 bg-[#0D7B6C] hover:bg-[#0B685B] text-white text-xs font-bold rounded-lg cursor-pointer"
+            >
+              Apply
+            </button>
+          </div>
+          {promoError && <p className="text-[10px] text-red-600 font-medium">{promoError}</p>}
+        </div>
+      )}
+    </div>
+  );
+
   // Pricing values with resilient defaults
   const cafm = pricing?.cafmSuite || {
     essentialsMonthly: 19999,
@@ -242,7 +307,7 @@ function OperatePricingInner({
     },
     ppm: { monthly: 6999, unit: "per building / mo", title: "52-Week PPM & Asset QR" },
     visitor: { monthly: 1499, unit: "per building / mo", title: "Visitor Flow & Speed-Gate Access" },
-    compliance: { monthly: 1999, unit: "per property / mo", title: "Statutory Compliance Calendar" },
+    compliance: { monthly: 1500, unit: "per property / mo", title: "Statutory Compliance Calendar" },
     leaseCrm: { monthly: 5999, unit: "per leasing team / mo", title: "Commercial Lease Dealflow CRM" },
     helpdesk: { monthly: 3499, unit: "per building / mo", title: "Tenant Helpdesk & Room Booking" },
   };
@@ -289,13 +354,14 @@ function OperatePricingInner({
     edition: string;
     monthlyPrice: number;
     sqftRate: string;
+    propertyCount?: number;
   }) => {
     const targetRedirect = (() => {
       const code = plan.productCode.toUpperCase();
       if (code === "RR" || code === "RENTROLL") return "/properties/rent-roll";
       if (code === "PPM") return "/ops/ppm";
-      if (code === "VISITOR") return "/vc/dashboard";
-      if (code === "COMPLIANCE") return "/vc/dashboard";
+      if (code === "VISITOR") return "/vc/visitors";
+      if (code === "COMPLIANCE") return "/vc/compliance";
       if (code === "CRM") return "/operate/lease-crm";
       if (code === "HELPDESK") return "/ops/helpdesk";
       return "/dashboard/owner";
@@ -304,7 +370,7 @@ function OperatePricingInner({
     if (appliedPromo) {
       try {
         setProcessingPlan(plan.planName);
-        await fetch("/api/pricing/subscribe", {
+        const subRes = await fetch("/api/pricing/subscribe", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
           body: JSON.stringify({
@@ -316,17 +382,22 @@ function OperatePricingInner({
             userEmail,
             billingCycle,
             subscribed_sqft: safeSqft,
+            propertyCount: plan.propertyCount || 1,
           }),
         });
-        if (typeof window !== "undefined") {
-          localStorage.setItem("officex_subscription", "active");
-          localStorage.setItem("officex_subscription_type", plan.edition);
+        const subData = await subRes.json();
+        if (!subRes.ok || !subData.success) {
+          showToast(subData.error || "Promo coupon could not activate this plan.", "error");
+          setProcessingPlan(null);
+          return;
         }
         await loadUserSubscription();
       } catch {
-        // non-blocking
+        showToast("Activation failed. Please retry.", "error");
+        setProcessingPlan(null);
+        return;
       }
-      showToast(`🎉 Launch voucher active! Redirecting to ${plan.planName}...`, "success");
+      showToast(`Discount voucher active! Redirecting to ${plan.planName}...`, "success");
       setTimeout(() => {
         if (typeof window !== "undefined") {
           window.location.href = targetRedirect;
@@ -363,6 +434,7 @@ function OperatePricingInner({
                 amount: billedAmount,
                 razorpay_payment_id: paymentRes.razorpay_payment_id,
                 razorpay_order_id: paymentRes.razorpay_order_id,
+                razorpay_signature: paymentRes.razorpay_signature,
                 userEmail,
                 billingCycle,
                 subscribed_sqft: safeSqft,
@@ -567,6 +639,7 @@ function OperatePricingInner({
       {/* ─────────────────────────────────────────────────────────────
           INTERACTIVE SQFT AREA ESTIMATOR & LIVE RATE COMPARATOR
           ───────────────────────────────────────────────────────────── */}
+      {!(isFocusedSingleModule && ["compliance", "visitor", "visitors"].includes(cleanActiveModule)) && (
       <div className="bg-gradient-to-r from-teal-50/40 via-white to-slate-50 border border-teal-200/80 rounded-3xl p-5 sm:p-6 mb-10 shadow-xs max-w-5xl mx-auto">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
           <div>
@@ -644,6 +717,7 @@ function OperatePricingInner({
           </div>
         </div>
       </div>
+      )}
 
       {/* ─────────────────────────────────────────────────────────────
           MODE A: ALL-IN-ONE CAFM OPERATIONS SUITE BUNDLES
@@ -685,7 +759,7 @@ function OperatePricingInner({
                     Billed annually (₹{(Math.round(cafm.essentialsMonthly * annualMultiplier) * 12).toLocaleString("en-IN")}/yr)
                   </div>
                 )}
-                <div className="text-[11px] text-slate-400 mt-1">Fixed rate · Includes all 6 SaaS products</div>
+                <div className="text-[11px] text-slate-400 mt-1">Fixed rate · Includes all 5 SaaS modules</div>
               </div>
 
               <div className="space-y-3 mb-6">
@@ -695,7 +769,6 @@ function OperatePricingInner({
                   "52-Week PPM preventive maintenance schedule",
                   "Statutory Compliance Tracker (48 licenses)",
                   "Visitor Flow (WhatsApp barcode check-ins)",
-                  "Commercial Lease Dealflow CRM",
                   "Tenant Helpdesk & Boardroom booking",
                   "Standard Email & WhatsApp Support",
                 ].map((feat, i) => (
@@ -1030,58 +1103,7 @@ function OperatePricingInner({
               </div>
 
               {/* Promo / Launch Voucher Code Box */}
-              <div className="pt-3 pb-2 border-t border-slate-100 my-2">
-                {!showPromo && !appliedPromo ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowPromo(true)}
-                    className="text-[11px] font-semibold text-[#0D7B6C] hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <Tag className="w-3 h-3" />
-                    <span>Have a promo or voucher code?</span>
-                  </button>
-                ) : appliedPromo ? (
-                  <div className="flex items-center justify-between p-2 rounded-xl bg-emerald-50 border border-emerald-200">
-                    <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                      Code {appliedPromo} Applied (100% Free Access)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAppliedPromo(null);
-                        setPromoCode("");
-                      }}
-                      className="text-[10px] text-slate-500 hover:text-slate-800 underline cursor-pointer"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    <div className="flex gap-1.5">
-                      <input
-                        type="text"
-                        value={promoCode}
-                        onChange={(e) => {
-                          setPromoCode(e.target.value);
-                          setPromoError(null);
-                        }}
-                        placeholder="Enter promo code"
-                        className="flex-1 px-2.5 py-1 text-xs border border-slate-300 rounded-lg uppercase font-mono tracking-wider focus:outline-none focus:ring-1 focus:ring-[#0D7B6C]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleApplyPromo()}
-                        className="px-3 py-1 bg-[#0D7B6C] hover:bg-[#0B685B] text-white text-xs font-bold rounded-lg cursor-pointer"
-                      >
-                        Apply
-                      </button>
-                    </div>
-                    {promoError && <p className="text-[10px] text-red-600 font-medium">{promoError}</p>}
-                  </div>
-                )}
-              </div>
+              {renderPromoVoucherBox()}
 
               <div className="space-y-2">
                 <Link
@@ -1298,9 +1320,11 @@ function OperatePricingInner({
                 </div>
               </div>
 
+              {renderPromoVoucherBox()}
+
               {isModuleSubscribed("visitors") ? (
                 <Link
-                  href="/vc/dashboard"
+                  href="/vc/visitors"
                   className="w-full py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition flex items-center justify-center gap-2"
                 >
                   <CheckCircle2 className="w-4 h-4" />
@@ -1362,22 +1386,48 @@ function OperatePricingInner({
                   48 Pre-configured commercial tower licenses with automated 90-day alert escalations and REIT vault.
                 </p>
 
-                {/* PRICE BOX: FLAT PER PROPERTY / MONTH */}
-                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/90 mb-5 space-y-2">
-                  {/* Main: Per Month */}
+                {/* PRICE BOX: FIXED ₹1,500 PER PROPERTY / MONTH */}
+                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/90 mb-5 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-600">Properties:</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCompliancePropCount((p) => Math.max(1, p - 1))}
+                        className="w-6 h-6 rounded bg-white border border-slate-200 font-bold text-slate-700 cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        value={compliancePropCount}
+                        onChange={(e) => setCompliancePropCount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                        className="w-12 bg-white border border-slate-200 rounded py-0.5 text-center font-mono font-bold text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setCompliancePropCount((p) => p + 1)}
+                        className="w-6 h-6 rounded bg-white border border-slate-200 font-bold text-slate-700 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
                   <div className="flex items-baseline gap-1">
                     <span className="text-2xl font-black text-slate-900 font-mono">
-                      ₹{Math.round(standalone.compliance.monthly * annualMultiplier).toLocaleString("en-IN")}
+                      ₹{(1500 * compliancePropCount).toLocaleString("en-IN")}
                     </span>
-                    <span className="text-xs font-semibold text-slate-500">/ property / mo</span>
+                    <span className="text-xs font-semibold text-slate-500">
+                      / month (₹1,500 × {compliancePropCount} {compliancePropCount === 1 ? "property" : "properties"})
+                    </span>
                   </div>
 
-                  {/* Tier info */}
                   <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200/60">
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-700">
-                      Core Radar
+                      Full Suite Included
                     </span>
-                    <span className="text-[11px] text-slate-600 font-medium">15 Core Licenses · Institutional: ₹3,499/mo</span>
+                    <span className="text-[11px] text-slate-600 font-medium">Unlimited users &amp; auditor exports</span>
                   </div>
                 </div>
 
@@ -1397,9 +1447,11 @@ function OperatePricingInner({
                 </div>
               </div>
 
+              {renderPromoVoucherBox()}
+
               {isModuleSubscribed("compliance") ? (
                 <Link
-                  href="/vc/dashboard"
+                  href="/vc/compliance"
                   className="w-full py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition flex items-center justify-center gap-2"
                 >
                   <CheckCircle2 className="w-4 h-4" />
@@ -1411,10 +1463,11 @@ function OperatePricingInner({
                   disabled={processingPlan === "Statutory Compliance Calendar"}
                   onClick={() => handleCheckout({
                     productCode: "COMPLIANCE",
-                    planName: "Statutory Compliance Calendar",
-                    edition: "standalone",
-                    monthlyPrice: Math.round(standalone.compliance.monthly * annualMultiplier),
-                    sqftRate: formatSqftRate(Math.round(standalone.compliance.monthly * annualMultiplier)),
+                    planName: "Compliance Per-Property Pass",
+                    edition: "per_property",
+                    monthlyPrice: 1500 * compliancePropCount,
+                    sqftRate: "Per Property",
+                    propertyCount: compliancePropCount,
                   })}
                   className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
@@ -1431,107 +1484,7 @@ function OperatePricingInner({
             </div>
             )}
 
-            {/* 5. Lease CRM */}
-            {shouldShowStandaloneCard(["leasecrm", "crm"]) && (
-            <div
-              id="module-leasecrm"
-              className={`bg-white border rounded-3xl p-6 flex flex-col justify-between transition-all ${
-                activeParamModule === "leasecrm" || activeParamModule === "lease-crm" || activeParamModule === "crm"
-                  ? "border-2 border-[#0D7B6C] ring-4 ring-[#0D7B6C]/10 shadow-lg scale-[1.02]"
-                  : "border-slate-200 hover:border-teal-500 hover:shadow-md"
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between mb-3">
-                  <div className="w-10 h-10 rounded-2xl bg-purple-50 flex items-center justify-center text-purple-600">
-                    <Layers className="w-5 h-5" />
-                  </div>
-                  {(activeParamModule === "leasecrm" || activeParamModule === "lease-crm" || activeParamModule === "crm") ? (
-                    <span className="text-[10px] font-black uppercase tracking-wider bg-[#0D7B6C] text-white px-2.5 py-1 rounded-full shadow-xs">
-                      Selected Module
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-black uppercase tracking-wider bg-purple-50 text-purple-700 px-2.5 py-1 rounded-full">
-                      SaaS Module 5
-                    </span>
-                  )}
-                </div>
-                <h3 className="text-base font-black text-slate-900 mb-1">Commercial Lease CRM</h3>
-                <p className="text-xs text-slate-500 leading-relaxed mb-4">
-                  Visual spatial stacking plan, automated commercial LOI generator, deal stages, and broker engagement portal.
-                </p>
-
-                {/* PRICE BOX: MAIN IS PER MONTH, PER SQ FT SHOWN RIGHT BELOW */}
-                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/90 mb-5 space-y-2">
-                  {/* Main: Per Month */}
-                  <div className="flex items-baseline gap-1">
-                    <span className="text-2xl font-black text-slate-900 font-mono">
-                      ₹{Math.round(standalone.leaseCrm.monthly * annualMultiplier).toLocaleString("en-IN")}
-                    </span>
-                    <span className="text-xs font-semibold text-slate-500">/ team / mo</span>
-                  </div>
-
-                  {/* Below: Per Sq.Ft Rate */}
-                  <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200/60">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-xs font-black font-mono text-purple-700">
-                      ₹{formatSqftRate(Math.round(standalone.leaseCrm.monthly * annualMultiplier))}
-                    </span>
-                    <span className="text-[11px] font-bold text-slate-700">/ sq.ft / mo</span>
-                    <span className="text-[10px] text-slate-400">({safeSqft.toLocaleString()} sq.ft)</span>
-                  </div>
-                </div>
-
-                <div className="space-y-2 text-xs text-slate-600 mb-6">
-                  <div className="flex items-center gap-2">
-                    <Check className="w-3.5 h-3.5 text-[#0D7B6C]" />
-                    <span>Interactive floor-by-floor spatial stacking plan</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Check className="w-3.5 h-3.5 text-[#0D7B6C]" />
-                    <span>Institutional LOI term sheet generation</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Check className="w-3.5 h-3.5 text-[#0D7B6C]" />
-                    <span>Broker fee escrow and deal velocity tracking</span>
-                  </div>
-                </div>
-              </div>
-
-              {isModuleSubscribed("leaseCrm") ? (
-                <Link
-                  href="/operate/lease-crm"
-                  className="w-full py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition flex items-center justify-center gap-2"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>✓ Active Subscription · Open Lease CRM</span>
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  disabled={processingPlan === "Commercial Lease CRM"}
-                  onClick={() => handleCheckout({
-                    productCode: "CRM",
-                    planName: "Commercial Lease CRM",
-                    edition: "standalone",
-                    monthlyPrice: Math.round(standalone.leaseCrm.monthly * annualMultiplier),
-                    sqftRate: formatSqftRate(Math.round(standalone.leaseCrm.monthly * annualMultiplier)),
-                  })}
-                  className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  {processingPlan === "Commercial Lease CRM" ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <>
-                      <CreditCard className="w-3.5 h-3.5" />
-                      <span>Subscribe to Lease CRM</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-            )}
-
-            {/* 6. Tenant Helpdesk */}
+            {/* 5. Tenant Helpdesk */}
             {shouldShowStandaloneCard(["helpdesk"]) && (
             <div
               id="module-helpdesk"
@@ -1552,7 +1505,7 @@ function OperatePricingInner({
                     </span>
                   ) : (
                     <span className="text-[10px] font-black uppercase tracking-wider bg-cyan-50 text-cyan-700 px-2.5 py-1 rounded-full">
-                      SaaS Module 6
+                      SaaS Module 5
                     </span>
                   )}
                 </div>
@@ -1713,25 +1666,10 @@ function OperatePricingWithParams(props: OperatePricingSectionProps) {
       return;
     }
 
-    // Inspect document.referrer or sessionStorage context fallback
-    if (typeof window !== "undefined") {
-      const ref = (document.referrer || "").toLowerCase();
-      const lastMod = (sessionStorage.getItem("officex_active_operate_module") || "").toLowerCase();
-
-      const matched =
-        ref.includes("/rent-roll") || lastMod === "rentroll" || lastMod === "rent-roll" ? "rentroll" :
-        ref.includes("/visitor") || lastMod === "visitor" || lastMod === "visitors" ? "visitor" :
-        ref.includes("/ppm") || lastMod === "ppm" ? "ppm" :
-        ref.includes("/compliance") || lastMod === "compliance" ? "compliance" :
-        ref.includes("/helpdesk") || lastMod === "helpdesk" ? "helpdesk" :
-        ref.includes("/lease-crm") || lastMod === "leasecrm" ? "leasecrm" : "";
-
-      if (matched) {
-        setResolvedMode("standalone");
-        setResolvedModule(matched);
-      }
-    }
-  }, [paramMode, paramModule]);
+    // Without explicit ?mode=standalone or ?module= params, show unified package + individual matrix
+    setResolvedMode(props.defaultMode || "bundle");
+    setResolvedModule((props.defaultModule || "").toLowerCase());
+  }, [paramMode, paramModule, props.defaultMode, props.defaultModule]);
 
   return (
     <OperatePricingInner

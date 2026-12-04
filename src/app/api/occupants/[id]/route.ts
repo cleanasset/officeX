@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { occupant } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, inArray } from "drizzle-orm";
@@ -59,11 +60,17 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
+    if (auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden: Auditors have read-only access" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const body = await req.json();
@@ -119,7 +126,7 @@ export async function PATCH(
           .from(occupant)
           .where(
             and(
-              eq(occupant.org_id, auth.orgId),
+              eq(occupant.org_id, existing.org_id),
               sql`${occupant.id} != ${id}`,
               sql`${occupant.deleted_at} IS NULL`,
               sql`RIGHT(REGEXP_REPLACE(COALESCE(${occupant.phone}, ''), '[^0-9]', 'g'), 10) = ${cleanPhone}`
@@ -152,7 +159,7 @@ export async function PATCH(
     const [updated] = await db
       .update(occupant)
       .set(updateFields)
-      .where(and(eq(occupant.id, id), eq(occupant.org_id, auth.orgId)))
+      .where(and(eq(occupant.id, id), eq(occupant.org_id, existing.org_id)))
       .returning();
 
     return NextResponse.json({ success: true, data: updated });
@@ -166,21 +173,52 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot delete occupant records" }, { status: 403 });
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete occupant records" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+
+    const [existing] = await db
+      .select({ id: occupant.id, org_id: occupant.org_id })
+      .from(occupant)
+      .where(
+        and(
+          eq(occupant.id, id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(occupant.org_id, scope.authorizedOrgIds)
+              : eq(occupant.org_id, auth.orgId),
+          sql`${occupant.deleted_at} IS NULL`
+        )
+      )
+      .limit(1);
+
+    if (!existing) {
+      return NextResponse.json({ error: "Occupant not found" }, { status: 404 });
+    }
+
+    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && existing.org_id === scope.ownOrgId)) {
+      const accessible = await resolveScopedAccessTargets(scope, false);
+      if (!accessible.occupantIds.has(existing.id)) {
+        return NextResponse.json({ error: "Access denied to delete this occupant" }, { status: 403 });
+      }
+    }
 
     await db
       .update(occupant)
       .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(occupant.id, id), eq(occupant.org_id, auth.orgId)));
+      .where(and(eq(occupant.id, id), eq(occupant.org_id, existing.org_id)));
 
     return NextResponse.json({ success: true, message: "Occupant deleted successfully" });
   } catch (err: any) {

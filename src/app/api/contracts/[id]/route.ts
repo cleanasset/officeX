@@ -265,22 +265,23 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required to update contract" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
     const cookieAuth = verifyApiAuth(req);
-    const adminEmails = new Set([
-      "admin@gmail.com",
-      "medistationlifecare@gmail.com",
-      "admin@officex.pro",
-    ]);
-    const isSuperAdminCaller =
-      (cookieAuth.authenticated && cookieAuth.isAdmin) ||
-      (auth.isAuthenticated &&
-        (auth.role === "super_admin" ||
-          adminEmails.has((auth.userEmail || cookieAuth.userEmail || "").toLowerCase().trim())));
+    const isSuperAdminCaller = Boolean(
+      cookieAuth.authenticated &&
+      cookieAuth.isAdmin &&
+      auth.isAuthenticated &&
+      auth.isSuperAdmin
+    );
 
     const { id } = await params;
     const body = await req.json();
@@ -334,6 +335,40 @@ export async function PATCH(
         },
         { status: 403 }
       );
+    }
+
+    // Check delegated PM leaseIssuance & concessionLimit restrictions on draft contract edits
+    if (!isSuperAdminCaller) {
+      const { resolvePropertyRightsForScope } = await import("@/lib/rent-roll/delegation-access");
+      const pmRights = resolvePropertyRightsForScope(scope, {
+        propertyId: existingRow.propertyId,
+        recordOrgId: existing.org_id,
+        isSuperAdmin: auth.isSuperAdmin,
+      });
+      if (pmRights?.leaseIssuance === "restricted") {
+        return NextResponse.json(
+          { error: "Restricted: Lease Agreement Issuance is disabled by the Property Owner." },
+          { status: 403 }
+        );
+      }
+      if (pmRights && Array.isArray(body.concessions)) {
+        for (const conc of body.concessions) {
+          const cType = String(conc.concession_type || "rent_free").toLowerCase();
+          const cVal = Number(conc.concession_value || 0);
+          if (pmRights.concessionLimit <= 0) {
+            return NextResponse.json(
+              { error: "Restricted: Lease concessions are disabled for delegated role (limit 0%)." },
+              { status: 403 }
+            );
+          }
+          if (cType === "percentage_discount" && cVal > pmRights.concessionLimit + 0.0001) {
+            return NextResponse.json(
+              { error: `Concession (${cVal}%) exceeds your delegated maximum concession limit of ${pmRights.concessionLimit}%.` },
+              { status: 403 }
+            );
+          }
+        }
+      }
     }
 
     // Role check for draft contracts
@@ -434,11 +469,17 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required to delete contract" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
 
     const [existing] = await db
@@ -447,13 +488,24 @@ export async function DELETE(
       .where(
         and(
           eq(contract.id, id),
-          eq(contract.org_id, auth.orgId),
           sql`${contract.deleted_at} IS NULL`
         )
       );
 
-    if (!existing) {
+    if (!existing || (!auth.isSuperAdmin && !scope.canAccessPropertyRecord({ recordOrgId: existing.org_id }))) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
+
+    const { resolvePropertyRightsForScope } = await import("@/lib/rent-roll/delegation-access");
+    const pmRights = resolvePropertyRightsForScope(scope, {
+      recordOrgId: existing.org_id,
+      isSuperAdmin: auth.isSuperAdmin,
+    });
+    if (pmRights?.leaseIssuance === "restricted") {
+      return NextResponse.json(
+        { error: "Restricted: Lease Agreement management is disabled by the Property Owner." },
+        { status: 403 }
+      );
     }
 
     if (existing.contract_status !== "draft") {

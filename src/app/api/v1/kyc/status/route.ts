@@ -1,10 +1,16 @@
 import { NextResponse } from "next/server";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = searchParams.get("organizationId");
-    const role = (searchParams.get("role") || "owner").toLowerCase();
+    const reqOrgId = searchParams.get("organizationId");
+    const orgId = auth.isSuperAdmin && reqOrgId ? reqOrgId : auth.orgId;
+    const role = (searchParams.get("role") || auth.role || "owner").toLowerCase();
 
     // Verification Stages (Section 10 State Machine)
     const stages = [

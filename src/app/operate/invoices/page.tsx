@@ -149,7 +149,7 @@ export default function InvoiceListPage() {
       const res = await fetch(`/api/invoices/${id}/approve`, {
         method: "POST",
         headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ approval_comment: "Approved via S-12 list action" }),
+        body: JSON.stringify({ approval_comment: "Approved via Invoices list action" }),
       });
       if (res.ok) {
         await fetchInvoices();

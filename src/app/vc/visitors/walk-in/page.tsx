@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState } from "react";
 import Link from "next/link";
 import {
@@ -22,12 +24,14 @@ export default function WalkInRegistrationPage() {
   const [company, setCompany] = useState("");
   const [mobile, setMobile] = useState("");
   const [hostName, setHostName] = useState("");
+  const [visitorType, setVisitorType] = useState("guest");
   const [purpose, setPurpose] = useState("Consultation / Meeting");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [passNumber, setPassNumber] = useState("");
   const [qrToken, setQrToken] = useState("");
+  const [approvalStatus, setApprovalStatus] = useState("");
 
   const handleWalkInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,7 +42,7 @@ export default function WalkInRegistrationPage() {
       const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
       const res = await fetch("/api/vc/visitors", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           orgId: org,
           name: visitorName,
@@ -46,7 +50,7 @@ export default function WalkInRegistrationPage() {
           mobile,
           hostName: hostName || "Reception Duty Officer",
           purpose,
-          visitorType: "guest",
+          visitorType,
           isWalkIn: true,
           floor: "Lobby",
         }),
@@ -61,6 +65,7 @@ export default function WalkInRegistrationPage() {
 
       setPassNumber(json.data.passNumber);
       setQrToken(json.data.qrToken);
+      setApprovalStatus(json.data.approvalStatus || "pending");
       setSubmitted(true);
     } catch (err: any) {
       console.error("Walk-in error:", err);
@@ -77,7 +82,7 @@ export default function WalkInRegistrationPage() {
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Link href="/vc/dashboard" className="hover:text-blue-400">Dashboard</Link>
             <span>/</span>
-            <span className="text-blue-400 font-bold">Walk-In Kiosk (VC-05)</span>
+            <span className="text-blue-400 font-bold">Walk-In Kiosk</span>
           </div>
           <h1 className="text-2xl font-black text-white mt-1">Lobby Walk-In Registration</h1>
           <p className="text-xs text-slate-400">
@@ -155,7 +160,23 @@ export default function WalkInRegistrationPage() {
               />
             </div>
 
-            <div className="sm:col-span-2">
+            <div>
+              <label className="text-xs font-semibold text-slate-300 block mb-1">Visitor Type</label>
+              <select
+                value={visitorType}
+                onChange={(e) => setVisitorType(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500"
+              >
+                <option value="guest">Guest</option>
+                <option value="client">Client</option>
+                <option value="interview">Interview Candidate</option>
+                <option value="contractor">Contractor / Technician</option>
+                <option value="delivery">Delivery / Courier</option>
+                <option value="vip">VIP Guest</option>
+              </select>
+            </div>
+
+            <div>
               <label className="text-xs font-semibold text-slate-300 block mb-1">Visit Purpose</label>
               <input
                 type="text"
@@ -198,17 +219,42 @@ export default function WalkInRegistrationPage() {
           </div>
           <h2 className="text-2xl font-black text-white">Walk-In Pass Generated in Database!</h2>
           <div className="text-xs font-mono font-bold text-blue-400">{passNumber}</div>
+          <div className="inline-block px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-slate-800 border border-slate-700 text-amber-300">
+            Approval Status: {approvalStatus.replace("_", " ")}
+          </div>
+          {qrToken && (
+            <div className="flex justify-center py-1">
+              <div className="w-32 h-32 bg-white p-2 rounded-2xl">
+                <img
+                  src={`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(qrToken)}`}
+                  alt="Walk-In QR Pass"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            </div>
+          )}
           <p className="text-xs text-slate-400 max-w-sm mx-auto">
-            Host {hostName || "Reception"} notified. Record saved to database. Present pass number at reception.
+            {approvalStatus === "pending"
+              ? `Routed to Host Approval Queue (${hostName || "Host"}). Once approved, scan pass at reception to enter.`
+              : `Pass cleared for check-in. Present ${passNumber} at reception or turnstile.`}
           </p>
 
-          <div className="flex justify-center gap-3 pt-3">
-            <Link
-              href={`/vc/visitors/check-in`}
-              className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 text-xs font-bold shadow-md"
-            >
-              Check In At Desk Now
-            </Link>
+          <div className="flex justify-center flex-wrap gap-3 pt-3">
+            {approvalStatus === "pending" ? (
+              <Link
+                href={`/vc/visitors/approvals`}
+                className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-bold shadow-md"
+              >
+                Open Approval Queue
+              </Link>
+            ) : (
+              <Link
+                href={`/vc/visitors/check-in`}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 text-xs font-bold shadow-md"
+              >
+                Check In At Desk Now
+              </Link>
+            )}
             <button
               type="button"
               onClick={() => {

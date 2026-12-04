@@ -1,13 +1,38 @@
 import { db } from "@/db";
-import { auditLogs, users } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
+import { auditLogs, organizationMemberships, users } from "@/db/schema";
+import { desc, eq, inArray, like, or, sql } from "drizzle-orm";
 import { NextResponse } from 'next/server';
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
-    // Select logs and join user name if available
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const allowedOrgIds = (scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId]).filter(Boolean);
+
+    let whereClause: any = undefined;
+    if (!auth.isSuperAdmin) {
+      if (allowedOrgIds.length === 0) {
+        return NextResponse.json({ logs: [] }, { status: 200 });
+      }
+      const memberRows = await db
+        .select({ userId: organizationMemberships.userId })
+        .from(organizationMemberships)
+        .where(inArray(organizationMemberships.organizationId, allowedOrgIds));
+      const orgUserIds = memberRows.map((m) => m.userId).filter(Boolean);
+      const orgActionMatchers = allowedOrgIds.map((oid) => like(auditLogs.action, `%Org: ${oid}%`));
+      whereClause = orgUserIds.length > 0
+        ? or(inArray(auditLogs.actorId, orgUserIds), ...orgActionMatchers)
+        : or(...orgActionMatchers);
+    }
+
+    // Select logs strictly scoped to caller org(s)
     const logs = await db.select({
       id: auditLogs.id,
       traceId: auditLogs.traceId,
@@ -21,7 +46,9 @@ export async function GET() {
     })
     .from(auditLogs)
     .leftJoin(users, eq(auditLogs.actorId, users.id))
-    .orderBy(desc(auditLogs.createdAt));
+    .where(whereClause || sql`1=1`)
+    .orderBy(desc(auditLogs.createdAt))
+    .limit(100);
 
     return NextResponse.json({ logs }, { status: 200 });
   } catch (error) {

@@ -297,7 +297,7 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
   // LEASING BROKER (CRM)
   leasing: [
     { name: "Broker Dashboard", href: "/dashboard/leasing", icon: TrendingUp },
-    { name: "Leasing CRM (S-18)", href: "/operate/lease-crm", icon: Sparkles },
+    { name: "Leasing CRM", href: "/operate/lease-crm", icon: Sparkles },
     { name: "Space Listings Builder", href: "/leasing/listings", icon: Sparkles },
     { name: "Leads & Enquiries", href: "/leasing/leads", icon: Users },
     { name: "Site Visits Schedule", href: "/leasing/visits", icon: Calendar },

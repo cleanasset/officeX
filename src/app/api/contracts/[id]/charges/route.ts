@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contractCharge, rentStep } from "@/db/schema";
 import { validateRequiredFields, validateChargeDates } from "@/db/validation";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 
 /**
@@ -13,6 +14,9 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { id } = await params;
 
@@ -22,7 +26,7 @@ export async function GET(
       .where(
         and(
           eq(contractCharge.contract_id, id),
-          eq(contractCharge.org_id, auth.orgId),
+          auth.isSuperAdmin ? sql`1=1` : eq(contractCharge.org_id, auth.orgId),
           sql`${contractCharge.deleted_at} IS NULL`
         )
       );
@@ -38,7 +42,16 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to modify contract charges" }, { status: 403 });
+    }
     const { id } = await params;
     const body = await req.json();
 
@@ -112,7 +125,17 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete contract charges" }, { status: 403 });
+    }
+    const { id } = await params;
     const { searchParams } = new URL(req.url);
     const chargeId = searchParams.get("charge_id");
 
@@ -123,7 +146,13 @@ export async function DELETE(
     await db
       .update(contractCharge)
       .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(contractCharge.id, chargeId), eq(contractCharge.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(contractCharge.id, chargeId),
+          eq(contractCharge.contract_id, id),
+          auth.isSuperAdmin ? sql`1=1` : eq(contractCharge.org_id, auth.orgId)
+        )
+      );
 
     return NextResponse.json({ success: true, message: "Charge deleted successfully" });
   } catch (err: any) {

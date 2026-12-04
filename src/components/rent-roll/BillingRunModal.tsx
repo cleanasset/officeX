@@ -25,6 +25,7 @@ import {
   Percent,
 } from "lucide-react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getCurrentBillingPeriodLabelIst, getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import InvoiceViewModal from "./InvoiceViewModal";
 
 interface BillingRunModalProps {
@@ -34,13 +35,9 @@ interface BillingRunModalProps {
 }
 
 export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingRunModalProps) {
-  // RR-10: Default billing period dynamically to current month (e.g. Nov-2026)
-  const [period, setPeriod] = useState<string>(() => {
-    const d = new Date();
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${months[d.getMonth()]}-${d.getFullYear()}`;
-  });
-  const [invoiceDate, setInvoiceDate] = useState<string>(() => new Date().toISOString().split("T")[0]);
+  // RR-10: Default billing period dynamically to current IST month
+  const [period, setPeriod] = useState<string>(() => getCurrentBillingPeriodLabelIst());
+  const [invoiceDate, setInvoiceDate] = useState<string>(() => getTodayYmdIst());
   const [consolidate, setConsolidate] = useState<boolean>(true); // Default 1 clean invoice per tenant
   const [dispatchMode, setDispatchMode] = useState<"buffer" | "instant">("buffer");
   const [loading, setLoading] = useState<boolean>(true);
@@ -211,7 +208,7 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Autonomous GST Tax Invoice engine with contract verification & owner safety window (§S-40)
+                  Autonomous GST Tax Invoice engine with contract verification & owner safety window
                 </p>
               </div>
             </div>
@@ -306,7 +303,7 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
               {/* Autopilot Cadence Timeline */}
               <div className="mt-3.5 pt-3.5 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                 <div className="bg-slate-800/60 p-2.5 rounded-xl border border-slate-700/70">
-                  <span className="text-[10px] text-teal-400 font-bold uppercase block tracking-wider">T-15 Days Before Due</span>
+                  <span className="text-[10px] text-teal-400 font-bold uppercase block tracking-wider">15 Days Before Due</span>
                   <span className="font-bold text-slate-100 block mt-0.5">Auto-Generate & Dispatch</span>
                   <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
                     Issues GST Tax Invoice to Tenant Portal & Owner Buffer
@@ -598,7 +595,7 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                                       status: t.invoice_status,
                                     })}
                                     className="p-1 rounded-lg text-teal-700 hover:bg-teal-50 transition cursor-pointer"
-                                    title="View S-41 Invoice Preview"
+                                    title="View Invoice Preview"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
                                   </button>

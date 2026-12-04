@@ -4,6 +4,7 @@
  * Use this in API routes to enforce authentication before processing requests.
  */
 import { NextResponse } from 'next/server';
+import { extractVerifiedSession, MASTER_ADMIN_EMAILS } from '@/lib/auth-server';
 
 interface AuthGuardResult {
   authenticated: boolean;
@@ -13,32 +14,13 @@ interface AuthGuardResult {
 }
 
 /**
- * Verifies authentication from the request cookies (server-side).
- * Returns the auth state or an error response ready to return.
+ * Verifies authentication strictly from the HMAC-signed HttpOnly session cookie.
+ * Never trusts unsigned cookies (officex_auth, officex_admin, officex_role) or request headers.
  */
 export function verifyApiAuth(request: Request): AuthGuardResult {
-  const cookieHeader = request.headers.get('cookie') || '';
+  const verified = extractVerifiedSession(request);
 
-  // Parse cookies
-  const cookies: Record<string, string> = {};
-  cookieHeader.split(';').forEach((c) => {
-    const [key, ...rest] = c.trim().split('=');
-    if (key) cookies[key.trim()] = rest.join('=').trim();
-  });
-
-  const isAuth = cookies['officex_auth'] === '1' || cookies['officex_session_active'] === '1';
-  const isAdmin = cookies['officex_role'] === 'super_admin' || cookies['officex_admin'] === '1';
-
-  let userEmail: string | null = null;
-  if (cookies['officex_user_email']) {
-    try {
-      userEmail = decodeURIComponent(cookies['officex_user_email']).toLowerCase().trim();
-    } catch {
-      userEmail = cookies['officex_user_email'].toLowerCase().trim();
-    }
-  }
-
-  if (!isAuth) {
+  if (!verified.authenticated || !verified.signed || !verified.email) {
     return {
       authenticated: false,
       isAdmin: false,
@@ -50,10 +32,13 @@ export function verifyApiAuth(request: Request): AuthGuardResult {
     };
   }
 
+  const normalizedEmail = verified.email.toLowerCase().trim();
+  const isAdmin = Boolean(verified.isSuperAdmin && MASTER_ADMIN_EMAILS.has(normalizedEmail));
+
   return {
     authenticated: true,
     isAdmin,
-    userEmail,
+    userEmail: normalizedEmail,
   };
 }
 

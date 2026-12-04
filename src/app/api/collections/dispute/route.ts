@@ -1,16 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, dispute, occupant } from "@/db/rent-roll-schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { isTenantAuthorizedForOccupant } from "@/lib/rent-roll/portal-occupant";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
+import { notifyPartiesOnDisputeRaised, notifyOnDisputeUpdated } from "@/lib/rent-roll/dispute-notifications";
 import { eq, and, desc, inArray, sql } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden: Auditors have read-only access" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
@@ -43,7 +52,19 @@ export async function POST(req: NextRequest) {
     if (!inv) {
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
     }
-    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && inv.org_id === scope.ownOrgId)) {
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      if (!inv.occupant_id) {
+        return NextResponse.json({ error: "Forbidden: Invoice access denied" }, { status: 403 });
+      }
+      const [occRow] = await db
+        .select()
+        .from(occupant)
+        .where(eq(occupant.id, inv.occupant_id))
+        .limit(1);
+      if (!occRow || !isTenantAuthorizedForOccupant(req, auth, occRow)) {
+        return NextResponse.json({ error: "Forbidden: You can only dispute your own invoices" }, { status: 403 });
+      }
+    } else if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && inv.org_id === scope.ownOrgId)) {
       const accessible = await resolveScopedAccessTargets(scope, false);
       const allowed = inv.contract_id
         ? accessible.contractIds.has(inv.contract_id)
@@ -54,7 +75,7 @@ export async function POST(req: NextRequest) {
     }
 
     const counter = Math.floor(1000 + Math.random() * 9000);
-    const disputeCode = `DISP-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${counter}`;
+    const disputeCode = `DISP-${new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, "")}-${counter}`;
 
     const [newDispute] = await db
       .insert(dispute)
@@ -83,9 +104,32 @@ export async function POST(req: NextRequest) {
       })
       .where(eq(invoice.id, inv.id));
 
+    await notifyPartiesOnDisputeRaised({
+      disputeRow: {
+        id: newDispute.id,
+        org_id: newDispute.org_id,
+        dispute_code: newDispute.dispute_code,
+        dispute_type: newDispute.dispute_type,
+        dispute_reason: newDispute.dispute_reason,
+        invoice_id: newDispute.invoice_id,
+        contract_id: newDispute.contract_id,
+        occupant_id: newDispute.occupant_id,
+      },
+      invoiceRow: {
+        id: inv.id,
+        org_id: inv.org_id,
+        invoice_number: inv.invoice_number,
+        gross_total: inv.gross_total,
+        property_id: inv.property_id,
+        contract_id: inv.contract_id,
+        occupant_id: inv.occupant_id,
+      },
+      description: disputeReason,
+    });
+
     return NextResponse.json({
       success: true,
-      message: "Dispute registered successfully",
+      message: "Dispute registered and alert dispatched",
       dispute: newDispute,
     });
   } catch (err: any) {
@@ -156,7 +200,7 @@ export async function GET(req: NextRequest) {
         })
       : rawList;
 
-    return NextResponse.json({ success: true, count: list.length, data: list });
+    return NextResponse.json({ success: true, count: list.length, data: list, disputes: list });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to list disputes" }, { status: 500 });
   }
@@ -164,10 +208,19 @@ export async function GET(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json(
+        { error: "Forbidden: Only Landlord / Finance / Authorized Manager can resolve or close billing disputes" },
+        { status: 403 }
+      );
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
@@ -237,6 +290,21 @@ export async function PATCH(req: NextRequest) {
         })
         .where(eq(invoice.id, existing.invoice_id));
     }
+
+    const [invRow] = await db
+      .select({ invoice_number: invoice.invoice_number })
+      .from(invoice)
+      .where(eq(invoice.id, existing.invoice_id))
+      .limit(1);
+
+    await notifyOnDisputeUpdated({
+      disputeId: updated.id,
+      disputeCode: updated.dispute_code,
+      invoiceNumber: invRow?.invoice_number || "Tax Invoice",
+      occupantId: updated.occupant_id,
+      newStatus: dispute_status,
+      resolution: updated.resolution,
+    });
 
     return NextResponse.json({
       success: true,

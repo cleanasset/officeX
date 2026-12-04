@@ -182,7 +182,7 @@ export async function GET(req: Request) {
         avg_past_consumption: Math.round(avgPastConsumption),
         tariff_rate: rate,
         amount,
-        reading_date: existing ? existing.reading_date : new Date().toISOString().split("T")[0],
+        reading_date: existing ? existing.reading_date : new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         photo_path: existing?.photo_path || null,
         source: existing?.source || "manual",
         is_spike: isSpike,
@@ -219,6 +219,11 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -255,7 +260,7 @@ export async function POST(req: Request) {
         closing,
         multiplier = 1,
         tariff_rate = 11.5,
-        reading_date = new Date().toISOString().split("T")[0],
+        reading_date = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         photo_path,
         source = "manual",
         spike_note,
@@ -284,7 +289,22 @@ export async function POST(req: Request) {
       const numOpening = Number(opening) || 0;
       const numClosing = Number(closing);
       const numMultiplier = Number(multiplier) || 1;
-      const numTariff = Number(tariff_rate) || 11.5;
+      const configuredMeterRate = Number((meterRow as any).tariff_rate || (meterRow as any).rate_per_unit || 0);
+      let numTariff = Number(tariff_rate) || configuredMeterRate || 11.5;
+
+      // Enforce state tariff / pre-approved configured rate when utilitySubmetering === "state_tariff_only"
+      if (pmRights?.utilitySubmetering === "state_tariff_only") {
+        const canonicalRate = configuredMeterRate > 0 ? configuredMeterRate : 11.5;
+        if (Number(tariff_rate) > canonicalRate + 0.01) {
+          return NextResponse.json(
+            {
+              error: `State Tariff Only: Custom utility tariff rate (₹${Number(tariff_rate)}/unit) exceeds authorized tariff (₹${canonicalRate}/unit).`,
+            },
+            { status: 403 }
+          );
+        }
+        numTariff = canonicalRate;
+      }
 
       // Validation: Closing >= Opening
       const isMeterReset = numClosing < numOpening;

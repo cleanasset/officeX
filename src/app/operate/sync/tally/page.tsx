@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -32,7 +34,7 @@ export default function TallySyncPage() {
 
   const fetchEntity = async () => {
     try {
-      const res = await fetch("/api/settings/billing-entities");
+      const res = await fetch("/api/settings/billing-entities", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.data && json.data.length > 0) {
         setCompanyName(json.data[0].legal_name || json.data[0].trade_name || "Operating Commercial SPV");
@@ -43,7 +45,7 @@ export default function TallySyncPage() {
   const fetchVouchers = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/sync/tally?period=${period}&type=${voucherType}`);
+      const res = await fetch(`/api/sync/tally?period=${period}&type=${voucherType}`, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.data) {
         setVouchers(json.data);
@@ -59,7 +61,7 @@ export default function TallySyncPage() {
     try {
       const res = await fetch("/api/sync/tally", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ period, voucher_type: voucherType }),
       });
       const json = await res.json();
@@ -80,7 +82,7 @@ export default function TallySyncPage() {
           <div>
             <div className="flex items-center gap-2 mb-1">
               <span className="px-2 py-0.5 text-xs font-semibold uppercase tracking-wider bg-emerald-100 text-emerald-800 rounded">
-                RR-INT-01
+                TALLY SYNC
               </span>
               <span className="text-xs text-slate-500 font-mono">ERP Accounting Integration</span>
             </div>

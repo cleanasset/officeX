@@ -8,7 +8,6 @@ import {
   Users,
   FileCheck2,
   Wrench,
-  Kanban,
   Headphones,
   ArrowRight,
   ArrowUpRight,
@@ -195,46 +194,6 @@ const MODULES: CompactModule[] = [
     ),
   },
   {
-    id: "crm",
-    name: "Lease CRM & Deals",
-    shortName: "Lease CRM",
-    category: "Commercial Leasing",
-    tagline: "Visual deal velocity pipeline from site visits and floor stacking to digital executed LOIs.",
-    route: "/operate/lease-crm",
-    stat: "₹90L TCV",
-    statLabel: "Deal Pipeline",
-    gradient: "from-[#0B2A36] via-[#08202A] to-[#04141B]",
-    accent: "#14B8A6",
-    icon: Kanban,
-    renderVisual: () => (
-      <div className="w-full h-full flex flex-col justify-between p-2.5 text-left">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-400/30 text-[8px] font-black text-cyan-300">
-            <Kanban size={9} className="text-cyan-400" />
-            <span>DEAL PIPELINE</span>
-          </div>
-          <span className="text-[9px] font-mono font-bold text-cyan-200">₹90L TCV</span>
-        </div>
-
-        {/* Mini Pipeline Kanban */}
-        <div className="grid grid-cols-3 gap-1 my-auto text-[7px] text-center font-bold">
-          <div className="bg-white/10 rounded p-1 border border-white/5">
-            <span className="text-white/60 block">TOURS</span>
-            <span className="text-cyan-300 font-mono text-[9px]">4</span>
-          </div>
-          <div className="bg-white/10 rounded p-1 border border-white/5">
-            <span className="text-white/60 block">LOI DRAFT</span>
-            <span className="text-teal-300 font-mono text-[9px]">2</span>
-          </div>
-          <div className="bg-emerald-500/20 rounded p-1 border border-emerald-400/20">
-            <span className="text-emerald-300 block">CLOSED</span>
-            <span className="text-emerald-300 font-mono text-[9px]">1</span>
-          </div>
-        </div>
-      </div>
-    ),
-  },
-  {
     id: "helpdesk",
     name: "Tenant Workplace & Helpdesk",
     shortName: "Helpdesk",
@@ -274,14 +233,15 @@ const MODULES: CompactModule[] = [
 
 export function ModuleCoverFlow() {
   const router = useRouter();
-  const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const total = MODULES.length;
+  const midIndex = (total - 1) / 2;
+  const [selectedIndex, setSelectedIndex] = useState<number>(Math.floor(total / 2));
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
   // Active module is whichever card is hovered, or selectedIndex when not hovered
   const activeIndex = hoveredIndex !== null ? hoveredIndex : selectedIndex;
   const activeModule = MODULES[activeIndex];
   const ActiveIcon = activeModule.icon;
-  const total = MODULES.length;
 
   const handlePrev = () => {
     setSelectedIndex((prev) => (prev > 0 ? prev - 1 : total - 1));
@@ -325,19 +285,19 @@ export function ModuleCoverFlow() {
           <ChevronRight size={19} />
         </button>
 
-        {/* Fanned Arch Container: ALL 6 CARDS VISIBLE SIMULTANEOUSLY & EXPANDS ON HOVER */}
+        {/* Fanned Arch Container: All cards dynamically centered around midIndex */}
         <div className="relative w-full h-full flex items-center justify-center overflow-visible">
           {MODULES.map((item, idx) => {
-            // Base offset relative to center of 6 items (index 2.5)
-            const posFromMid = idx - 2.5;
+            // Dynamic offset relative to middle of MODULES
+            const posFromMid = idx - midIndex;
             const distFromMid = Math.abs(posFromMid);
 
             // True interactive state
             const isHovered = hoveredIndex === idx;
             const isSelected = activeIndex === idx;
 
-            // Base horizontal step (130px on desktop)
-            const baseStepX = 132;
+            // Balanced horizontal step so 5 cards span the stage symmetrically
+            const baseStepX = 152;
             const baseX = posFromMid * baseStepX;
 
             // HOVER OPENING SPREAD PHYSICS:

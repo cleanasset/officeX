@@ -1,9 +1,15 @@
 import { NextResponse } from "next/server";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
+import { validateCsrf } from "@/lib/csrf";
 
 export const revalidate = 0;
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const alertRules = [
       {
         code: "AL-01",
@@ -103,10 +109,21 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+      return NextResponse.json({ error: "Forbidden: Only owners or administrators can update alert rules." }, { status: 403 });
+    }
     const body = await req.json();
     return NextResponse.json({
       success: true,
-      message: "Alert rules configuration updated successfully (S-64).",
+      message: "Alert rules configuration updated successfully.",
       data: body,
     });
   } catch (err: any) {

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { rentStep, contractCharge } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { inArray, and, eq, sql } from "drizzle-orm";
 
 /**
@@ -10,11 +11,17 @@ import { inArray, and, eq, sql } from "drizzle-orm";
  */
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const body = await req.json();
     const { step_ids = [] } = body;
 
-    const allowedRoles = ["finance", "asset_manager", "owner", "super_admin"];
+    const allowedRoles = ["finance", "finance_manager", "asset_manager", "owner", "org_admin", "super_admin"];
     if (!allowedRoles.includes(auth.role)) {
       return NextResponse.json(
         { error: "Access denied: Only Finance users or Asset Managers can bulk approve escalations." },
@@ -42,10 +49,16 @@ export async function POST(req: Request) {
 
     let appliedCount = 0;
 
-    for (const step of stepsToApply) {
+    const sortedSteps = [...stepsToApply].sort((a, b) =>
+      String(a.effective_date || "").localeCompare(String(b.effective_date || "")) ||
+      Number(a.step_no || 0) - Number(b.step_no || 0)
+    );
+
+    for (const step of sortedSteps) {
       if (step.status === "applied") continue;
 
       let appliedRate = step.rate;
+      const precomputedRate = parseFloat(step.rate || "0");
       if (step.contract_charge_id) {
         const [charge] = await db
           .select()
@@ -53,13 +66,18 @@ export async function POST(req: Request) {
           .where(eq(contractCharge.id, step.contract_charge_id));
 
         if (charge) {
-          const oldRate = parseFloat(charge.rate || "0");
-          if (step.escalation_type === "percentage") {
-            const pct = step.escalation_value ? parseFloat(step.escalation_value) : 5;
-            appliedRate = String(Math.round(oldRate * (1 + pct / 100) * 100) / 100);
-          } else if (step.escalation_type === "fixed_amount") {
-            const inc = step.escalation_value ? parseFloat(step.escalation_value) : 0;
-            appliedRate = String(oldRate + inc);
+          if (Number.isFinite(precomputedRate) && precomputedRate > 0) {
+            // Preserve the exact precomputed step rate so bulk-apply never double-compounds an already compounded charge rate
+            appliedRate = precomputedRate.toFixed(2);
+          } else {
+            const oldRate = parseFloat(charge.rate || "0");
+            if (step.escalation_type === "percentage") {
+              const pct = step.escalation_value ? parseFloat(step.escalation_value) : 5;
+              appliedRate = (Math.round(oldRate * (1 + pct / 100) * 100) / 100).toFixed(2);
+            } else if (step.escalation_type === "fixed_amount") {
+              const inc = step.escalation_value ? parseFloat(step.escalation_value) : 0;
+              appliedRate = (Math.round((oldRate + inc) * 100) / 100).toFixed(2);
+            }
           }
 
           await db

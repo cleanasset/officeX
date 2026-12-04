@@ -322,21 +322,32 @@ export default function RentRollPricingTable({
     handleChoosePlan(slab);
   };
 
-  // Apply Coupon Logic
-  const handleApplyCoupon = (e: React.FormEvent) => {
+  // Apply Coupon Logic (strictly server-verified against admin discounts)
+  const [couponDiscountPct, setCouponDiscountPct] = useState(0);
+  const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     setCouponError(null);
     const code = couponInput.trim().toUpperCase();
+    if (!code) return;
 
-    if (code === "OFFICEX100" || code === "RENTROLL12" || code === "FREE100") {
-      setAppliedCoupon(code);
-      setCouponError(null);
-      if (typeof window !== "undefined") {
-        localStorage.setItem("officex_applied_coupon", code);
-        sessionStorage.setItem("officex_applied_coupon", code);
+    try {
+      const res = await fetch(`/api/subscription/coupons/validate?code=${encodeURIComponent(code)}`, {
+        headers: { ...getClientAuthHeaders() },
+      });
+      const data = await res.json();
+      if (res.ok && data.valid) {
+        setAppliedCoupon(code);
+        setCouponDiscountPct(Number(data.discountPct) || 0);
+        setCouponError(null);
+      } else {
+        setAppliedCoupon(null);
+        setCouponDiscountPct(0);
+        setCouponError(data.message || "Invalid or expired promo code.");
       }
-    } else {
-      setCouponError("Invalid or expired promo code. Please check and try again.");
+    } catch {
+      setAppliedCoupon(null);
+      setCouponDiscountPct(0);
+      setCouponError("Unable to verify coupon code. Please sign in and retry.");
     }
   };
 
@@ -369,7 +380,9 @@ export default function RentRollPricingTable({
     const totalAmountWithGst = isGstExclusive
       ? Math.round(baseSubtotal * (1 + gstRate / 100))
       : Math.round(baseSubtotal);
-    const priceInRupees = appliedCoupon ? 0 : totalAmountWithGst;
+    const priceInRupees = couponDiscountPct > 0
+      ? Math.max(0, Math.round(totalAmountWithGst * (1 - couponDiscountPct / 100)))
+      : totalAmountWithGst;
     const amountInPaise = priceInRupees * 100;
 
     setProcessingActivation(true);
@@ -387,54 +400,39 @@ export default function RentRollPricingTable({
           plan_name: plan.name,
           plan_price: `INR ${priceInRupees}`,
           coupon: appliedCoupon || "none",
-          discount: "0%",
+          discount: `${couponDiscountPct}%`,
         },
         onSuccess: async (response) => {
+          const subRes = await fetch("/api/subscription/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+            body: JSON.stringify({
+              email: finalEmail,
+              coupon: appliedCoupon || "none",
+              paymentId: response.razorpay_payment_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_signature: response.razorpay_signature,
+              plan: plan.id,
+              plan_name: plan.name,
+              subscribed_sqft: plan.sqftNumber,
+              amount: priceInRupees,
+            }),
+          });
+          const subJson = await subRes.json().catch(() => ({}));
+          if (!subRes.ok || !subJson.success) {
+            alert(subJson.error || "Subscription verification failed");
+            setProcessingActivation(false);
+            return;
+          }
           if (typeof window !== "undefined") {
             localStorage.setItem("officex_subscription", "active");
-            sessionStorage.setItem("officex_subscription", "active");
             localStorage.setItem("officex_owner_subscribed", "true");
             localStorage.setItem("officex_subscription_status", "active");
             localStorage.setItem("officex_rentroll_subscribed", "true");
             localStorage.setItem("officex_subscribed_sqft", String(plan.sqftNumber));
-            sessionStorage.setItem("officex_subscribed_sqft", String(plan.sqftNumber));
-            localStorage.setItem("officex_user_email", finalEmail);
-            localStorage.setItem("officex_user_name", finalName);
-            localStorage.setItem("officex_user_role", "owner");
-            localStorage.setItem("officex_selected_plan", plan.id);
-            localStorage.setItem("officex_subscription_plan", plan.id);
-            localStorage.setItem(`officex_sub_${finalEmail}`, "active");
-            sessionStorage.setItem(`officex_sub_${finalEmail}`, "active");
-            document.cookie = `officex_sub_${encodeURIComponent(finalEmail)}=active; path=/; max-age=2592000; SameSite=Lax`;
-            document.cookie = "officex_subscription=active; path=/; max-age=2592000; SameSite=Lax";
-            document.cookie = "officex_owner_subscribed=true; path=/; max-age=2592000; SameSite=Lax";
-            document.cookie = "officex_auth=1; path=/; max-age=86400; SameSite=Lax";
-            document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
-          }
-
-          try {
-            await fetch("/api/subscription/status", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                email: finalEmail,
-                coupon: appliedCoupon || "none",
-                paymentId: response.razorpay_payment_id,
-                plan: plan.id,
-                plan_name: plan.name,
-                subscribed_sqft: plan.sqftNumber,
-                amount: priceInRupees,
-              }),
-            });
-          } catch {
-            // Non-blocking
-          }
-
-          if (typeof window !== "undefined") {
             localStorage.setItem("officex_rentroll_onboarded", "true");
             localStorage.setItem("officex_onboarding_completed", "1");
-            sessionStorage.setItem("officex_onboarding_completed", "1");
-            document.cookie = "officex_onboarding_completed=1; path=/; max-age=2592000; SameSite=Lax";
           }
           setProcessingActivation(false);
           router.push("/properties/rent-roll");
@@ -451,7 +449,7 @@ export default function RentRollPricingTable({
     }
   };
 
-  // Complete checkout & navigate for 100% Free coupon
+  // Complete checkout & navigate ONLY for server-validated 100% admin discount coupon
   const handleCompleteActivation = async () => {
     const finalEmail = (
       userEmail ||
@@ -461,60 +459,47 @@ export default function RentRollPricingTable({
       ""
     ).trim().toLowerCase();
 
-    const finalName = (
-      userName ||
-      (typeof window !== "undefined"
-        ? localStorage.getItem("officex_user_name") || getCookie("officex_user_name")
-        : "") ||
-      (finalEmail ? finalEmail.split("@")[0] : "")
-    ).trim() === "Commercial Account" ? (finalEmail ? finalEmail.split("@")[0] : "") : (
-      (userName || (typeof window !== "undefined" ? localStorage.getItem("officex_user_name") || "" : "") || (finalEmail ? finalEmail.split("@")[0] : "")).trim()
-    );
+    if (!appliedCoupon || couponDiscountPct < 100) {
+      alert("A verified 100% admin discount coupon is required for zero-cost activation.");
+      return;
+    }
 
-    const finalRole = "owner";
     const planId = checkoutPlan?.id || "commercial-suite";
     const activeSqft = checkoutPlan?.sqftNumber || customSqft || 50000;
 
     setProcessingActivation(true);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("officex_subscription", "active");
-      sessionStorage.setItem("officex_subscription", "active");
-      localStorage.setItem("officex_owner_subscribed", "true");
-      localStorage.setItem("officex_subscription_status", "active");
-      localStorage.setItem("officex_rentroll_subscribed", "true");
-      localStorage.setItem("officex_subscribed_sqft", String(activeSqft));
-      sessionStorage.setItem("officex_subscribed_sqft", String(activeSqft));
-      localStorage.setItem("officex_user_email", finalEmail);
-      localStorage.setItem("officex_user_name", finalName);
-      localStorage.setItem("officex_user_role", finalRole);
-      localStorage.setItem(`officex_sub_${finalEmail}`, "active");
-      localStorage.setItem("officex_selected_plan", planId);
-      localStorage.setItem("officex_subscription_plan", planId);
-      sessionStorage.setItem("officex_user_email", finalEmail);
-      sessionStorage.setItem(`officex_sub_${finalEmail}`, "active");
-      document.cookie = `officex_sub_${encodeURIComponent(finalEmail)}=active; path=/; max-age=2592000; SameSite=Lax`;
-      document.cookie = "officex_subscription=active; path=/; max-age=2592000; SameSite=Lax";
-      document.cookie = "officex_owner_subscribed=true; path=/; max-age=2592000; SameSite=Lax";
-      document.cookie = "officex_auth=1; path=/; max-age=86400; SameSite=Lax";
-      document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
-    }
-
     try {
-      await fetch("/api/subscription/status", {
+      const subRes = await fetch("/api/subscription/status", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           email: finalEmail,
-          coupon: appliedCoupon || "RENTROLL12",
-          paymentId: `FREE_${appliedCoupon || "RENTROLL12"}_${Date.now()}`,
+          coupon: appliedCoupon,
           plan: planId,
           plan_name: checkoutPlan?.name || "OfficeX Rent Roll & Billing Suite",
           subscribed_sqft: activeSqft,
           amount: 0,
         }),
       });
+      const subJson = await subRes.json().catch(() => ({}));
+      if (!subRes.ok || !subJson.success) {
+        alert(subJson.error || "Coupon activation denied by server.");
+        setProcessingActivation(false);
+        return;
+      }
+      if (typeof window !== "undefined") {
+        localStorage.setItem("officex_subscription", "active");
+        localStorage.setItem("officex_owner_subscribed", "true");
+        localStorage.setItem("officex_subscription_status", "active");
+        localStorage.setItem("officex_rentroll_subscribed", "true");
+        localStorage.setItem("officex_subscribed_sqft", String(activeSqft));
+        localStorage.setItem("officex_selected_plan", planId);
+        localStorage.setItem("officex_subscription_plan", planId);
+      }
     } catch {
-      // Non-blocking
+      alert("Failed to verify activation with server.");
+      setProcessingActivation(false);
+      return;
     }
 
     const userRoleKey = typeof window !== "undefined"

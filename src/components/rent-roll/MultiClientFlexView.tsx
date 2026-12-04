@@ -149,7 +149,7 @@ export default function MultiClientFlexView({
             }`}
           >
             <FileText className="w-4 h-4" />
-            Owner Statements & Mandates (RR-MC-01, RR-MC-02)
+            Owner Statements & Mandates
           </button>
 
           <button
@@ -161,7 +161,7 @@ export default function MultiClientFlexView({
             }`}
           >
             <Users className="w-4 h-4" />
-            Flex Operations & Seat Billing (RR-MC-04)
+            Flex Operations & Seat Billing
           </button>
 
           <button
@@ -173,7 +173,7 @@ export default function MultiClientFlexView({
             }`}
           >
             <TrendingUp className="w-4 h-4" />
-            Centre P&L & Head Leases (RR-MC-05, RR-MC-06)
+            Centre P&L & Head Leases
           </button>
         </div>
 
@@ -340,7 +340,7 @@ export default function MultiClientFlexView({
                 <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
                   <div className="px-4 py-3 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
                     <h4 className="text-xs font-bold text-slate-800 uppercase">
-                      Flex Centre Seat Inventories &amp; Occupancy (RR-MC-04)
+                      Flex Centre Seat Inventories &amp; Occupancy
                     </h4>
                   </div>
                   <table className="w-full text-left text-xs border-collapse">

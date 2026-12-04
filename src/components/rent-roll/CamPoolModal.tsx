@@ -103,7 +103,7 @@ export default function CamPoolModal({ isOpen, onClose, onSuccess }: CamPoolModa
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-white">CAM Pool True-Up Reconciler (S-52)</h3>
+                <h3 className="text-base font-bold text-white">CAM Pool True-Up Reconciler</h3>
                 <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">
                   Annual Variance
                 </span>
@@ -270,7 +270,7 @@ export default function CamPoolModal({ isOpen, onClose, onSuccess }: CamPoolModa
         <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <ShieldCheck size={16} className="text-teal-600" />
-            <span>Audited per Scalezix V2.1 (§5.2, S-52 CAM True-Up rules).</span>
+            <span>Audited per CAM True-Up reconciliation controls.</span>
           </div>
 
           <div className="flex items-center gap-3">

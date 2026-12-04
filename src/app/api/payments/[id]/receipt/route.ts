@@ -1,17 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice, occupant, organization, client_account } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { isTenantAuthorizedForOccupant } from "@/lib/rent-roll/portal-occupant";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { generateReceiptHtml } from "@/lib/rent-roll/payments/receipt-generator";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const isTenant = auth.role === "occupant" || auth.role === "tenant";
 
@@ -21,7 +26,11 @@ export async function GET(
       .where(
         isTenant
           ? and(eq(payment.id, id), sql`${payment.deleted_at} IS NULL`)
-          : and(eq(payment.id, id), eq(payment.org_id, auth.orgId), sql`${payment.deleted_at} IS NULL`)
+          : auth.isSuperAdmin
+            ? and(eq(payment.id, id), sql`${payment.deleted_at} IS NULL`)
+            : scope.authorizedOrgIds.length > 0
+              ? and(eq(payment.id, id), inArray(payment.org_id, scope.authorizedOrgIds), sql`${payment.deleted_at} IS NULL`)
+              : and(eq(payment.id, id), eq(payment.org_id, auth.orgId), sql`${payment.deleted_at} IS NULL`)
       );
 
     if (!pmt) {

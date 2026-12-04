@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { billingRuns } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { generateInvoicesBatch } from "@/lib/rent-roll/jobs/invoice-generation";
 import { eq, and } from "drizzle-orm";
 
@@ -15,12 +16,20 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const csrfError = validateCsrfOrResponse(req);
+  if (csrfError) return csrfError;
   return handleAutoBilling(req);
 }
 
 async function handleAutoBilling(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions for automated billing" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
 
     const now = new Date();

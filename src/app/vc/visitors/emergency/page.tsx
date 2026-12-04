@@ -2,21 +2,16 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   Flame,
-  ShieldAlert,
-  Users,
   CheckCircle2,
-  AlertTriangle,
   Printer,
   Download,
-  Building,
   Phone,
-  Clock,
-  ChevronLeft,
   RefreshCw,
-  HardHat,
   Loader2,
+  ShieldAlert,
 } from "lucide-react";
 
 interface Evacuee {
@@ -33,32 +28,39 @@ interface Evacuee {
 }
 
 export default function EmergencyRollCallPage() {
-  const [alarmActive, setAlarmActive] = useState(true);
+  const [alarmActive, setAlarmActive] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedFloor, setSelectedFloor] = useState("all");
   const [evacuees, setEvacuees] = useState<Evacuee[]>([]);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   const fetchLiveEvacuees = async () => {
     setLoading(true);
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/visitors/emergency?orgId=${encodeURIComponent(org)}`);
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const res = await fetch(
+        `/api/vc/visitors/emergency${org ? `?orgId=${encodeURIComponent(org)}` : ""}`,
+        { headers: getClientAuthHeaders() }
+      );
       const json = await res.json();
-      if (json.success && Array.isArray(json.occupants)) {
-        setEvacuees(
-          json.occupants.map((occ: any) => ({
-            visitId: occ.visitId,
-            name: occ.name,
-            company: occ.company || "Individual",
-            mobile: occ.mobile,
-            hostName: occ.hostName || "Reception",
-            floor: occ.floor || "Lobby",
-            zoneId: occ.zoneId || "Main Building",
-            checkinAt: occ.checkinAt,
-            visitorType: occ.visitorType,
-            status: "inside",
-          }))
-        );
+      if (json.success) {
+        setAlarmActive(Boolean(json.emergencyActive));
+        if (Array.isArray(json.occupants)) {
+          setEvacuees(
+            json.occupants.map((occ: any) => ({
+              visitId: occ.visitId,
+              name: occ.name,
+              company: occ.company || "Individual",
+              mobile: occ.mobile,
+              hostName: occ.hostName || "Reception",
+              floor: occ.floor || "Lobby",
+              zoneId: occ.zoneId || "Main Building",
+              checkinAt: occ.checkinAt,
+              visitorType: occ.visitorType,
+              status: (occ.evacuationStatus as "safe" | "missing" | "inside") || "inside",
+            }))
+          );
+        }
       }
     } catch (err) {
       console.error("Error fetching emergency list:", err);
@@ -71,40 +73,67 @@ export default function EmergencyRollCallPage() {
     fetchLiveEvacuees();
   }, []);
 
+  const toggleAlarm = async () => {
+    const next = !alarmActive;
+    setAlarmActive(next);
+    try {
+      await fetch("/api/vc/visitors/emergency", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ active: next }),
+      });
+    } catch (err) {
+      console.error("Failed to toggle emergency mode:", err);
+    }
+  };
+
+  const markStatus = async (visitId: string, status: "safe" | "missing" | "inside") => {
+    setUpdatingId(visitId);
+    setEvacuees((prev) =>
+      prev.map((e) => (e.visitId === visitId ? { ...e, status } : e))
+    );
+    try {
+      await fetch("/api/vc/visitors/emergency", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ visitId, evacuationStatus: status }),
+      });
+    } catch (err) {
+      console.error("Failed to persist evacuation status:", err);
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   const total = evacuees.length;
   const safeCount = evacuees.filter((e) => e.status === "safe").length;
   const missingCount = evacuees.filter((e) => e.status === "missing").length;
   const unverifiedCount = evacuees.filter((e) => e.status === "inside").length;
-
-  const markStatus = (visitId: string, status: "safe" | "missing" | "inside") => {
-    setEvacuees((prev) =>
-      prev.map((e) => (e.visitId === visitId ? { ...e, status } : e))
-    );
-  };
 
   const handlePrint = () => {
     window.print();
   };
 
   const handleExport = () => {
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [
-        "Name,Company,Mobile,Host,Floor,Zone,Evacuation Status",
-        ...evacuees.map(
-          (e) =>
-            `"${e.name}","${e.company}","${e.mobile}","${e.hostName}","${e.floor}","${e.zoneId}","${e.status.toUpperCase()}"`
-        ),
-      ].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const rows = [
+      "Name,Company,Mobile,Host,Floor,Zone,Evacuation Status",
+      ...evacuees.map(
+        (e) =>
+          `"${e.name}","${e.company}","${e.mobile}","${e.hostName}","${e.floor}","${e.zoneId}","${e.status.toUpperCase()}"`
+      ),
+    ].join("\n");
+    const blob = new Blob([rows], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.href = url;
     link.setAttribute("download", `officex_evacuation_manifest_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
+  const floors = Array.from(new Set(evacuees.map((e) => e.floor).filter(Boolean)));
   const filtered = evacuees.filter((e) => {
     if (selectedFloor === "all") return true;
     return (e.floor || "").includes(selectedFloor);
@@ -113,23 +142,46 @@ export default function EmergencyRollCallPage() {
   return (
     <div className="space-y-6 animate-fadeIn pb-12">
       {/* Alarm Banner */}
-      <div className="p-4 sm:p-5 rounded-3xl bg-rose-950/80 border-2 border-rose-500 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div
+        className={`p-4 sm:p-5 rounded-3xl border-2 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          alarmActive ? "bg-rose-950/80 border-rose-500" : "bg-slate-900/90 border-slate-800"
+        }`}
+      >
         <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center animate-pulse">
+          <div
+            className={`w-12 h-12 rounded-2xl flex items-center justify-center ${
+              alarmActive ? "bg-rose-500/20 text-rose-400 animate-pulse" : "bg-slate-800 text-rose-400"
+            }`}
+          >
             <Flame className="w-7 h-7" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider bg-rose-500 text-slate-950 px-2 py-0.5 rounded">
-                INCIDENT RESPONSE MODE
+              <span
+                className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded ${
+                  alarmActive ? "bg-rose-500 text-slate-950" : "bg-slate-800 text-slate-300"
+                }`}
+              >
+                {alarmActive ? "CODE RED EVACUATION ACTIVE" : "STANDBY ROLL CALL"}
               </span>
-              <span className="text-xs text-rose-300 font-mono">CODE RED EVACUATION</span>
             </div>
-            <h1 className="text-xl font-black text-white mt-0.5">Emergency Roll Call & Accountability</h1>
+            <h1 className="text-xl font-black text-white mt-0.5">Emergency Roll Call &amp; Accountability</h1>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={toggleAlarm}
+            className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+              alarmActive
+                ? "bg-emerald-600 hover:bg-emerald-500 text-slate-950"
+                : "bg-rose-600 hover:bg-rose-500 text-white"
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>{alarmActive ? "Stand Down Emergency" : "Declare Emergency"}</span>
+          </button>
           <button
             type="button"
             onClick={fetchLiveEvacuees}
@@ -188,17 +240,16 @@ export default function EmergencyRollCallPage() {
       {/* Filter */}
       <div className="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 flex items-center justify-between text-xs">
         <div className="flex items-center gap-2">
-          <span className="text-slate-400 font-semibold">Filter Floor / Core:</span>
+          <span className="text-slate-400 font-semibold">Filter Floor / Zone:</span>
           <select
             value={selectedFloor}
             onChange={(e) => setSelectedFloor(e.target.value)}
             className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-white"
           >
             <option value="all">All Locations</option>
-            <option value="Floor 8">Floor 8</option>
-            <option value="Floor 4">Floor 4</option>
-            <option value="Lobby">Lobby</option>
-            <option value="Service">Service Core</option>
+            {floors.map((f) => (
+              <option key={f} value={f}>{f}</option>
+            ))}
           </select>
         </div>
 
@@ -212,7 +263,7 @@ export default function EmergencyRollCallPage() {
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-950/80 text-slate-400 font-bold border-b border-slate-800 uppercase tracking-wider">
             <tr>
-              <th className="py-3 px-4">Visitor & Entity</th>
+              <th className="py-3 px-4">Visitor &amp; Entity</th>
               <th className="py-3 px-4">Phone / Contact</th>
               <th className="py-3 px-4">Host Person</th>
               <th className="py-3 px-4">Floor / Zone</th>
@@ -233,7 +284,9 @@ export default function EmergencyRollCallPage() {
                 <tr key={person.visitId} className="hover:bg-slate-800/40 transition-colors">
                   <td className="py-3.5 px-4">
                     <div className="font-bold text-white text-sm">{person.name}</div>
-                    <div className="text-slate-400 text-[11px]">{person.company} • {person.visitorType?.toUpperCase()}</div>
+                    <div className="text-slate-400 text-[11px]">
+                      {person.company} • {person.visitorType?.toUpperCase()}
+                    </div>
                   </td>
 
                   <td className="py-3.5 px-4 font-mono text-slate-300">
@@ -269,6 +322,7 @@ export default function EmergencyRollCallPage() {
                   <td className="py-3.5 px-4 text-right space-x-1.5">
                     <button
                       type="button"
+                      disabled={updatingId === person.visitId}
                       onClick={() => markStatus(person.visitId, "safe")}
                       className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
                         person.status === "safe"
@@ -280,6 +334,7 @@ export default function EmergencyRollCallPage() {
                     </button>
                     <button
                       type="button"
+                      disabled={updatingId === person.visitId}
                       onClick={() => markStatus(person.visitId, "missing")}
                       className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
                         person.status === "missing"

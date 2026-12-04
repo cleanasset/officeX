@@ -2,9 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { marketplaceEnquiries, marketplaceSiteVisits, marketplaceDeals } from "@/db/marketplace-schema";
 import { desc } from "drizzle-orm";
+import { validateCsrf } from "@/lib/csrf";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
+import { requireAdmin } from "@/lib/api-auth-guard";
 
 export async function POST(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    const rl = checkRateLimit(`mp_enquiry_${getClientIp(request)}`, 10, 60);
+    if (!rl.allowed) {
+      return NextResponse.json({ error: `Too many requests. Please wait ${rl.retryAfterSeconds}s.` }, { status: 429 });
+    }
     const body = await request.json();
     const {
       listingId,
@@ -104,6 +115,9 @@ export async function POST(request: NextRequest) {
 
 export async function GET(request: NextRequest) {
   try {
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
+
     const list = await db
       .select()
       .from(marketplaceEnquiries)

@@ -1,29 +1,28 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import {
   CommissionTransaction,
   calculateBrokerageCommission,
   calculateMarketplaceTakeRate
 } from "@/lib/commission-engine";
 
-// Initial transactions registry (100% Real Live State - Zero Mock Data)
-const initialTransactions: CommissionTransaction[] = [];
-
-// Attach to globalThis for shared memory persistence across Next.js Turbopack route modules
-const globalForCommissions = globalThis as unknown as {
-  globalTransactions?: CommissionTransaction[];
-};
-
-if (!globalForCommissions.globalTransactions) {
-  globalForCommissions.globalTransactions = [...initialTransactions];
-}
-
-const globalTransactions = globalForCommissions.globalTransactions;
-
 export async function GET(request: Request) {
+  if (!isAuthenticated(request)) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+  const auth = getAuthContext(request);
+  if (auth.role === "occupant" || auth.role === "tenant") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
   const { searchParams } = new URL(request.url);
   const type = searchParams.get("type");
+  const reqOrgId = searchParams.get("org_id");
+  const targetOrgId = auth.isSuperAdmin && reqOrgId ? reqOrgId : auth.orgId;
 
-  let list = [...globalTransactions];
+  let list = await readOrgKv<CommissionTransaction[]>("commissions", targetOrgId, []);
   if (type && type !== "all") {
     list = list.filter((t) => t.type === type);
   }
@@ -51,19 +50,32 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(request);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(request);
+    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const data = await request.json();
     const { type, clientOrEntity, property, monthlyRent, contractValue, category } = data;
+    const targetOrgId = auth.isSuperAdmin && data.org_id ? String(data.org_id) : auth.orgId;
+    const list = await readOrgKv<CommissionTransaction[]>("commissions", targetOrgId, []);
 
     if (type === "brokerage") {
       const { brokerageFee, brokerShare, officeXPlatformShare } = calculateBrokerageCommission(
-        monthlyRent || "₹1,25,000"
+        monthlyRent || "₹0"
       );
       const newTxn: CommissionTransaction = {
         id: `TXN-BRK-${Math.floor(5000 + Math.random() * 5000)}`,
         type: "brokerage",
         clientOrEntity: clientOrEntity || "Corporate Tenant",
         property: property || "Commercial Tower",
-        dealValue: brokerageFee * 8, // Annualized deal value estimate
+        dealValue: brokerageFee * 8,
         commissionRate: 12.5,
         officeXFee: officeXPlatformShare,
         payoutToVendorOrBroker: brokerShare,
@@ -73,7 +85,8 @@ export async function POST(request: Request) {
         timestamp: Date.now()
       };
 
-      globalTransactions.unshift(newTxn);
+      list.unshift(newTxn);
+      await writeOrgKv("commissions", targetOrgId, list);
 
       return NextResponse.json(
         {
@@ -106,7 +119,8 @@ export async function POST(request: Request) {
         timestamp: Date.now()
       };
 
-      globalTransactions.unshift(newTxn);
+      list.unshift(newTxn);
+      await writeOrgKv("commissions", targetOrgId, list);
 
       return NextResponse.json(
         {

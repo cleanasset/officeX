@@ -1,7 +1,15 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, contract, invoice, alertNotifications } from "@/db/schema";
+import { vcVisits, vcVisitors } from "@/db/visitor-compliance-schema";
+import { canAccessVisitForRole, getOrgVcSettings } from "@/lib/vc-visitor-helpers";
+import {
+  collectComplianceAlertsForOrg,
+  triggerOpportunisticComplianceReminders,
+} from "@/lib/cm-reminder-engine";
+import { dispute, occupant, payment } from "@/db/rent-roll-schema";
 import { eq, and, desc, sql, inArray } from "drizzle-orm";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   resolveWorkspaceDelegationScope,
@@ -29,24 +37,26 @@ function formatRelativeTime(dateInput?: string | Date | null): string {
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
     const notifications: any[] = [];
 
-    const userEmail = (auth.userEmail || req.headers.get("x-user-email") || "").toLowerCase().trim();
-    const isPlatformAdmin =
-      auth.role === "super_admin" ||
-      auth.role === "org_admin" ||
-      auth.role === "admin_ops" ||
-      auth.role === "platform_support" ||
-      userEmail === "admin@officex.pro" ||
-      userEmail === "admin@gmail.com" ||
-      userEmail.includes("admin");
+    const isPlatformAdmin = Boolean(auth.isSuperAdmin);
+    const moduleFilter = (new URL(req.url).searchParams.get("module") || "all").toLowerCase().trim();
+    const includeRentRollAlerts =
+      moduleFilter === "all" || moduleFilter === "rent_roll" || moduleFilter === "operate";
+    const includeVisitorAlerts =
+      moduleFilter === "all" || moduleFilter === "visitor" || moduleFilter === "vc";
+    const includeComplianceAlerts =
+      moduleFilter === "all" || moduleFilter === "compliance" || moduleFilter === "cm";
 
     // =========================================================================
     // FLOW 1: SUPER ADMIN NOTIFICATIONS (Approval Tasks & Platform Governance)
     // =========================================================================
-    if (isPlatformAdmin) {
+    if (includeRentRollAlerts && isPlatformAdmin) {
       // 1. Pending Property Deletions across all client portfolios
       try {
         const pendingProps = await db
@@ -89,14 +99,14 @@ export async function GET(req: Request) {
           .select({
             id: contract.id,
             code: contract.contract_code,
-            status: contract.contract_status,
+            status: contract.approval_status,
             created_at: contract.created_at,
           })
           .from(contract)
           .where(
             and(
               sql`${contract.deleted_at} IS NULL`,
-              sql`${contract.contract_status} IN ('submitted', 'pending_approval')`
+              eq(contract.approval_status, "submitted")
             )
           )
           .limit(10);
@@ -123,7 +133,7 @@ export async function GET(req: Request) {
     // FLOW 2: PROPERTY OWNER & REGULAR USER NOTIFICATIONS
     // (Decisions from Admin, Tenant updates, and Subscription Alerts)
     // =========================================================================
-    if (!isPlatformAdmin) {
+    if (includeRentRollAlerts && !isPlatformAdmin) {
       // 1. Check if an admin recently REJECTED a deletion request for this user's properties
       try {
         const userProps = await db
@@ -218,14 +228,21 @@ export async function GET(req: Request) {
     }
 
     // Run pure in-code throttled auto-billing cycle (T-24h notice, 1st-of-month drafts, 2h buffer release, overdue sync)
-    if (!isPlatformAdmin && isAuthenticated(req) && auth.role !== "occupant" && auth.role !== "tenant") {
+    if (
+      includeRentRollAlerts &&
+      !isPlatformAdmin &&
+      isAuthenticated(req) &&
+      auth.role !== "occupant" &&
+      auth.role !== "tenant"
+    ) {
       await triggerOpportunisticAutoBilling({
         orgIds: scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId],
       }).catch(() => {});
     }
 
     // 4. Database Alert Notifications (Alerts from alertNotifications table, strictly org + delegation scoped)
-    try {
+    if (includeRentRollAlerts) {
+      try {
       const dbAlerts = await db
         .select()
         .from(alertNotifications)
@@ -241,15 +258,17 @@ export async function GET(req: Request) {
         .limit(30);
 
       let scopedAlerts = dbAlerts;
+      let sharedAccessible: Awaited<ReturnType<typeof resolveScopedAccessTargets>> | null = null;
       if (!isPlatformAdmin && scope.hasDelegatedAccess) {
         const accessible = await resolveScopedAccessTargets(scope, false);
+        sharedAccessible = accessible;
         const invEntityIds = Array.from(
           new Set(
             dbAlerts
               .filter(
                 (a) =>
                   a.orgId !== scope.ownOrgId &&
-                  a.entityType === "invoice" &&
+                  (a.entityType === "invoice" || a.entityType === "dispute") &&
                   Boolean(a.entityId)
               )
               .map((a) => a.entityId as string)
@@ -273,15 +292,87 @@ export async function GET(req: Request) {
           }
         }
 
+        const disputeEntityIds = Array.from(
+          new Set(
+            dbAlerts
+              .filter(
+                (a) =>
+                  a.orgId !== scope.ownOrgId &&
+                  a.entityType === "dispute" &&
+                  Boolean(a.entityId)
+              )
+              .map((a) => a.entityId as string)
+          )
+        );
+        const allowedDisputeIds = new Set<string>();
+        if (disputeEntityIds.length > 0) {
+          const dispRows = await db
+            .select({
+              id: dispute.id,
+              contract_id: dispute.contract_id,
+              occupant_id: dispute.occupant_id,
+            })
+            .from(dispute)
+            .where(inArray(dispute.id, disputeEntityIds));
+          for (const dr of dispRows) {
+            const ok =
+              (dr.contract_id && accessible.contractIds.has(dr.contract_id)) ||
+              (dr.occupant_id && accessible.occupantIds.has(dr.occupant_id));
+            if (ok) allowedDisputeIds.add(dr.id);
+          }
+        }
+
+        const paymentEntityIds = Array.from(
+          new Set(
+            dbAlerts
+              .filter(
+                (a) =>
+                  a.orgId !== scope.ownOrgId &&
+                  a.entityType === "payment" &&
+                  Boolean(a.entityId)
+              )
+              .map((a) => a.entityId as string)
+          )
+        );
+        const allowedPaymentIds = new Set<string>();
+        if (paymentEntityIds.length > 0) {
+          const payRows = await db
+            .select({
+              id: payment.id,
+              contract_id: payment.contract_id,
+              occupant_id: payment.occupant_id,
+            })
+            .from(payment)
+            .where(inArray(payment.id, paymentEntityIds));
+          for (const pr of payRows) {
+            const ok =
+              (pr.contract_id && accessible.contractIds.has(pr.contract_id)) ||
+              (pr.occupant_id && accessible.occupantIds.has(pr.occupant_id));
+            if (ok) allowedPaymentIds.add(pr.id);
+          }
+        }
+
         scopedAlerts = dbAlerts.filter((a) => {
           if (scope.ownOrgId && a.orgId === scope.ownOrgId) return true;
           if (!a.entityId) return false;
           if (a.entityType === "lease") return accessible.contractIds.has(a.entityId);
           if (a.entityType === "property") return accessible.propertyIds.has(a.entityId);
           if (a.entityType === "invoice") return allowedInvoiceIds.has(a.entityId);
+          if (a.entityType === "dispute") {
+            return allowedDisputeIds.has(a.entityId) || allowedInvoiceIds.has(a.entityId);
+          }
+          if (a.entityType === "payment") {
+            return allowedPaymentIds.has(a.entityId);
+          }
           return false;
         });
       }
+
+      const existingAlertEntityIds = new Set(
+        dbAlerts
+          .filter((a) => a.entityType === "dispute" && a.entityId)
+          .map((a) => String(a.entityId))
+      );
 
       const isPmRole = auth.role === "property_manager";
       for (const a of scopedAlerts.slice(0, 15)) {
@@ -291,7 +382,13 @@ export async function GET(req: Request) {
           message: a.message,
           tag: a.alertType ? a.alertType.toUpperCase() : "ALERT",
           route:
-            a.entityType === "lease"
+            a.entityType === "bank_setup" || a.alertType === "bank_setup"
+              ? "/dashboard/owner/banking"
+              : a.entityType === "payment" || a.alertType === "utr_verification"
+              ? "/operate/payments"
+              : a.entityType === "dispute" || a.alertType === "dispute"
+              ? "/operate/disputes"
+              : a.entityType === "lease"
               ? isPmRole
                 ? "/contracts"
                 : "/properties/rent-roll?tab=contracts"
@@ -306,11 +403,204 @@ export async function GET(req: Request) {
           timestamp: a.createdAt || new Date().toISOString(),
         });
       }
+
+      // Live open tenant billing disputes fallback (ensures Owner & Delegated PM always see active disputes)
+      if (!auth.role?.startsWith("tenant")) {
+        const dispConditions: any[] = [
+          inArray(dispute.dispute_status, ["open", "under_investigation"]),
+          sql`${dispute.deleted_at} IS NULL`,
+        ];
+        if (!isPlatformAdmin) {
+          dispConditions.push(
+            scope.authorizedOrgIds.length > 0
+              ? inArray(dispute.org_id, scope.authorizedOrgIds)
+              : eq(dispute.org_id, auth.orgId)
+          );
+        }
+        const liveOpenDisputes = await db
+          .select({
+            id: dispute.id,
+            org_id: dispute.org_id,
+            dispute_code: dispute.dispute_code,
+            dispute_type: dispute.dispute_type,
+            dispute_reason: dispute.dispute_reason,
+            contract_id: dispute.contract_id,
+            occupant_id: dispute.occupant_id,
+            invoice_id: dispute.invoice_id,
+            invoice_number: invoice.invoice_number,
+            occupant_name: occupant.occupant_name,
+            created_at: dispute.created_at,
+          })
+          .from(dispute)
+          .leftJoin(invoice, eq(dispute.invoice_id, invoice.id))
+          .leftJoin(occupant, eq(dispute.occupant_id, occupant.id))
+          .where(and(...dispConditions))
+          .orderBy(desc(dispute.created_at))
+          .limit(10);
+
+        for (const d of liveOpenDisputes) {
+          if (existingAlertEntityIds.has(d.id) || existingAlertEntityIds.has(d.invoice_id)) {
+            continue;
+          }
+          if (!isPlatformAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && d.org_id === scope.ownOrgId)) {
+            const accessible = sharedAccessible || (await resolveScopedAccessTargets(scope, false));
+            const ok =
+              (d.contract_id && accessible.contractIds.has(d.contract_id)) ||
+              (d.occupant_id && accessible.occupantIds.has(d.occupant_id));
+            if (!ok) continue;
+          }
+          notifications.push({
+            id: `dispute-${d.id}`,
+            title: `Billing Dispute ${d.dispute_code} · ${d.invoice_number || "Invoice"}`,
+            message: `${d.occupant_name || "Tenant"}: ${d.dispute_reason}`,
+            tag: "DISPUTE",
+            route: "/operate/disputes",
+            time: formatRelativeTime(d.created_at),
+            unread: true,
+            severity: "critical",
+            timestamp: d.created_at || new Date().toISOString(),
+          });
+        }
+      }
     } catch (e) {
       console.warn("DB alert notifications query notice:", e);
     }
+    }
 
     // Sort notifications so critical / newest appear first
+    // =========================================================================
+    // FLOW 5: VISITOR MANAGEMENT REAL-TIME ALERTS (Approvals, Overstays, Arrivals)
+    // =========================================================================
+    if (includeVisitorAlerts) {
+      try {
+      if (auth.orgId) {
+        const vcSettings = await getOrgVcSettings(auth.orgId);
+        const overstayGraceMs = (vcSettings.approvalRules.overstay_grace_minutes ?? 15) * 60 * 1000;
+
+        if (vcSettings.badgeTemplate.emergency_active) {
+          notifications.push({
+            id: `vc-emergency-${auth.orgId}`,
+            title: "EMERGENCY EVACUATION ACTIVE",
+            message: "Emergency roll-call protocol is active. Account for all visitors inside.",
+            tag: "VISITOR EMERGENCY",
+            route: "/vc/visitors/emergency",
+            time: formatRelativeTime(vcSettings.badgeTemplate.emergency_declared_at || new Date()),
+            unread: true,
+            severity: "critical",
+            timestamp: vcSettings.badgeTemplate.emergency_declared_at || new Date().toISOString(),
+          });
+        }
+
+        const recentVisits = await db
+          .select({
+            id: vcVisits.id,
+            visitorName: vcVisitors.name,
+            company: vcVisitors.company,
+            hostUserId: vcVisits.hostUserId,
+            hostEmail: vcVisits.hostEmail,
+            hostName: vcVisits.hostName,
+            tenantId: vcVisits.tenantId,
+            floor: vcVisits.floor,
+            status: vcVisits.status,
+            approvalStatus: vcVisits.approvalStatus,
+            riskLevel: vcVisits.riskLevel,
+            visitEnd: vcVisits.visitEnd,
+            checkinAt: vcVisits.checkinAt,
+            checkoutAt: vcVisits.checkoutAt,
+            createdAt: vcVisits.createdAt,
+          })
+          .from(vcVisits)
+          .innerJoin(vcVisitors, eq(vcVisits.visitorId, vcVisitors.id))
+          .where(eq(vcVisits.orgId, auth.orgId))
+          .orderBy(desc(vcVisits.createdAt))
+          .limit(20);
+
+        const nowMs = Date.now();
+        for (const v of recentVisits) {
+          if (!canAccessVisitForRole(auth, v)) continue;
+          const isOverstay =
+            (v.status === "checked_in" || v.status === "overstay") &&
+            Boolean(v.checkinAt) &&
+            !v.checkoutAt &&
+            nowMs > new Date(v.visitEnd).getTime() + overstayGraceMs;
+
+          if (isOverstay) {
+            notifications.push({
+              id: `vc-overstay-${v.id}`,
+              title: `Visitor Overstay: ${v.visitorName}`,
+              message: `Exceeded validity window (${v.floor || "Lobby"}). Host: ${v.hostName || "Desk"}.`,
+              tag: "OVERSTAY",
+              route: "/vc/visitors/live",
+              time: formatRelativeTime(v.visitEnd),
+              unread: true,
+              severity: "critical",
+              timestamp: v.visitEnd.toISOString(),
+            });
+          } else if (v.approvalStatus === "pending") {
+            notifications.push({
+              id: `vc-approval-${v.id}`,
+              title: v.riskLevel === "critical" ? `Watchlist Alert: ${v.visitorName}` : `Visitor Approval Pending: ${v.visitorName}`,
+              message: `${v.company || "Guest"} awaiting approval for ${v.hostName || "Host"}.`,
+              tag: v.riskLevel === "critical" ? "WATCHLIST" : "VISITOR APPROVAL",
+              route: "/vc/visitors/approvals",
+              time: formatRelativeTime(v.createdAt),
+              unread: true,
+              severity: v.riskLevel === "critical" ? "critical" : "warning",
+              timestamp: v.createdAt.toISOString(),
+            });
+          } else if (v.status === "checked_in" && v.checkinAt && nowMs - new Date(v.checkinAt).getTime() < 24 * 60 * 60 * 1000) {
+            notifications.push({
+              id: `vc-arrived-${v.id}`,
+              title: `Visitor Checked In: ${v.visitorName}`,
+              message: `Arrived for ${v.hostName || "Host"} (${v.floor || "Lobby"}).`,
+              tag: "VISITOR",
+              route: "/vc/visitors/live",
+              time: formatRelativeTime(v.checkinAt),
+              unread: false,
+              severity: "info",
+              timestamp: new Date(v.checkinAt).toISOString(),
+            });
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("Visitor notifications error:", e);
+    }
+    }
+
+    // ---------------------------------------------------------
+    // 6. Real-Time Statutory Compliance Alerts (Obligations, Certificates, Permits, CAPA)
+    // ---------------------------------------------------------
+    if (includeComplianceAlerts) {
+      try {
+        if (auth.orgId && auth.role !== "tenant" && auth.role !== "occupant") {
+          const vcCfg = await getOrgVcSettings(auth.orgId);
+          const leadDays = Number((vcCfg?.approvalRules as any)?.compliance_reminder_days ?? 30) || 30;
+          const cmAlerts = await collectComplianceAlertsForOrg(auth.orgId, leadDays);
+
+          for (const al of cmAlerts) {
+            notifications.push({
+              id: al.id,
+              title: al.title,
+              message: al.message,
+              tag: al.tag,
+              route: al.route,
+              time: al.dueDate,
+              unread: true,
+              severity: al.severity,
+              timestamp: al.timestamp,
+            });
+          }
+
+          if (moduleFilter === "compliance" || moduleFilter === "cm") {
+            triggerOpportunisticComplianceReminders(auth.orgId, auth.userEmail ?? undefined);
+          }
+        }
+      } catch (e) {
+        console.warn("Compliance notifications error:", e);
+      }
+    }
+
     notifications.sort((a, b) => {
       if (a.severity === "critical" && b.severity !== "critical") return -1;
       if (b.severity === "critical" && a.severity !== "critical") return 1;
@@ -332,6 +622,12 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json().catch(() => ({}));

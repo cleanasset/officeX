@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -74,7 +76,7 @@ export default function MandatesPage() {
   const fetchMandates = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/mandates");
+      const res = await fetch("/api/mandates", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.data) {
         setClients(json.data);
@@ -91,7 +93,7 @@ export default function MandatesPage() {
     try {
       const res = await fetch("/api/mandates", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           name: clientName,
           account_code: accountCode,
@@ -150,9 +152,9 @@ export default function MandatesPage() {
           <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-3">
             <AlertTriangle className="text-amber-600 mt-0.5 shrink-0" size={18} />
             <div>
-              <div className="text-xs font-bold uppercase tracking-wider text-amber-800">Alert AL-17: Mandate Expiry Cadence (60-Day Window)</div>
+              <div className="text-xs font-bold uppercase tracking-wider text-amber-800">Mandate Expiry Notice (60-Day Window)</div>
               <p className="text-xs text-amber-700 mt-0.5">
-                Management mandate for <strong>{clients.find((c) => c.mandate.is_expiring_soon)?.name}</strong> expires on <strong>{clients.find((c) => c.mandate.is_expiring_soon)?.mandate.end_date}</strong> (less than 60 days). Initiate contract renewal or data handover protocol per RR-OPR-09.
+                Management mandate for <strong>{clients.find((c) => c.mandate.is_expiring_soon)?.name}</strong> expires on <strong>{clients.find((c) => c.mandate.is_expiring_soon)?.mandate.end_date}</strong> (less than 60 days). Initiate contract renewal or data handover protocol.
               </p>
             </div>
           </div>
@@ -268,7 +270,7 @@ export default function MandatesPage() {
           <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
             <div className="bg-white rounded-2xl shadow-xl max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                <h3 className="text-base font-bold text-slate-900">Add Managed Client & Mandate (S-56)</h3>
+                <h3 className="text-base font-bold text-slate-900">Add Managed Client & Mandate</h3>
                 <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-700">
                   <X size={18} />
                 </button>

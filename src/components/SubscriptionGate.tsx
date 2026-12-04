@@ -145,7 +145,7 @@ export default function SubscriptionGate({
   const selectedPlan = SUBSCRIPTION_PLAN_OPTIONS.find((p) => p.id === selectedPlanId) || SUBSCRIPTION_PLAN_OPTIONS[0];
   const effectivePricePerSqft = adminRatePerSqft || selectedPlan.price || 1;
 
-  const is100PercentDiscount = couponDiscountPct === 100 || appliedCoupon === "RENTROLL12" || appliedCoupon === "OFFICEX100" || appliedCoupon === "FREE100";
+  const is100PercentDiscount = couponDiscountPct === 100 && Boolean(appliedCoupon);
 
   const durationDiscountPct =
     selectedDurationMonths === 12 ? 20 :
@@ -167,40 +167,28 @@ export default function SubscriptionGate({
     if (!clean) return;
 
     try {
-      const email = typeof window !== "undefined" ? (localStorage.getItem("officex_user_email") || "") : "";
       const res = await fetch(`/api/subscription/coupons/validate?code=${encodeURIComponent(clean)}`, {
-        headers: { "x-user-email": email },
+        headers: { ...getClientAuthHeaders() },
       });
       const data = await res.json();
 
-      if (data.valid) {
+      if (res.ok && data.valid) {
         setAppliedCoupon(clean);
         const discountValue = Number(data.discountPct) || 0;
         setCouponDiscountPct(discountValue);
-        setCouponSuccess(data.message || `🎉 Promo code '${clean}' applied! (${discountValue}% OFF)`);
+        setCouponSuccess(data.message || `Promo code '${clean}' applied (${discountValue}% OFF)`);
         setCouponError(null);
-        if (discountValue === 100 && typeof window !== "undefined") {
-          localStorage.setItem("officex_applied_coupon", clean);
-          sessionStorage.setItem("officex_applied_coupon", clean);
-          localStorage.setItem("officex_subscription", "active");
-          sessionStorage.setItem("officex_subscription", "active");
-          localStorage.setItem("officex_subscribed_sqft", String(customSqft));
-          document.cookie = "officex_subscription=active; path=/; max-age=2592000; SameSite=Lax";
-        }
       } else {
+        setAppliedCoupon(null);
         setCouponError(data.message || "Invalid or expired coupon code.");
         setCouponSuccess(null);
         setCouponDiscountPct(0);
       }
     } catch {
-      if (clean === "RENTROLL12" || clean === "OFFICEX100" || clean === "FREE100") {
-        setAppliedCoupon(clean);
-        setCouponSuccess(`🎉 Coupon '${clean}' applied! 100% FREE Access activated for ${selectedPlan.name} (₹0).`);
-        setCouponError(null);
-      } else {
-        setCouponError("Invalid coupon code. Contact administrator for special discount access.");
-        setCouponSuccess(null);
-      }
+      setAppliedCoupon(null);
+      setCouponError("Unable to validate coupon code. Please sign in and try again.");
+      setCouponSuccess(null);
+      setCouponDiscountPct(0);
     }
   };
 
@@ -211,49 +199,27 @@ export default function SubscriptionGate({
     setCouponError(null);
   };
 
-  // Helper to permanently persist subscription across all storage layers
+  // Helper to permanently persist subscription across server & storage layers
   const persistSubscription = async (
     email: string,
     coupon: string = "none",
-    paymentId: string = "FREE_OFFICEX100",
+    paymentInfo: string | { paymentId: string; orderId?: string; signature?: string } = "",
     planId: string = selectedPlan.id,
     durationMonths: number = selectedDurationMonths
-  ) => {
+  ): Promise<boolean> => {
     const cleanEmail = email.toLowerCase().trim();
-    if (typeof window !== "undefined") {
-      localStorage.setItem("officex_subscription", "active");
-      sessionStorage.setItem("officex_subscription", "active");
-      localStorage.setItem("officex_owner_subscribed", "true");
-      sessionStorage.setItem("officex_owner_subscribed", "true");
-      localStorage.setItem("officex_subscription_status", "active");
-      sessionStorage.setItem("officex_subscription_status", "active");
-      localStorage.setItem("officex_rentroll_subscribed", "true");
-      sessionStorage.setItem("officex_rentroll_subscribed", "true");
-      localStorage.setItem("officex_subscription_plan", planId || "techpark");
-      sessionStorage.setItem("officex_subscription_plan", planId || "techpark");
-      localStorage.setItem("officex_selected_plan", planId || "techpark");
-      localStorage.setItem("officex_subscription_duration", String(durationMonths));
-      if (cleanEmail) {
-        localStorage.setItem(`officex_sub_${cleanEmail}`, "active");
-        sessionStorage.setItem(`officex_sub_${cleanEmail}`, "active");
-        document.cookie = `officex_sub_${encodeURIComponent(cleanEmail)}=active; path=/; max-age=2592000; SameSite=Lax`;
-      }
-      document.cookie = "officex_subscription=active; path=/; max-age=2592000; SameSite=Lax";
-      document.cookie = "officex_owner_subscribed=true; path=/; max-age=2592000; SameSite=Lax";
-      document.cookie = "officex_subscription_status=active; path=/; max-age=2592000; SameSite=Lax";
-      localStorage.setItem("officex_payment_id", paymentId);
-      localStorage.setItem("officex_order_id", `ORD_${paymentId}`);
-    }
-
-    // Call server to persist in PostgreSQL user_subscriptions table & system_kv_store
+    const rzpObj = typeof paymentInfo === "string" ? { paymentId: paymentInfo } : paymentInfo;
     try {
-      await fetch("/api/subscription/status", {
+      const subRes = await fetch("/api/subscription/status", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          email: cleanEmail || "active_user",
+          email: cleanEmail,
           coupon,
-          paymentId,
+          paymentId: rzpObj.paymentId,
+          razorpay_payment_id: rzpObj.paymentId,
+          razorpay_order_id: rzpObj.orderId,
+          razorpay_signature: rzpObj.signature,
           plan: planId || "techpark",
           plan_name: selectedPlan.name,
           duration_months: durationMonths,
@@ -262,8 +228,29 @@ export default function SubscriptionGate({
           subscribed_sqft: effectiveSqft,
         })
       });
+      const subJson = await subRes.json().catch(() => ({}));
+      if (!subRes.ok || !subJson.success) {
+        setPaymentToast(subJson.error || "Subscription verification failed.");
+        return false;
+      }
+      if (typeof window !== "undefined") {
+        localStorage.setItem("officex_subscription", "active");
+        sessionStorage.setItem("officex_subscription", "active");
+        localStorage.setItem("officex_owner_subscribed", "true");
+        localStorage.setItem("officex_subscription_status", "active");
+        localStorage.setItem("officex_rentroll_subscribed", "true");
+        localStorage.setItem("officex_subscription_plan", planId || "techpark");
+        localStorage.setItem("officex_selected_plan", planId || "techpark");
+        localStorage.setItem("officex_subscription_duration", String(durationMonths));
+        if (cleanEmail) {
+          localStorage.setItem(`officex_sub_${cleanEmail}`, "active");
+        }
+        localStorage.setItem("officex_payment_id", rzpObj.paymentId || "");
+      }
+      return true;
     } catch {
-      // Non-blocking
+      setPaymentToast("Failed to verify subscription on server.");
+      return false;
     }
   };
 
@@ -475,27 +462,26 @@ export default function SubscriptionGate({
       }
     }
 
-    // If 100% Discounted (RENTROLL12 / OFFICEX100) — Instant One-Click Free Activation
-    if (is100PercentDiscount) {
-      await persistSubscription(email, appliedCoupon || "RENTROLL12", `FREE_${appliedCoupon || "RENTROLL12"}_${Date.now()}`, selectedPlan.id);
+    // If 100% server-validated admin discount coupon applied — verify & activate on server
+    if (is100PercentDiscount && appliedCoupon) {
+      const ok = await persistSubscription(email, appliedCoupon, "", selectedPlan.id);
+      if (!ok) {
+        setIsPaymentProcessing(false);
+        return;
+      }
       if (typeof window !== "undefined") {
         sessionStorage.setItem("officex_session_active", "1");
         localStorage.setItem("officex_session_active", "1");
         sessionStorage.setItem("officex_user_email", email);
         localStorage.setItem("officex_user_email", email);
         localStorage.setItem("officex_subscribed_sqft", String(customSqft));
-        sessionStorage.setItem("officex_subscribed_sqft", String(customSqft));
         localStorage.setItem("officex_rentroll_onboarded", "true");
         localStorage.setItem("officex_onboarding_completed", "1");
-        sessionStorage.setItem("officex_onboarding_completed", "1");
-        document.cookie = "officex_onboarding_completed=1; path=/; max-age=2592000; SameSite=Lax";
-        document.cookie = "officex_auth=1; path=/; max-age=86400; SameSite=Lax";
-        document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
       }
       setIsLoggedIn(true);
       setIsSubscribed(true);
       setIsPaymentProcessing(false);
-      setPaymentToast(`🎉 100% Free Access to ${selectedPlan.name} Activated! Routing to workspace...`);
+      setPaymentToast(`Approved 100% discount applied for ${selectedPlan.name}. Routing to workspace...`);
       setTimeout(() => {
         const rk = normalizeRoleKey(
           getAuthCookie("officex_role_key") ||
@@ -526,23 +512,31 @@ export default function SubscriptionGate({
           plan_name: selectedPlan.name,
           plan_price: `INR ${selectedPlan.price}`,
           coupon: appliedCoupon || "none",
-          discount: "0%",
+          discount: `${totalDiscountPct}%`,
         },
         onSuccess: async (response) => {
-          await persistSubscription(email, appliedCoupon || "none", response.razorpay_payment_id, selectedPlan.id);
+          const ok = await persistSubscription(
+            email,
+            appliedCoupon || "none",
+            {
+              paymentId: response.razorpay_payment_id,
+              orderId: response.razorpay_order_id,
+              signature: response.razorpay_signature,
+            },
+            selectedPlan.id
+          );
+          if (!ok) {
+            setIsPaymentProcessing(false);
+            return;
+          }
           if (typeof window !== "undefined") {
             sessionStorage.setItem("officex_session_active", "1");
             localStorage.setItem("officex_session_active", "1");
             sessionStorage.setItem("officex_user_email", email);
             localStorage.setItem("officex_user_email", email);
             localStorage.setItem("officex_subscribed_sqft", String(customSqft));
-            sessionStorage.setItem("officex_subscribed_sqft", String(customSqft));
             localStorage.setItem("officex_rentroll_onboarded", "true");
             localStorage.setItem("officex_onboarding_completed", "1");
-            sessionStorage.setItem("officex_onboarding_completed", "1");
-            document.cookie = "officex_onboarding_completed=1; path=/; max-age=2592000; SameSite=Lax";
-            document.cookie = "officex_auth=1; path=/; max-age=86400; SameSite=Lax";
-            document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
           }
           setIsLoggedIn(true);
           setIsSubscribed(true);
@@ -721,9 +715,10 @@ export default function SubscriptionGate({
                       ? `${window.location.origin}/signup?context=rent-roll&role=owner&module=rent-roll&redirect=${encodeURIComponent(pathname || "/properties/rent-roll")}`
                       : "https://www.officex.pro/signup";
 
-                    if (is100PercentDiscount) {
-                      await persistSubscription(userEmail || "", appliedCoupon || "RENTROLL12", `FREE_${appliedCoupon || "RENTROLL12"}_${Date.now()}`, selectedPlan.id);
-                      setPaymentToast(`🎉 100% Free Lifetime Offer for ${selectedPlan.name} Activated! Redirecting to Google...`);
+                    if (is100PercentDiscount && appliedCoupon) {
+                      const ok = await persistSubscription(userEmail || "", appliedCoupon, "", selectedPlan.id);
+                      if (!ok) return;
+                      setPaymentToast(`Approved discount for ${selectedPlan.name} activated! Redirecting to Google...`);
                       setTimeout(async () => {
                         await supabase.auth.signInWithOAuth({
                           provider: "google",
@@ -742,7 +737,17 @@ export default function SubscriptionGate({
                       prefillEmail: userEmail,
                       notes: { portal: portalName, auth_provider: "google", plan_id: selectedPlan.id, plan_price: `INR ${selectedPlan.price}` },
                       onSuccess: async (response) => {
-                        await persistSubscription(userEmail || "", "none", response.razorpay_payment_id, selectedPlan.id);
+                        const ok = await persistSubscription(
+                          userEmail || "",
+                          appliedCoupon || "none",
+                          {
+                            paymentId: response.razorpay_payment_id,
+                            orderId: response.razorpay_order_id,
+                            signature: response.razorpay_signature,
+                          },
+                          selectedPlan.id
+                        );
+                        if (!ok) return;
                         setPaymentToast("Payment verified! Redirecting to Google to complete sign-in...");
                         setTimeout(async () => {
                           await supabase.auth.signInWithOAuth({
@@ -1244,7 +1249,7 @@ export default function SubscriptionGate({
       targetDashboard: "/dashboard/pm",
       description: "On-ground property manager keeping space schedules, lease clauses, security deposit balances, and day-to-day notices 100% compliant.",
       whatYouSee: [
-        "S-03 Today Task Queue: critical lease actions due today",
+        "Today Task Queue: critical lease actions due today",
         "Lease Escalation Calendar (90/60/30-day notice alerts)",
         "Missing Lease Deeds, Expired NOCs & Stamp Duty Gaps",
         "Holding Over occupants and upcoming lock-in expiry dates"

@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import Footer from "@/components/Footer";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { 
   FileCheck, 
   ShieldCheck, 
@@ -29,23 +30,37 @@ export default function CompliancePage() {
   const [propertiesList, setPropertiesList] = useState<any[]>([]);
 
   React.useEffect(() => {
-    fetch("/api/properties")
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
+    const authHeaders = getClientAuthHeaders();
+    Promise.all([
+      fetch("/api/properties", { headers: authHeaders }).then((res) => (res.ok ? res.json() : [])).catch(() => []),
+      fetch("/api/compliance/certificates", { headers: authHeaders }).then((res) => (res.ok ? res.json() : {})).catch(() => ({})),
+    ])
+      .then(([data, certJson]: [any, any]) => {
+        const props = Array.isArray(data) ? data : Array.isArray(data?.properties) ? data.properties : [];
+        const certs = Array.isArray(certJson?.certificates) ? certJson.certificates : [];
+        const healthScore = typeof certJson?.health?.score === "number" ? certJson.health.score : null;
+        if (props.length > 0) {
           setPropertiesList(
-            data.map((p: any) => ({
-              id: p.id,
-              name: p.name || p.property_name || "Commercial Asset",
-              location: p.city ? `${p.city}, ${p.state || ""}` : (p.address || "Portfolio Asset"),
-              fireNOC: "Valid till Dec 2026",
-              fireStatus: "Valid",
-              ocStatus: "Issued (Verified)",
-              liftLicense: "Renewed (Form A)",
-              pcbConsent: "Valid (CTO)",
-              esgRating: "LEED / IGBC Verified",
-              overallScore: 98,
-            }))
+            props.map((p: any) => {
+              const propCerts = certs.filter((c: any) => !c.propertyId || c.propertyId === p.id);
+              const findCert = (kw: string) => propCerts.find((c: any) => String(c.name || c.category || "").toLowerCase().includes(kw));
+              const fire = findCert("fire");
+              const oc = findCert("occupancy") || findCert("oc");
+              const lift = findCert("lift") || findCert("elevator");
+              const pcb = findCert("pcb") || findCert("pollution");
+              return {
+                id: p.id,
+                name: p.name || p.property_name || "Commercial Asset",
+                location: p.city ? `${p.city}, ${p.state || ""}` : (p.address || "Portfolio Asset"),
+                fireNOC: fire ? `${fire.expiryDate || fire.validTill || fire.status}` : "Not Uploaded",
+                fireStatus: fire?.status || "Pending",
+                ocStatus: oc ? `${oc.status || "Uploaded"}` : "Not Uploaded",
+                liftLicense: lift ? `${lift.status || "Uploaded"}` : "Not Uploaded",
+                pcbConsent: pcb ? `${pcb.status || "Uploaded"}` : "Not Uploaded",
+                esgRating: propCerts.length > 0 ? `${propCerts.length} Certs Tracked` : "Unverified",
+                overallScore: healthScore ?? (propCerts.length > 0 ? 100 : 0),
+              };
+            })
           );
         } else {
           setPropertiesList([]);
@@ -268,11 +283,31 @@ export default function CompliancePage() {
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
-            <button 
-              onClick={() => alert("Downloading OfficeX Statutory Fire NOC & Lift Audit Checklist PDF...")}
+            <button
+              type="button"
+              onClick={() => {
+                const headers = ["Property", "Location", "Fire NOC", "OC Status", "Lift License", "PCB Consent", "Compliance Score (%)"];
+                const rows = propertiesList.map((p) => [
+                  `"${String(p.name || "").replace(/"/g, '""')}"`,
+                  `"${String(p.location || "").replace(/"/g, '""')}"`,
+                  `"${p.fireNOC}"`,
+                  `"${p.ocStatus}"`,
+                  `"${p.liftLicense}"`,
+                  `"${p.pcbConsent}"`,
+                  String(p.overallScore),
+                ]);
+                const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+                const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `OfficeX_Statutory_Compliance_Checklist.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
               className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold transition-colors shadow-sm cursor-pointer flex items-center justify-center gap-2"
             >
-              <Download size={14} /> Statutory Checklist (PDF)
+              <Download size={14} /> Export Statutory Report (CSV)
             </button>
             <Link 
               href="/properties/compliance"

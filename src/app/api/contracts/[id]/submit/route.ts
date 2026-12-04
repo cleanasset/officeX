@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { contract, task } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql } from "drizzle-orm";
+import { contract, building, property, space, task } from "@/db/schema";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolvePropertyRightsForScope, resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { validateCsrf } from "@/lib/csrf";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 /**
  * RR-CONT-01, RR-CONT-13: Submit Contract for Approval
@@ -14,22 +16,47 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
     const { id } = await params;
 
-    const [existing] = await db
-      .select()
+    const [row] = await db
+      .select({ contract: contract, propertyId: property.id })
       .from(contract)
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
       .where(
         and(
           eq(contract.id, id),
-          eq(contract.org_id, auth.orgId),
+          auth.isSuperAdmin ? sql`1=1` : inArray(contract.org_id, allowedOrgIds),
           sql`${contract.deleted_at} IS NULL`
         )
       );
 
-    if (!existing) {
+    const existing = row?.contract;
+    if (!existing || (!auth.isSuperAdmin && !scope.canAccessPropertyRecord({ recordOrgId: existing.org_id, propertyId: row?.propertyId }))) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
+
+    const pmRights = resolvePropertyRightsForScope(scope, {
+      propertyId: row?.propertyId || null,
+      recordOrgId: existing.org_id,
+      isSuperAdmin: auth.isSuperAdmin,
+    });
+    if (pmRights?.leaseIssuance === "restricted") {
+      return NextResponse.json(
+        { error: "Restricted: Lease Agreement Issuance is disabled by the Property Owner." },
+        { status: 403 }
+      );
     }
 
     if (existing.approval_status === "submitted") {

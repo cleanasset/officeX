@@ -2,29 +2,21 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Users,
   ShieldCheck,
   QrCode,
-  CheckCircle2,
   ArrowRight,
   Clock,
   Lock,
-  ArrowUpRight,
   ChevronDown,
   Smartphone,
   DoorOpen,
   BellRing,
   Activity,
   Sparkles,
-  Flame,
-  Radio,
-  FileCheck2,
   RefreshCw,
-  Layers,
-  ChevronRight,
-  ExternalLink,
-  ShieldAlert
 } from "lucide-react";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
 import Footer from "@/components/Footer";
@@ -74,14 +66,12 @@ const DEFAULT_VISITS = [
 ];
 
 export default function VisitorsProductPage() {
-  // Default viewMode MUST BE overview (the landing page showcase), just like rent-roll
+  const router = useRouter();
   const [viewMode, setViewMode] = useState<"workspace" | "overview">("overview");
-  const [activeWorkspaceModule, setActiveWorkspaceModule] = useState<"visitors" | "compliance">("visitors");
   const [enquiryOpen, setEnquiryOpen] = useState(false);
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [subGateOpen, setSubGateOpen] = useState(false);
-  const [pendingModule, setPendingModule] = useState<"visitors" | "compliance">("visitors");
 
   // Live telemetry for preview card with instant high-fidelity fallback
   const [liveVisits, setLiveVisits] = useState<any[]>(DEFAULT_VISITS);
@@ -134,19 +124,23 @@ export default function VisitorsProductPage() {
 
     async function loadTelemetry() {
       try {
-        const res = await fetch("/api/vc/visitors");
+        const headers = getClientAuthHeaders();
+        const email = getClientUserEmail();
+        if (!email && !headers.Authorization) return;
+        const res = await fetch("/api/vc/visitors?status=inside", { headers });
         if (res.ok) {
-          const data = await res.json();
-          if (data.visitors && data.visitors.length > 0) {
+          const json = await res.json();
+          const list = Array.isArray(json.data) ? json.data : [];
+          if (list.length > 0) {
             setLiveVisits(
-              data.visitors.slice(0, 4).map((v: any) => ({
-                id: v.id,
-                visitorName: v.full_name || v.visitor_name,
-                passId: v.pass_code || `PASS-${v.id.slice(0, 4).toUpperCase()}`,
-                company: v.company_name || "Enterprise Guest",
-                hostName: v.host_name ? `${v.host_name} (${v.host_department || "Tenant"})` : "Facility Host",
-                status: v.status || "checked_in",
-                zone: v.access_zone || "Main Lobby Speed-Gate",
+              list.slice(0, 4).map((v: any) => ({
+                id: v.visitId || v.id,
+                visitorName: v.name || "Guest",
+                passId: v.passNumber || `PASS-${String(v.visitId || "").slice(0, 6).toUpperCase()}`,
+                company: v.company || "Enterprise Guest",
+                hostName: v.hostName ? `${v.hostName} (${v.tenantName || "Office"})` : "Facility Host",
+                status: v.isOverstay ? "overstay" : (v.status || "checked_in"),
+                zone: v.floor || v.zoneId || "Main Lobby Speed-Gate",
               }))
             );
           }
@@ -160,12 +154,10 @@ export default function VisitorsProductPage() {
     loadTelemetry();
   }, []);
 
-  const handleOpenWorkspace = (module: "visitors" | "compliance" = "visitors") => {
-    setActiveWorkspaceModule(module);
+  const handleOpenWorkspace = () => {
     if (isSubscribed) {
-      setViewMode("workspace");
+      router.push("/vc/visitors");
     } else {
-      setPendingModule(module);
       setSubGateOpen(true);
     }
   };
@@ -220,68 +212,8 @@ export default function VisitorsProductPage() {
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] font-sans flex flex-col antialiased selection:bg-[#0D7B6C] selection:text-white">
       <MarketingHeader activePath="/operate/visitors" />
 
-      {/* ── Top Navigation & Enterprise Module Switcher Bar ── */}
-      <div className="border-b border-slate-200/80 bg-white/95 backdrop-blur-md px-4 sm:px-6 lg:px-8 py-3 sticky top-0 z-30 shadow-2xs">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3">
-          {/* Breadcrumb & Live Gate Telemetry Status */}
-          <div className="flex items-center gap-2.5 text-xs text-slate-500 font-medium">
-            <Link href="/operate" className="text-slate-500 hover:text-slate-800 transition-colors">
-              Operate
-            </Link>
-            <span className="text-slate-300">/</span>
-            <span className="text-slate-900 font-bold">Visitor Management</span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-bold border border-emerald-200 ml-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              Speed-Gates Active
-            </span>
-          </div>
-
-          {/* Module Switcher & Console Launch */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Active: Visitor Management */}
-            <span className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-[#0D7B6C] text-white shadow-xs">
-              <Users size={13} />
-              <span>Visitor Management</span>
-            </span>
-
-            {/* Switch to Statutory Compliance */}
-            <Link
-              href="/operate/compliance"
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-slate-100 text-slate-700 hover:text-slate-900 hover:bg-slate-200 border border-slate-200"
-            >
-              <ShieldCheck size={13} />
-              <span>Statutory Compliance</span>
-            </Link>
-
-            {/* Interactive Workspace Toggle */}
-            <button
-              type="button"
-              onClick={() => {
-                if (viewMode === "workspace") {
-                  setViewMode("overview");
-                } else {
-                  handleOpenWorkspace("visitors");
-                }
-              }}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-white text-slate-700 hover:text-slate-900 border border-slate-200 cursor-pointer shadow-2xs hover:bg-slate-50"
-            >
-              <Layers size={13} />
-              <span>{viewMode === "workspace" ? "Overview & Features" : "Live Speed-Gate Console"}</span>
-            </button>
-
-            {/* Pricing Link */}
-            <Link
-              href="/operate/pricing?mode=standalone&module=visitor"
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
-            >
-              <span>Pricing →</span>
-            </Link>
-          </div>
-        </div>
-      </div>
-
       {/* ═══════════════════════════════════════════════════════════════
-          MODE A: LIVE OPERATIONAL SAAS WORKSPACE (VC-01..15 + CM-01..16)
+          MODE A: LIVE OPERATIONAL SAAS WORKSPACE
           ═══════════════════════════════════════════════════════════════ */}
       {viewMode === "workspace" && (
         <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-8 animate-in fade-in duration-200">
@@ -298,7 +230,7 @@ export default function VisitorsProductPage() {
                 Live Visitor &amp; Turnstile Console Gated
               </h2>
               <p className="text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-                Access to live optical speed-gates, WhatsApp QR pass issuance, and statutory compliance radars requires an active commercial subscription.
+                Access to live optical speed-gates, WhatsApp QR pass issuance, and host arrival alerts requires an active commercial subscription.
               </p>
               <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
                 <button
@@ -314,17 +246,33 @@ export default function VisitorsProductPage() {
                   onClick={() => setViewMode("overview")}
                   className="px-5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-all cursor-pointer"
                 >
-                  Back to Showcase
+                  Back to Overview
                 </button>
               </div>
             </div>
           ) : (
-            <>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("overview")}
+                  className="text-xs font-bold text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                >
+                  ← Back to Visitor Overview
+                </button>
+                <Link
+                  href="/vc/visitors"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0D7B6C] hover:text-[#0A6357]"
+                >
+                  <span>Open Full Visitor Console</span>
+                  <ArrowRight size={13} />
+                </Link>
+              </div>
               <VisitorManagementConsole
                 portalRole="security"
-                defaultProperty="Devasya Gold - Commercial Tower"
+                defaultProperty="Organization Facility"
               />
-            </>
+            </div>
           )}
         </div>
       )}
@@ -360,7 +308,7 @@ export default function VisitorsProductPage() {
                   <div className="flex flex-wrap items-center gap-3.5 mb-8 w-full sm:w-auto">
                     <button
                       type="button"
-                      onClick={() => handleOpenWorkspace("visitors")}
+                      onClick={() => handleOpenWorkspace()}
                       className="px-6 py-3.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm transition-all shadow-md shadow-[#0D7B6C]/25 hover:shadow-lg hover:scale-102 flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto group"
                     >
                       {isSubscribed ? <Sparkles size={16} /> : <Lock size={16} />}
@@ -370,7 +318,7 @@ export default function VisitorsProductPage() {
                     {!isSubscribed && (
                       <button
                         type="button"
-                        onClick={() => handleOpenWorkspace("visitors")}
+                        onClick={() => handleOpenWorkspace()}
                         className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
                       >
                         <Sparkles size={15} className="text-[#0D7B6C]" />
@@ -455,7 +403,7 @@ export default function VisitorsProductPage() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => handleOpenWorkspace("visitors")}
+                        onClick={() => handleOpenWorkspace()}
                         className="text-[#0D7B6C] hover:text-[#0A6357] font-bold flex items-center gap-1 cursor-pointer"
                       >
                         <span>Open Interactive Console</span>
@@ -547,7 +495,7 @@ export default function VisitorsProductPage() {
               <div className="flex flex-wrap items-center justify-center gap-3.5">
                 <button
                   type="button"
-                  onClick={() => handleOpenWorkspace("visitors")}
+                  onClick={() => handleOpenWorkspace()}
                   className="px-7 py-3.5 bg-white text-[#0D7B6C] hover:bg-slate-100 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition-all cursor-pointer flex items-center gap-2"
                 >
                   {isSubscribed ? <Sparkles size={16} /> : <Lock size={16} />}
@@ -590,9 +538,9 @@ export default function VisitorsProductPage() {
         onSuccess={() => {
           setIsSubscribed(true);
           setSubGateOpen(false);
-          setViewMode("workspace");
+          router.push("/vc/visitors");
         }}
-        moduleName={pendingModule === "compliance" ? "Statutory Compliance Radar" : "Touchless Visitor Flow Console"}
+        moduleName="Touchless Visitor Flow Console"
       />
     </div>
   );

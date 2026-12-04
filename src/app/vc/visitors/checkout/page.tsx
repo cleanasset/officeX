@@ -1,26 +1,99 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   LogOut,
   Search,
   CheckCircle2,
-  Clock,
-  AlertTriangle,
   QrCode,
-  ShieldCheck,
+  AlertCircle,
+  Loader2,
+  UserCheck,
+  ShieldAlert,
 } from "lucide-react";
 
 export default function VisitorCheckoutPage() {
   const [passInput, setPassInput] = useState("");
   const [checkoutNotes, setCheckoutNotes] = useState("");
   const [badgeReturned, setBadgeReturned] = useState(true);
-  const [checkoutSuccess, setCheckoutSuccess] = useState(false);
+  const [isManualOverride, setIsManualOverride] = useState(false);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [matchedVisit, setMatchedVisit] = useState<any>(null);
+  const [checkoutResult, setCheckoutResult] = useState<any>(null);
 
-  const handleCheckout = (e: React.FormEvent) => {
+  const handleLookup = async () => {
+    if (!passInput.trim()) return;
+    setLookingUp(true);
+    setErrorMsg("");
+    setMatchedVisit(null);
+    try {
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const res = await fetch(
+        `/api/vc/visitors/verify?query=${encodeURIComponent(passInput.trim())}${org ? `&orgId=${encodeURIComponent(org)}` : ""}`,
+        { headers: getClientAuthHeaders() }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setErrorMsg(json.message || "No active visitor pass found for this query");
+        return;
+      }
+      setMatchedVisit(json.data);
+    } catch {
+      setErrorMsg("Network error looking up visitor pass");
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const passParam = params.get("pass");
+      if (passParam) {
+        setPassInput(passParam);
+      }
+    }
+  }, []);
+
+  const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCheckoutSuccess(true);
+    if (!passInput.trim() && !matchedVisit?.visitId) return;
+    if (isManualOverride && !checkoutNotes.trim()) {
+      setErrorMsg("Override reason is mandatory when performing a manual security checkout.");
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMsg("");
+    try {
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const res = await fetch("/api/vc/visitors/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          orgId: org || undefined,
+          visitId: matchedVisit?.visitId || undefined,
+          query: matchedVisit?.visitId ? undefined : passInput.trim(),
+          checkoutNotes: checkoutNotes.trim() || undefined,
+          badgeReturned,
+          isManualOverride,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setErrorMsg(json.message || "Failed to process checkout");
+        return;
+      }
+      setCheckoutResult(json.data);
+    } catch {
+      setErrorMsg("Network error processing checkout");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -30,33 +103,77 @@ export default function VisitorCheckoutPage() {
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Link href="/vc/dashboard" className="hover:text-blue-400">Dashboard</Link>
             <span>/</span>
-            <span className="text-blue-400 font-bold">Checkout Desk (VC-09)</span>
+            <span className="text-blue-400 font-bold">Checkout Desk</span>
           </div>
-          <h1 className="text-2xl font-black text-white mt-1">Visitor Checkout & Pass Return</h1>
+          <h1 className="text-2xl font-black text-white mt-1">Visitor Checkout &amp; Pass Return</h1>
           <p className="text-xs text-slate-400">
             Record visitor exit, recover physical RFID badges, or log manual security overrides.
           </p>
         </div>
+
+        <Link
+          href="/vc/visitors/live"
+          className="px-3.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white text-xs font-semibold"
+        >
+          View Live Inside
+        </Link>
       </div>
 
-      {!checkoutSuccess ? (
+      {errorMsg && (
+        <div className="p-3.5 rounded-2xl bg-red-950/70 border border-red-500/40 text-red-200 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {!checkoutResult ? (
         <form onSubmit={handleCheckout} className="p-6 sm:p-8 rounded-3xl bg-slate-900/80 border border-slate-800 shadow-xl space-y-4">
           <div>
             <label className="text-xs font-semibold text-slate-300 block mb-1">
               Scan Exit QR or Enter Pass # / Mobile
             </label>
-            <div className="relative">
-              <QrCode className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                required
-                placeholder="e.g. PASS-2026-0891"
-                value={passInput}
-                onChange={(e) => setPassInput(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono tracking-wider"
-              />
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <QrCode className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. PASS-891024-A1B2 or +91 98201 11223"
+                  value={passInput}
+                  onChange={(e) => {
+                    setPassInput(e.target.value);
+                    setMatchedVisit(null);
+                  }}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono tracking-wider"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleLookup}
+                disabled={lookingUp || !passInput.trim()}
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700 disabled:opacity-50"
+              >
+                {lookingUp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                <span>Find</span>
+              </button>
             </div>
           </div>
+
+          {matchedVisit && (
+            <div className="p-4 rounded-2xl bg-slate-950 border border-blue-500/30 text-xs space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-white text-sm flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-blue-400" />
+                  <span>{matchedVisit.name}</span>
+                </span>
+                <span className="font-mono text-blue-400 font-bold">{matchedVisit.passNumber}</span>
+              </div>
+              <div className="text-slate-400">
+                {matchedVisit.company || "Individual"} • Host: <strong className="text-slate-200">{matchedVisit.hostName}</strong> • Status:{" "}
+                <strong className="uppercase text-emerald-400">{matchedVisit.status?.replace("_", " ")}</strong>
+              </div>
+            </div>
+          )}
 
           <label className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer text-xs">
             <span className="font-semibold text-white">Physical Access Card / Badge Deposited</span>
@@ -68,13 +185,27 @@ export default function VisitorCheckoutPage() {
             />
           </label>
 
+          <label className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer text-xs">
+            <span className="font-semibold text-amber-300 flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4" />
+              <span>Manual Security Override (requires audit reason)</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={isManualOverride}
+              onChange={(e) => setIsManualOverride(e.target.checked)}
+              className="w-4 h-4 accent-amber-500 rounded"
+            />
+          </label>
+
           <div>
             <label className="text-xs font-semibold text-slate-300 block mb-1">
-              Checkout Notes / Security Override Reason
+              Checkout Notes {isManualOverride ? "* (Required for override)" : "(Optional)"}
             </label>
             <textarea
               rows={2}
-              placeholder="e.g. Regular meeting concluded. Escorted by host to lobby."
+              required={isManualOverride}
+              placeholder="e.g. Regular meeting concluded, or Security override: guest forgot to tap out at turnstile."
               value={checkoutNotes}
               onChange={(e) => setCheckoutNotes(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
@@ -83,10 +214,11 @@ export default function VisitorCheckoutPage() {
 
           <button
             type="submit"
-            className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-600/30 flex items-center justify-center gap-2"
+            disabled={submitting}
+            className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-600/30 flex items-center justify-center gap-2 disabled:opacity-50"
           >
-            <LogOut className="w-4 h-4" />
-            <span>Confirm Exit & Close Visit Pass</span>
+            {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogOut className="w-4 h-4" />}
+            <span>{submitting ? "Processing Exit..." : "Confirm Exit & Close Visit Pass"}</span>
           </button>
         </form>
       ) : (
@@ -96,17 +228,21 @@ export default function VisitorCheckoutPage() {
           </div>
           <h2 className="text-2xl font-black text-white">Checkout Successfully Logged!</h2>
           <p className="text-xs text-slate-400">
-            Pass {passInput || "PASS-2026-0891"} has been deactivated. Turnstile access closed.
+            Pass <span className="font-mono text-white">{checkoutResult.passNumber || passInput}</span> has been{" "}
+            {checkoutResult.badgeReturned ? "returned & deactivated" : "closed"}. Exit timestamp:{" "}
+            {new Date(checkoutResult.checkoutAt).toLocaleTimeString("en-IN")}.
           </p>
 
           <button
             type="button"
             onClick={() => {
-              setCheckoutSuccess(false);
+              setCheckoutResult(null);
+              setMatchedVisit(null);
               setPassInput("");
               setCheckoutNotes("");
+              setIsManualOverride(false);
             }}
-            className="px-5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold"
+            className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
           >
             Process Next Checkout
           </button>

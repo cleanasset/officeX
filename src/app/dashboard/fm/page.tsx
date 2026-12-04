@@ -445,7 +445,7 @@ export default function FacilityManagerDashboardPage() {
         <div className="flex items-center justify-between mb-4">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              CAM Cost Pools & Expense Tracking (§5.11 / Table 4.8)
+              CAM Cost Pools & Expense Tracking
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
               Service charges cost allocation bases (Chargeable Area vs Seat Proportion).
@@ -481,7 +481,7 @@ export default function FacilityManagerDashboardPage() {
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
                 <Gauge size={20} className="text-cyan-600" />
-                <span>Log Bulk Sub-Meter Readings (§5.11)</span>
+                <span>Log Bulk Sub-Meter Readings</span>
               </h3>
               <button
                 onClick={() => setMeterModalOpen(false)}

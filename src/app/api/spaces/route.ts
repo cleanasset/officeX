@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { space, building, property } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc, inArray } from "drizzle-orm";
@@ -84,15 +85,19 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot create spaces" }, { status: 403 });
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to create spaces" }, { status: 403 });
     }
 
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
     const VALID_SPACE_TYPES = ["entire_building", "floor", "wing", "suite", "cabin", "desk", "parking"];
@@ -118,10 +123,47 @@ export async function POST(req: Request) {
       const randomSuffix = Math.floor(1000 + Math.random() * 9000);
       const spaceCode = item.space_code || `SP-${Date.now().toString().slice(-4)}-${i + 1}`;
 
+      let resolvedOrgId = auth.orgId;
+      if (item.building_id) {
+        const [bldCheck] = await db
+          .select({
+            id: building.id,
+            org_id: building.org_id,
+            property_id: property.id,
+            source_row_id: property.source_row_id,
+            bldArea: building.total_area_sqft,
+            propArea: property.total_leasable_area_sqft,
+          })
+          .from(building)
+          .leftJoin(property, eq(building.property_id, property.id))
+          .where(and(eq(building.id, item.building_id), sql`${building.deleted_at} IS NULL`))
+          .limit(1);
+
+        if (!bldCheck) {
+          return NextResponse.json({ error: `Parent building not found for space "${spaceName}"` }, { status: 404 });
+        }
+        const allowedBld =
+          auth.isSuperAdmin ||
+          scope.canAccessPropertyRecord({
+            recordOrgId: bldCheck.org_id,
+            propertyId: bldCheck.property_id,
+            floorName: item.floor_name || item.floor_label,
+            spaceName,
+          });
+        if (!allowedBld) {
+          return NextResponse.json({ error: "Forbidden: Cross-organization building access denied" }, { status: 403 });
+        }
+        resolvedOrgId = bldCheck.org_id;
+      }
+
+      if (item.org_id && item.org_id !== resolvedOrgId && !auth.isSuperAdmin && !scope.authorizedOrgIds.includes(item.org_id)) {
+        return NextResponse.json({ error: "Forbidden: Cross-organization space creation denied" }, { status: 403 });
+      }
+
       const payload = {
         ...item,
-        org_id: item.org_id || auth.orgId,
-        client_account_id: item.client_account_id || auth.clientAccountId,
+        org_id: resolvedOrgId,
+        client_account_id: auth.isSuperAdmin ? (item.client_account_id || auth.clientAccountId) : auth.clientAccountId,
         building_id: item.building_id,
         space_code: spaceCode,
         space_name: spaceName,

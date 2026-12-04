@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice, occupant } from "@/db/rent-roll-schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import {
   getSiblingOccupantIds,
@@ -118,7 +119,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const todayStr = new Date().toISOString().split("T")[0];
+    const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     let todayAmount = 0;
     let totalUnallocated = 0;
     let needsAttentionCount = 0;
@@ -133,21 +134,26 @@ export async function GET(req: NextRequest) {
       }
       totalUnallocated += unallocated;
 
+      const isPendingUtr = !p.is_matched && (p.notes || "").includes("[PENDING_UTR_APPROVAL");
+      const isReversed = p.payment_status === "reversed";
+
       const hasAttention =
-        unallocated > 0.01 ||
-        (p.payment_mode === "cheque" && !p.is_matched) ||
-        p.payment_status === "received";
+        isPendingUtr ||
+        (!isReversed && (unallocated > 0.01 || (p.payment_mode === "cheque" && !p.is_matched) || p.payment_status === "received"));
 
       if (hasAttention) {
         needsAttentionCount++;
       }
 
-      const displayStatus =
-        unallocated <= 0.01
-          ? "allocated"
-          : allocated > 0.01
-          ? "partial"
-          : "unallocated";
+      const displayStatus = isPendingUtr
+        ? "pending_verification"
+        : isReversed
+        ? "reversed"
+        : unallocated <= 0.01
+        ? "allocated"
+        : allocated > 0.01
+        ? "partially_allocated"
+        : "unallocated";
 
       return {
         id: p.id,
@@ -164,6 +170,7 @@ export async function GET(req: NextRequest) {
         reference_number: p.payment_ref,
         payment_ref: p.payment_ref,
         payment_status: p.payment_status,
+        pending_verification: isPendingUtr,
         status: displayStatus,
         is_matched: p.is_matched,
         cheque_number: p.cheque_number,
@@ -196,6 +203,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -270,7 +280,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const todayStr = new Date().toISOString().split("T")[0];
+    const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     const todayCompact = todayStr.replace(/-/g, "");
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
     const paymentCode = `PAY-${todayCompact}-${randomSuffix}`;
@@ -372,18 +382,25 @@ export async function POST(req: NextRequest) {
 
         createdAllocations.push(newAlloc);
 
-        // Update invoice amount_paid and balance_due
+        // Update invoice amount_paid and balance_due respecting TDS (net_payable) & credit adjustments
         const currentPaid = parseFloat(inv.amount_paid || "0");
         const grossTotal = parseFloat(inv.gross_total || "0");
-        const newPaid = currentPaid + allocAmt;
-        const newBalance = Math.max(0, grossTotal - newPaid);
+        const tdsDeducted = parseFloat(inv.tds_deducted || "0");
+        const netCollectible =
+          inv.net_payable != null && parseFloat(inv.net_payable) > 0
+            ? parseFloat(inv.net_payable)
+            : Math.max(0, grossTotal - tdsDeducted);
+        const currentBalance =
+          inv.balance_due != null ? parseFloat(inv.balance_due) : netCollectible;
+        const newPaid = Math.round((currentPaid + allocAmt) * 100) / 100;
+        const newBalance = Math.max(0, Math.round((currentBalance - allocAmt) * 100) / 100);
         const newStatus = newBalance <= 0.01 ? "paid" : "partially_paid";
 
         await db
           .update(invoice)
           .set({
-            amount_paid: String(newPaid),
-            balance_due: String(newBalance),
+            amount_paid: newPaid.toFixed(2),
+            balance_due: newBalance.toFixed(2),
             status: newStatus,
             updated_at: new Date(),
           })

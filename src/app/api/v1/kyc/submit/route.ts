@@ -1,11 +1,26 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { kycCases } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const body = await req.json();
-    const { organizationId, userId, declarationAccepted = true, role = "OWNER" } = body;
+    const { declarationAccepted = true, role = "OWNER" } = body;
+    const organizationId = auth.isSuperAdmin && body.organizationId ? String(body.organizationId) : auth.orgId;
+    const userId = auth.userId;
 
     if (!organizationId) {
       return NextResponse.json({ error: "organizationId is mandatory." }, { status: 400 });

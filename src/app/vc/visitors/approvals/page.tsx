@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -27,7 +29,7 @@ export default function VisitorApprovalQueuePage() {
     setLoading(true);
     try {
       const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/visitors/approvals?orgId=${encodeURIComponent(org)}`);
+      const res = await fetch(`/api/vc/visitors/approvals?orgId=${encodeURIComponent(org)}`, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setApprovals(json.data);
@@ -48,7 +50,7 @@ export default function VisitorApprovalQueuePage() {
     try {
       const res = await fetch("/api/vc/visitors/approvals", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           visitId,
           decision,
@@ -86,7 +88,7 @@ export default function VisitorApprovalQueuePage() {
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Link href="/vc/dashboard" className="hover:text-blue-400">Dashboard</Link>
             <span>/</span>
-            <span className="text-amber-400 font-bold">Approval Queue (VC-03)</span>
+            <span className="text-amber-400 font-bold">Approval Queue</span>
           </div>
           <h1 className="text-2xl font-black text-white mt-1">Host & Security Approvals</h1>
           <p className="text-xs text-slate-400">

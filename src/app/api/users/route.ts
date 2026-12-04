@@ -1,6 +1,7 @@
 import { db } from "@/db";
 import { users, auditLogs } from "@/db/schema";
 import { NextResponse } from 'next/server';
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 export const revalidate = 0;
@@ -12,8 +13,8 @@ export async function GET(request: Request) {
     }
 
     const auth = getAuthContext(request);
-    if (!auth.isSuperAdmin && auth.role !== "super_admin" && auth.role !== "org_admin") {
-      return NextResponse.json({ error: "Access denied. Administrator privileges required." }, { status: 403 });
+    if (!auth.isSuperAdmin && auth.role !== "super_admin") {
+      return NextResponse.json({ error: "Access denied. Super Administrator privileges required." }, { status: 403 });
     }
 
     // Exclude passwordHash and sensitive credentials completely
@@ -36,13 +37,16 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(request);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(request)) {
       return NextResponse.json({ error: "Authentication required to provision users." }, { status: 401 });
     }
 
     const auth = getAuthContext(request);
-    if (!auth.isSuperAdmin && auth.role !== "super_admin" && auth.role !== "org_admin") {
-      return NextResponse.json({ error: "Access denied. Administrator privileges required." }, { status: 403 });
+    if (!auth.isSuperAdmin && auth.role !== "super_admin") {
+      return NextResponse.json({ error: "Access denied. Super Administrator privileges required." }, { status: 403 });
     }
 
     const { email, fullName, role, password } = await request.json();

@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { deal, space, occupant } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
 import { eq, and, sql, desc, or, ilike } from "drizzle-orm";
 
 /**
@@ -10,6 +11,9 @@ import { eq, and, sql, desc, or, ilike } from "drizzle-orm";
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
     const stage = searchParams.get("stage");
@@ -52,13 +56,20 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const body = await req.json();
 
     const payload = {
       ...body,
-      org_id: body.org_id || auth.orgId,
-      client_account_id: body.client_account_id || auth.clientAccountId,
+      org_id: auth.isSuperAdmin && body.org_id ? body.org_id : auth.orgId,
+      client_account_id: (auth.isSuperAdmin ? body.client_account_id : null) || auth.clientAccountId,
       deal_code: body.deal_code,
       deal_name: body.deal_name,
       deal_stage: body.deal_stage || "lead",

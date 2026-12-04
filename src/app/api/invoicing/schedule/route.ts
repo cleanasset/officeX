@@ -1,26 +1,41 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { addMonthsYmd, getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+import { eq, and, inArray, sql } from "drizzle-orm";
 
 /**
  * GET /api/invoicing/schedule — Invoicing cycle schedule & approval queue counts (§RR-FIN-01, §S-05)
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
-    // Calculate next billing run date (1st of next month)
-    const now = new Date();
-    const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-    const nextBillingDate = nextMonth.toISOString().split("T")[0];
+    const scope = await resolveWorkspaceDelegationScope(auth);
 
-    const todayStr = now.toISOString().split("T")[0];
+    // Calculate next billing run date in IST (1st of next calendar month)
+    const todayStr = getTodayYmdIst();
+    const nextBillingDate = addMonthsYmd(`${todayStr.slice(0, 7)}-01`, 1);
 
-    // Query status counts
-    const invoices = await db
+    const orgCondition = auth.isSuperAdmin
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(invoice.org_id, scope.authorizedOrgIds)
+        : eq(invoice.org_id, auth.orgId);
+
+    // Query status counts strictly for accessible orgs/records
+    const rawInvoices = await db
       .select({
+        org_id: invoice.org_id,
+        property_id: invoice.property_id,
         status: invoice.status,
         due_date: invoice.due_date,
         balance_due: invoice.balance_due,
@@ -28,10 +43,20 @@ export async function GET(req: Request) {
       .from(invoice)
       .where(
         and(
-          eq(invoice.org_id, auth.orgId),
-          auth.isPortfolioRole ? undefined : (auth.clientAccountId ? eq(invoice.client_account_id, auth.clientAccountId) : undefined)
+          orgCondition,
+          !scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId
+            ? eq(invoice.client_account_id, auth.clientAccountId)
+            : undefined
         )
       );
+
+    const invoices = rawInvoices.filter((inv) =>
+      auth.isSuperAdmin ||
+      scope.canAccessPropertyRecord({
+        recordOrgId: inv.org_id,
+        propertyId: inv.property_id,
+      })
+    );
 
     let draftCount = 0;
     let approvedCount = 0;

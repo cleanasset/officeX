@@ -27,14 +27,24 @@ export async function POST(request: Request) {
     const { membership_id, workspace_url = '/properties', role = 'Commercial Member', org_name } = body;
 
     const session = extractVerifiedSession(request);
+    if (!session.authenticated || !session.signed || !session.email) {
+      return NextResponse.json(
+        { error: 'Unauthorized: Valid signed session required to switch workspace context.' },
+        { status: 401 }
+      );
+    }
+
+    const rawPathInput = typeof workspace_url === 'string' && workspace_url.startsWith('/') && !workspace_url.startsWith('//')
+      ? workspace_url
+      : '/properties';
     const wantsTenantPortal =
-      workspace_url.startsWith('/portal') || String(role).toLowerCase().includes('tenant');
+      rawPathInput.startsWith('/portal') || String(role).toLowerCase().includes('tenant');
 
     let safeRole = role;
     let safeRoleKey = wantsTenantPortal ? 'tenant' : 'owner';
-    let safeWorkspace = workspace_url;
+    let safeWorkspace = rawPathInput;
     let occupantIdToSet: string | null = null;
-    let isSuperAdmin = Boolean(session.isSuperAdmin);
+    const isSuperAdmin = Boolean(session.isSuperAdmin && MASTER_ADMIN_EMAILS.has(session.email.toLowerCase()));
 
     if (wantsTenantPortal) {
       if (!session.authenticated || !session.email) {
@@ -63,10 +73,8 @@ export async function POST(request: Request) {
       } catch {
         occupantIdToSet = access.primaryOccupant?.id || null;
       }
-    } else if (session.authenticated && session.email) {
+    } else {
       const access = await resolveTenantPortalAccess(session.email);
-      const cleanEmail = session.email.trim().toLowerCase();
-      isSuperAdmin = Boolean(session.isSuperAdmin || MASTER_ADMIN_EMAILS.has(cleanEmail));
 
       const normalizedDbRole =
         access.dbUserRole === 'tenant_admin' && !access.isPureTenant ? 'owner' : access.dbUserRole;
@@ -76,7 +84,7 @@ export async function POST(request: Request) {
         ? roleKeyForPgRole(normalizedDbRole)
         : normalizeRoleKey(session.roleKey || 'owner');
 
-      const reqPath = String(workspace_url || '').split('?')[0];
+      const reqPath = String(rawPathInput || '').split('?')[0];
       const reqRoleLower = String(role || '').toLowerCase();
 
       let requestedRoleKey = dbRoleKey;
@@ -110,7 +118,7 @@ export async function POST(request: Request) {
         safeRoleKey = dbRoleKey === 'super_admin' ? 'owner' : dbRoleKey;
         safeWorkspace = getRoleHomeDashboard(safeRoleKey);
       } else {
-        safeRoleKey = requestedRoleKey;
+        safeRoleKey = requestedRoleKey === 'super_admin' && !isSuperAdmin ? 'owner' : requestedRoleKey;
       }
     }
 
@@ -124,43 +132,13 @@ export async function POST(request: Request) {
       occupant_id: occupantIdToSet,
     });
 
-    if (session.authenticated && session.email) {
-      applyAuthenticatedSessionCookies(response, {
-        email: session.email,
-        userRole: safeRole,
-        roleKey: safeRoleKey,
-        isSuperAdmin,
-        occupantId: occupantIdToSet,
-      });
-    } else {
-      const isProd = process.env.NODE_ENV === 'production';
-
-      response.cookies.set('officex_user_role', safeRole, {
-        path: '/',
-        httpOnly: false,
-        secure: isProd,
-        sameSite: 'lax',
-        maxAge: 86400 * 7
-      });
-
-      response.cookies.set('officex_role_key', safeRoleKey, {
-        path: '/',
-        httpOnly: false,
-        secure: isProd,
-        sameSite: 'lax',
-        maxAge: 86400 * 7
-      });
-
-      if (occupantIdToSet) {
-        response.cookies.set('officex_tenant_occupant_id', encodeURIComponent(occupantIdToSet), {
-          path: '/',
-          httpOnly: false,
-          secure: isProd,
-          sameSite: 'lax',
-          maxAge: 86400 * 7
-        });
-      }
-    }
+    applyAuthenticatedSessionCookies(response, {
+      email: session.email,
+      userRole: safeRole,
+      roleKey: safeRoleKey,
+      isSuperAdmin,
+      occupantId: occupantIdToSet,
+    });
 
     const isProd = process.env.NODE_ENV === 'production';
     response.cookies.set('officex_dashboard', safeWorkspace, {

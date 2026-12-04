@@ -1124,7 +1124,7 @@ function DelegationContent() {
                   {step === 3 && (
                     <div className="space-y-3">
                       <p className="text-xs text-slate-500 mb-2">
-                        Select operational services delegated under this management mandate (§S-56):
+                        Select operational services delegated under this management mandate:
                       </p>
                       {[
                         { key: "rent_collection", label: "Rent Billing & Invoicing", sub: "Generate monthly invoices and follow up with tenants" },
@@ -1161,7 +1161,7 @@ function DelegationContent() {
                     <div className="space-y-4">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Tenant Settlement Model (§OI-6)
+                          Tenant Settlement Model
                         </label>
                         <div className="space-y-2">
                           <label className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer ${
@@ -1192,7 +1192,7 @@ function DelegationContent() {
                             />
                             <div>
                               <p className="text-xs font-bold text-slate-900">FM Operator Collects & Remits</p>
-                              <p className="text-[11px] text-slate-500">FM company collects collections into escrow and issues Owner Statements (S-55) on day 10.</p>
+                              <p className="text-[11px] text-slate-500">FM company collects collections into escrow and issues Owner Statements on day 10.</p>
                             </div>
                           </label>
                         </div>

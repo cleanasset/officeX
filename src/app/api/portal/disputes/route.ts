@@ -3,11 +3,16 @@ import { db } from "@/db";
 import { dispute, invoice } from "@/db/rent-roll-schema";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
 import { authorizePortalMutation, resolvePortalOccupant } from "@/lib/rent-roll/portal-occupant";
+import { notifyPartiesOnDisputeRaised } from "@/lib/rent-roll/dispute-notifications";
+import { validateCsrf } from "@/lib/csrf";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
+    if (!auth.isAuthenticated) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const { searchParams } = new URL(req.url);
     const requestedOccupantId = searchParams.get("occupant_id");
 
@@ -73,17 +78,24 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
     const auth = getAuthContext(req);
+    if (!auth.isAuthenticated) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const body = await req.json();
-    const { invoice_id, reason_code, description, disputed_amount, occupant_id } = body;
+    const { invoice_id, reason_code, description, disputed_amount, occupant_id, attachment_name } = body;
 
     if (!invoice_id || !reason_code) {
       return NextResponse.json({ error: "Invoice ID and reason code are required" }, { status: 400 });
     }
 
-    if (!description || description.trim().length < 20) {
+    if (!description || description.trim().length < 5) {
       return NextResponse.json(
-        { error: "Description must be at least 20 characters detailing the discrepancy (§T-05)." },
+        { error: "Please enter at least 5 characters explaining the billing discrepancy." },
         { status: 400 }
       );
     }
@@ -115,6 +127,10 @@ export async function POST(req: NextRequest) {
     else if (reason_code.includes("service")) typeEnum = "service_issue";
     else if (reason_code.includes("tax")) typeEnum = "tax_mismatch";
 
+    const responseNotes: string[] = [];
+    if (disputed_amount) responseNotes.push(`Disputed Amount: ₹${disputed_amount}`);
+    if (attachment_name) responseNotes.push(`Attachment: ${attachment_name}`);
+
     const [newDispute] = await db
       .insert(dispute)
       .values({
@@ -126,16 +142,54 @@ export async function POST(req: NextRequest) {
         dispute_code: disputeCode,
         dispute_type: typeEnum,
         dispute_reason: `[${reason_code.toUpperCase()}] ${description.trim()}`,
-        occupant_response: disputed_amount ? `Disputed Amount: ₹${disputed_amount}` : null,
+        occupant_response: responseNotes.length > 0 ? responseNotes.join(" · ") : null,
         dispute_status: "open",
       })
       .returning();
 
+    // Flag target invoice as disputed so late fees & collections halt pending review
+    await db
+      .update(invoice)
+      .set({
+        status: "disputed",
+        updated_at: new Date(),
+      })
+      .where(eq(invoice.id, inv.id));
+
+    const slaDeadline = new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0];
+    const notifyResult = await notifyPartiesOnDisputeRaised({
+      disputeRow: {
+        id: newDispute.id,
+        org_id: newDispute.org_id,
+        dispute_code: newDispute.dispute_code,
+        dispute_type: newDispute.dispute_type,
+        dispute_reason: newDispute.dispute_reason,
+        invoice_id: newDispute.invoice_id,
+        contract_id: newDispute.contract_id,
+        occupant_id: newDispute.occupant_id,
+      },
+      invoiceRow: {
+        id: inv.id,
+        org_id: inv.org_id,
+        invoice_number: inv.invoice_number,
+        gross_total: inv.gross_total,
+        property_id: inv.property_id,
+        contract_id: inv.contract_id,
+        occupant_id: inv.occupant_id,
+      },
+      reasonCode: reason_code,
+      description: description.trim(),
+      disputedAmount: disputed_amount ? Number(disputed_amount) : null,
+      attachmentName: attachment_name || null,
+      slaDeadline,
+    });
+
     return NextResponse.json({
       success: true,
-      message: "Dispute submitted successfully. Our Finance team will resolve within the 7-day SLA.",
+      message: "Dispute submitted successfully and dispatched to the Property Owner & Property Manager.",
       dispute: newDispute,
-      sla_deadline: new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0],
+      sla_deadline: slaDeadline,
+      notifications: notifyResult,
     });
   } catch (err: any) {
     console.error("POST /api/portal/disputes error:", err);

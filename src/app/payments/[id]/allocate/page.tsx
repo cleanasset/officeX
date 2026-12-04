@@ -138,7 +138,7 @@ export default function PaymentAllocationPage() {
         .map(([invId, amt]) => ({
           invoice_id: invId,
           amount_allocated: amt,
-          notes: "Allocated via S-44 Allocation Screen",
+          notes: "Allocated via Payment Allocation Screen",
         }));
 
       if (allocationsToSend.length === 0) {

@@ -48,7 +48,7 @@ export default function VisitorComplianceLandingPage() {
   const [lastScanMessage, setLastScanMessage] = useState("Optical Gate #1 • Standby for NFC/QR");
 
   // Interactive Coupon Sandbox State
-  const [sandboxCoupon, setSandboxCoupon] = useState("visitor001");
+  const [sandboxCoupon, setSandboxCoupon] = useState("");
   const [couponApplied, setCouponApplied] = useState(false);
   const [calculatingPrice, setCalculatingPrice] = useState(false);
 
@@ -80,16 +80,26 @@ export default function VisitorComplianceLandingPage() {
     }, 900);
   };
 
-  const handleSandboxApply = () => {
+  const handleSandboxApply = async () => {
+    const clean = sandboxCoupon.trim();
+    if (!clean) {
+      setCouponApplied(false);
+      return;
+    }
     setCalculatingPrice(true);
-    setTimeout(() => {
+    try {
+      const res = await fetch("/api/vc/coupon/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: clean }),
+      });
+      const data = await res.json();
+      setCouponApplied(Boolean(res.ok && data.valid && Number(data.discountPercent) >= 100));
+    } catch {
+      setCouponApplied(false);
+    } finally {
       setCalculatingPrice(false);
-      if (sandboxCoupon.trim().toLowerCase() === "visitor001") {
-        setCouponApplied(true);
-      } else {
-        setCouponApplied(false);
-      }
-    }, 500);
+    }
   };
 
   return (
@@ -153,7 +163,7 @@ export default function VisitorComplianceLandingPage() {
             </span>
             <span className="text-slate-600 font-mono">──►</span>
             <Link
-              href="/visitor-compliance/pricing?coupon=visitor001"
+              href="/visitor-compliance/pricing"
               className="flex items-center gap-1.5 text-slate-300 hover:text-white transition-colors"
             >
               <span className="w-5 h-5 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-400">2</span>
@@ -192,10 +202,10 @@ export default function VisitorComplianceLandingPage() {
           {/* Action CTAs */}
           <div className="pt-2 flex flex-wrap items-center justify-center gap-4">
             <Link
-              href="/visitor-compliance/pricing?coupon=visitor001"
+              href="/visitor-compliance/pricing"
               className="px-8 py-4 rounded-2xl bg-gradient-to-r from-blue-600 via-cyan-600 to-teal-500 hover:from-blue-500 hover:to-teal-400 text-white font-extrabold text-sm sm:text-base shadow-2xl shadow-cyan-600/30 transition-all flex items-center gap-2.5 group hover:scale-[1.02]"
             >
-              <span>Start 14-Day Free Trial</span>
+              <span>View Enterprise Pricing</span>
               <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
             </Link>
 
@@ -663,7 +673,7 @@ export default function VisitorComplianceLandingPage() {
                 }`}
               >
                 <Users className="w-4 h-4" />
-                <span>Visitor Management (VC-01 → VC-15)</span>
+                <span>Visitor Management Suite</span>
               </button>
               <button
                 type="button"
@@ -675,7 +685,7 @@ export default function VisitorComplianceLandingPage() {
                 }`}
               >
                 <FileCheck2 className="w-4 h-4" />
-                <span>Statutory Compliance (CM-01 → CM-16)</span>
+                <span>Statutory Compliance Suite</span>
               </button>
               <button
                 type="button"
@@ -687,7 +697,7 @@ export default function VisitorComplianceLandingPage() {
                 }`}
               >
                 <Flame className="w-4 h-4" />
-                <span>Emergency Roll Call (VC-13)</span>
+                <span>Emergency Roll Call</span>
               </button>
               <button
                 type="button"
@@ -699,7 +709,7 @@ export default function VisitorComplianceLandingPage() {
                 }`}
               >
                 <HardHat className="w-4 h-4" />
-                <span>Contractor & PTW (CM-09)</span>
+                <span>Contractor &amp; PTW</span>
               </button>
             </div>
           </div>
@@ -990,10 +1000,10 @@ export default function VisitorComplianceLandingPage() {
 
           <div className="mt-8 flex flex-wrap justify-center gap-4">
             <Link
-              href="/visitor-compliance/pricing?coupon=visitor001"
+              href="/visitor-compliance/pricing"
               className="px-8 py-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white font-bold text-sm shadow-xl shadow-cyan-600/30 flex items-center gap-2"
             >
-              <span>Get Started with Free Trial</span>
+              <span>View Pricing &amp; Plans</span>
               <ArrowRight className="w-4 h-4" />
             </Link>
             <Link

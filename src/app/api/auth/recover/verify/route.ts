@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { normalizeIdentifier } from '@/lib/auth-utils';
 import { verifyStoredOtp } from '@/lib/otp-store';
-import { supabase } from '@/lib/supabase';
+import { createEphemeralSupabaseClient } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
 import { checkRateLimit } from '@/lib/rate-limiter';
+import { MASTER_ADMIN_EMAILS } from '@/lib/auth-server';
 
 export const revalidate = 0;
 
@@ -42,6 +43,12 @@ export async function POST(request: Request) {
     }
 
     const norm = normalizeIdentifier(identifier);
+    if (MASTER_ADMIN_EMAILS.has(norm.toLowerCase())) {
+      return NextResponse.json(
+        { error: 'Administrator accounts cannot use self-service recovery.' },
+        { status: 403 }
+      );
+    }
     const idRl = checkRateLimit(`recover_verify_id_${norm}`, 8, 60);
     if (!idRl.allowed) {
       return NextResponse.json(
@@ -52,7 +59,7 @@ export async function POST(request: Request) {
 
     try {
       if (norm.includes('@')) {
-        const { data: supaData, error: supaErr } = await supabase.auth.verifyOtp({
+        const { data: supaData, error: supaErr } = await createEphemeralSupabaseClient().auth.verifyOtp({
           email: norm,
           token: cleanCode,
           type: 'recovery',
@@ -70,7 +77,7 @@ export async function POST(request: Request) {
       console.warn('[RECOVER VERIFY] Supabase verifyOtp fallback:', e);
     }
 
-    const localVerification = verifyStoredOtp(norm, cleanCode, false);
+    const localVerification = verifyStoredOtp(norm, cleanCode, false, 'recover');
     if (localVerification.valid) {
       return NextResponse.json({
         success: true,

@@ -196,6 +196,7 @@ export function normalizeRoleKey(rawRole?: string | null): SpecRoleKey {
     return "leasing_manager";
   }
   if (norm === "auditor" || norm.includes("auditor")) return "auditor";
+  if (norm.includes("compliance") || norm === "ehs_manager" || norm === "ehs") return "facility_manager";
   if (norm === "vendor" || norm === "vendor_admin" || norm.includes("vendor")) return "vendor";
   if (norm === "tenant" || norm === "occupant" || norm === "tenant_admin" || norm.includes("tenant")) {
     return "tenant";
@@ -294,8 +295,6 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
   }
 
   if (clean === "/admin" || clean.startsWith("/admin/")) {
-    // Only auditor can open /admin/audit in read-only mode; otherwise super_admin only
-    if (key === "auditor" && clean === "/admin/audit") return true;
     return false;
   }
 
@@ -326,6 +325,15 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
       "/operate/lease-crm",
       "/operate/seat-counts",
       "/operate/seats",
+      "/operate/compliance",
+      "/operate/visitors",
+      "/vc/compliance",
+      "/vc/compliance/*",
+      "/vc/visitors",
+      "/vc/visitors/*",
+      "/vc/dashboard",
+      "/vc/badges",
+      "/vc/billing",
       "/operations/meters",
       "/operations/seat-counts",
       "/settings/meters",
@@ -422,8 +430,15 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
       "/operate/invoices",
       "/operate/payments",
       "/operate/snapshots",
+      "/operate/compliance",
+      "/vc/dashboard",
+      "/vc/compliance",
+      "/vc/compliance/audit",
+      "/vc/compliance/evidence",
+      "/vc/compliance/reports",
+      "/vc/compliance/inspections",
+      "/vc/compliance/calendar",
       "/snapshots",
-      "/admin/audit",
     ]);
   }
 
@@ -433,6 +448,10 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
       "/portal/*",
       "/tenant",
       "/tenant/*",
+      "/operate/visitors",
+      "/vc/visitors/pre-register",
+      "/vc/visitors/approvals",
+      "/vc/badges",
     ]);
   }
 
@@ -440,6 +459,9 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
     return matchesPrefix(clean, [
       "/vendor",
       "/vendor/*",
+      "/vc/compliance/vendor",
+      "/vc/compliance/permits",
+      "/vc/compliance/evidence",
     ]);
   }
 

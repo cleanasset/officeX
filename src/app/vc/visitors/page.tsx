@@ -2,20 +2,14 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
-  History,
   Search,
-  Filter,
   Download,
-  Calendar,
-  Clock,
-  Building,
-  UserCheck,
-  CheckCircle2,
-  ChevronLeft,
   RefreshCw,
   Loader2,
   UserPlus,
+  Printer,
 } from "lucide-react";
 
 export default function VisitorMasterHistoryPage() {
@@ -27,8 +21,11 @@ export default function VisitorMasterHistoryPage() {
   const fetchVisits = async () => {
     setLoading(true);
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/visitors?status=${statusFilter}&orgId=${encodeURIComponent(org)}`);
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const res = await fetch(
+        `/api/vc/visitors?status=${statusFilter}${org ? `&orgId=${encodeURIComponent(org)}` : ""}`,
+        { headers: getClientAuthHeaders() }
+      );
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setVisits(json.data);
@@ -50,9 +47,9 @@ export default function VisitorMasterHistoryPage() {
       return;
     }
 
-    const headers = ["PassNumber,VisitorName,Company,Mobile,HostName,TenantName,Floor,VisitStart,Status"];
+    const headers = ["PassNumber,VisitorName,Type,Company,Mobile,HostName,OfficeDept,Floor,VisitStart,CheckIn,CheckOut,Status"];
     const rows = visits.map((v) =>
-      `"${v.passNumber || ""}","${v.name || ""}","${v.company || ""}","${v.mobile || ""}","${v.hostName || ""}","${v.tenantName || ""}","${v.floor || ""}","${v.visitStart || ""}","${v.status || ""}"`
+      `"${v.passNumber || ""}","${v.name || ""}","${v.visitorType || ""}","${v.company || ""}","${v.mobile || ""}","${v.hostName || ""}","${v.tenantName || ""}","${v.floor || ""}","${v.visitStart || ""}","${v.checkinAt || ""}","${v.checkoutAt || ""}","${v.status || ""}"`
     );
 
     const blob = new Blob([headers.concat(rows).join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -63,6 +60,7 @@ export default function VisitorMasterHistoryPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const filtered = visits.filter(
@@ -71,6 +69,7 @@ export default function VisitorMasterHistoryPage() {
       (v.name || "").toLowerCase().includes(search.toLowerCase()) ||
       (v.company || "").toLowerCase().includes(search.toLowerCase()) ||
       (v.hostName || "").toLowerCase().includes(search.toLowerCase()) ||
+      (v.mobile || "").includes(search) ||
       (v.passNumber || "").toLowerCase().includes(search.toLowerCase())
   );
 
@@ -81,9 +80,9 @@ export default function VisitorMasterHistoryPage() {
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Link href="/vc/dashboard" className="hover:text-blue-400">Dashboard</Link>
             <span>/</span>
-            <span className="text-blue-400 font-bold">Visitor Master Log (VC-10)</span>
+            <span className="text-blue-400 font-bold">Visitor Master Log</span>
           </div>
-          <h1 className="text-2xl font-black text-white mt-1">Visitor History & Records</h1>
+          <h1 className="text-2xl font-black text-white mt-1">Visitor History &amp; Records</h1>
           <p className="text-xs text-slate-400">
             Complete historical audit trail of all guests, contractors, deliveries, and VIP arrivals.
           </p>
@@ -129,6 +128,7 @@ export default function VisitorMasterHistoryPage() {
             <option value="all">All Statuses</option>
             <option value="scheduled">Scheduled / Expected</option>
             <option value="inside">Active Inside</option>
+            <option value="pending_approval">Pending Approval</option>
             <option value="checked_out">Checked Out</option>
             <option value="overstay">Overstay Alert</option>
             <option value="denied">Denied Access</option>
@@ -154,12 +154,12 @@ export default function VisitorMasterHistoryPage() {
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-950/80 text-slate-400 font-bold border-b border-slate-800">
             <tr>
-              <th className="py-3 px-4">Visitor & Pass #</th>
-              <th className="py-3 px-4">Company</th>
-              <th className="py-3 px-4">Host Name</th>
-              <th className="py-3 px-4">Tenant / Floor</th>
+              <th className="py-3 px-4">Visitor &amp; Pass #</th>
+              <th className="py-3 px-4">Type &amp; Company</th>
+              <th className="py-3 px-4">Host &amp; Office</th>
               <th className="py-3 px-4">Visit Window</th>
               <th className="py-3 px-4">Status</th>
+              <th className="py-3 px-4 text-right">Pass</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -177,11 +177,20 @@ export default function VisitorMasterHistoryPage() {
                     <div className="font-bold text-white">{v.name}</div>
                     <div className="text-[11px] text-blue-400 font-mono">{v.passNumber || "No Pass #"}</div>
                   </td>
-                  <td className="py-3.5 px-4">{v.company || "Individual"}</td>
-                  <td className="py-3.5 px-4">{v.hostName || "Reception Desk"}</td>
-                  <td className="py-3.5 px-4">{v.tenantName || v.floor || "Lobby"}</td>
+                  <td className="py-3.5 px-4">
+                    <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 mr-1.5">
+                      {v.visitorType}
+                    </span>
+                    <span>{v.company || "Individual"}</span>
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <div className="text-white">{v.hostName || "Reception Desk"}</div>
+                    <div className="text-[11px] text-slate-500">{v.tenantName || v.floor || "Lobby"}</div>
+                  </td>
                   <td className="py-3.5 px-4 font-mono text-slate-400 text-[11px]">
-                    {v.visitStart ? new Date(v.visitStart).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "Scheduled"}
+                    {v.visitStart
+                      ? new Date(v.visitStart).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+                      : "Scheduled"}
                   </td>
                   <td className="py-3.5 px-4">
                     <span
@@ -199,6 +208,15 @@ export default function VisitorMasterHistoryPage() {
                     >
                       {v.status?.replace("_", " ")}
                     </span>
+                  </td>
+                  <td className="py-3.5 px-4 text-right">
+                    <Link
+                      href={`/vc/badges?pass=${encodeURIComponent(v.passNumber || "")}&name=${encodeURIComponent(v.name || "")}`}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 inline-flex items-center gap-1"
+                    >
+                      <Printer className="w-3 h-3" />
+                      <span>Badge</span>
+                    </Link>
                   </td>
                 </tr>
               ))

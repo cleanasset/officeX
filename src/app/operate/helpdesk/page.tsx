@@ -286,7 +286,7 @@ export default function HelpdeskProductPage() {
                   href="/operate/pricing?mode=standalone&module=helpdesk"
                   className="px-6 py-3.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold text-xs sm:text-sm transition-all shadow-sm shadow-[#0D7B6C]/20 flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <span>View Helpdesk Pricing (₹3,499/mo)</span>
+                  <span>View Helpdesk Pricing</span>
                   <ArrowRight size={15} />
                 </Link>
               )}

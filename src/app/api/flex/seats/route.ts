@@ -5,12 +5,15 @@ import {
   contract,
   occupant,
   space,
+  spaces,
+  properties,
   building,
   property,
   pricingPlans,
   seatInventories,
 } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 /**
@@ -19,7 +22,13 @@ import { eq, and, sql, desc } from "drizzle-orm";
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
     const period = searchParams.get("period") || "Oct-2026";
@@ -28,7 +37,7 @@ export async function GET(req: Request) {
     const propertiesList = await db
       .select({ id: property.id, property_name: property.property_name, property_code: property.property_code })
       .from(property)
-      .where(auth.orgId ? eq(property.org_id, auth.orgId) : undefined);
+      .where(and(eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`));
 
     const selectedPropId = propertyId && propertyId !== "all" ? propertyId : propertiesList[0]?.id;
 
@@ -38,7 +47,7 @@ export async function GET(req: Request) {
       .from(seatCounts)
       .where(
         and(
-          auth.orgId ? eq(seatCounts.org_id, auth.orgId) : undefined,
+          eq(seatCounts.org_id, auth.orgId),
           eq(seatCounts.period, period),
           selectedPropId ? eq(seatCounts.property_id, selectedPropId) : undefined
         )
@@ -49,7 +58,7 @@ export async function GET(req: Request) {
       if (c.contract_id) countMap.set(c.contract_id, c);
     });
 
-    // 3. Fetch flex/managed office contracts for this property
+    // 3. Fetch flex/managed office contracts strictly scoped by org_id
     const flexContracts = await db
       .select({
         contract_id: contract.id,
@@ -65,13 +74,19 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(
         and(
+          eq(contract.org_id, auth.orgId),
           sql`${contract.deleted_at} IS NULL`,
           selectedPropId ? eq(building.property_id, selectedPropId) : undefined
         )
       );
 
-    // 4. Fetch center capacity from seatInventories if available
-    const capacityRecords = await db.select().from(seatInventories);
+    // 4. Fetch center capacity from seatInventories scoped to org
+    const capacityRecords = await db
+      .select({ totalSeats: seatInventories.totalSeats })
+      .from(seatInventories)
+      .innerJoin(spaces, eq(seatInventories.spaceId, spaces.id))
+      .innerJoin(properties, eq(spaces.propertyId, properties.id))
+      .where(eq(properties.orgId, auth.orgId));
     const totalCapacity = capacityRecords.reduce((sum, inv) => sum + (inv.totalSeats || 0), 0);
 
     // 5. Build member rows
@@ -169,7 +184,16 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
 
     const {
@@ -184,6 +208,15 @@ export async function POST(req: Request) {
         { error: "property_id and rows array are mandatory" },
         { status: 400 }
       );
+    }
+
+    const [propCheck] = await db
+      .select({ id: property.id })
+      .from(property)
+      .where(and(eq(property.id, property_id), auth.isSuperAdmin ? sql`1=1` : eq(property.org_id, auth.orgId)))
+      .limit(1);
+    if (!propCheck) {
+      return NextResponse.json({ error: "Property not found or access denied" }, { status: 404 });
     }
 
     const savedRecords = [];
@@ -224,10 +257,14 @@ export async function POST(req: Request) {
           ? "submitted"
           : "draft";
 
-      // If existing ID or contract_id in period, update
+      // If existing ID or contract_id in period, update strictly within org_id
       let existingRecord = null;
       if (row.id) {
-        const [res] = await db.select().from(seatCounts).where(eq(seatCounts.id, row.id)).limit(1);
+        const [res] = await db
+          .select()
+          .from(seatCounts)
+          .where(and(eq(seatCounts.id, row.id), eq(seatCounts.org_id, auth.orgId)))
+          .limit(1);
         existingRecord = res;
       } else if (row.contract_id && row.contract_id.length === 36) {
         const [res] = await db
@@ -235,6 +272,7 @@ export async function POST(req: Request) {
           .from(seatCounts)
           .where(
             and(
+              eq(seatCounts.org_id, auth.orgId),
               eq(seatCounts.contract_id, row.contract_id),
               eq(seatCounts.period, period)
             )

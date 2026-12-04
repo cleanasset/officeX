@@ -12,6 +12,7 @@ import {
   payment_allocation,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import {
   resolveWorkspaceDelegationScope,
   resolvePropertyRightsForScope,
@@ -187,13 +188,16 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required to modify invoices" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot modify invoices" }, { status: 403 });
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot modify invoices" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
 

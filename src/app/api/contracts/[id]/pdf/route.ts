@@ -12,7 +12,8 @@ import {
 } from "@/db/schema";
 import { concession } from "@/db/rent-roll-schema";
 import { eq, and, asc, inArray, sql } from "drizzle-orm";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { isOwnerSubscriptionActiveServer } from "@/lib/rent-roll/invite-token";
 import {
   extractContractFinancialSnapshot,
@@ -40,14 +41,14 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const { id } = await params;
     const url = new URL(req.url);
-    let auth: any = null;
-    try {
-      auth = getAuthContext(req);
-    } catch {
-      auth = null;
-    }
+    const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
 
     // Load Contract record first so access control & owner subscription check target the contract's org
     const [c] = await db
@@ -60,7 +61,7 @@ export async function GET(
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
     }
 
-    // Load Occupant / Tenant and enforce tenant boundary if caller is a tenant
+    // Load Occupant / Tenant and enforce tenant & organization boundaries
     let occ: any = null;
     if (c.occupant_id) {
       const [o] = await db
@@ -71,9 +72,42 @@ export async function GET(
       occ = o;
     }
 
-    if (auth && (auth.role === "tenant" || auth.role === "occupant")) {
+    if (auth.role === "tenant" || auth.role === "occupant") {
       if (!occ || !isTenantAuthorizedForOccupant(req as any, auth, occ)) {
         return NextResponse.json({ error: "Access denied to this lease agreement" }, { status: 403 });
+      }
+    } else if (!auth.isSuperAdmin) {
+      const allowedOrg = scope.authorizedOrgIds.includes(c.org_id);
+      if (!allowedOrg) {
+        return NextResponse.json({ error: "Forbidden: Cross-organization lease agreement access denied" }, { status: 403 });
+      }
+      if (scope.hasDelegatedAccess && !(scope.ownOrgId && c.org_id === scope.ownOrgId)) {
+        let propId: string | null = null;
+        let floorName: string | null = null;
+        let spaceName: string | null = null;
+        if (c.space_id) {
+          const [spInfo] = await db
+            .select({ propertyId: property.id, floorName: space.floor_name, spaceName: space.space_name })
+            .from(space)
+            .leftJoin(building, eq(space.building_id, building.id))
+            .leftJoin(property, eq(building.property_id, property.id))
+            .where(eq(space.id, c.space_id))
+            .limit(1);
+          propId = spInfo?.propertyId || null;
+          floorName = spInfo?.floorName || null;
+          spaceName = spInfo?.spaceName || null;
+        }
+        if (
+          !scope.canAccessPropertyRecord({
+            recordOrgId: c.org_id,
+            propertyId: propId,
+            occupantName: occ?.occupant_name || null,
+            floorName,
+            spaceName,
+          })
+        ) {
+          return NextResponse.json({ error: "Forbidden: Contract falls outside delegated property scope" }, { status: 403 });
+        }
       }
     }
 
@@ -208,7 +242,7 @@ export async function GET(
     let lessorBoardResolution = "";
     let lesseeBoardResolution = "";
     let revisionStatus: "draft" | "pending_admin_approval" | "approved" | undefined = undefined;
-    let effectiveStartDate = c.start_date || new Date().toISOString().split("T")[0];
+    let effectiveStartDate = c.start_date || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     let effectiveEndDate = c.end_date || new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split("T")[0];
     let effectiveEscalationPct = snapshot.escalation_pct;
     let effectiveEscalationFrequency = snapshot.escalation_frequency || "Annual";

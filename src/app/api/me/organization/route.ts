@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase, supabaseAdmin } from "@/lib/supabase";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 /**
  * GET /api/me/organization
@@ -7,20 +8,22 @@ import { supabase, supabaseAdmin } from "@/lib/supabase";
  */
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
     const client = supabaseAdmin || supabase;
-    const userId = req.nextUrl.searchParams.get("userId");
     const orgNameParam = req.nextUrl.searchParams.get("orgName");
 
-    // 1. Fetch properties for this specific user or matching company
-    if (!orgNameParam && (!userId || !/^[0-9a-fA-F-]{36}$/.test(userId))) {
-      return NextResponse.json({ organizations: [] });
-    }
-
     let query = client.from("properties").select("*").order("created_at", { ascending: false });
-    if (orgNameParam) {
+    if (!auth.isSuperAdmin) {
+      if (auth.userEmail) {
+        query = query.or(`org_id.eq.${auth.orgId},owner_user_id.eq.${auth.userId}`);
+      } else {
+        query = query.eq("org_id", auth.orgId);
+      }
+    } else if (orgNameParam) {
       query = query.ilike("owner_company", `%${orgNameParam}%`);
-    } else if (userId && /^[0-9a-fA-F-]{36}$/.test(userId)) {
-      query = query.eq("owner_user_id", userId);
     }
 
     const { data: props, error: pErr } = await query;

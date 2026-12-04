@@ -30,6 +30,9 @@ import { eq, and, sql, desc, asc, or, inArray, ilike } from "drizzle-orm";
 export async function GET(req: NextRequest) {
   try {
     const auth = getAuthContext(req);
+    if (!auth.isAuthenticated) {
+      return NextResponse.json({ error: "Unauthorized: Sign in required." }, { status: 401 });
+    }
     const { searchParams } = new URL(req.url);
 
     // Allow switching occupant for demo/testing or fetch first active occupant in org

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   FileCheck2,
   ShieldCheck,
@@ -9,56 +10,41 @@ import {
   AlertTriangle,
   CheckCircle2,
   ArrowRight,
+  Building,
+  Lock,
+  ChevronDown,
+  Sparkles,
+  Clock,
+  Download,
   Flame,
   Cpu,
-  Building,
-  Users,
-  Lock,
-  ArrowUpRight,
-  ChevronDown,
-  Download,
-  Clock,
-  Eye,
-  Check,
-  Sparkles,
-  Layers,
-  RefreshCw,
-  ExternalLink
+  Zap,
 } from "lucide-react";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
 import Footer from "@/components/Footer";
 import EnquirySlideIn from "@/components/marketing/EnquirySlideIn";
 import ComplianceOperationsCenter from "@/components/compliance/ComplianceOperationsCenter";
-import VisitorManagementConsole from "@/components/visitor/VisitorManagementConsole";
 import SubscriptionGateModal from "@/components/visitor/SubscriptionGateModal";
 import { getClientUserEmail, getClientAuthHeaders } from "@/lib/auth-storage";
 import { supabase } from "@/lib/supabase";
 
 export default function ComplianceCalendarProductPage() {
-  // Default viewMode MUST BE overview (landing page showcase), exactly like rent-roll
+  const router = useRouter();
   const [viewMode, setViewMode] = useState<"workspace" | "overview">("overview");
-  const [activeModule, setActiveModule] = useState<"compliance" | "visitors">("compliance");
   const [enquiryOpen, setEnquiryOpen] = useState(false);
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [subGateOpen, setSubGateOpen] = useState(false);
-  const [pendingModule, setPendingModule] = useState<"compliance" | "visitors">("compliance");
 
   // Live obligations summary
   const [scorecard, setScorecard] = useState<any>(null);
 
   useEffect(() => {
-    // 1. Check local storage / cookies for active subscription
     if (typeof window !== "undefined") {
-      const localSub =
-        localStorage.getItem("officex_vc_sub_active") === "active" ||
-        sessionStorage.getItem("officex_vc_sub_active") === "active" ||
-        document.cookie.includes("officex_vc_sub_active=active");
-      setIsSubscribed(localSub);
       sessionStorage.setItem("officex_active_operate_module", "compliance");
     }
 
-    // 2. Sync with server database status
+    // Verify real Compliance module entitlement from server
     async function checkServerSub() {
       try {
         let email = getClientUserEmail();
@@ -68,25 +54,32 @@ export default function ComplianceCalendarProductPage() {
             if (session?.user?.email) email = session.user.email.toLowerCase().trim();
           } catch {}
         }
-        if (email) {
-          const genRes = await fetch(`/api/subscription/status?email=${encodeURIComponent(email)}`, {
-            headers: { ...getClientAuthHeaders(), "x-user-email": email },
-            cache: "no-store",
-          });
-          if (genRes.ok) {
-            const genData = await genRes.json();
-            const allowed = Boolean(
-              genData?.subscribed &&
-              genData.plan !== "none" &&
-              genData.plan !== "free" &&
-              (genData.modules?.compliance || genData.modules?.allInOne || genData.isAdmin)
-            );
-            setIsSubscribed(allowed);
-            if (typeof window !== "undefined" && allowed) {
+        if (!email) {
+          setIsSubscribed(false);
+          return;
+        }
+
+        const vcRes = await fetch("/api/vc/subscription/status", {
+          headers: { ...getClientAuthHeaders(), "x-user-email": email },
+          cache: "no-store",
+        });
+        if (vcRes.ok) {
+          const vcData = await vcRes.json();
+          const allowed = Boolean(
+            vcData?.subscribed &&
+            vcData?.complianceEntitlements?.tier !== "none"
+          );
+          setIsSubscribed(allowed);
+          if (typeof window !== "undefined") {
+            if (allowed) {
               localStorage.setItem("officex_vc_sub_active", "active");
+            } else {
+              localStorage.removeItem("officex_vc_sub_active");
+              sessionStorage.removeItem("officex_vc_sub_active");
+              document.cookie = "officex_vc_sub_active=; path=/; max-age=0";
             }
-            return;
           }
+          return;
         }
       } catch {}
     }
@@ -94,10 +87,12 @@ export default function ComplianceCalendarProductPage() {
 
     async function loadScorecard() {
       try {
-        const res = await fetch("/api/v1/compliance/obligations");
+        const headers = getClientAuthHeaders();
+        if (!Object.keys(headers).length) return;
+        const res = await fetch("/api/cm/obligations", { headers });
         if (res.ok) {
           const data = await res.json();
-          setScorecard(data);
+          setScorecard(data.summary || data);
         }
       } catch (e) {
         console.error("Scorecard fetch error:", e);
@@ -106,12 +101,10 @@ export default function ComplianceCalendarProductPage() {
     loadScorecard();
   }, []);
 
-  const handleOpenWorkspace = (module: "compliance" | "visitors" = "compliance") => {
-    setActiveModule(module);
+  const handleOpenWorkspace = () => {
     if (isSubscribed) {
-      setViewMode("workspace");
+      router.push("/vc/compliance");
     } else {
-      setPendingModule(module);
       setSubGateOpen(true);
     }
   };
@@ -154,7 +147,7 @@ export default function ComplianceCalendarProductPage() {
       frequency: "Annual Clearance",
       status: "Verified Compliant",
       statusColor: "text-emerald-700 bg-emerald-50 border-emerald-200",
-      icon: Users,
+      icon: Zap,
       coverage: "33kV / 11kV transformer oil breakdown voltage, earthing pit resistance records, relay calibration."
     }
   ];
@@ -189,83 +182,21 @@ export default function ComplianceCalendarProductPage() {
     },
     {
       q: "How does the evidence verification workflow operate?",
-      a: "When a facility manager uploads a renewed certificate or government challan, the system logs verification timestamps, validates validity dates, and auto-advances the recurrence cycle to the next annual or periodic due date per rule BR-C05."
+      a: "When a facility manager uploads a renewed certificate or government challan, the system logs verification timestamps, validates validity dates, and auto-advances the recurrence cycle to the next annual or periodic due date."
     },
     {
       q: "Can a CAPA be closed without inspection evidence?",
-      a: "No. Per institutional rule BR-C08, Corrective and Preventive Actions (CAPA) are strictly locked from closure until verified root-cause remediation evidence is uploaded and approved by the designated Compliance Officer."
+      a: "No. Corrective and Preventive Actions (CAPA) are strictly locked from closure until verified root-cause remediation evidence is uploaded and approved by the designated Compliance Officer."
     },
     {
       q: "Does the system block high-risk work permits if contractor certifications are expired?",
-      a: "Yes. In accordance with rule BR-C11, Permits to Work (PTW) for hot work, height work, or electrical activities are automatically flagged and blocked if the contractor's safety training or statutory insurance certifications have lapsed."
+      a: "Yes. Permits to Work (PTW) for hot work, height work, or electrical activities are automatically flagged and blocked if the contractor's safety training or statutory insurance certifications have lapsed."
     }
   ];
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] font-sans flex flex-col antialiased selection:bg-[#0D7B6C] selection:text-white">
       <MarketingHeader activePath="/operate/compliance" />
-
-      {/* ── Breadcrumb & Top Mode Switcher Bar ── */}
-      <div className="border-b border-slate-200/80 bg-white/95 backdrop-blur-md px-4 sm:px-6 lg:px-8 py-3 sticky top-0 z-30 shadow-2xs">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3">
-          {/* Breadcrumb & Tower Governance Status */}
-          <div className="flex items-center gap-2.5 text-xs text-slate-500 font-medium">
-            <Link href="/operate" className="text-slate-500 hover:text-slate-800 transition-colors">
-              Operate
-            </Link>
-            <span className="text-slate-300">/</span>
-            <span className="text-slate-900 font-bold">Statutory Compliance</span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-50 text-[#0D7B6C] text-[11px] font-bold border border-teal-200 ml-1.5">
-              <ShieldCheck size={12} />
-              48 Tower Filings Tracked
-            </span>
-          </div>
-
-          {/* Unified SaaS Mode Switcher Bar */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Switch to Visitor Management */}
-            <Link
-              href="/operate/visitors"
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-slate-100 text-slate-700 hover:text-slate-900 hover:bg-slate-200 border border-slate-200"
-            >
-              <Users size={13} />
-              <span>Visitor Management</span>
-            </Link>
-
-            {/* Active: Statutory Compliance */}
-            <span className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-[#0D7B6C] text-white shadow-xs">
-              <ShieldCheck size={13} />
-              <span>Statutory Compliance</span>
-            </span>
-
-            {/* Interactive Workspace Toggle */}
-            <button
-              type="button"
-              onClick={() => {
-                if (viewMode === "workspace") {
-                  setViewMode("overview");
-                } else {
-                  handleOpenWorkspace("compliance");
-                }
-              }}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-white text-slate-700 hover:text-slate-900 border border-slate-200 cursor-pointer shadow-2xs hover:bg-slate-50"
-            >
-              <Layers size={13} />
-              <span>{viewMode === "workspace" ? "Overview & Filings" : "Live Compliance Center"}</span>
-            </button>
-
-
-
-            {/* Pricing Link */}
-            <Link
-              href="/operate/pricing?mode=standalone&module=compliance"
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
-            >
-              <span>Pricing →</span>
-            </Link>
-          </div>
-        </div>
-      </div>
 
       {/* ═══════════════════════════════════════════════════════════════
           MODE A: LIVE OPERATIONAL SAAS WORKSPACE
@@ -294,24 +225,40 @@ export default function ComplianceCalendarProductPage() {
                   className="px-6 py-3.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm shadow-md shadow-[#0D7B6C]/25 transition-all flex items-center gap-2 cursor-pointer"
                 >
                   <Sparkles size={16} />
-                  <span>Activate Enterprise License</span>
+                  <span>Activate Compliance Plan</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setViewMode("overview")}
                   className="px-5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-all cursor-pointer"
                 >
-                  Back to Showcase
+                  Back to Overview
                 </button>
               </div>
             </div>
           ) : (
-            <>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("overview")}
+                  className="text-xs font-bold text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                >
+                  ← Back to Compliance Overview
+                </button>
+                <Link
+                  href="/vc/compliance"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0D7B6C] hover:text-[#0A6357]"
+                >
+                  <span>Open Full Compliance Console</span>
+                  <ArrowRight size={13} />
+                </Link>
+              </div>
               <ComplianceOperationsCenter
                 portalRole="owner"
-                defaultProperty="Devasya Gold - Commercial Tower"
+                defaultProperty="Organization Facility"
               />
-            </>
+            </div>
           )}
         </div>
       )}
@@ -321,124 +268,140 @@ export default function ComplianceCalendarProductPage() {
           ═══════════════════════════════════════════════════════════════ */}
       {viewMode === "overview" && (
         <>
-          {/* 1. HERO SECTION */}
-          <section className="relative pt-12 pb-16 sm:pt-16 sm:pb-20 px-4 sm:px-6 lg:px-8 bg-white border-b border-slate-200/80 overflow-hidden">
-            <div className="max-w-7xl mx-auto relative z-10">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-                
-                {/* Left Column */}
-                <div className="lg:col-span-6 flex flex-col items-start text-left">
-                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-50 border border-teal-200/80 text-[#0D7B6C] text-xs sm:text-sm font-extrabold tracking-wide mb-4 sm:mb-5 shadow-2xs">
-                    <FileCheck2 size={15} className="text-[#0D7B6C]" />
-                    <span>OFFICEX · 52-WEEK STATUTORY GOVERNANCE</span>
+          {/* 1. HERO SECTION — Centered Atmospheric Governance Hero */}
+          <section className="relative min-h-[560px] sm:min-h-[620px] flex items-center justify-center py-20 sm:py-24 px-4 sm:px-6 lg:px-8 bg-[#07111A] border-b border-slate-800/80 overflow-hidden">
+            {/* Architectural Compliance Studio & Commercial Skyline Background */}
+            <img
+              src="/images/hero_compliance_studio.jpg"
+              alt="Executive building compliance studio with architectural blueprints and audit binders overlooking commercial towers"
+              className="absolute inset-0 w-full h-full object-cover object-center opacity-75"
+            />
+            {/* Layered contrast & teal atmospheric glow */}
+            <div className="absolute inset-0 bg-gradient-to-b from-[#060E17]/75 via-[#07141F]/58 to-[#06181A]/85" />
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(13,123,108,0.18)_0%,transparent_65%)]" />
+
+            <div className="max-w-4xl mx-auto relative z-10 text-center flex flex-col items-center">
+              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-teal-500/15 border border-teal-400/30 text-teal-200 text-xs font-extrabold tracking-widest uppercase mb-6 backdrop-blur-md">
+                <ShieldCheck size={14} className="text-emerald-300" />
+                <span>OfficeX · Statutory Compliance SaaS</span>
+              </div>
+
+              <h1 className="text-3xl sm:text-5xl lg:text-[56px] font-extrabold tracking-tight text-white leading-[1.12] mb-5">
+                Statutory Compliance{" "}
+                <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-300 via-teal-200 to-cyan-200">
+                  Calendar &amp; Audit Vault
+                </span>
+              </h1>
+
+              <p className="text-base sm:text-lg text-slate-200/90 leading-relaxed mb-9 max-w-2xl">
+                Eliminate municipal penalties, building seal threats, and insurance invalidation. Track Fire NOC, Lift Form A, Pollution Control CTO, CEIG, and EHS audits across all your commercial properties in one automated 52-week governance vault.
+              </p>
+
+              <div className="flex flex-wrap items-center justify-center gap-4 mb-12 w-full sm:w-auto">
+                {isSubscribed ? (
+                  <Link
+                    href="/vc/compliance"
+                    className="px-7 py-3.5 rounded-xl bg-gradient-to-r from-[#0D7B6C] to-emerald-600 hover:from-[#0A6357] hover:to-emerald-500 text-white font-extrabold text-xs sm:text-sm transition-all shadow-lg shadow-emerald-950/50 hover:scale-102 flex items-center justify-center gap-2 w-full sm:w-auto"
+                  >
+                    <Sparkles size={16} />
+                    <span>Open Compliance Console</span>
+                    <ArrowRight size={15} />
+                  </Link>
+                ) : (
+                  <Link
+                    href="/vc/compliance"
+                    className="px-7 py-3.5 rounded-xl bg-gradient-to-r from-[#0D7B6C] to-emerald-600 hover:from-[#0A6357] hover:to-emerald-500 text-white font-extrabold text-xs sm:text-sm transition-all shadow-lg shadow-emerald-950/50 hover:scale-102 flex items-center justify-center gap-2 w-full sm:w-auto"
+                  >
+                    <Building size={16} />
+                    <span>Get Started &amp; Add Property</span>
+                    <ArrowRight size={15} />
+                  </Link>
+                )}
+
+                <Link
+                  href="/operate/pricing?mode=standalone&module=compliance"
+                  className="px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/18 text-white font-bold text-xs sm:text-sm border border-white/20 backdrop-blur-md transition-all flex items-center justify-center gap-2 w-full sm:w-auto"
+                >
+                  <span>View Compliance Pricing</span>
+                  <ArrowRight size={14} className="text-emerald-300" />
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 sm:gap-5 w-full max-w-3xl pt-7 border-t border-white/15">
+                <div className="px-4 py-3 rounded-2xl bg-white/5 border border-white/10 backdrop-blur-sm text-center">
+                  <div className="text-xs font-extrabold text-emerald-300 flex items-center justify-center gap-1.5 mb-1">
+                    <ShieldCheck size={14} />
+                    <span>48+ Statutory Licenses</span>
                   </div>
-
-                  <h1 className="text-3xl sm:text-5xl lg:text-[46px] font-extrabold tracking-tight text-[#0F172A] leading-[1.14] mb-4">
-                    Statutory Compliance{" "}
-                    <span className="text-[#0D7B6C]">
-                      Calendar &amp; Vault
-                    </span>
-                  </h1>
-
-                  <p className="text-base sm:text-lg text-slate-600 leading-relaxed mb-8 max-w-xl">
-                    Eliminate municipal penalties, building seal threats, and insurance invalidation. Automated 52-week statutory tracking for Fire NOC, Lift Form A, Pollution Control, CEIG, and Labour regulations.
+                  <p className="text-[11px] text-slate-300">
+                    Fire NOC, Lift Form A, SPCB &amp; CEIG packs
                   </p>
-
-                  <div className="flex flex-wrap items-center gap-3.5 mb-8 w-full sm:w-auto">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenWorkspace("compliance")}
-                      className="px-6 py-3.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm transition-all shadow-md shadow-[#0D7B6C]/25 hover:shadow-lg hover:scale-102 flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto group"
-                    >
-                      {isSubscribed ? <Sparkles size={16} /> : <Lock size={16} />}
-                      <span>{isSubscribed ? "Launch Compliance Center" : "Start 14-Day Free Trial"}</span>
-                      <ArrowRight size={15} />
-                    </button>
-                    {!isSubscribed && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenWorkspace("compliance")}
-                        className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
-                      >
-                        <ShieldCheck size={15} className="text-[#0D7B6C]" />
-                        <span>Interactive Audit Radar</span>
-                      </button>
-                    )}
-                    <Link
-                      href="/operate/pricing?mode=standalone&module=compliance"
-                      className="px-5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
-                    >
-                      <span>{isSubscribed ? "Active Plan" : "View Compliance Pricing"}</span>
-                      <ArrowRight size={14} className="text-[#0D7B6C]" />
-                    </Link>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-4 sm:gap-6 text-xs text-slate-500 font-semibold border-t border-slate-100 pt-5">
-                    <span className="flex items-center gap-1.5"><ShieldCheck size={15} className="text-[#0D7B6C]" /> 48 Tower Licenses</span>
-                    <span className="flex items-center gap-1.5"><Calendar size={15} className="text-[#0D7B6C]" /> 52-Week Cadence</span>
-                    <span className="flex items-center gap-1.5"><CheckCircle2 size={15} className="text-[#0D7B6C]" /> REIT Auditor Vault</span>
-                  </div>
                 </div>
+                <div className="px-4 py-3 rounded-2xl bg-white/5 border border-white/10 backdrop-blur-sm text-center">
+                  <div className="text-xs font-extrabold text-emerald-300 flex items-center justify-center gap-1.5 mb-1">
+                    <Calendar size={14} />
+                    <span>52-Week Escalation Radar</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    Live due-date countdown &amp; owner alerts
+                  </p>
+                </div>
+                <div className="px-4 py-3 rounded-2xl bg-white/5 border border-white/10 backdrop-blur-sm text-center">
+                  <div className="text-xs font-extrabold text-emerald-300 flex items-center justify-center gap-1.5 mb-1">
+                    <CheckCircle2 size={14} />
+                    <span>Auditor Evidence Vault</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    Versioned certificates, CAPA &amp; MIS exports
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
 
-                {/* Right Column */}
-                <div className="lg:col-span-6 w-full">
-                  <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xl p-5 sm:p-6 text-slate-900 relative">
-                    <div className="flex items-center justify-between border-b border-slate-200/80 -mx-5 -mt-5 sm:-mx-6 sm:-mt-6 px-5 py-3 sm:px-6 rounded-t-3xl bg-slate-50 mb-4 text-xs">
-                      <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full bg-red-400" />
-                        <div className="w-3 h-3 rounded-full bg-amber-400" />
-                        <div className="w-3 h-3 rounded-full bg-emerald-400" />
-                        <span className="font-mono text-[11px] text-slate-500 ml-2">
-                          app.officex.in/compliance/statutory-calendar
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-teal-50 text-[#0D7B6C] border border-teal-200">
-                        {scorecard?.scorecard?.score !== undefined ? `${scorecard.scorecard.score}% SCORE` : "94.8% HEALTH SCORE"}
-                      </span>
-                    </div>
+          {/* 1B. CORE STATUTORY FRAMEWORKS */}
+          <section className="py-14 px-4 sm:px-6 lg:px-8 bg-[#F8FAFC] border-b border-slate-200/80">
+            <div className="max-w-7xl mx-auto">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+                <div>
+                  <span className="text-xs font-black uppercase tracking-widest text-[#0D7B6C]">
+                    STATUTORY COVERAGE
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight mt-1">
+                    Core Commercial Building Filings Tracked
+                  </h2>
+                </div>
+                {scorecard?.scorecard?.score !== undefined && (
+                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-50 text-[#0D7B6C] text-xs font-bold border border-teal-200 self-start">
+                    Portfolio Compliance Score: {scorecard.scorecard.score}%
+                  </span>
+                )}
+              </div>
 
-                    <div className="space-y-3">
-                      {statutoryLicenses.map((lic, idx) => {
-                        const Icon = lic.icon;
-                        return (
-                          <div key={idx} className="bg-white hover:bg-slate-50 transition-colors p-3.5 rounded-xl border border-slate-200/80 flex flex-col gap-1.5 text-xs shadow-2xs">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <div className="w-7 h-7 rounded-lg bg-teal-50 text-[#0D7B6C] border border-teal-200/80 flex items-center justify-center shrink-0">
-                                  <Icon size={15} />
-                                </div>
-                                <div>
-                                  <span className="font-extrabold text-slate-900 block text-xs sm:text-sm">{lic.title}</span>
-                                  <span className="text-[10px] text-slate-500">{lic.authority} · {lic.frequency}</span>
-                                </div>
-                              </div>
-                              <span className={`text-[9.5px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${lic.statusColor}`}>
-                                {lic.status}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-slate-600 line-clamp-1">{lic.coverage}</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                {statutoryLicenses.map((lic, idx) => {
+                  const Icon = lic.icon;
+                  return (
+                    <div
+                      key={idx}
+                      className="bg-white hover:border-teal-300 transition-all p-5 rounded-2xl border border-slate-200 flex flex-col justify-between gap-3 shadow-2xs"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-3">
+                          <div className="w-9 h-9 rounded-xl bg-teal-50 text-[#0D7B6C] border border-teal-200/80 flex items-center justify-center shrink-0">
+                            <Icon size={17} />
                           </div>
-                        );
-                      })}
+                          <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                            {lic.frequency}
+                          </span>
+                        </div>
+                        <h3 className="font-extrabold text-slate-900 text-sm mb-0.5">{lic.title}</h3>
+                        <p className="text-[11px] font-medium text-[#0D7B6C] mb-2">{lic.authority}</p>
+                        <p className="text-xs text-slate-600 leading-relaxed">{lic.coverage}</p>
+                      </div>
                     </div>
-
-                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-medium">
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                        Statutory Engine: Gujarat &amp; Maharashtra Acts Active
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenWorkspace("compliance")}
-                        className="text-[#0D7B6C] hover:text-[#0A6357] font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        <span>Launch Operations Center</span>
-                        <ArrowRight size={12} />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
+                  );
+                })}
               </div>
             </div>
           </section>
@@ -526,9 +489,9 @@ export default function ComplianceCalendarProductPage() {
         onSuccess={() => {
           setIsSubscribed(true);
           setSubGateOpen(false);
-          setViewMode("workspace");
+          router.push("/vc/compliance");
         }}
-        moduleName={pendingModule === "visitors" ? "Touchless Visitor Flow Console" : "Statutory Compliance Radar"}
+        moduleName="Statutory Compliance Management"
       />
     </div>
   );

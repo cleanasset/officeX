@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getCurrentBillingPeriodLabelIst, getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import {
   Receipt,
   AlertTriangle,
@@ -75,7 +77,7 @@ interface WriteoffItem {
 
 export default function FinanceDashboardPage() {
   const [billingEntity, setBillingEntity] = useState("all");
-  const [period, setPeriod] = useState("Oct-2026");
+  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
   const [selectedBucketKey, setSelectedBucketKey] = useState<string>("31-60");
   const [actionSuccessMessage, setActionSuccessMessage] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
@@ -121,7 +123,7 @@ export default function FinanceDashboardPage() {
 
   const fetchBillingEntities = async () => {
     try {
-      const res = await fetch("/api/settings/billing-entities");
+      const res = await fetch("/api/settings/billing-entities", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setEntitiesList(json.data.map((e: any) => ({
@@ -139,27 +141,48 @@ export default function FinanceDashboardPage() {
 
   const fetchLiveFinanceData = async () => {
     try {
-      const [agingRes, paymentsRes] = await Promise.all([
-        fetch("/api/collections/aging").catch(() => null),
-        fetch("/api/payments").catch(() => null),
+      const authHeaders = getClientAuthHeaders();
+      const [agingRes, paymentsRes, forecastRes] = await Promise.all([
+        fetch("/api/collections/aging", { headers: authHeaders }).catch(() => null),
+        fetch("/api/payments", { headers: authHeaders }).catch(() => null),
+        fetch("/api/forecast", { headers: authHeaders }).catch(() => null),
       ]);
 
       let totalCollected = 0;
       if (paymentsRes && paymentsRes.ok) {
         const pJson = await paymentsRes.json();
         const paymentsList = pJson.data || pJson.payments || [];
-        totalCollected = paymentsList.reduce((sum: number, p: any) => sum + (Number(p.amount) || Number(p.payment_amount) || 0), 0);
+        totalCollected = paymentsList
+          .filter((p: any) => p.payment_status !== "reversed" && !String(p.notes || "").includes("[PENDING_UTR_APPROVAL"))
+          .reduce((sum: number, p: any) => sum + (Number(p.amount_inr ?? p.amount ?? p.payment_amount ?? 0) || 0), 0);
+      }
+
+      if (forecastRes && forecastRes.ok) {
+        const fJson = await forecastRes.json().catch(() => ({}));
+        const timeline = Array.isArray(fJson.monthly_timeline) ? fJson.monthly_timeline : [];
+        if (timeline.length > 0) {
+          setForecastData(
+            timeline.slice(0, 6).map((m: any) => ({
+              day: m.month || m.year_month || "Month",
+              amountL: Number(((Number(m.total_projected_revenue || 0)) / 100000).toFixed(2)),
+              count: Number(fJson.kpis?.active_leases_count || 0),
+              risk: Number(m.renewals_projected || 0) > Number(m.contracted_rent || 0) ? "at_risk" : "on_track",
+            }))
+          );
+        }
       }
 
       if (agingRes && agingRes.ok) {
         const json = await agingRes.json();
-        const summary = json.summary || json;
-        const totalRec = Number(summary.total_outstanding || json.total_outstanding || 0);
+        const summary = json.summary || json.data?.summary || json;
+        const totalRec = Number(
+          summary.total_receivables_inr ?? summary.total_receivables ?? summary.total_outstanding ?? 0
+        );
 
         // Formula F-25: Collection Efficiency % = Collections / (Collections + Outstanding) * 100
         const totalBilled = totalCollected + totalRec;
         const effPct = totalBilled > 0 ? Math.min(100, Math.round((totalCollected / totalBilled) * 1000) / 10) : 0;
-        const dso = totalCollected > 0 ? Math.round((totalRec / (totalCollected / 30))) : 0;
+        const dso = totalCollected > 0 ? Math.round(totalRec / (totalCollected / 30)) : 0;
 
         setTopKPIs({
           totalReceivable: totalRec,
@@ -169,19 +192,48 @@ export default function FinanceDashboardPage() {
           dsoDays: dso,
         });
 
-        const b = summary.buckets || json.buckets || {};
-        const b0 = b["0-30"] || b["current_0_30"] || { count: 0, amount: 0 };
-        const b31 = b["31-60"] || b["overdue_31_60"] || { count: 0, amount: 0 };
-        const b61 = b["61-90"] || b["overdue_61_90"] || { count: 0, amount: 0 };
-        const b90 = b["90+"] || b["critical_90_plus"] || { count: 0, amount: 0 };
-        const tot = (Number(b0.amount) + Number(b31.amount) + Number(b61.amount) + Number(b90.amount)) || 1;
+        const counts = summary.bucket_counts || {};
+        const a0 = Number(summary.current_0_30_inr ?? summary.total_current ?? 0);
+        const a31 = Number(summary.overdue_31_60_inr ?? summary.total_31_60 ?? 0);
+        const a61 = Number(summary.overdue_61_90_inr ?? summary.total_61_90 ?? 0);
+        const a90 = Number(summary.overdue_90_plus_inr ?? summary.total_90_plus ?? 0);
+        const tot = a0 + a31 + a61 + a90 || 1;
+
+        const invRows: any[] = Array.isArray(json.invoices) ? json.invoices : [];
+        const bucketInvoices = (minD: number, maxD: number) =>
+          invRows
+            .filter((i) => Number(i.days_overdue || 0) >= minD && Number(i.days_overdue || 0) <= maxD)
+            .map((i) => ({
+              number: i.invoice_number,
+              occupant: i.occupant_name || "Tenant",
+              amount: `₹${Number(i.balance_due || 0).toLocaleString("en-IN")}`,
+              dueDate: i.due_date,
+              status: i.status,
+              daysOverdue: Number(i.days_overdue || 0),
+            }));
 
         setAgingData({
-          "0-30": { bucket: "0–30 Days (Current)", key: "0-30", count: b0.count || 0, amount: Number(b0.amount || 0), percentage: Math.round((Number(b0.amount || 0) / tot) * 100), invoices: [] },
-          "31-60": { bucket: "31–60 Days", key: "31-60", count: b31.count || 0, amount: Number(b31.amount || 0), percentage: Math.round((Number(b31.amount || 0) / tot) * 100), invoices: [] },
-          "61-90": { bucket: "61–90 Days", key: "61-90", count: b61.count || 0, amount: Number(b61.amount || 0), percentage: Math.round((Number(b61.amount || 0) / tot) * 100), invoices: [] },
-          "90+": { bucket: "90+ Days (Critical)", key: "90+", count: b90.count || 0, amount: Number(b90.amount || 0), percentage: Math.round((Number(b90.amount || 0) / tot) * 100), invoices: [] },
+          "0-30": { bucket: "0–30 Days (Current)", key: "0-30", count: counts["0-30"] ?? 0, amount: a0, percentage: Math.round((a0 / tot) * 100), invoices: bucketInvoices(0, 30) },
+          "31-60": { bucket: "31–60 Days", key: "31-60", count: counts["31-60"] ?? 0, amount: a31, percentage: Math.round((a31 / tot) * 100), invoices: bucketInvoices(31, 60) },
+          "61-90": { bucket: "61–90 Days", key: "61-90", count: counts["61-90"] ?? 0, amount: a61, percentage: Math.round((a61 / tot) * 100), invoices: bucketInvoices(61, 90) },
+          "90+": { bucket: "90+ Days (Critical)", key: "90+", count: counts["90+"] ?? 0, amount: a90, percentage: Math.round((a90 / tot) * 100), invoices: bucketInvoices(91, 999999) },
         });
+
+        const occList: any[] = Array.isArray(json.occupants) ? json.occupants : [];
+        setDelinquentOccupants(
+          occList
+            .filter((o) => Number(o.total_outstanding || 0) > 0 && Number(o.oldest_due_days || 0) > 0)
+            .sort((a, b) => Number(b.oldest_due_days || 0) - Number(a.oldest_due_days || 0))
+            .slice(0, 10)
+            .map((o, idx) => ({
+              rank: idx + 1,
+              name: o.occupant_name,
+              property: o.property_name || "Commercial Asset",
+              outstanding: Number(o.total_outstanding || 0),
+              daysOverdue: Number(o.oldest_due_days || 0),
+              status: Number(o.oldest_due_days || 0) >= 90 ? "90+ Days Critical" : Number(o.oldest_due_days || 0) >= 61 ? "61-90 Days" : "31-60 Days",
+            }))
+        );
       }
     } catch (e) {
       console.error(e);
@@ -190,21 +242,20 @@ export default function FinanceDashboardPage() {
 
   const fetchLivePendingInvoices = async () => {
     try {
-      const res = await fetch("/api/invoices?status=draft");
+      const res = await fetch("/api/invoices?status=draft", { headers: getClientAuthHeaders() });
       if (res.ok) {
         const json = await res.json();
-        if (json.invoices && json.invoices.length > 0) {
-          setPendingInvoices(
-            json.invoices.map((inv: any) => ({
-              id: inv.id,
-              invoiceNumber: inv.invoice_number,
-              occupant: inv.occupant_name || "Commercial Occupant",
-              amount: parseFloat(inv.gross_total || "0"),
-              submittedBy: "System Batch Run",
-              submittedDate: inv.invoice_date || "Today",
-            }))
-          );
-        }
+        const list = json.invoices || json.data || [];
+        setPendingInvoices(
+          list.map((inv: any) => ({
+            id: inv.id,
+            invoiceNumber: inv.invoice_number,
+            occupant: inv.occupant_name || "Commercial Occupant",
+            amount: parseFloat(inv.gross_total || "0"),
+            submittedBy: "System Batch Run",
+            submittedDate: inv.invoice_date || getTodayYmdIst(),
+          }))
+        );
       }
     } catch (e) {
       // safe fallback
@@ -214,13 +265,18 @@ export default function FinanceDashboardPage() {
   const handleQuickApproveInvoice = async (id: string) => {
     try {
       setActionLoading(true);
-      await fetch(`/api/invoices/${id}/approve`, {
+      const res = await fetch(`/api/invoices/${id}/approve`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-role": "finance_manager" },
-        body: JSON.stringify({ approval_comment: "Approved via Finance Dashboard S-05" }),
-      }).catch(() => {});
-      setPendingInvoices((prev) => prev.filter((inv) => inv.id !== id));
-      showFeedback(`Invoice approved and issued. Notification sent to occupant.`);
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ approval_comment: "Approved via Finance Dashboard" }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        setPendingInvoices((prev) => prev.filter((inv) => inv.id !== id));
+        showFeedback("Invoice approved and issued. Notification sent to occupant.");
+      } else {
+        showFeedback(json.error || "Could not approve invoice.");
+      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -234,28 +290,57 @@ export default function FinanceDashboardPage() {
     setRejectModalOpen(true);
   };
 
-  const handleConfirmReject = (e: React.FormEvent) => {
+  const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectComment.trim()) return;
+    if (!rejectComment.trim() || !rejectTargetInvoiceId) return;
 
-    if (rejectTargetInvoiceId) {
-      setPendingInvoices((prev) => prev.filter((inv) => inv.id !== rejectTargetInvoiceId));
-      showFeedback(`Invoice ${rejectTargetInvoiceId} rejected. Reason: "${rejectComment}".`);
+    try {
+      setActionLoading(true);
+      const res = await fetch(`/api/invoices/${rejectTargetInvoiceId}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ reason: rejectComment.trim() }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        setPendingInvoices((prev) => prev.filter((inv) => inv.id !== rejectTargetInvoiceId));
+        showFeedback(json.message || `Invoice rejected. Reason: "${rejectComment}".`);
+      } else {
+        showFeedback(json.error || "Failed to reject invoice.");
+      }
+    } catch {
+      showFeedback("Network error rejecting invoice.");
+    } finally {
+      setActionLoading(false);
+      setRejectModalOpen(false);
+      setRejectTargetInvoiceId(null);
+      setRejectComment("");
     }
-    setRejectModalOpen(false);
-    setRejectTargetInvoiceId(null);
-    setRejectComment("");
   };
 
-  const handleApproveWriteoff = (woId: string) => {
-    setWriteoffs((prev) =>
-      prev.map((w) =>
-        w.id === woId
-          ? { ...w, status: "approved", approvedDate: "Today", approvedBy: "Finance Manager" }
-          : w
-      )
-    );
-    showFeedback(`Bad debt write-off ${woId} approved and logged to general ledger.`);
+  const handleApproveWriteoff = async (woId: string) => {
+    try {
+      const res = await fetch("/api/collections/writeoff-approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ invoice_id: woId }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        setWriteoffs((prev) =>
+          prev.map((w) =>
+            w.id === woId
+              ? { ...w, status: "approved", approvedDate: getTodayYmdIst(), approvedBy: "Finance Manager" }
+              : w
+          )
+        );
+        showFeedback(json.message || `Bad debt write-off approved and logged.`);
+      } else {
+        showFeedback(json.error || "Failed to approve write-off.");
+      }
+    } catch {
+      showFeedback("Network error approving write-off.");
+    }
   };
 
   const showFeedback = (msg: string) => {
@@ -337,7 +422,7 @@ export default function FinanceDashboardPage() {
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200">
-                  §2.6 Clean Workspace
+                  Clean Workspace
                 </span>
                 <h3 className="text-sm font-bold text-slate-900">No Receivables or Invoices Recorded Yet</h3>
               </div>
@@ -351,7 +436,7 @@ export default function FinanceDashboardPage() {
               href="/properties/rent-roll"
               className="px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5"
             >
-              <span>Import Rent Roll (S-30)</span>
+              <span>Import Rent Roll</span>
             </Link>
             <Link
               href="/operate/invoices"
@@ -612,8 +697,20 @@ export default function FinanceDashboardPage() {
                         <td className="py-2.5 px-3 text-right">
                           <div className="flex items-center justify-end gap-1">
                             <button
-                              onClick={() => showFeedback(`Collection reminder sent to ${occ.name}.`)}
-                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded text-[10px] font-semibold"
+                              onClick={async () => {
+                                try {
+                                  const res = await fetch("/api/collections/reminder", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                                    body: JSON.stringify({ occupant_name: occ.name, days_overdue: occ.daysOverdue, amount_inr: occ.outstanding }),
+                                  });
+                                  const j = await res.json().catch(() => ({}));
+                                  showFeedback(j.message || (res.ok ? `Collection reminder dispatched to ${occ.name}.` : `Reminder failed: ${j.error || res.status}`));
+                                } catch {
+                                  showFeedback(`Network error sending reminder to ${occ.name}.`);
+                                }
+                              }}
+                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded text-[10px] font-semibold cursor-pointer"
                             >
                               Reminder
                             </button>

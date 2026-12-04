@@ -35,7 +35,7 @@ export const SAAS_MODULES = [
     href: "/dashboard/owner",
     description:
       "Automated monthly invoice runs, 39-point lease contracts, step escalations, CAM pooling & direct bank collections.",
-    features: ["Owner Dashboard (S-02)", "Rent Roll Register (S-10)", "Billing Batch Runs", "Owner Statements"],
+    features: ["Owner Dashboard", "Rent Roll Register", "Billing Batch Runs", "Owner Statements"],
   },
   {
     id: "pm",
@@ -48,7 +48,7 @@ export const SAAS_MODULES = [
     href: "/dashboard/pm",
     description:
       "Daily execution queue for contract approvals, renewals, security deposits, compliance alerts, and escalations.",
-    features: ["PM Today Console (S-03)", "Active Contracts", "Lease Renewals", "Deposit Tracking"],
+    features: ["PM Today Console", "Active Contracts", "Lease Renewals", "Deposit Tracking"],
   },
   {
     id: "fm",
@@ -61,7 +61,7 @@ export const SAAS_MODULES = [
     href: "/dashboard/fm",
     description:
       "Utility sub-meter readings, CAM maintenance, site operational work orders, vendor SLAs, and compliance logs.",
-    features: ["FM Desk (S-03 FM)", "Utility Sub-Meters", "Vendor Contracts", "Site Inspections"],
+    features: ["FM Desk", "Utility Sub-Meters", "Vendor Contracts", "Site Inspections"],
   },
   {
     id: "leasing",
@@ -74,7 +74,7 @@ export const SAAS_MODULES = [
     href: "/dashboard/leasing",
     description:
       "Vacant unit listings, broker mandate tracking, inquiry pipelines, LOI generation, and visual stacking plans.",
-    features: ["Leasing Console (S-04)", "Stacking Plan (S-26)", "Deals Pipeline", "Broker Network"],
+    features: ["Leasing Console", "Stacking Plan", "Deals Pipeline", "Broker Network"],
   },
   {
     id: "finance",
@@ -87,7 +87,7 @@ export const SAAS_MODULES = [
     href: "/dashboard/finance",
     description:
       "GST Section 194I TDS compliance, aging collections buckets (0-90+ days), remittance ledgers, and bank reconciliations.",
-    features: ["Finance Dashboard (S-05)", "Collections Aging", "GST/TDS Ledgers", "Bank Reconciliation"],
+    features: ["Finance Dashboard", "Collections Aging", "GST/TDS Ledgers", "Bank Reconciliation"],
   },
 ];
 

@@ -36,7 +36,7 @@ export async function hashPassword(plainText: string): Promise<string> {
  * Non-bcrypt or sentinel placeholder strings always fail verification.
  */
 export async function verifyPassword(plainText: string, storedHash: string): Promise<boolean> {
-  if (!plainText || !storedHash || !isBcryptHash(storedHash)) {
+  if (!plainText || plainText.length > 128 || !storedHash || !isBcryptHash(storedHash)) {
     return false;
   }
   return bcrypt.compare(plainText, storedHash);
@@ -66,6 +66,9 @@ export function isBcryptHash(hash: string): boolean {
 export function validatePasswordStrength(password: string): { valid: boolean; message?: string } {
   if (!password || password.length < 8) {
     return { valid: false, message: 'Password must be at least 8 characters long.' };
+  }
+  if (Buffer.byteLength(password, 'utf8') > 128) {
+    return { valid: false, message: 'Password must not exceed 128 bytes.' };
   }
   if (!/[A-Z]/.test(password)) {
     return { valid: false, message: 'Password must contain at least one uppercase letter.' };

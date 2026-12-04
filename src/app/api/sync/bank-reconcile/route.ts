@@ -1,25 +1,47 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, invoice, occupant, payment_allocation, billing_entity } from "@/db/rent-roll-schema";
-import { sql, eq, and, desc } from "drizzle-orm";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { sql, eq, and, desc, inArray } from "drizzle-orm";
 
 export const revalidate = 0;
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden: Tenants cannot access bank reconciliation" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
+
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || "Current Period";
 
-    // 1. Resolve real billing entity / bank info
+    // 1. Resolve real billing entity / bank info for authorized org
     let bankName = "Operating Commercial Bank Account";
     try {
-      const bEntity = await db.select().from(billing_entity).limit(1);
+      const bEntity = await db
+        .select()
+        .from(billing_entity)
+        .where(
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(billing_entity.org_id, scope.authorizedOrgIds)
+              : eq(billing_entity.org_id, auth.orgId)
+        )
+        .limit(1);
       if (bEntity.length > 0 && bEntity[0].entity_name) {
         bankName = `${bEntity[0].entity_name} Bank Account`;
       }
     } catch (e) {}
 
-    // 2. Fetch live real payments
+    // 2. Fetch live real payments scoped by org
     let livePayments: any[] = [];
     try {
       livePayments = await db
@@ -32,7 +54,16 @@ export async function GET(req: Request) {
         })
         .from(payment)
         .leftJoin(occupant, eq(payment.occupant_id, occupant.id))
-        .where(sql`${payment.deleted_at} IS NULL`)
+        .where(
+          and(
+            auth.isSuperAdmin
+              ? sql`1=1`
+              : scope.authorizedOrgIds.length > 0
+                ? inArray(payment.org_id, scope.authorizedOrgIds)
+                : eq(payment.org_id, auth.orgId),
+            sql`${payment.deleted_at} IS NULL`
+          )
+        )
         .orderBy(desc(payment.payment_date))
         .limit(100);
     } catch (e) {}
@@ -43,7 +74,7 @@ export async function GET(req: Request) {
       totalCredits += amt;
       return {
         id: p.id,
-        date: p.date || new Date().toISOString().split("T")[0],
+        date: p.date || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         narration: `Bank Credit - UTR: ${p.utr || "Direct Credit"} - ${p.occupantName || "Tenant"}`,
         credit_amount: amt,
         utr_number: p.utr || `UTR-${idx + 1}`,
@@ -56,7 +87,7 @@ export async function GET(req: Request) {
     });
 
     const reconciliation = {
-      statement_id: `STMT-${new Date().toISOString().slice(0, 10)}`,
+      statement_id: `STMT-${new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10)}`,
       bank_name: bankName,
       statement_period: period,
       total_credits_inr: totalCredits,
@@ -75,6 +106,18 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to reconcile bank statements" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
+
     const body = await req.json();
     const { statement_type, raw_content, filename } = body;
 
@@ -96,7 +139,7 @@ export async function POST(req: Request) {
           const party = parts[3] || "";
 
           if (amount > 0) {
-            // Find open invoice matching amount or party
+            // Find open invoice matching amount or party within authorized org scope only
             const openInvoices = await db
               .select({
                 id: invoice.id,
@@ -109,14 +152,23 @@ export async function POST(req: Request) {
                 amountPaid: invoice.amount_paid,
               })
               .from(invoice)
-              .where(sql`CAST(${invoice.balance_due} AS numeric) > 0`)
-              .limit(5);
+              .where(
+                and(
+                  auth.isSuperAdmin
+                    ? sql`1=1`
+                    : scope.authorizedOrgIds.length > 0
+                      ? inArray(invoice.org_id, scope.authorizedOrgIds)
+                      : eq(invoice.org_id, auth.orgId),
+                  sql`CAST(${invoice.balance_due} AS numeric) > 0`
+                )
+              )
+              .limit(20);
 
             const matchedInv = openInvoices.find((inv) => Math.abs(parseFloat(String(inv.balanceDue)) - amount) < 1.0) || openInvoices[0];
 
             if (matchedInv && matchedInv.occupantId) {
-              const payDate = dateStr.includes("-") ? dateStr : new Date().toISOString().split("T")[0];
-              const safeOrgId = matchedInv.orgId || "00000000-0000-0000-0000-000000000000";
+              const payDate = dateStr.includes("-") ? dateStr : new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+              const safeOrgId = matchedInv.orgId || auth.orgId;
               const [newPayment] = await db
                 .insert(payment)
                 .values({
@@ -145,19 +197,20 @@ export async function POST(req: Request) {
                 allocation_date: payDate,
               });
 
-              // Update invoice balances
+              // Update invoice balances accurately from remaining balance_due (preserves TDS deductions)
+              const currentBalance = parseFloat(String(matchedInv.balanceDue || "0"));
               const newAmountPaid = parseFloat(String(matchedInv.amountPaid || "0")) + allocAmount;
-              const newBalanceDue = Math.max(0, parseFloat(String(matchedInv.grossTotal || "0")) - newAmountPaid);
-              const newStatus = newBalanceDue <= 0 ? "paid" : "partially_paid";
+              const newBalanceDue = Math.max(0, currentBalance - allocAmount);
+              const newStatus = newBalanceDue <= 0.01 ? "paid" : "partially_paid";
 
               await db
                 .update(invoice)
                 .set({
                   amount_paid: newAmountPaid.toFixed(2),
-                  balance_due: newBalanceDue.toFixed(2),
+                  balance_due: (newBalanceDue <= 0.01 ? 0 : newBalanceDue).toFixed(2),
                   status: newStatus,
                 })
-                .where(eq(invoice.id, matchedInv.id));
+                .where(and(eq(invoice.id, matchedInv.id), eq(invoice.org_id, safeOrgId)));
 
               totalMatchedCredits += amount;
               matchedInvoicesCount++;

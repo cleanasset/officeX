@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { marketplaceListings, marketplaceOwners } from "@/db/marketplace-schema";
-import { eq, or, sql } from "drizzle-orm";
+import { eq, or } from "drizzle-orm";
+import { validateCsrf } from "@/lib/csrf";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 function slugify(text: string): string {
   return text
@@ -14,6 +17,16 @@ function slugify(text: string): string {
 
 export async function POST(req: Request) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    const rl = checkRateLimit(`mp_list_space_${getClientIp(req)}`, 8, 60);
+    if (!rl.allowed) {
+      return NextResponse.json({ error: `Too many submissions. Please wait ${rl.retryAfterSeconds}s.` }, { status: 429 });
+    }
+    const authed = isAuthenticated(req);
+    const auth = authed ? getAuthContext(req) : null;
     const body = await req.json();
     const {
       operatorType = "coworking_operator",

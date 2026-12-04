@@ -1,3 +1,5 @@
+import { NextResponse } from 'next/server';
+
 /**
  * CSRF and Origin Protection Utility for API routes
  * Protects state-changing endpoints from Cross-Site Request Forgery (CSRF)
@@ -18,23 +20,37 @@ export function validateCsrf(request: Request): { valid: boolean; error?: string
 
   const origin = request.headers.get('origin');
   const referer = request.headers.get('referer');
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
+  const host = (request.headers.get('host') || '').trim().toLowerCase();
 
   const allowedHostnames = new Set([
     'localhost',
     '127.0.0.1',
     'officex.pro',
     'www.officex.pro',
-    'office-x-black.vercel.app'
+    'office-x-black.vercel.app',
+    'office-x-cleanassets-projects.vercel.app',
   ]);
+
+  const canonicalAppUrl = process.env.NEXT_PUBLIC_APP_URL;
+  if (canonicalAppUrl) {
+    try {
+      allowedHostnames.add(new URL(canonicalAppUrl).hostname.toLowerCase());
+    } catch {}
+  }
+
+  const isAllowedUrlHost = (urlStr: string): boolean => {
+    const parsed = new URL(urlStr);
+    const parsedHost = parsed.host.toLowerCase();
+    const parsedHostname = parsed.hostname.toLowerCase();
+    if (host && parsedHost === host && (allowedHostnames.has(parsedHostname) || parsedHostname.startsWith('localhost') || parsedHostname === '127.0.0.1')) {
+      return true;
+    }
+    return allowedHostnames.has(parsedHostname);
+  };
 
   if (origin) {
     try {
-      const originUrl = new URL(origin);
-      if (host && originUrl.host === host) {
-        return { valid: true };
-      }
-      if (allowedHostnames.has(originUrl.hostname) || originUrl.hostname.endsWith('.vercel.app')) {
+      if (isAllowedUrlHost(origin)) {
         return { valid: true };
       }
       return { valid: false, error: 'Origin does not match allowed host.' };
@@ -45,11 +61,7 @@ export function validateCsrf(request: Request): { valid: boolean; error?: string
 
   if (referer) {
     try {
-      const refererUrl = new URL(referer);
-      if (host && refererUrl.host === host) {
-        return { valid: true };
-      }
-      if (allowedHostnames.has(refererUrl.hostname) || refererUrl.hostname.endsWith('.vercel.app')) {
+      if (isAllowedUrlHost(referer)) {
         return { valid: true };
       }
       return { valid: false, error: 'Referer does not match allowed host.' };
@@ -58,22 +70,30 @@ export function validateCsrf(request: Request): { valid: boolean; error?: string
     }
   }
 
-  // If neither Origin nor Referer is provided, check if it's a programmatic API call
-  // Standard HTML form submission without Origin/Referer in cross-site context is prevented
-  // by ensuring Sec-Fetch-Mode is not "navigate" or requiring custom header / JSON content
+  // If neither Origin nor Referer is provided, require non-navigate JSON / explicit same-app header
   const secFetchMode = request.headers.get('sec-fetch-mode');
-  if (secFetchMode === 'navigate') {
-    return { valid: false, error: 'Direct navigation POST without Origin/Referer blocked.' };
+  if (secFetchMode === 'navigate' || secFetchMode === 'cors' || secFetchMode === 'no-cors') {
+    return { valid: false, error: 'Direct browser request without Origin/Referer blocked.' };
   }
 
-  // Require JSON or custom header for state-changing endpoints without Origin/Referer
   const contentType = request.headers.get('content-type') || '';
   const hasAuthHeader = Boolean(request.headers.get('authorization'));
-  const hasCustomHeader = Boolean(request.headers.get('x-user-email') || request.headers.get('x-requested-with'));
+  const hasRequestedWith = Boolean(request.headers.get('x-requested-with'));
 
-  if (!contentType.includes('application/json') && !contentType.includes('multipart/form-data') && !hasAuthHeader && !hasCustomHeader) {
+  if (!contentType.includes('application/json') && !hasAuthHeader && !hasRequestedWith) {
     return { valid: false, error: 'Missing Origin and Referer headers on state-changing request.' };
   }
 
   return { valid: true };
+}
+
+export function validateCsrfOrResponse(request: Request): NextResponse | null {
+  const res = validateCsrf(request);
+  if (!res.valid) {
+    return NextResponse.json(
+      { error: res.error || "CSRF validation failed" },
+      { status: 403 }
+    );
+  }
+  return null;
 }

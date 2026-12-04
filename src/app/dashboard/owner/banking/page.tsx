@@ -63,7 +63,33 @@ export default function OwnerBankingAndERPPage() {
   const [remittancePreviewOpen, setRemittancePreviewOpen] = useState(false);
 
   // Direct Invoicing & ERP Mode
-  const [directInvoicingMode, setDirectInvoicingMode] = useState<"officex" | "tally" | "zoho">("officex");
+  const [directInvoicingMode, setDirectInvoicingMode] = useState<"officex" | "tally" | "zoho" | "hostbooks">("officex");
+
+  // HostBooks Self-Serve State (Per-Owner)
+  const [hostbooksConfig, setHostbooksConfig] = useState({
+    enabled: false,
+    company_id: "",
+    api_base_url: "",
+    preserve_key: "",
+    auth_header_name: "X-AUTH-TOKEN",
+    sales_ledger: "Commercial Base Rental Income",
+    bank_ledger: "Operating Bank A/c",
+    gst_cgst_ledger: "Output CGST 9%",
+    gst_sgst_ledger: "Output SGST 9%",
+    auto_sync: false,
+    has_preserve_key: false,
+    preserve_key_preview: "",
+    sync_status: "disconnected",
+    last_synced_at: null as string | null,
+  });
+  const [hostbooksTestResult, setHostbooksTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [testingHostbooks, setTestingHostbooks] = useState(false);
+  const [syncingHostbooks, setSyncingHostbooks] = useState(false);
+  const [hostbooksSummary, setHostbooksSummary] = useState<{
+    sales_invoices_count: number;
+    receipts_count: number;
+    verified_receipts_count: number;
+  } | null>(null);
 
   // Tally Prime State
   const [tallyConfig, setTallyConfig] = useState({
@@ -207,7 +233,15 @@ export default function OwnerBankingAndERPPage() {
             if (erpJson.data.zoho) {
               setZohoConfig((prev) => ({ ...prev, ...erpJson.data.zoho }));
             }
+            if (erpJson.data.hostbooks) {
+              setHostbooksConfig((prev) => ({ ...prev, ...erpJson.data.hostbooks, preserve_key: "" }));
+            }
           }
+        }
+        const hbRes = await fetch("/api/sync/hostbooks", { headers: authHeaders });
+        if (hbRes.ok) {
+          const hbJson = await hbRes.json();
+          if (hbJson.summary) setHostbooksSummary(hbJson.summary);
         }
       } catch (e) {}
 
@@ -216,9 +250,12 @@ export default function OwnerBankingAndERPPage() {
         const invRes = await fetch("/api/invoices", { headers: authHeaders });
         if (invRes.ok) {
           const invJson = await invRes.json();
-          if (Array.isArray(invJson.data)) {
-            setRecentInvoices(invJson.data.slice(0, 5));
-          }
+          const invList = Array.isArray(invJson.invoices)
+            ? invJson.invoices
+            : Array.isArray(invJson.data)
+              ? invJson.data
+              : [];
+          setRecentInvoices(invList.slice(0, 5));
         }
       } catch (e) {}
     } catch (err: any) {
@@ -303,15 +340,23 @@ export default function OwnerBankingAndERPPage() {
       setSaveLoading(true);
       const authHeaders = getClientAuthHeaders();
 
-      await fetch("/api/settings/erp-integrations", {
+      const erpSaveRes = await fetch("/api/settings/erp-integrations", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           direct_invoicing_mode: directInvoicingMode,
+          hostbooks: hostbooksConfig,
           tally: tallyConfig,
           zoho: zohoConfig,
         }),
       });
+      const erpSaveJson = await erpSaveRes.json().catch(() => ({}));
+      if (!erpSaveRes.ok) {
+        throw new Error(erpSaveJson.error || "Failed to save ERP configuration");
+      }
+      if (erpSaveJson.data?.hostbooks) {
+        setHostbooksConfig((prev) => ({ ...prev, ...erpSaveJson.data.hostbooks, preserve_key: "" }));
+      }
 
       if (typeof window !== "undefined") {
         localStorage.setItem("officex_direct_invoicing_mode", directInvoicingMode);
@@ -365,6 +410,71 @@ export default function OwnerBankingAndERPPage() {
     } finally {
       setTestingZoho(false);
     }
+  };
+
+  const handleTestHostBooks = async () => {
+    setTestingHostbooks(true);
+    setHostbooksTestResult(null);
+    try {
+      const res = await fetch("/api/settings/erp-integrations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ action: "test_hostbooks", hostbooks: hostbooksConfig }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        setHostbooksTestResult({ ok: true, msg: json.message || "HostBooks verified!" });
+        showToast(json.message || "✓ HostBooks configuration verified!");
+      } else {
+        setHostbooksTestResult({ ok: false, msg: json.error || "Verification failed" });
+        showToast(json.error || "HostBooks verification failed");
+      }
+    } catch (e: any) {
+      setHostbooksTestResult({ ok: false, msg: e?.message || "Connection failed" });
+    } finally {
+      setTestingHostbooks(false);
+    }
+  };
+
+  const handleSyncHostBooksNow = async () => {
+    setSyncingHostbooks(true);
+    try {
+      // Persist current HostBooks settings first so live endpoint URL/token are saved
+      const saveRes = await fetch("/api/settings/erp-integrations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ direct_invoicing_mode: directInvoicingMode, hostbooks: hostbooksConfig }),
+      });
+      const saveJson = await saveRes.json().catch(() => ({}));
+      if (!saveRes.ok) throw new Error(saveJson.error || "Failed to save HostBooks settings");
+      if (saveJson.data?.hostbooks) {
+        setHostbooksConfig((prev) => ({ ...prev, ...saveJson.data.hostbooks, preserve_key: "" }));
+      }
+
+      const res = await fetch("/api/sync/hostbooks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ type: "all" }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        setHostbooksTestResult({ ok: true, msg: json.message });
+        showToast(`✓ ${json.message}`);
+      } else {
+        setHostbooksTestResult({ ok: false, msg: json.error || json.message || "Sync failed" });
+        showToast(json.error || json.message || "HostBooks sync could not complete");
+      }
+    } catch (e: any) {
+      setHostbooksTestResult({ ok: false, msg: e?.message || "Sync failed" });
+      showToast(e?.message || "HostBooks sync error");
+    } finally {
+      setSyncingHostbooks(false);
+    }
+  };
+
+  const handleDownloadHostBooksCsv = (type: "sales" | "receipts") => {
+    window.open(`/api/sync/hostbooks?type=${type}&format=csv`, "_blank");
+    showToast(`Downloading HostBooks ${type === "sales" ? "Sales Invoices" : "Net Banking Receipts"} CSV...`);
   };
 
   const handleDownloadTallyXML = () => {
@@ -701,7 +811,9 @@ export default function OwnerBankingAndERPPage() {
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-slate-500">Active Channel:</span>
               <span className="px-2.5 py-1 rounded-lg text-xs font-black bg-teal-50 text-teal-800 border border-teal-200 uppercase tracking-wider">
-                {directInvoicingMode === "tally"
+                {directInvoicingMode === "hostbooks"
+                  ? "HostBooks Accounting"
+                  : directInvoicingMode === "tally"
                   ? "Tally Prime Direct"
                   : directInvoicingMode === "zoho"
                   ? "Zoho Books Direct"
@@ -752,7 +864,9 @@ export default function OwnerBankingAndERPPage() {
                     </td>
                     <td className="py-3 px-4">
                       <span className="px-2 py-0.5 rounded-md font-bold text-[10px] bg-slate-100 text-slate-800 border border-slate-200">
-                        {directInvoicingMode === "tally"
+                        {directInvoicingMode === "hostbooks"
+                          ? "HostBooks Sync"
+                          : directInvoicingMode === "tally"
                           ? "Tally XML Voucher"
                           : directInvoicingMode === "zoho"
                           ? "Zoho Books API"
@@ -816,18 +930,18 @@ export default function OwnerBankingAndERPPage() {
             <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-teal-100 text-teal-800 border border-teal-200">
               ERP Direct Invoicing
             </span>
-            <span className="text-xs text-slate-400 font-medium">Tally Prime &amp; Zoho Books Integration Only</span>
+            <span className="text-xs text-slate-400 font-medium">HostBooks, Tally Prime &amp; Zoho Books</span>
           </div>
           <h2 className="text-xl font-black text-slate-900 tracking-tight">
             Direct Invoicing &amp; Accounting Software Integration
           </h2>
           <p className="text-xs text-slate-500 mt-0.5 max-w-3xl leading-relaxed">
-            If you want your tenant invoices generated and dispatched <strong>directly from Tally Prime or Zoho Books</strong>, select your target integration below. When enabled, your monthly rent roll billing runs sync directly into your chosen accounting software.
+            Connect <strong>your own</strong> accounting software (<strong>HostBooks</strong>, Tally Prime, or Zoho Books) directly from here. Invoices generated and Net Banking UTR receipts verified on OfficeX export cleanly or auto-sync straight into your books.
           </p>
         </div>
 
-        {/* 3-WAY INVOICING MODE SELECTOR */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        {/* 4-WAY INVOICING MODE SELECTOR */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
           {/* Option 1: OfficeX Sovereign Invoicing */}
           <div
             onClick={() => setDirectInvoicingMode("officex")}
@@ -929,6 +1043,203 @@ export default function OwnerBankingAndERPPage() {
               Zoho Books API Sync
             </span>
           </div>
+
+          {/* Option 4: HostBooks Self-Serve Integration */}
+          <div
+            onClick={() => setDirectInvoicingMode("hostbooks")}
+            className={`p-4 rounded-2xl border-2 transition cursor-pointer flex flex-col justify-between ${
+              directInvoicingMode === "hostbooks"
+                ? "border-[#0D7B6C] bg-teal-50/50 shadow-xs ring-1 ring-[#0D7B6C]/20"
+                : "border-slate-200 hover:border-slate-300 bg-white"
+            }`}
+          >
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-black text-xs">
+                  HB
+                </div>
+                <input
+                  type="radio"
+                  name="invoicingMode"
+                  checked={directInvoicingMode === "hostbooks"}
+                  onChange={() => setDirectInvoicingMode("hostbooks")}
+                  className="text-[#0D7B6C] focus:ring-[#0D7B6C]"
+                />
+              </div>
+              <h4 className="text-sm font-black text-slate-900">
+                HostBooks Cloud Sync
+              </h4>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Connect your own HostBooks Company ID &amp; API/Webhook endpoint, or download 1-click HostBooks Sales &amp; Net Banking Receipt CSVs.
+              </p>
+            </div>
+            <span className="inline-block mt-3 text-[10px] font-bold text-emerald-900 bg-emerald-100 px-2 py-0.5 rounded self-start">
+              Self-Serve HostBooks Ready
+            </span>
+          </div>
+        </div>
+
+        {/* HOSTBOOKS SELF-SERVE CONFIGURATION & LIVE SYNC PANEL */}
+        <div className="border border-emerald-200 rounded-3xl p-5 sm:p-6 bg-gradient-to-br from-emerald-50/50 to-white space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-emerald-200/70">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm">
+                HB
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  HostBooks Accounting Integration (Connect Your Own Account)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Enter your own HostBooks Company ID, optional API/Webhook URL &amp; Token — credentials stay isolated to your organization only.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {hostbooksSummary && (
+                <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-900">
+                  {hostbooksSummary.sales_invoices_count} Invoices · {hostbooksSummary.verified_receipts_count} Verified UTRs
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setHostbooksConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border cursor-pointer ${
+                  hostbooksConfig.enabled
+                    ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                    : "bg-slate-200 text-slate-600 border-slate-300"
+                }`}
+              >
+                {hostbooksConfig.enabled ? "Enabled" : "Disabled"}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="text-[11px] font-bold text-slate-700 block mb-1">HostBooks Company ID / GSTIN *</label>
+              <input
+                type="text"
+                value={hostbooksConfig.company_id}
+                onChange={(e) => setHostbooksConfig({ ...hostbooksConfig, company_id: e.target.value })}
+                placeholder="e.g. HB-COMP-01 or 27ABCDE1234F1Z5"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-slate-700 block mb-1">HostBooks API / Webhook URL (HTTPS)</label>
+              <input
+                type="url"
+                value={hostbooksConfig.api_base_url}
+                onChange={(e) => setHostbooksConfig({ ...hostbooksConfig, api_base_url: e.target.value })}
+                placeholder="https://your-hostbooks-or-webhook-endpoint"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-xs text-slate-800 outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-slate-700 block mb-1">
+                API Key / Preserve Key {hostbooksConfig.has_preserve_key ? `(Saved: ${hostbooksConfig.preserve_key_preview})` : "(Optional)"}
+              </label>
+              <input
+                type="password"
+                value={hostbooksConfig.preserve_key}
+                onChange={(e) => setHostbooksConfig({ ...hostbooksConfig, preserve_key: e.target.value })}
+                placeholder={hostbooksConfig.has_preserve_key ? "Leave blank to keep existing key" : "Enter your HostBooks X-AUTH-TOKEN / Bearer"}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-xs text-slate-800 outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-slate-700 block mb-1">Sales / Rent Income Ledger</label>
+              <input
+                type="text"
+                value={hostbooksConfig.sales_ledger}
+                onChange={(e) => setHostbooksConfig({ ...hostbooksConfig, sales_ledger: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-800 outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-slate-700 block mb-1">Remittance Bank Ledger</label>
+              <input
+                type="text"
+                value={hostbooksConfig.bank_ledger}
+                onChange={(e) => setHostbooksConfig({ ...hostbooksConfig, bank_ledger: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-800 outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+
+            <div className="flex items-end pb-1">
+              <label className="flex items-center gap-2 text-xs text-slate-700 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hostbooksConfig.auto_sync}
+                  onChange={(e) => setHostbooksConfig({ ...hostbooksConfig, auto_sync: e.target.checked })}
+                  className="rounded text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                />
+                <span>Auto-push on Invoice Issue &amp; Net Banking UTR Paid</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-emerald-200/70 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleTestHostBooks}
+                disabled={testingHostbooks}
+                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {testingHostbooks ? <RefreshCw size={12} className="animate-spin" /> : <Zap size={12} className="text-emerald-600" />}
+                <span>Test HostBooks Connection</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSyncHostBooksNow}
+                disabled={syncingHostbooks}
+                className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs disabled:opacity-50"
+              >
+                {syncingHostbooks ? <RefreshCw size={12} className="animate-spin" /> : <Cloud size={12} />}
+                <span>Push Invoices &amp; UTRs Now</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleDownloadHostBooksCsv("sales")}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download size={12} />
+                <span>HostBooks Sales CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadHostBooksCsv("receipts")}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download size={12} />
+                <span>HostBooks Receipts (UTR) CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {hostbooksTestResult && (
+            <div
+              className={`p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                hostbooksTestResult.ok
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                  : "bg-rose-50 border-rose-200 text-rose-800"
+              }`}
+            >
+              {hostbooksTestResult.ok ? <CheckCircle2 size={14} className="text-emerald-600 shrink-0" /> : <AlertCircle size={14} className="text-rose-600 shrink-0" />}
+              <span>{hostbooksTestResult.msg}</span>
+            </div>
+          )}
         </div>
 
         {/* TALLY AND ZOHO DEDICATED CONFIGURATION CARDS */}

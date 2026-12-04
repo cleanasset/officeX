@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
   contract,
+  contractCharge,
   depositTransactions,
   invoice,
   space,
@@ -9,11 +10,13 @@ import {
   property,
   occupant,
 } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   resolveWorkspaceDelegationScope,
   resolvePropertyRightsForScope,
 } from "@/lib/rent-roll/delegation-access";
+import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { eq, and, sql, inArray } from "drizzle-orm";
 
 /**
@@ -22,6 +25,9 @@ import { eq, and, sql, inArray } from "drizzle-orm";
  */
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -37,7 +43,7 @@ export async function POST(req: Request) {
       transaction_type, // receipt | top_up_demand | adjustment_against_dues | refund | forfeiture
       instrument_type = "bank_transfer", // bank_guarantee | bank_transfer | cheque | demand_draft
       amount,
-      date: txDate = new Date().toISOString().split("T")[0],
+      date: txDate = getTodayYmdIst(),
       reference,
       bank_name,
       validity_date,
@@ -107,11 +113,45 @@ export async function POST(req: Request) {
 
     const currentHeld = Number(c.deposit_amount_inr) || 0;
 
+    // Derive actual contractual required deposit from contract charges (6 months rent baseline)
+    const chRows = await db
+      .select()
+      .from(contractCharge)
+      .where(eq(contractCharge.contract_id, contract_id));
+    const spAreaRows = c.space_id
+      ? await db.select({ area: space.chargeable_area_sqft }).from(space).where(eq(space.id, c.space_id)).limit(1)
+      : [];
+    const areaVal = parseFloat(spAreaRows[0]?.area || "0") || 0;
+    let monthlyContractRent = 0;
+    for (const ch of chRows) {
+      if (ch.is_included) continue;
+      if ((ch.invoice_group || "rent").toLowerCase() !== "rent" && (ch.component || "").toLowerCase() !== "base_rent") continue;
+      const r = parseFloat(ch.rate || "0") || 0;
+      const b = (ch.calc_basis || "").toLowerCase();
+      if (b === "per_sqft" || b === "per_area") monthlyContractRent += r * (parseFloat(ch.quantity_basis || String(areaVal)) || 0);
+      else if (b === "per_seat") monthlyContractRent += r * (parseFloat(ch.quantity_basis || "1") || 1);
+      else monthlyContractRent += r * (b === "fixed" ? 1 : parseFloat(ch.quantity_basis || "1") || 1);
+    }
+    const computedRequiredDeposit =
+      monthlyContractRent > 0 ? Math.max(currentHeld, Math.round(monthlyContractRent * 6 * 100) / 100) : currentHeld;
+    const projectedHeld =
+      transaction_type === "receipt" || transaction_type === "received"
+        ? currentHeld + txAmount
+        : transaction_type === "adjustment_against_dues"
+          ? Math.max(0, currentHeld - txAmount)
+          : currentHeld;
+    const computedShortfall = Math.max(0, Math.round((computedRequiredDeposit - projectedHeld) * 100) / 100);
+
     // 2. Business Validations per Spec S-47
-    if (transaction_type === "refund" && txAmount > currentHeld) {
+    if (
+      (transaction_type === "refund" ||
+        transaction_type === "forfeiture" ||
+        transaction_type === "adjustment_against_dues") &&
+      txAmount > currentHeld + 0.01
+    ) {
       return NextResponse.json(
         {
-          error: `Refund amount (₹${txAmount.toLocaleString("en-IN")}) exceeds total held deposit (₹${currentHeld.toLocaleString("en-IN")})`,
+          error: `${transaction_type.replace(/_/g, " ")} amount (₹${txAmount.toLocaleString("en-IN")}) exceeds total held deposit (₹${currentHeld.toLocaleString("en-IN")})`,
         },
         { status: 400 }
       );
@@ -132,12 +172,12 @@ export async function POST(req: Request) {
         occupantId: c.occupant_id,
         transactionType: transaction_type,
         instrumentType: instrument_type,
-        amount: String(txAmount),
+        amount: txAmount.toFixed(2),
         bankName: bank_name,
         instrumentReference: reference,
         validityDate: validity_date || null,
-        requiredDepositAmount: "300000",
-        shortfallAmount: "0.00",
+        requiredDepositAmount: computedRequiredDeposit.toFixed(2),
+        shortfallAmount: computedShortfall.toFixed(2),
         status: initialStatus,
         invoiceIds: invoice_ids.length > 0 ? invoice_ids : null,
         notes: notes || null,
@@ -146,46 +186,59 @@ export async function POST(req: Request) {
 
     // 4. Update contract held deposit for receipts or immediate adjustments
     if (transaction_type === "receipt" || transaction_type === "received") {
-      const newHeld = currentHeld + txAmount;
+      const newHeld = Math.round((currentHeld + txAmount) * 100) / 100;
       await db
         .update(contract)
         .set({
-          deposit_amount_inr: String(newHeld),
+          deposit_amount_inr: newHeld.toFixed(2),
           updated_at: new Date(),
           updated_by: auth.userId,
         })
         .where(eq(contract.id, contract_id));
     } else if (transaction_type === "adjustment_against_dues") {
-      const newHeld = Math.max(0, currentHeld - txAmount);
+      const newHeld = Math.max(0, Math.round((currentHeld - txAmount) * 100) / 100);
       await db
         .update(contract)
         .set({
-          deposit_amount_inr: String(newHeld),
+          deposit_amount_inr: newHeld.toFixed(2),
           updated_at: new Date(),
           updated_by: auth.userId,
         })
         .where(eq(contract.id, contract_id));
 
-      // If invoice_ids provided, reduce their balance_due
+      // If invoice_ids provided, strictly verify ownership and update BOTH amount_paid and balance_due
       if (Array.isArray(invoice_ids) && invoice_ids.length > 0) {
         let remainingToAllocate = txAmount;
         for (const invId of invoice_ids) {
-          if (remainingToAllocate <= 0) break;
-          const [inv] = await db.select().from(invoice).where(eq(invoice.id, invId)).limit(1);
+          if (remainingToAllocate <= 0.005) break;
+          const [inv] = await db
+            .select()
+            .from(invoice)
+            .where(
+              and(
+                eq(invoice.id, invId),
+                eq(invoice.org_id, c.org_id),
+                eq(invoice.occupant_id, c.occupant_id)
+              )
+            )
+            .limit(1);
           if (inv) {
             const currentBal = Number(inv.balance_due) || 0;
-            const allocAmt = Math.min(currentBal, remainingToAllocate);
+            const currentPaid = Number(inv.amount_paid) || 0;
+            const allocAmt = Math.round(Math.min(currentBal, remainingToAllocate) * 100) / 100;
             if (allocAmt > 0) {
-              const newBal = currentBal - allocAmt;
+              const newPaid = Math.round((currentPaid + allocAmt) * 100) / 100;
+              const newBal = Math.max(0, Math.round((currentBal - allocAmt) * 100) / 100);
               await db
                 .update(invoice)
                 .set({
-                  balance_due: String(newBal),
-                  status: newBal <= 0 ? "paid" : "partially_paid",
+                  amount_paid: newPaid.toFixed(2),
+                  balance_due: newBal.toFixed(2),
+                  status: newBal <= 0.01 ? "paid" : "partially_paid",
                   updated_at: new Date(),
                 })
                 .where(eq(invoice.id, invId));
-              remainingToAllocate -= allocAmt;
+              remainingToAllocate = Math.round((remainingToAllocate - allocAmt) * 100) / 100;
             }
           }
         }
@@ -214,6 +267,9 @@ export async function POST(req: Request) {
  */
 export async function PUT(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }

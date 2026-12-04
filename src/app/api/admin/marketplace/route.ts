@@ -8,6 +8,8 @@ import {
   marketplaceOwners 
 } from "@/db/marketplace-schema";
 import { eq, or, ilike, sql, desc } from "drizzle-orm";
+import { requireAdmin } from "@/lib/api-auth-guard";
+import { validateCsrf } from "@/lib/csrf";
 
 // Launch city & marketplace operational rules
 const SEED_MARKETPLACE_SETTINGS = {
@@ -38,6 +40,9 @@ const SEED_MARKETPLACE_SETTINGS = {
 
 export async function GET(request: NextRequest) {
   try {
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
+
     const { searchParams } = new URL(request.url);
     const view = searchParams.get("view") || "listings";
     const q = searchParams.get("q") || "";
@@ -351,6 +356,13 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
+
     const body = await request.json();
     const { view = "listing", data } = body;
 
@@ -404,7 +416,7 @@ export async function POST(request: NextRequest) {
         visitorPhone: data.visitorPhone || "",
         listingName: data.listingName || "Commercial Center",
         city: data.city || "Gurgaon",
-        scheduledDate: data.scheduledDate || new Date().toISOString().split("T")[0],
+        scheduledDate: data.scheduledDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         scheduledTime: data.scheduledTime || "02:00 PM",
         status: "scheduled",
         hostName: data.hostName || "OfficeX Commercial Lead",
@@ -446,7 +458,7 @@ export async function POST(request: NextRequest) {
         commissionAmount: Math.round((dealVal * commRate) / 100),
         payoutStatus: "pending",
         brokerName: data.brokerName || "OfficeX Commercial Broker",
-        targetMoveIn: data.targetMoveIn || new Date().toISOString().split("T")[0],
+        targetMoveIn: data.targetMoveIn || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         notes: data.notes || "New opportunity created",
         createdAt: new Date().toISOString()
       };
@@ -505,6 +517,13 @@ export async function POST(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
+
     const body = await request.json();
     const { view = "listing", id } = body;
 
@@ -724,6 +743,13 @@ export async function PUT(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    const guard = requireAdmin(request);
+    if (guard.error) return guard.error;
+
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
     const view = searchParams.get("view") || "listing";

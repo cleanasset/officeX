@@ -1,20 +1,30 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, occupant, space, invoice, property, contract_charge, payment } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { sql, eq, and, desc } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const format = searchParams.get("format") || "json";
     const period = searchParams.get("period") || new Date().toISOString().slice(0, 7);
 
-    // 1. Resolve real portfolio / property info
+    // 1. Resolve real portfolio / property info scoped by org
     let portfolioName = "Commercial Real Estate Portfolio";
     try {
-      const prop = await db.select({ name: property.property_name }).from(property).limit(1);
+      const prop = await db
+        .select({ name: property.property_name })
+        .from(property)
+        .where(and(eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`))
+        .limit(1);
       if (prop.length > 0 && prop[0].name) {
         portfolioName = prop[0].name;
       }
@@ -75,7 +85,10 @@ export async function GET(req: Request) {
 
     let allCharges: any[] = [];
     try {
-      allCharges = await db.select().from(contract_charge);
+      allCharges = await db
+        .select()
+        .from(contract_charge)
+        .where(and(eq(contract_charge.org_id, auth.orgId), sql`${contract_charge.deleted_at} IS NULL`));
     } catch (e) {}
 
     // 4. Build Sheet 2: Verified Rent Roll Register

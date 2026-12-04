@@ -128,6 +128,10 @@ export function normalizeDelegationRightsConfig(raw: unknown): DelegationRightsC
     src.leaseIssuance === "restricted" ||
     src.leaseIssuance === "requires_approval"
       ? src.leaseIssuance
+      : src.leaseIssuance === true
+      ? "full_authority"
+      : src.leaseIssuance === false
+      ? "restricted"
       : DEFAULT_DELEGATION_RIGHTS.leaseIssuance;
 
   const monthlyInvoicing =
@@ -135,6 +139,10 @@ export function normalizeDelegationRightsConfig(raw: unknown): DelegationRightsC
     src.monthlyInvoicing === "draft_only" ||
     src.monthlyInvoicing === "restricted"
       ? src.monthlyInvoicing
+      : src.monthlyInvoicing === true
+      ? "full_authority"
+      : src.monthlyInvoicing === false
+      ? "restricted"
       : DEFAULT_DELEGATION_RIGHTS.monthlyInvoicing;
 
   const depositRefunds =
@@ -142,6 +150,10 @@ export function normalizeDelegationRightsConfig(raw: unknown): DelegationRightsC
     src.depositRefunds === "under_50k" ||
     src.depositRefunds === "full_authority"
       ? src.depositRefunds
+      : src.depositRefunds === true
+      ? "full_authority"
+      : src.depositRefunds === false
+      ? "requires_approval"
       : DEFAULT_DELEGATION_RIGHTS.depositRefunds;
 
   const utilitySubmetering =
@@ -149,11 +161,19 @@ export function normalizeDelegationRightsConfig(raw: unknown): DelegationRightsC
     src.utilitySubmetering === "allowed" ||
     src.utilitySubmetering === "restricted"
       ? src.utilitySubmetering
+      : src.utilitySubmetering === true
+      ? "allowed"
+      : src.utilitySubmetering === false
+      ? "restricted"
       : DEFAULT_DELEGATION_RIGHTS.utilitySubmetering;
 
   const evictionNotice =
     src.evictionNotice === "delegated" || src.evictionNotice === "owner_only"
       ? src.evictionNotice
+      : src.evictionNotice === true
+      ? "delegated"
+      : src.evictionNotice === false
+      ? "owner_only"
       : DEFAULT_DELEGATION_RIGHTS.evictionNotice;
 
   const rawConcession = Number(src.concessionLimit);

@@ -157,44 +157,79 @@ export default function SubscriptionAndQuotaPage() {
     durationMonths === 2 ? 3 : 0;
 
   const effectiveSubscribeSqft = Math.max(customSqft, minAllowedSqft);
+  const [couponDiscountPct, setCouponDiscountPct] = useState<number>(0);
+  const [modalCouponDiscountPct, setModalCouponDiscountPct] = useState<number>(0);
+
   const baseMonthlyPrice = effectiveSubscribeSqft * RATE_PER_SQFT;
   const grossTotal = baseMonthlyPrice * durationMonths;
   const durationDiscountAmount = Math.round(grossTotal * (durationDiscountPct / 100));
   const netTaxable = grossTotal - durationDiscountAmount;
   const gstAmount = Math.round(netTaxable * 0.18);
-  const is100PercentDiscount = couponApplied === "RENTROLL12" || couponApplied === "OFFICEX100" || couponApplied === "FREE100";
-  const finalPayableRupees = is100PercentDiscount ? 0 : netTaxable + gstAmount;
+  const is100PercentDiscount = couponDiscountPct === 100 && Boolean(couponApplied);
+  const effectiveCouponDiscount = !is100PercentDiscount && couponDiscountPct > 0
+    ? Math.round((netTaxable + gstAmount) * (couponDiscountPct / 100))
+    : 0;
+  const finalPayableRupees = is100PercentDiscount ? 0 : Math.max(0, netTaxable + gstAmount - effectiveCouponDiscount);
 
   // Modal Upgrade Calculations
   const modalProjectedCap = currentCapSqft + modalAddSqft;
   const modalBaseCost = modalAddSqft * RATE_PER_SQFT;
   const modalGst = Math.round(modalBaseCost * 0.18);
-  const isModal100Free = modalCouponApplied === "RENTROLL12" || modalCouponApplied === "OFFICEX100" || modalCouponApplied === "FREE100";
-  const modalTotalPayable = isModal100Free ? 0 : modalBaseCost + modalGst;
+  const isModal100Free = modalCouponDiscountPct === 100 && Boolean(modalCouponApplied);
+  const modalCouponDiscount = !isModal100Free && modalCouponDiscountPct > 0
+    ? Math.round((modalBaseCost + modalGst) * (modalCouponDiscountPct / 100))
+    : 0;
+  const modalTotalPayable = isModal100Free ? 0 : Math.max(0, modalBaseCost + modalGst - modalCouponDiscount);
 
   // Coupon Handler for Main Page
-  const handleApplyCoupon = (e: React.FormEvent) => {
+  const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = couponCode.trim().toUpperCase();
     if (!clean) return;
-    if (clean === "OFFICEX100" || clean === "RENTROLL12" || clean === "FREE100") {
-      setCouponApplied(clean);
-      setCouponMsg({ text: `🎉 Promo code '${clean}' applied: 100% Free Plan Access (₹0)!`, type: "success" });
-    } else {
-      setCouponMsg({ text: "Invalid promo code. Please enter a valid coupon code.", type: "error" });
+    try {
+      const res = await fetch(`/api/subscription/coupons/validate?code=${encodeURIComponent(clean)}`, {
+        headers: { ...getClientAuthHeaders() },
+      });
+      const data = await res.json();
+      if (res.ok && data.valid) {
+        setCouponApplied(clean);
+        setCouponDiscountPct(Number(data.discountPct) || 0);
+        setCouponMsg({ text: data.message || `Promo code '${clean}' applied (${data.discountPct}% OFF)`, type: "success" });
+      } else {
+        setCouponApplied(null);
+        setCouponDiscountPct(0);
+        setCouponMsg({ text: data.message || "Invalid or expired coupon code.", type: "error" });
+      }
+    } catch {
+      setCouponApplied(null);
+      setCouponDiscountPct(0);
+      setCouponMsg({ text: "Could not validate coupon code. Please sign in and try again.", type: "error" });
     }
   };
 
   // Coupon Handler for Modal
-  const handleApplyModalCoupon = (e: React.FormEvent) => {
+  const handleApplyModalCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = modalCouponCode.trim().toUpperCase();
     if (!clean) return;
-    if (clean === "OFFICEX100" || clean === "RENTROLL12" || clean === "FREE100") {
-      setModalCouponApplied(clean);
-      setModalCouponMsg({ text: `🎉 Promo code '${clean}' applied: 100% Free Capacity Grant!`, type: "success" });
-    } else {
-      setModalCouponMsg({ text: "Invalid promo code. Please enter a valid coupon code.", type: "error" });
+    try {
+      const res = await fetch(`/api/subscription/coupons/validate?code=${encodeURIComponent(clean)}`, {
+        headers: { ...getClientAuthHeaders() },
+      });
+      const data = await res.json();
+      if (res.ok && data.valid) {
+        setModalCouponApplied(clean);
+        setModalCouponDiscountPct(Number(data.discountPct) || 0);
+        setModalCouponMsg({ text: data.message || `Promo code '${clean}' applied (${data.discountPct}% OFF)`, type: "success" });
+      } else {
+        setModalCouponApplied(null);
+        setModalCouponDiscountPct(0);
+        setModalCouponMsg({ text: data.message || "Invalid or expired coupon code.", type: "error" });
+      }
+    } catch {
+      setModalCouponApplied(null);
+      setModalCouponDiscountPct(0);
+      setModalCouponMsg({ text: "Could not validate coupon code. Please sign in and try again.", type: "error" });
     }
   };
 
@@ -206,7 +241,30 @@ export default function SubscriptionAndQuotaPage() {
       const planId = "commercial-suite";
       const planName = "OfficeX Commercial Suite";
 
-      const persistSuccess = async (paymentId: string) => {
+      const persistSuccess = async (rzpPayload: { paymentId?: string; orderId?: string; signature?: string }) => {
+        const subRes = await fetch("/api/subscription/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+          body: JSON.stringify({
+            email,
+            coupon: couponApplied || "none",
+            paymentId: rzpPayload.paymentId,
+            razorpay_payment_id: rzpPayload.paymentId,
+            razorpay_order_id: rzpPayload.orderId,
+            razorpay_signature: rzpPayload.signature,
+            plan: planId,
+            plan_name: planName,
+            subscribed_sqft: effectiveSubscribeSqft,
+            duration_months: durationMonths,
+            billing_cycle: durationMonths === 12 ? "annual" : durationMonths === 6 ? "half_yearly" : durationMonths === 4 ? "4_months" : durationMonths === 2 ? "bimonthly" : "monthly",
+            amount: finalPayableRupees,
+          }),
+        });
+        const subJson = await subRes.json().catch(() => ({}));
+        if (!subRes.ok || !subJson.success) {
+          alert(subJson.error || "Could not verify subscription activation.");
+          return;
+        }
         if (typeof window !== "undefined") {
           localStorage.setItem("officex_subscription", "active");
           localStorage.setItem("officex_subscription_status", "active");
@@ -215,26 +273,8 @@ export default function SubscriptionAndQuotaPage() {
           localStorage.setItem("officex_subscription_plan", planId);
           localStorage.setItem("officex_selected_plan", planId);
           localStorage.setItem("officex_subscribed_sqft", String(effectiveSubscribeSqft));
-          document.cookie = "officex_subscription=active; path=/; max-age=31536000; SameSite=Lax";
-          document.cookie = "officex_owner_subscribed=true; path=/; max-age=31536000; SameSite=Lax";
           window.dispatchEvent(new Event("officex-subscription-changed"));
         }
-
-        await fetch("/api/subscription/status", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email,
-            coupon: couponApplied || "none",
-            paymentId,
-            plan: planId,
-            plan_name: planName,
-            subscribed_sqft: effectiveSubscribeSqft,
-            duration_months: durationMonths,
-            billing_cycle: durationMonths === 12 ? "annual" : durationMonths === 6 ? "half_yearly" : durationMonths === 4 ? "4_months" : durationMonths === 2 ? "bimonthly" : "monthly",
-            amount: finalPayableRupees,
-          }),
-        }).catch(() => {});
 
         setSubData({
           subscribed: true,
@@ -244,13 +284,13 @@ export default function SubscriptionAndQuotaPage() {
           days_remaining: durationMonths === 12 ? 365 : durationMonths * 30,
         });
 
-        setSuccessToast(`🎉 Subscription to ${planName} (${effectiveSubscribeSqft.toLocaleString("en-IN")} sq.ft) activated successfully!`);
+        setSuccessToast(`Subscription to ${planName} (${effectiveSubscribeSqft.toLocaleString("en-IN")} sq.ft) activated!`);
         setTimeout(() => setSuccessToast(null), 6000);
         await loadData();
       };
 
-      if (is100PercentDiscount || finalPayableRupees === 0) {
-        await persistSuccess(`FREE_${couponApplied || "RENTROLL12"}_${Date.now()}`);
+      if (is100PercentDiscount && couponApplied) {
+        await persistSuccess({});
         return;
       }
 
@@ -265,7 +305,11 @@ export default function SubscriptionAndQuotaPage() {
           duration_months: String(durationMonths),
         },
         onSuccess: async (response) => {
-          await persistSuccess(response.razorpay_payment_id);
+          await persistSuccess({
+            paymentId: response.razorpay_payment_id,
+            orderId: response.razorpay_order_id,
+            signature: response.razorpay_signature,
+          });
         },
         onFailure: (err) => {
           alert(`Payment failed: ${err?.description || err?.message || "Please try again."}`);
@@ -283,23 +327,20 @@ export default function SubscriptionAndQuotaPage() {
   const handleExecuteModalUpgrade = async () => {
     try {
       setUpgradingModal(true);
-      const email = typeof window !== "undefined" ? (localStorage.getItem("officex_user_email") || "active_user") : "active_user";
+      const email = typeof window !== "undefined" ? (localStorage.getItem("officex_user_email") || "") : "";
       const finalCap = modalProjectedCap;
 
-      const persistCapacity = async (paymentId: string) => {
-        if (typeof window !== "undefined") {
-          localStorage.setItem("officex_subscribed_sqft", String(finalCap));
-          localStorage.setItem("officex_subscription", "active");
-          window.dispatchEvent(new Event("officex-subscription-changed"));
-        }
-
-        await fetch("/api/subscription/status", {
+      const persistCapacity = async (rzpPayload: { paymentId?: string; orderId?: string; signature?: string }) => {
+        const subRes = await fetch("/api/subscription/status", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
           body: JSON.stringify({
             email,
             coupon: modalCouponApplied || "none",
-            paymentId,
+            paymentId: rzpPayload.paymentId,
+            razorpay_payment_id: rzpPayload.paymentId,
+            razorpay_order_id: rzpPayload.orderId,
+            razorpay_signature: rzpPayload.signature,
             plan: "commercial-suite",
             plan_name: "OfficeX Commercial Suite",
             subscribed_sqft: finalCap,
@@ -307,7 +348,17 @@ export default function SubscriptionAndQuotaPage() {
             billing_cycle: "annual",
             amount: modalTotalPayable,
           }),
-        }).catch(() => {});
+        });
+        const subJson = await subRes.json().catch(() => ({}));
+        if (!subRes.ok || !subJson.success) {
+          alert(subJson.error || "Capacity expansion verification failed.");
+          return;
+        }
+        if (typeof window !== "undefined") {
+          localStorage.setItem("officex_subscribed_sqft", String(finalCap));
+          localStorage.setItem("officex_subscription", "active");
+          window.dispatchEvent(new Event("officex-subscription-changed"));
+        }
 
         setSubData((prev: any) => ({
           ...(prev || {}),
@@ -315,14 +366,14 @@ export default function SubscriptionAndQuotaPage() {
           subscribed_sqft: finalCap,
         }));
 
-        setSuccessToast(`✓ Capacity expanded to ${finalCap.toLocaleString("en-IN")} sq.ft successfully!`);
+        setSuccessToast(`Capacity expanded to ${finalCap.toLocaleString("en-IN")} sq.ft!`);
         setUpgradeModalOpen(false);
         setTimeout(() => setSuccessToast(null), 5000);
         await loadData();
       };
 
-      if (isModal100Free || modalTotalPayable === 0) {
-        await persistCapacity(`FREE_EXPAND_${Date.now()}`);
+      if (isModal100Free && modalCouponApplied) {
+        await persistCapacity({});
         return;
       }
 
@@ -336,7 +387,11 @@ export default function SubscriptionAndQuotaPage() {
           new_total_cap: String(finalCap),
         },
         onSuccess: async (response) => {
-          await persistCapacity(response.razorpay_payment_id);
+          await persistCapacity({
+            paymentId: response.razorpay_payment_id,
+            orderId: response.razorpay_order_id,
+            signature: response.razorpay_signature,
+          });
         },
         onFailure: (err) => {
           alert(`Payment failed: ${err?.description || err?.message || "Please try again."}`);

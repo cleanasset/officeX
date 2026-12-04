@@ -1,7 +1,18 @@
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 import { db } from "@/db";
-import { ownerStatements, clientAccounts, billingEntities, invoice, occupant } from "@/db/schema";
+import {
+  ownerStatements,
+  clientAccounts,
+  billingEntities,
+  expenses,
+  managementMandates,
+  invoice,
+  occupant,
+} from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 export const revalidate = 0;
@@ -18,7 +29,7 @@ export async function GET(req: Request) {
     }
 
     const { searchParams } = new URL(req.url);
-    const period = searchParams.get("period") || "Oct-2026";
+    const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
     const clientAccountId = searchParams.get("client_account_id");
 
     // 1. Fetch managed client accounts strictly for this organization (RR-01, RR-02)
@@ -123,10 +134,54 @@ export async function GET(req: Request) {
       };
     });
 
-    const mgmtFeeRatePct = 4.0;
-    const mgmtFee = Math.round(collected * (mgmtFeeRatePct / 100)); // Formula F-20
+    // Determine management fee % from active mandate if configured (default 4.0%)
+    let mgmtFeeRatePct = 4.0;
+    let mgmtFeeModel = "pct_collections";
+    let fixedMandateFee = 0;
+    if (activeClient?.id) {
+      try {
+        const [mandate] = await db
+          .select()
+          .from(managementMandates)
+          .where(and(eq(managementMandates.orgId, auth.orgId), eq(managementMandates.clientAccountId, activeClient.id)))
+          .orderBy(desc(managementMandates.createdAt))
+          .limit(1);
+        if (mandate) {
+          mgmtFeeModel = mandate.feeModel || "pct_collections";
+          const r = parseFloat(String(mandate.feeRate || "4"));
+          if (mgmtFeeModel === "flat_monthly") {
+            fixedMandateFee = Math.round(r);
+            mgmtFeeRatePct = collected > 0 ? parseFloat(((fixedMandateFee / collected) * 100).toFixed(2)) : 0;
+          } else {
+            mgmtFeeRatePct = r;
+          }
+        }
+      } catch {}
+    }
+
+    const mgmtFee = mgmtFeeModel === "flat_monthly"
+      ? fixedMandateFee
+      : Math.round(collected * (mgmtFeeRatePct / 100)); // Formula F-20
     const gstOnFee = Math.round(mgmtFee * 0.18); // 18% GST on fee
-    const approvedExpenses = 0; // live expenses from opex
+
+    // Query real approved operating expenses for this org (never fake 0 if real expenses exist)
+    let approvedExpenses = 0;
+    let expBreakdown: Array<{ category: string; description: string | null; amount: number; date: string }> = [];
+    try {
+      const expRows = await db
+        .select()
+        .from(expenses)
+        .where(eq(expenses.orgId, auth.orgId))
+        .limit(100);
+      expBreakdown = expRows.map((e) => ({
+        category: e.expenseCategory,
+        description: e.description,
+        amount: parseFloat(String(e.totalAmount || e.amount || "0")) || 0,
+        date: String(e.expenseDate || ""),
+      }));
+      approvedExpenses = Math.round(expBreakdown.reduce((s, e) => s + e.amount, 0));
+    } catch {}
+
     const netRemittance = collected - mgmtFee - gstOnFee - approvedExpenses; // Formula F-21
 
     const statementData = {
@@ -171,7 +226,7 @@ export async function GET(req: Request) {
         utr_number: existingStatement?.remittanceUtr || null,
       },
       invoices: invoicesList,
-      expenses_breakdown: [],
+      expenses_breakdown: expBreakdown,
       all_clients: clients,
     };
 
@@ -186,25 +241,36 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot generate owner statements" }, { status: 403 });
+    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can generate owner statements" }, { status: 403 });
     }
 
     const body = await req.json();
     const { client_account_id, period_month } = body;
+    const effectivePeriod = period_month || getCurrentBillingPeriodLabelIst();
 
-    const statementNumber = `STMT-${period_month || "Oct-2026"}-${Math.floor(100 + Math.random() * 900)}`;
+    const statementNumber = `STMT-${effectivePeriod}-${crypto.randomInt(100, 999)}`;
 
-    // Calculate live aggregates for this client/period
+    // Calculate live aggregates strictly for this organization (exclude cancelled/draft/deleted)
     let liveGross = 0;
     let liveCollected = 0;
     let liveArrears = 0;
     try {
+      const invWhere = [
+        eq(invoice.org_id, auth.orgId),
+        sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+      ];
+      if (client_account_id) {
+        invWhere.push(eq(invoice.client_account_id, client_account_id));
+      }
       const liveInvoices = await db
         .select({
           gross: invoice.gross_total,
@@ -212,7 +278,7 @@ export async function POST(req: Request) {
           balance: invoice.balance_due,
         })
         .from(invoice)
-        .where(sql`${invoice.status} IS NOT NULL`);
+        .where(and(...invWhere));
 
       liveInvoices.forEach((inv) => {
         liveGross += parseFloat(String(inv.gross || 0));
@@ -221,9 +287,41 @@ export async function POST(req: Request) {
       });
     } catch (e) {}
 
-    const mgmtFee = Math.round(liveCollected * 0.04);
+    let feeRatePct = 4.0;
+    let fixedFee = 0;
+    let isFlat = false;
+    if (client_account_id) {
+      try {
+        const [mandate] = await db
+          .select()
+          .from(managementMandates)
+          .where(and(eq(managementMandates.orgId, auth.orgId), eq(managementMandates.clientAccountId, client_account_id)))
+          .orderBy(desc(managementMandates.createdAt))
+          .limit(1);
+        if (mandate) {
+          if (mandate.feeModel === "flat_monthly") {
+            isFlat = true;
+            fixedFee = Math.round(parseFloat(String(mandate.feeRate || "0")));
+          } else {
+            feeRatePct = parseFloat(String(mandate.feeRate || "4"));
+          }
+        }
+      } catch {}
+    }
+
+    const mgmtFee = isFlat ? fixedFee : Math.round(liveCollected * (feeRatePct / 100));
     const gstOnFee = Math.round(mgmtFee * 0.18);
-    const liveNetRemittance = Math.max(0, liveCollected - mgmtFee - gstOnFee);
+    let approvedExpenses = 0;
+    try {
+      const expRows = await db
+        .select({ totalAmount: expenses.totalAmount, amount: expenses.amount })
+        .from(expenses)
+        .where(eq(expenses.orgId, auth.orgId));
+      approvedExpenses = Math.round(
+        expRows.reduce((s, e) => s + (parseFloat(String(e.totalAmount || e.amount || "0")) || 0), 0) * 100
+      ) / 100;
+    } catch {}
+    const liveNetRemittance = Math.max(0, Math.round((liveCollected - mgmtFee - gstOnFee - approvedExpenses) * 100) / 100);
 
     // Try inserting into DB
     let newId = `stmt-${Date.now()}`;
@@ -234,12 +332,12 @@ export async function POST(req: Request) {
           orgId: auth.orgId,
           clientAccountId: client_account_id || null,
           statementNumber,
-          periodMonth: period_month || "Oct-2026",
+          periodMonth: effectivePeriod,
           grossBilled: liveGross.toFixed(2),
           totalCollected: liveCollected.toFixed(2),
           totalArrears: liveArrears.toFixed(2),
           operatorManagementFee: mgmtFee.toFixed(2),
-          reimbursableExpenses: "0.00",
+          reimbursableExpenses: approvedExpenses.toFixed(2),
           netRemittanceAmount: liveNetRemittance.toFixed(2),
           remittanceStatus: "pending",
         })
@@ -251,7 +349,7 @@ export async function POST(req: Request) {
       success: true,
       statement_id: newId,
       statement_number: statementNumber,
-      message: "Owner statement generated, approved, and frozen per Formula F-21 & RR-OPR-06",
+      message: "Owner statement generated, approved, and frozen successfully",
       net_remittance_amount: liveNetRemittance,
     });
   } catch (err: any) {
@@ -261,28 +359,43 @@ export async function POST(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot modify owner statements" }, { status: 403 });
+    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can update owner statements" }, { status: 403 });
     }
 
     const body = await req.json();
     const { statement_id, remittance_utr, remittance_date } = body;
 
-    try {
-      await db
-        .update(ownerStatements)
-        .set({
-          remittanceStatus: "remitted",
-          remittanceUtr: remittance_utr || "HDFCR20261010009182",
-          remittanceDate: remittance_date || "2026-10-10",
-        })
-        .where(eq(ownerStatements.id, statement_id));
-    } catch (e) {}
+    if (!statement_id || !remittance_utr) {
+      return NextResponse.json({ error: "statement_id and remittance_utr are required" }, { status: 400 });
+    }
+
+    const updated = await db
+      .update(ownerStatements)
+      .set({
+        remittanceStatus: "remitted",
+        remittanceUtr: String(remittance_utr).trim(),
+        remittanceDate: remittance_date || undefined,
+      })
+      .where(
+        and(
+          eq(ownerStatements.id, statement_id),
+          auth.isSuperAdmin ? sql`1=1` : eq(ownerStatements.orgId, auth.orgId)
+        )
+      )
+      .returning({ id: ownerStatements.id });
+
+    if (updated.length === 0) {
+      return NextResponse.json({ error: "Owner statement not found" }, { status: 404 });
+    }
 
     return NextResponse.json({
       success: true,

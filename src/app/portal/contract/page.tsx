@@ -283,7 +283,7 @@ export default function TenantContractPage() {
 
         {/* Financial Terms & Escalation */}
         <h2 className="text-sm font-black uppercase tracking-wider text-slate-400 pt-4 border-t border-slate-100">
-          Financial Obligations &amp; Rate Escalation (§T-06)
+          Financial Obligations &amp; Rate Escalation
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

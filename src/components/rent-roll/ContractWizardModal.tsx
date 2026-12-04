@@ -487,27 +487,47 @@ export default function ContractWizardModal({
           end_date: form.end_date,
           rent_steps:
             idx === 0 && form.has_escalation
-              ? [
-                  {
-                    effective_date: new Date(
-                      new Date(form.start_date).setFullYear(
-                        new Date(form.start_date).getFullYear() + 1
-                      )
-                    )
-                      .toISOString()
-                      .split("T")[0],
-                    escalation_type: form.escalation_type,
-                    escalation_value: form.escalation_value,
-                    rate: String(
-                      Math.round(
-                        parseFloat(ch.rate || "0") *
-                          (1 + parseFloat(form.escalation_value || "0") / 100) *
-                          100
-                      ) / 100
-                    ),
-                    status: "scheduled",
-                  },
-                ]
+              ? (() => {
+                  const steps: Array<{
+                    step_no: number;
+                    effective_date: string;
+                    escalation_type: string;
+                    escalation_value: string;
+                    rate: string;
+                    status: string;
+                  }> = [];
+                  const startYmd = form.start_date;
+                  const endYmd = form.end_date || "";
+                  if (!startYmd || !/^\d{4}-\d{2}-\d{2}$/.test(startYmd)) return steps;
+                  const [sy, sm, sd] = startYmd.split("-").map(Number);
+                  const escVal = parseFloat(form.escalation_value || "0") || 0;
+                  const isFixedAmt = form.escalation_type === "fixed_amount";
+                  let runningRate = parseFloat(ch.rate || "0") || 0;
+                  const freqMonths = Math.max(1, parseInt((form as any).escalation_frequency_months || "12", 10) || 12);
+
+                  for (let stepIdx = 1; stepIdx <= 15; stepIdx++) {
+                    const totalMonths = stepIdx * freqMonths;
+                    const targetMonth0 = (sm - 1) + totalMonths;
+                    const ty = sy + Math.floor(targetMonth0 / 12);
+                    const tm = (targetMonth0 % 12) + 1;
+                    const lastDayOfTarget = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+                    const effYmd = `${ty}-${String(tm).padStart(2, "0")}-${String(Math.min(sd, lastDayOfTarget)).padStart(2, "0")}`;
+                    if (endYmd && effYmd > endYmd) break;
+                    if (!endYmd && stepIdx > 1) break;
+                    runningRate = isFixedAmt
+                      ? Math.round((runningRate + escVal) * 100) / 100
+                      : Math.round(runningRate * (1 + escVal / 100) * 100) / 100;
+                    steps.push({
+                      step_no: stepIdx + 1,
+                      effective_date: effYmd,
+                      escalation_type: form.escalation_type,
+                      escalation_value: String(escVal),
+                      rate: runningRate.toFixed(2),
+                      status: "scheduled",
+                    });
+                  }
+                  return steps;
+                })()
               : [],
         })),
         concessions: form.has_concession
@@ -515,14 +535,20 @@ export default function ContractWizardModal({
               {
                 concession_type: form.concession_type,
                 start_date: form.start_date,
-                end_date: new Date(
-                  new Date(form.start_date).setMonth(
-                    new Date(form.start_date).getMonth() +
-                      parseInt(form.concession_months || "1")
-                  )
-                )
-                  .toISOString()
-                  .split("T")[0],
+                end_date: (() => {
+                  const startYmd = form.start_date;
+                  if (!startYmd || !/^\d{4}-\d{2}-\d{2}$/.test(startYmd)) return startYmd;
+                  const [sy, sm, sd] = startYmd.split("-").map(Number);
+                  const months = Math.max(1, parseInt(form.concession_months || "1", 10) || 1);
+                  const targetMonth0 = (sm - 1) + months;
+                  const ty = sy + Math.floor(targetMonth0 / 12);
+                  const tm = (targetMonth0 % 12) + 1;
+                  const lastDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+                  const anniversaryUtc = Date.UTC(ty, tm - 1, Math.min(sd, lastDay));
+                  // Inclusive range: subtract 1 calendar day so e.g. 1 month from Dec 01 ends Dec 31 (not Jan 01)
+                  const inclusiveEndUtc = new Date(anniversaryUtc - 24 * 60 * 60 * 1000);
+                  return inclusiveEndUtc.toISOString().split("T")[0];
+                })(),
                 concession_value: form.concession_value || "0",
                 description: `${form.concession_months} months rent-free fitout grace period`,
               },
@@ -959,7 +985,7 @@ export default function ContractWizardModal({
               <div className="space-y-4 max-w-2xl mx-auto">
                 <div className="border-b border-slate-100 pb-2">
                   <h4 className="text-sm font-bold text-slate-900">
-                    Step 2: Tenancy Dates & Statutory Terms (§5.5a)
+                    Step 2: Tenancy Dates & Statutory Terms
                   </h4>
                   <p className="text-[11px] text-slate-500">
                     Define commencement, lock-in, stamp duty, and Income Tax Section 194-I TDS terms.
@@ -1134,7 +1160,7 @@ export default function ContractWizardModal({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
                   <div>
                     <h4 className="text-sm font-bold text-slate-900">
-                      Step 3: Commercial Charges Schedule (§S-21 Repeating Table)
+                      Step 3: Commercial Charges Schedule
                     </h4>
                     <p className="text-[11px] text-slate-500">
                       Demised Area: <strong>{chargeableArea.toLocaleString()} sqft</strong>. Add multiple charge components.
@@ -1284,7 +1310,7 @@ export default function ContractWizardModal({
               <div className="space-y-4 max-w-2xl mx-auto">
                 <div className="border-b border-slate-100 pb-2">
                   <h4 className="text-sm font-bold text-slate-900">
-                    Step 4: Escalation Step-Ups & Concessions (§4.8)
+                    Step 4: Escalation Step-Ups & Concessions
                   </h4>
                   <p className="text-[11px] text-slate-500">
                     Define scheduled annual escalation percentages and rent-free fitout grace periods.
@@ -1384,7 +1410,7 @@ export default function ContractWizardModal({
               <div className="space-y-4 max-w-2xl mx-auto">
                 <div className="border-b border-slate-100 pb-2">
                   <h4 className="text-sm font-bold text-slate-900">
-                    Step 5: Security Deposits & Commercial Clauses (§4.8)
+                    Step 5: Security Deposits & Commercial Clauses
                   </h4>
                   <p className="text-[11px] text-slate-500">
                     Enter security deposit amount and key legal covenants.
@@ -1459,7 +1485,7 @@ export default function ContractWizardModal({
               <div className="space-y-4 max-w-2xl mx-auto">
                 <div className="border-b border-slate-100 pb-2">
                   <h4 className="text-sm font-bold text-slate-900">
-                    Step 6: Executed Documents Repository (§S-23)
+                    Step 6: Executed Documents Repository
                   </h4>
                   <p className="text-[11px] text-slate-500">
                     Attach executed lease agreements required for contract activation.
@@ -1469,7 +1495,7 @@ export default function ContractWizardModal({
                 <div className="p-4 bg-emerald-50/70 rounded-xl border border-emerald-200 space-y-2">
                   <span className="font-semibold text-emerald-900 text-xs flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                    Statutory Lease Agreement Attached (RR-CON-05)
+                    Statutory Lease Agreement Attached
                   </span>
                   <p className="text-[11px] text-emerald-800">
                     Required to transition contract into Active status upon approval.

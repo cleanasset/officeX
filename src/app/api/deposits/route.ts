@@ -2,14 +2,18 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
   contract,
+  contractCharge,
   occupant,
   space,
   building,
   property,
   depositTransactions,
 } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { getTodayYmdIst, signedDiffDaysYmd } from "@/lib/rent-roll/billing/lease-financial-engine";
+import { eq, and, inArray, sql, desc } from "drizzle-orm";
 
 /**
  * S-47 Security Deposits & Bank Guarantees API
@@ -17,6 +21,10 @@ import { eq, and, sql, desc } from "drizzle-orm";
  */
 export async function GET(req: Request) {
   try {
+    const { isAuthenticated } = await import("@/lib/rent-roll/auth-context");
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
@@ -45,6 +53,7 @@ export async function GET(req: Request) {
         occupant_name: occupant.occupant_name,
         deposit_amount_inr: contract.deposit_amount_inr,
         contract_status: contract.contract_status,
+        space_area: space.chargeable_area_sqft,
       })
       .from(contract)
       .leftJoin(space, eq(contract.space_id, space.id))
@@ -53,6 +62,36 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(and(...whereClauses))
       .orderBy(desc(contract.created_at));
+
+    const contractIds = contractsList.map((c) => c.id);
+    const allCharges = contractIds.length > 0
+      ? await db
+          .select()
+          .from(contractCharge)
+          .where(inArray(contractCharge.contract_id, contractIds))
+      : [];
+
+    const monthlyRentByContract = new Map<string, number>();
+    for (const c of contractsList) {
+      const cCharges = allCharges.filter((ch) => ch.contract_id === c.id && !ch.is_included);
+      const area = parseFloat(c.space_area || "0") || 0;
+      let rent = 0;
+      for (const ch of cCharges) {
+        if ((ch.invoice_group || "rent").toLowerCase() !== "rent" && (ch.component || "").toLowerCase() !== "base_rent") {
+          continue;
+        }
+        const rate = parseFloat(ch.rate || "0") || 0;
+        const basis = (ch.calc_basis || "").toLowerCase();
+        if (basis === "per_sqft" || basis === "per_area") {
+          rent += rate * (parseFloat(ch.quantity_basis || String(area)) || 0);
+        } else if (basis === "per_seat") {
+          rent += rate * (parseFloat(ch.quantity_basis || "1") || 1);
+        } else {
+          rent += rate * (basis === "fixed" ? 1 : parseFloat(ch.quantity_basis || "1") || 1);
+        }
+      }
+      monthlyRentByContract.set(c.id, Math.round(rent * 100) / 100);
+    }
 
     // 2. Fetch all deposit transactions
     const txWhereClauses = [];
@@ -130,22 +169,31 @@ export async function GET(req: Request) {
         cashHeld = Number(c.deposit_amount_inr) || 0;
       }
 
-      const totalHeldForContract = cashHeld + bgHeld;
-      const depositMonths = 6; // Standard commercial lease baseline
-      const monthlyRent = totalHeldForContract > 0 ? totalHeldForContract / depositMonths : 0;
-      const requiredAmount = depositMonths * monthlyRent;
-      const shortfallAmount = Math.max(0, requiredAmount - totalHeldForContract);
+      const totalHeldForContract = Math.round((cashHeld + bgHeld) * 100) / 100;
+      const depositMonths = 6; // Standard commercial lease baseline (6 months)
+      const contractMonthlyRent = monthlyRentByContract.get(c.id) || 0;
+      const contractualRequired = Number(c.deposit_amount_inr) || 0;
+      const monthlyRent = contractMonthlyRent > 0
+        ? contractMonthlyRent
+        : (contractualRequired > 0 ? Math.round((contractualRequired / depositMonths) * 100) / 100 : 0);
+      const requiredAmount = contractMonthlyRent > 0
+        ? Math.max(contractualRequired, Math.round(depositMonths * contractMonthlyRent * 100) / 100)
+        : contractualRequired;
+      const shortfallAmount = Math.max(0, Math.round((requiredAmount - totalHeldForContract) * 100) / 100);
       const coverMonths = monthlyRent > 0 ? Number((totalHeldForContract / monthlyRent).toFixed(1)) : 0;
 
-      // BG Expiry alert (AL-11)
+      // BG Expiry alert (AL-11) in IST calendar days
       let daysToBgExpiry: number | null = null;
       let bgExpiringSoon = false;
+      const todayYmd = getTodayYmdIst();
       if (activeBgExpiry) {
-        const expDate = new Date(activeBgExpiry);
-        daysToBgExpiry = Math.ceil((expDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-        if (daysToBgExpiry <= 30 && daysToBgExpiry >= 0) {
-          expiringBgCount++;
-          bgExpiringSoon = true;
+        const diffDays = signedDiffDaysYmd(todayYmd, String(activeBgExpiry).slice(0, 10));
+        if (diffDays !== null) {
+          daysToBgExpiry = diffDays;
+          if (daysToBgExpiry <= 30 && daysToBgExpiry >= 0) {
+            expiringBgCount++;
+            bgExpiringSoon = true;
+          }
         }
       }
 
@@ -202,7 +250,16 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot modify security deposits" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
     const {
@@ -218,6 +275,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "contract_id is required" }, { status: 400 });
     }
 
+    const [existingContract] = await db
+      .select({ id: contract.id, org_id: contract.org_id })
+      .from(contract)
+      .where(and(eq(contract.id, contract_id), sql`${contract.deleted_at} IS NULL`))
+      .limit(1);
+
+    if (
+      !existingContract ||
+      (!auth.isSuperAdmin &&
+        existingContract.org_id !== auth.orgId &&
+        !scope.authorizedOrgIds.includes(existingContract.org_id))
+    ) {
+      return NextResponse.json({ error: "Forbidden: Contract access denied" }, { status: 403 });
+    }
+
     // Update contract deposit configuration
     const [updated] = await db
       .update(contract)
@@ -226,14 +298,14 @@ export async function POST(req: Request) {
         updated_at: new Date(),
         updated_by: auth.userId,
       })
-      .where(eq(contract.id, contract_id))
+      .where(and(eq(contract.id, contract_id), eq(contract.org_id, existingContract.org_id)))
       .returning();
 
     // If BG details provided, record in deposit_transactions
     if (bg_number) {
       await db.insert(depositTransactions).values({
         contractId: contract_id,
-        orgId: auth.orgId,
+        orgId: existingContract.org_id,
         transactionType: "receipt",
         instrumentType: "bank_guarantee",
         amount: String(deposit_amount_inr || 0),

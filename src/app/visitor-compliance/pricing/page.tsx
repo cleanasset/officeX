@@ -54,6 +54,7 @@ function VisitorCompliancePricingContent() {
   const [errorMessage, setErrorMessage] = useState("");
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [subStatus, setSubStatus] = useState<any>(null);
+  const [propertyCount, setPropertyCount] = useState<number>(1);
 
   useEffect(() => {
     let cancelled = false;
@@ -86,7 +87,10 @@ function VisitorCompliancePricingContent() {
             return;
           }
         }
-        const vcRes = await fetch("/api/vc/subscription/status", { cache: "no-store" });
+        const vcRes = await fetch("/api/vc/subscription/status", {
+          headers: { ...getClientAuthHeaders() },
+          cache: "no-store",
+        });
         if (vcRes.ok) {
           const vcData = await vcRes.json();
           if (!cancelled && vcData?.subscribed) {
@@ -102,10 +106,12 @@ function VisitorCompliancePricingContent() {
     };
   }, []);
 
-  const basePrice = billingCycle === "monthly" ? 999 : 849;
-  const currentPrice = appliedCoupon ? appliedCoupon.finalPrice : basePrice;
+  const unitPrice = 1500;
+  const basePrice = unitPrice * Math.max(1, propertyCount);
+  const currentPrice = appliedCoupon
+    ? Math.max(0, Math.round((basePrice - (basePrice * appliedCoupon.discountPercent) / 100) * 100) / 100)
+    : basePrice;
 
-  // Auto-apply coupon from URL or default to visitor001
   const applyCouponWithCode = async (codeToVerify: string) => {
     if (!codeToVerify.trim()) return;
 
@@ -116,8 +122,8 @@ function VisitorCompliancePricingContent() {
     try {
       const res = await fetch("/api/vc/coupon/validate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: codeToVerify.trim() }),
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ code: codeToVerify.trim(), billingCycle, propertyCount }),
       });
       const data = await res.json();
 
@@ -143,9 +149,10 @@ function VisitorCompliancePricingContent() {
 
   useEffect(() => {
     const paramCoupon = searchParams.get("coupon");
-    const code = paramCoupon || "visitor001";
-    setCouponCode(code);
-    applyCouponWithCode(code);
+    if (paramCoupon) {
+      setCouponCode(paramCoupon);
+      applyCouponWithCode(paramCoupon);
+    }
   }, [searchParams]);
 
   // Validate coupon handler
@@ -171,15 +178,18 @@ function VisitorCompliancePricingContent() {
     setErrorMessage("");
 
     try {
+      const authHeaders = getClientAuthHeaders();
       const res = await fetch("/api/vc/razorpay/create-order", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
-          planName: "Commercial Pass",
+          planName: "Compliance Per-Property Pass",
+          productCode: "COMPLIANCE",
+          propertyCount,
           billingCycle,
-          couponCode: appliedCoupon?.code || "",
+          couponCode: appliedCoupon?.code || couponCode.trim() || "",
           orgName: typeof window !== "undefined" ? localStorage.getItem("officex_org_name") || "Commercial Portfolio" : "Commercial Portfolio",
-          orgId: typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org",
+          orgId: typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "",
           userEmail: getClientUserEmail() || (typeof window !== "undefined" ? localStorage.getItem("officex_user_email") || "" : ""),
         }),
       });
@@ -190,9 +200,8 @@ function VisitorCompliancePricingContent() {
         throw new Error(data.message || "Failed to initialize subscription checkout");
       }
 
-      // If 100% off via coupon visitor001 -> immediate activation!
       if (data.freeAccess) {
-        router.push(`/vc/dashboard?activated=free&coupon=${encodeURIComponent(appliedCoupon?.code || "visitor001")}&plan=Commercial%20Pass`);
+        router.push(`/vc/dashboard?activated=free&coupon=${encodeURIComponent(appliedCoupon?.code || "")}&plan=Commercial%20Pass`);
         return;
       }
 
@@ -212,11 +221,11 @@ function VisitorCompliancePricingContent() {
         handler: async function (response: any) {
           try {
             const userEmail = getClientUserEmail() || (typeof window !== "undefined" ? localStorage.getItem("officex_user_email") || "" : "");
-            const orgId = (typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org");
+            const orgId = (typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "");
             const orgName = (typeof window !== "undefined" ? localStorage.getItem("officex_org_name") || "Commercial Portfolio" : "Commercial Portfolio");
             const verifyRes = await fetch("/api/vc/razorpay/verify", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
               body: JSON.stringify({
                 razorpay_order_id: response.razorpay_order_id,
                 razorpay_payment_id: response.razorpay_payment_id,
@@ -263,8 +272,8 @@ function VisitorCompliancePricingContent() {
   };
 
   const featureList = [
-    { name: "Full Visitor Management (VC-01 to VC-15)", included: true },
-    { name: "Compliance Register & EHS Radar (CM-01 to CM-16)", included: true },
+    { name: "Full Visitor Management Suite", included: true },
+    { name: "Compliance Register & EHS Radar", included: true },
     { name: "Instant QR Check-In & Digital Fast-Pass", included: true },
     { name: "Host Approval Workflows & Mobile Alerts", included: true },
     { name: "Live Visitors Inside & Overstay Monitor", included: true },
@@ -347,7 +356,7 @@ function VisitorCompliancePricingContent() {
             Commercial Security &amp; Compliance.
             <br />
             <span className="bg-gradient-to-r from-blue-400 via-teal-300 to-emerald-400 bg-clip-text text-transparent">
-              Flat ₹999 / Month.
+              Fixed ₹1,500 / Property / Month.
             </span>
           </h1>
 
@@ -414,30 +423,61 @@ function VisitorCompliancePricingContent() {
                   </p>
                 </div>
 
+                {/* Property Quantity Selector */}
+                <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800/80 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-xs font-bold text-white">Select Properties / Sites</div>
+                    <div className="text-[11px] text-slate-400">₹1,500 / property / month · Add more properties anytime</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPropertyCount((p) => Math.max(1, p - 1))}
+                      className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      value={propertyCount}
+                      onChange={(e) => setPropertyCount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                      className="w-16 bg-slate-900 border border-slate-700 rounded-lg py-1.5 text-center text-sm font-mono font-bold text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPropertyCount((p) => p + 1)}
+                      className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
                 {/* Price Display */}
                 <div className="p-5 rounded-2xl bg-slate-950/70 border border-slate-800/80 flex items-baseline justify-between flex-wrap gap-4">
                   <div>
                     <div className="text-xs text-slate-400 uppercase tracking-wider font-semibold">
-                      Subscription Investment
+                      Subscription Investment ({propertyCount} {propertyCount === 1 ? "Property" : "Properties"})
                     </div>
                     <div className="flex items-baseline gap-2 mt-1">
-                      {appliedCoupon && appliedCoupon.finalPrice === 0 ? (
+                      {appliedCoupon && currentPrice === 0 ? (
                         <>
                           <span className="text-4xl sm:text-5xl font-black text-emerald-400">
                             ₹0
                           </span>
                           <span className="text-lg text-slate-500 line-through">
-                            ₹{basePrice}
+                            ₹{basePrice.toLocaleString("en-IN")}
                           </span>
                           <span className="text-xs text-slate-400 font-medium">/ month</span>
                         </>
                       ) : (
                         <>
                           <span className="text-4xl sm:text-5xl font-black text-white">
-                            ₹{currentPrice}
+                            ₹{currentPrice.toLocaleString("en-IN")}
                           </span>
                           <span className="text-xs text-slate-400 font-medium">
-                            / month ({billingCycle === "annual" ? "billed annually" : "billed monthly"})
+                            / month (₹1,500 × {propertyCount})
                           </span>
                         </>
                       )}
@@ -599,7 +639,7 @@ function VisitorCompliancePricingContent() {
                       </div>
                     ) : appliedCoupon && appliedCoupon.finalPrice === 0 ? (
                       <>
-                        <span>Activate Free Access with visitor001</span>
+                        <span>Activate Approved Pass ({appliedCoupon.code})</span>
                         <ArrowRight className="w-4 h-4" />
                       </>
                     ) : (

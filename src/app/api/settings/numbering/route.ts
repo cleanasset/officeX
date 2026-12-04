@@ -1,10 +1,18 @@
 import { NextResponse } from "next/server";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 export const revalidate = 0;
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const numberingSeries = [
       {
         id: "seq-inv-01",
@@ -97,10 +105,20 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && !["owner", "org_admin", "admin", "client_admin", "finance"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can update numbering settings" }, { status: 403 });
+    }
     const body = await req.json();
     return NextResponse.json({
       success: true,
-      message: "Numbering sequences and financial control lock dates updated (S-63).",
+      message: "Numbering sequences and financial control lock dates updated.",
       data: body,
     });
   } catch (err: any) {

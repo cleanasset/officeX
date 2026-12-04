@@ -142,7 +142,7 @@ export async function POST(req: Request) {
     }
 
     // Generate real 6-digit cryptographic verification code
-    const { code, error: otpError } = generateAndStoreOtp(cleanEmail);
+    const { code, error: otpError } = generateAndStoreOtp(cleanEmail, 'v1_visitor');
     if (otpError) {
       return NextResponse.json({ error: otpError }, { status: 429 });
     }

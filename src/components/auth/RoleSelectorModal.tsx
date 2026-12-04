@@ -94,7 +94,7 @@ export default function RoleSelectorModal({
           )}
           <div className="flex items-center gap-2 mb-1 text-teal-400 text-xs font-semibold uppercase tracking-wider">
             <Sparkles size={14} />
-            <span>OFFICEX Rent Roll · §5.14 Access Control</span>
+            <span>OFFICEX Rent Roll · Access Control</span>
           </div>
           <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">
             Choose Your Workspace Role

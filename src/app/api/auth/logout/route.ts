@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { validateCsrf } from '@/lib/csrf';
 
 export const revalidate = 0;
 
@@ -25,10 +26,16 @@ const COOKIES_TO_CLEAR = [
   'officex_tenant_email',
   'officex_org_id',
   'officex_client_id',
+  'officex_client_account_id',
   'officex_onboarding_completed'
 ];
 
 export async function POST(request: Request) {
+  const csrf = validateCsrf(request);
+  if (!csrf.valid) {
+    return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
+  }
+
   const response = NextResponse.json({
     success: true,
     message: 'Successfully signed out of OfficeX.'

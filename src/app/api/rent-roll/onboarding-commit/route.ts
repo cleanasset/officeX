@@ -10,7 +10,8 @@ import {
   building,
   space,
 } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getDeterministicOrgId, getDeterministicClientAccountId } from "@/lib/rent-roll/ensure-org";
 import { mergePropertyDelegationMeta } from "@/lib/rent-roll/delegation-access";
 import { eq, sql } from "drizzle-orm";
@@ -33,21 +34,34 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions for workspace onboarding" }, { status: 403 });
+    }
+
     const body = await req.json();
 
-    const userEmail = (body.userEmail || auth.userEmail || "").trim().toLowerCase();
+    const userEmail = (auth.userEmail || "").trim().toLowerCase();
     const effectiveEmail = userEmail || "portfolio@officex.in";
 
-    // 1. Determine stable UUIDs
-    const targetOrgId = body.orgId || auth.orgId || getDeterministicOrgId(effectiveEmail);
+    // 1. Determine stable UUIDs locked to the authenticated principal (only super_admin can override orgId)
+    const targetOrgId = auth.isSuperAdmin && body.orgId ? String(body.orgId) : (auth.orgId || getDeterministicOrgId(effectiveEmail));
     const targetClientAccountId =
-      body.clientAccountId || auth.clientAccountId || getDeterministicClientAccountId(effectiveEmail);
+      auth.isSuperAdmin && body.clientAccountId ? String(body.clientAccountId) : (auth.clientAccountId || getDeterministicClientAccountId(effectiveEmail));
 
     const companyName = (body.companyName || "Commercial Property Holdings").trim();
     const brandName = (body.brandName || companyName).trim();
     const businessModel = body.businessModel || "owner"; // owner | property_manager | facility_manager | managed_service_provider | flex_operator
-    const userRole = body.team?.role || body.role || "owner";
+    const requestedRole = String(body.team?.role || body.role || auth.role || "owner").trim().toLowerCase();
+    const ALLOWED_ONBOARDING_ROLES = ["owner", "property_manager", "facility_manager", "managed_service_provider", "flex_operator", "finance", "operations", "leasing_manager"];
+    const userRole = ALLOWED_ONBOARDING_ROLES.includes(requestedRole) ? requestedRole : "owner";
 
     // 2. Ensure Organization exists
     const orgSlug = `${companyName.toLowerCase().replace(/[^a-z0-9]/g, "-").slice(0, 30)}-${targetOrgId.slice(0, 6)}`;
@@ -467,13 +481,8 @@ export async function POST(req: Request) {
 
     const response = NextResponse.json(responsePayload, { status: 201 });
 
-    // Set secure auth cookies
-    response.cookies.set("officex_org_id", targetOrgId, { path: "/", maxAge: 86400 * 30, sameSite: "lax" });
-    response.cookies.set("officex_client_account_id", targetClientAccountId, { path: "/", maxAge: 86400 * 30, sameSite: "lax" });
-    response.cookies.set("officex_user_role", userRole, { path: "/", maxAge: 86400 * 30, sameSite: "lax" });
-    response.cookies.set("officex_role_key", userRole, { path: "/", maxAge: 86400 * 30, sameSite: "lax" });
+    // Set safe UI state cookies without mutating signed identity cookies
     response.cookies.set("officex_onboarding_completed", "1", { path: "/", maxAge: 86400 * 30, sameSite: "lax" });
-    response.cookies.set("officex_subscription", "active", { path: "/", maxAge: 86400 * 30, sameSite: "lax" });
 
     return response;
   } catch (error: any) {

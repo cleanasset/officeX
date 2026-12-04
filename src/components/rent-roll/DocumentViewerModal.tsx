@@ -48,7 +48,7 @@ export default function DocumentViewerModal({
                 </span>
               </div>
               <p className="text-xs text-slate-500 capitalize">
-                Type: {document.doc_type.replace(/_/g, " ")} • Protected under RR-CONT-05
+                Type: {document.doc_type.replace(/_/g, " ")} • Protected Document
               </p>
             </div>
           </div>
@@ -110,7 +110,7 @@ export default function DocumentViewerModal({
                 <strong>EXECUTION DATE:</strong> Recorded in OFFICEX Audit Ledger
               </p>
               <p className="pt-2 text-[11px] text-slate-400">
-                [This document is encrypted and digitally stamped. Viewing is logged in compliance with RR-CONT-05 audit policies.]
+                [This document is encrypted and digitally stamped. Viewing is logged in compliance with workspace audit policies.]
               </p>
             </div>
 

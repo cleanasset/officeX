@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, invoice_line, auditLogs } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
-import { eq, and } from "drizzle-orm";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { eq, and, sql } from "drizzle-orm";
 import { formatDate } from "@/lib/rent-roll/billing/billing-calculator";
 
 /**
@@ -13,7 +14,16 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to issue credit notes" }, { status: 403 });
+    }
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
 
@@ -38,13 +48,24 @@ export async function POST(
 
     const currentBalance = parseFloat(origInvoice.balance_due || "0");
     const creditNoteNumber = `CN-${origInvoice.invoice_number.replace(/^INV-/, "")}`;
-    const todayStr = formatDate(new Date());
 
-    // 2. Create Credit Note record (status = 'issued', negative amounts)
-    const negativeSubtotal = (-creditAmount).toFixed(2);
+    // 2. Create Credit Note record (status = 'issued', negative amounts with proper taxable base vs GST split)
+    const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     const taxRate = parseFloat(origInvoice.gst_rate || "18.00");
-    const taxAmount = (-(creditAmount * taxRate) / (100 + taxRate)).toFixed(2);
-    const baseCreditAmount = (-creditAmount - parseFloat(taxAmount)).toFixed(2);
+    const roundedGrossCredit = Math.round(creditAmount * 100) / 100;
+    const absTaxAmount = Math.round(((roundedGrossCredit * taxRate) / (100 + taxRate)) * 100) / 100;
+    const absBaseCredit = Math.round((roundedGrossCredit - absTaxAmount) * 100) / 100;
+    const origGross = parseFloat(origInvoice.gross_total || "0");
+    const origTds = parseFloat(origInvoice.tds_deducted || "0");
+    const origSubtotal = parseFloat(origInvoice.subtotal || "0");
+    const absTdsCredit = origGross > 0 && origTds > 0 && origSubtotal > 0
+      ? Math.round((absBaseCredit * (origTds / origSubtotal)) * 100) / 100
+      : 0;
+    const absNetCredit = Math.max(0, Math.round((roundedGrossCredit - absTdsCredit) * 100) / 100);
+    const negativeGross = (-roundedGrossCredit).toFixed(2);
+    const taxAmount = (-absTaxAmount).toFixed(2);
+    const baseCreditAmount = (-absBaseCredit).toFixed(2);
+    const negativeNetPayable = (-absNetCredit).toFixed(2);
 
     const [creditNote] = await db
       .insert(invoice)
@@ -56,16 +77,17 @@ export async function POST(
         property_id: origInvoice.property_id || null,
         invoice_number: creditNoteNumber,
         fy_year: origInvoice.fy_year || null,
-        invoice_date: todayStr,
-        due_date: todayStr,
+        invoice_date: todayIst,
+        due_date: todayIst,
         period_start: origInvoice.period_start || null,
         period_end: origInvoice.period_end || null,
         base_rent: baseCreditAmount,
-        subtotal: negativeSubtotal,
+        subtotal: baseCreditAmount,
         gst_rate: taxRate.toFixed(2),
         gst_amount: taxAmount,
-        gross_total: negativeSubtotal,
-        net_payable: negativeSubtotal,
+        gross_total: negativeGross,
+        tds_deducted: (-absTdsCredit).toFixed(2),
+        net_payable: negativeNetPayable,
         amount_paid: "0.00",
         balance_due: "0.00", // Credit notes do not leave open balance
         status: "issued",
@@ -73,35 +95,37 @@ export async function POST(
       })
       .returning();
 
-    // 3. Create Credit Note line items
+    // 3. Create Credit Note line items with proper pre-tax base vs GST split
     const creditLines = body.credit_lines || [
       {
         description: `Credit Note Adjustment: ${body.reason}`,
-        reduction_amount: creditAmount,
+        reduction_amount: roundedGrossCredit,
       },
     ];
 
     for (const cl of creditLines) {
-      const lineAmt = parseFloat(cl.reduction_amount || String(creditAmount));
+      const lineGross = Math.round((parseFloat(cl.reduction_amount || String(roundedGrossCredit)) || 0) * 100) / 100;
+      const lineTax = Math.round(((lineGross * taxRate) / (100 + taxRate)) * 100) / 100;
+      const lineBase = Math.round((lineGross - lineTax) * 100) / 100;
       await db.insert(invoice_line).values({
         org_id: auth.orgId,
         client_account_id: origInvoice.client_account_id || null,
         invoice_id: creditNote.id,
         description: cl.description || `Credit Note: ${body.reason}`,
         quantity: "1.00",
-        rate: (-lineAmt).toFixed(2),
-        amount_inr: (-lineAmt).toFixed(2),
+        rate: (-lineBase).toFixed(2),
+        amount_inr: (-lineBase).toFixed(2),
         tax_rate_percent: taxRate.toFixed(2),
-        tax_amount_inr: "0.00",
+        tax_amount_inr: (-lineTax).toFixed(2),
         created_by: auth.userId,
         updated_by: auth.userId,
         version: 1,
       });
     }
 
-    // 4. Reduce balance due on original invoice
-    const newBalance = Math.max(0, currentBalance - creditAmount);
-    const newStatus = newBalance === 0 ? "paid" : origInvoice.status;
+    // 4. Reduce balance due on original invoice accurately
+    const newBalance = Math.max(0, Math.round((currentBalance - absNetCredit) * 100) / 100);
+    const newStatus = newBalance <= 0.01 ? "paid" : origInvoice.status;
 
     await db
       .update(invoice)

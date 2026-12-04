@@ -805,12 +805,41 @@ export async function POST(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden: Use portal profile endpoint to update contact info" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
     const id = body.id || body.tenant_id || body.occupant_id;
 
     if (!id) {
       return NextResponse.json({ error: "Tenant ID is required for update" }, { status: 400 });
+    }
+
+    const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
+    const [existingOcc] = await db
+      .select({ id: occupant.id, org_id: occupant.org_id, occupant_name: occupant.occupant_name })
+      .from(occupant)
+      .where(and(eq(occupant.id, id), sql`${occupant.deleted_at} IS NULL`))
+      .limit(1);
+
+    if (
+      !existingOcc ||
+      (!auth.isSuperAdmin && !allowedOrgIds.includes(existingOcc.org_id)) ||
+      (!auth.isSuperAdmin &&
+        existingOcc.org_id !== auth.orgId &&
+        !scope.canAccessPropertyRecord({ recordOrgId: existingOcc.org_id, occupantName: existingOcc.occupant_name }))
+    ) {
+      return NextResponse.json({ error: "Tenant not found or unauthorized" }, { status: 404 });
     }
 
     const updateFields: any = {
@@ -828,20 +857,12 @@ export async function PATCH(req: Request) {
     if (body.billing_address || body.address) updateFields.address = (body.billing_address || body.address).trim();
     if (body.property_id !== undefined) updateFields.source_row_id = body.property_id || null;
 
-    let [updated] = await db
+    // Preserve the existing org_id strictly; never hijack a tenant across organizations.
+    const [updated] = await db
       .update(occupant)
       .set(updateFields)
-      .where(and(eq(occupant.id, id), eq(occupant.org_id, auth.orgId)))
+      .where(and(eq(occupant.id, id), eq(occupant.org_id, existingOcc.org_id)))
       .returning();
-
-    if (!updated) {
-      updateFields.org_id = auth.orgId;
-      [updated] = await db
-        .update(occupant)
-        .set(updateFields)
-        .where(eq(occupant.id, id))
-        .returning();
-    }
 
     if (!updated) {
       return NextResponse.json({ error: "Tenant not found or unauthorized" }, { status: 404 });
@@ -870,7 +891,19 @@ export async function PATCH(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const { isRestrictedDelegatedRole } = await import("@/lib/rent-roll/permissions");
+    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+      return NextResponse.json({ error: "Forbidden: Delegated roles cannot delete tenant records" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
 
@@ -878,10 +911,20 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: "Tenant ID is required for deletion" }, { status: 400 });
     }
 
-    await db
+    const deleted = await db
       .update(occupant)
       .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(occupant.id, id), eq(occupant.org_id, auth.orgId)));
+      .where(
+        and(
+          eq(occupant.id, id),
+          auth.isSuperAdmin ? sql`1=1` : eq(occupant.org_id, auth.orgId)
+        )
+      )
+      .returning({ id: occupant.id });
+
+    if (!deleted.length) {
+      return NextResponse.json({ error: "Tenant not found or unauthorized" }, { status: 404 });
+    }
 
     return NextResponse.json({ success: true, message: "Tenant deleted successfully" });
   } catch (err: any) {

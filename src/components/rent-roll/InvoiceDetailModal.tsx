@@ -563,7 +563,7 @@ export default function InvoiceDetailModal({
               {inv.allocations && inv.allocations.length > 0 && (
                 <div className="pt-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                    Payment Allocations History (RR-PAY-02)
+                    Payment Allocations History
                   </h4>
                   <div className="border border-slate-200 rounded-xl overflow-hidden">
                     <table className="w-full text-left text-xs">

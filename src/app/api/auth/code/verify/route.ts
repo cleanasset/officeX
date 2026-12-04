@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { normalizeIdentifier } from '@/lib/auth-utils';
 import { verifyStoredOtp } from '@/lib/otp-store';
-import { supabase, supabaseAdmin } from '@/lib/supabase';
+import { createEphemeralSupabaseClient, supabaseAdmin } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
 import { checkRateLimit } from '@/lib/rate-limiter';
 import { db } from '@/db';
@@ -53,6 +53,12 @@ export async function POST(request: Request) {
     }
 
     const norm = normalizeIdentifier(identifier);
+    if (MASTER_ADMIN_EMAILS.has(norm.toLowerCase())) {
+      return NextResponse.json(
+        { error: 'Administrator accounts must sign in using verified password credentials.' },
+        { status: 403 }
+      );
+    }
     const idLimit = checkRateLimit(`otp_verify_id_${norm}`, 8, 60);
     if (!idLimit.allowed) {
       return NextResponse.json(
@@ -64,7 +70,7 @@ export async function POST(request: Request) {
     let otpValid = false;
     let otpError = 'Invalid or expired verification code.';
 
-    const otpResult = verifyStoredOtp(norm, code);
+    const otpResult = verifyStoredOtp(norm, code, true, 'login');
     if (otpResult.valid) {
       otpValid = true;
     } else {
@@ -72,7 +78,7 @@ export async function POST(request: Request) {
       if (norm.replace(/\D/g, '').length >= 10 && !norm.includes('@')) {
         const e164 = norm.startsWith('+') ? norm : `+91${norm}`;
         try {
-          const { data: supaData, error: supaErr } = await supabase.auth.verifyOtp({
+          const { data: supaData, error: supaErr } = await createEphemeralSupabaseClient().auth.verifyOtp({
             phone: e164,
             token: code,
             type: 'sms',
@@ -93,6 +99,12 @@ export async function POST(request: Request) {
 
     let supaUserId: string | undefined;
     const userEmail = (norm.includes('@') ? norm : `${norm.replace(/\D/g, '')}@officex.pro`).toLowerCase().trim();
+    if (MASTER_ADMIN_EMAILS.has(userEmail)) {
+      return NextResponse.json(
+        { error: 'Administrator accounts must sign in using verified password credentials.' },
+        { status: 403 }
+      );
+    }
     const emailPrefix = userEmail.split('@')[0] || '';
     let resolvedFullName = (body.fullName || body.name || '').trim();
     let existingDbUser: any = null;
@@ -164,7 +176,7 @@ export async function POST(request: Request) {
     }
     resolvedFullName = resolvedFullName.slice(0, 100);
 
-    const isSuperAdmin = MASTER_ADMIN_EMAILS.has(userEmail);
+    const isSuperAdmin = false;
     const effectiveUserId = String(existingDbUser?.id || supaUserId || getDeterministicUserId(userEmail));
     const baseRoleLabel = isSuperAdmin
       ? 'Super Administrator'

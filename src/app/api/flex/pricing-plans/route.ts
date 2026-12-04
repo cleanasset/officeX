@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { pricingPlans, property } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 /**
@@ -10,7 +11,13 @@ import { eq, and, sql, desc } from "drizzle-orm";
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
 
@@ -57,7 +64,16 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
 
     const {
@@ -84,15 +100,19 @@ export async function POST(req: Request) {
       );
     }
 
-    // Default property if not specified
+    // Default property strictly within caller's organization
     let targetPropertyId = property_id;
     if (!targetPropertyId) {
-      const [firstProp] = await db.select({ id: property.id }).from(property).limit(1);
+      const [firstProp] = await db
+        .select({ id: property.id })
+        .from(property)
+        .where(and(eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`))
+        .limit(1);
       targetPropertyId = firstProp?.id;
     }
 
     if (id) {
-      // Update
+      // Update strictly within caller's organization
       const [updated] = await db
         .update(pricingPlans)
         .set({
@@ -102,8 +122,12 @@ export async function POST(req: Request) {
           inclusions: inclusions,
           securityDepositMonths: Number(security_deposit_months),
         })
-        .where(eq(pricingPlans.id, id))
+        .where(and(eq(pricingPlans.id, id), auth.isSuperAdmin ? sql`1=1` : eq(pricingPlans.orgId, auth.orgId)))
         .returning();
+
+      if (!updated) {
+        return NextResponse.json({ error: "Pricing plan not found" }, { status: 404 });
+      }
 
       // Update raw additional columns
       await db.execute(sql`
@@ -112,7 +136,7 @@ export async function POST(req: Request) {
             chargeable_extras = ${JSON.stringify(chargeable_extras)}::jsonb,
             property_ids = ${JSON.stringify(property_ids)}::jsonb,
             is_active = ${Boolean(is_active)}
-        WHERE id = ${id}::uuid
+        WHERE id = ${id}::uuid AND org_id = ${updated.orgId}::uuid
       `);
 
       return NextResponse.json({

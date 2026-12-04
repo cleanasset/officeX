@@ -2,34 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { property } from "@/db/rent-roll-schema";
 import { sql, eq } from "drizzle-orm";
-
-export function getCleanPrefixFromName(propertyName: string): string {
-  const clean = (propertyName || "").trim();
-  if (!clean) return "PROP";
-
-  // Split into alphanumeric words
-  const words = clean.split(/[^a-zA-Z0-9]+/).filter(Boolean);
-
-  // Strategy 1: If 2 or 3 words (e.g. "Prestige Tech Park" -> "PTP", "Divi Towers" -> "DT")
-  if (words.length >= 2) {
-    const initials = words.map((w) => w[0].toUpperCase()).join("");
-    if (initials.length >= 2 && initials.length <= 4) {
-      return initials;
-    }
-  }
-
-  // Strategy 2: First word's first 3-4 letters (e.g. "Prestige" -> "PRE", "Cyber" -> "CYB")
-  const firstWord = words[0] || "";
-  const firstLetters = firstWord.replace(/[^a-zA-Z]/g, "").slice(0, 3).toUpperCase();
-  if (firstLetters.length >= 2) {
-    return firstLetters;
-  }
-
-  return (clean.replace(/[^a-zA-Z0-9]/g, "").slice(0, 3) || "PROP").toUpperCase();
-}
+import { isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { getCleanPrefixFromName } from "@/lib/rent-roll/property-code";
 
 export async function GET(request: NextRequest) {
   try {
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const { searchParams } = new URL(request.url);
     const name = searchParams.get("name") || "";
 

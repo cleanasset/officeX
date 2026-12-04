@@ -2,6 +2,7 @@
 
 import React, { useState, useRef } from "react";
 import * as XLSX from "xlsx";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   FileSpreadsheet,
   Upload,
@@ -340,6 +341,8 @@ export default function RentRollExcelImporterModal({
     escalationPct: "",
   });
   const [importStats, setImportStats] = useState<any>(null);
+  const [editableRows, setEditableRows] = useState<any[]>([]);
+  const [previewSearch, setPreviewSearch] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -538,8 +541,12 @@ export default function RentRollExcelImporterModal({
         const col = mapping[fieldKey];
         if (!col || row[col] === undefined) return "";
         const val = row[col];
-        if (val instanceof Date) {
-          return val.toISOString().split("T")[0];
+        if (val instanceof Date && !isNaN(val.getTime())) {
+          // Format using local calendar parts so IST midnight from SheetJS never shifts backward 1 day
+          const y = val.getFullYear();
+          const m = String(val.getMonth() + 1).padStart(2, "0");
+          const d = String(val.getDate()).padStart(2, "0");
+          return `${y}-${m}-${d}`;
         }
         return String(val).trim();
       };
@@ -551,11 +558,11 @@ export default function RentRollExcelImporterModal({
       };
 
       return {
-        propertyName: getVal("propertyName") || "Commercial Asset",
+        propertyName: getVal("propertyName") || "",
         propertyType: getVal("propertyType") || "Office",
         propertyAddress: getVal("propertyAddress"),
-        city: getVal("city") || "Ahmedabad",
-        state: getVal("state") || "Gujarat",
+        city: getVal("city") || "",
+        state: getVal("state") || "",
         pincode: getVal("pincode"),
         landlordSpv: getVal("landlordSpv"),
         landlordPan: getVal("landlordPan"),
@@ -563,7 +570,7 @@ export default function RentRollExcelImporterModal({
         buildingName: getVal("buildingName") || "Tower A",
         floor: getVal("floor"),
         unitNumber: getVal("unitNumber") || "Unit 101",
-        areaSqft: getNum("areaSqft") || 5000,
+        areaSqft: getNum("areaSqft"),
         tenantName: getVal("tenantName"),
         tradeName: getVal("tradeName"),
         tenantPan: getVal("tenantPan"),
@@ -574,32 +581,90 @@ export default function RentRollExcelImporterModal({
         tenantEmail: getVal("tenantEmail"),
         tenantPhone: getVal("tenantPhone"),
         monthlyRent: getNum("monthlyRent"),
-        camRate: getNum("camRate") || 8.5,
+        camRate: getNum("camRate"),
         securityDeposit: getNum("securityDeposit"),
         startDate: getVal("startDate"),
         endDate: getVal("endDate"),
         rentFreeDays: getNum("rentFreeDays"),
-        lockInMonths: getNum("lockInMonths") || 12,
-        noticePeriodMonths: getNum("noticePeriodMonths") || 3,
-        escalationPct: getNum("escalationPct") || 5,
+        lockInMonths: getNum("lockInMonths"),
+        noticePeriodMonths: getNum("noticePeriodMonths"),
+        escalationPct: getNum("escalationPct"),
       };
     });
   };
 
+  const updatePreviewRow = (idx: number, field: string, value: string | number) => {
+    setEditableRows((prev) =>
+      prev.map((row, i) => (i === idx ? { ...row, [field]: value } : row))
+    );
+  };
+
+  const removePreviewRow = (idx: number) => {
+    setEditableRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const addBlankPreviewRow = () => {
+    const first = editableRows[0];
+    setEditableRows((prev) => [
+      ...prev,
+      {
+        propertyName: first?.propertyName || "",
+        propertyType: first?.propertyType || "Office",
+        propertyAddress: first?.propertyAddress || "",
+        city: first?.city || "",
+        state: first?.state || "",
+        pincode: first?.pincode || "",
+        landlordSpv: first?.landlordSpv || "",
+        landlordPan: "",
+        landlordGstin: "",
+        buildingName: first?.buildingName || "Tower A",
+        floor: "",
+        unitNumber: "",
+        areaSqft: 0,
+        tenantName: "",
+        tradeName: "",
+        tenantPan: "",
+        tenantGstin: "",
+        tenantCin: "",
+        tenantAddress: "",
+        signatoryName: "",
+        tenantEmail: "",
+        tenantPhone: "",
+        monthlyRent: 0,
+        camRate: 0,
+        securityDeposit: 0,
+        startDate: "",
+        endDate: "",
+        rentFreeDays: 0,
+        lockInMonths: 12,
+        noticePeriodMonths: 3,
+        escalationPct: 5,
+      },
+    ]);
+  };
+
   const handleStartImport = async () => {
     setErrorMsg("");
+    const sourceRows = editableRows.length > 0 ? editableRows : getMappedRows();
+    const validRows = sourceRows.filter((r) => String(r.propertyName || "").trim() && String(r.tenantName || "").trim());
+    if (validRows.length === 0) {
+      setErrorMsg("No valid rows found. Please ensure Property Name and Tenant Name are entered.");
+      return;
+    }
+
+    const invalidDateRow = validRows.find((r) => r.startDate && r.endDate && r.startDate > r.endDate);
+    if (invalidDateRow) {
+      setErrorMsg(`Invalid dates for '${invalidDateRow.tenantName}': Start Date (${invalidDateRow.startDate}) is after End Date (${invalidDateRow.endDate}).`);
+      return;
+    }
+
     setStep("importing");
 
     try {
-      const mappedRows = getMappedRows().filter((r) => r.propertyName && r.tenantName);
-      if (mappedRows.length === 0) {
-        throw new Error("No valid rows found. Please ensure Property Name and Tenant Name are mapped.");
-      }
-
       const res = await fetch("/api/rent-roll/bulk-import", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows: mappedRows }),
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ rows: validRows }),
       });
 
       const data = await res.json();
@@ -789,88 +854,243 @@ export default function RentRollExcelImporterModal({
             </div>
           )}
 
-          {/* STEP 3: PREVIEW */}
-          {step === "preview" && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-black text-slate-900">
-                    Step 3: Preview Data Before Import
-                  </h4>
-                  <p className="text-xs text-slate-500">
-                    Reviewing first {Math.min(10, rawRows.length)} of {rawRows.length} rows to be imported.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Ready for Ingestion</span>
-                  </span>
-                </div>
-              </div>
+          {/* STEP 3: EDITABLE PREVIEW */}
+          {step === "preview" && (() => {
+            const visibleRows = editableRows
+              .map((r, idx) => ({ r, idx }))
+              .filter(({ r }) => {
+                if (!previewSearch.trim()) return true;
+                const q = previewSearch.toLowerCase();
+                return (
+                  String(r.tenantName || "").toLowerCase().includes(q) ||
+                  String(r.propertyName || "").toLowerCase().includes(q) ||
+                  String(r.unitNumber || "").toLowerCase().includes(q)
+                );
+              });
 
-              <div className="border border-slate-200 rounded-2xl overflow-x-auto max-h-[48vh]">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 sticky top-0">
-                    <tr>
-                      <th className="p-2.5">#</th>
-                      <th className="p-2.5">Property &amp; SPV</th>
-                      <th className="p-2.5">Tower &amp; Floor</th>
-                      <th className="p-2.5">Unit / Space</th>
-                      <th className="p-2.5">Area (sqft)</th>
-                      <th className="p-2.5">Tenant &amp; PAN/GSTIN</th>
-                      <th className="p-2.5">Monthly Rent</th>
-                      <th className="p-2.5">CAM Rate</th>
-                      <th className="p-2.5">Deposit</th>
-                      <th className="p-2.5">Lease Term &amp; Lock-in</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
-                    {getMappedRows().slice(0, 10).map((r, idx) => (
-                      <tr key={idx} className="hover:bg-teal-50/40 transition">
-                        <td className="p-2.5 font-mono text-slate-400">{idx + 1}</td>
-                        <td className="p-2.5">
-                          <span className="font-bold text-slate-900 block">{r.propertyName}</span>
-                          {r.landlordSpv ? (
-                            <span className="text-[10px] text-slate-500 font-normal block">{r.landlordSpv}</span>
-                          ) : null}
-                        </td>
-                        <td className="p-2.5">
-                          <span className="block font-semibold">{r.buildingName}</span>
-                          <span className="text-[10px] text-teal-700 font-medium">
-                            {r.floor ? `Floor ${r.floor}` : "Ground Floor"}
-                          </span>
-                        </td>
-                        <td className="p-2.5 font-bold text-slate-700">{r.unitNumber}</td>
-                        <td className="p-2.5 font-mono">{r.areaSqft.toLocaleString()}</td>
-                        <td className="p-2.5">
-                          <span className="font-bold text-teal-900 block">
-                            {r.tenantName || <span className="text-rose-500">Missing</span>}
-                          </span>
-                          {(r.tenantPan || r.tenantGstin) && (
-                            <span className="text-[10px] font-mono text-slate-500 block">
-                              {[r.tenantPan ? `PAN: ${r.tenantPan}` : null, r.tenantGstin ? `GST: ${r.tenantGstin}` : null]
-                                .filter(Boolean)
-                                .join(" | ")}
-                            </span>
-                          )}
-                        </td>
-                        <td className="p-2.5 font-mono font-bold text-slate-900">₹{r.monthlyRent.toLocaleString()}</td>
-                        <td className="p-2.5 font-mono text-slate-600">₹{r.camRate}/sqft</td>
-                        <td className="p-2.5 font-mono text-slate-600">₹{r.securityDeposit.toLocaleString()}</td>
-                        <td className="p-2.5 text-slate-500 text-[11px]">
-                          <span className="block">{r.startDate || "Active"} → {r.endDate || "5 Yrs"}</span>
-                          <span className="text-[10px] text-indigo-700 font-semibold block">
-                            Lock-in: {r.lockInMonths} mo | Notice: {r.noticePeriodMonths} mo
-                          </span>
-                        </td>
+            const totalMonthlyPortfolio = editableRows.reduce((sum, r) => {
+              const rent = Number(r.monthlyRent) || 0;
+              const cam = (Number(r.camRate) || 0) * (Number(r.areaSqft) || 0);
+              return sum + rent + cam;
+            }, 0);
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900">
+                      Step 3: Review &amp; Edit Imported Contracts ({editableRows.length} rows)
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      Edit any cell inline before saving. Est. Monthly Portfolio Subtotal: <strong className="text-slate-900">₹{Math.round(totalMonthlyPortfolio).toLocaleString("en-IN")}</strong> + 18% GST
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={previewSearch}
+                      onChange={(e) => setPreviewSearch(e.target.value)}
+                      placeholder="Filter rows..."
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0D7B6C]"
+                    />
+                    <button
+                      type="button"
+                      onClick={addBlankPreviewRow}
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      + Add Row
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border border-slate-200 rounded-2xl overflow-x-auto max-h-[52vh]">
+                  <table className="w-full text-left text-[11px] border-collapse min-w-[1180px]">
+                    <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 sticky top-0 z-10">
+                      <tr>
+                        <th className="p-2 w-8">#</th>
+                        <th className="p-2 min-w-[150px]">Property &amp; Unit</th>
+                        <th className="p-2 min-w-[160px]">Tenant Company</th>
+                        <th className="p-2 min-w-[115px]">PAN / GSTIN</th>
+                        <th className="p-2 w-24">Area (sqft)</th>
+                        <th className="p-2 w-28">Base Rent (₹)</th>
+                        <th className="p-2 w-24">CAM (₹/sqft)</th>
+                        <th className="p-2 w-28">Deposit (₹)</th>
+                        <th className="p-2 min-w-[125px]">Start / End Date</th>
+                        <th className="p-2 w-36">Fitout / Esc% / Lock</th>
+                        <th className="p-2 w-32 text-right">Est. Monthly + GST</th>
+                        <th className="p-2 w-10"></th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
+                      {visibleRows.map(({ r, idx }) => {
+                        const camTotal = Math.round((Number(r.camRate) || 0) * (Number(r.areaSqft) || 0) * 100) / 100;
+                        const subTotal = (Number(r.monthlyRent) || 0) + camTotal;
+                        const grossEst = Math.round(subTotal * 1.18);
+                        const hasDateErr = Boolean(r.startDate && r.endDate && r.startDate > r.endDate);
+                        const isMissingCore = !String(r.propertyName || "").trim() || !String(r.tenantName || "").trim();
+
+                        return (
+                          <tr key={idx} className={hasDateErr || isMissingCore ? "bg-rose-50/50" : "hover:bg-teal-50/30"}>
+                            <td className="p-2 font-mono text-slate-400">{idx + 1}</td>
+                            <td className="p-2 space-y-1">
+                              <input
+                                type="text"
+                                value={r.propertyName}
+                                onChange={(e) => updatePreviewRow(idx, "propertyName", e.target.value)}
+                                placeholder="Property *"
+                                className="w-full px-1.5 py-1 rounded border border-slate-200 font-bold text-slate-900 bg-white"
+                              />
+                              <div className="flex gap-1">
+                                <input
+                                  type="text"
+                                  value={r.buildingName}
+                                  onChange={(e) => updatePreviewRow(idx, "buildingName", e.target.value)}
+                                  placeholder="Tower"
+                                  className="w-1/2 px-1.5 py-0.5 rounded border border-slate-200 text-[10px] bg-white"
+                                />
+                                <input
+                                  type="text"
+                                  value={r.unitNumber}
+                                  onChange={(e) => updatePreviewRow(idx, "unitNumber", e.target.value)}
+                                  placeholder="Unit"
+                                  className="w-1/2 px-1.5 py-0.5 rounded border border-slate-200 text-[10px] bg-white"
+                                />
+                              </div>
+                            </td>
+                            <td className="p-2 space-y-1">
+                              <input
+                                type="text"
+                                value={r.tenantName}
+                                onChange={(e) => updatePreviewRow(idx, "tenantName", e.target.value)}
+                                placeholder="Tenant Name *"
+                                className="w-full px-1.5 py-1 rounded border border-slate-200 font-bold text-teal-900 bg-white"
+                              />
+                              <input
+                                type="email"
+                                value={r.tenantEmail}
+                                onChange={(e) => updatePreviewRow(idx, "tenantEmail", e.target.value)}
+                                placeholder="tenant@company.com"
+                                className="w-full px-1.5 py-0.5 rounded border border-slate-200 text-[10px] bg-white"
+                              />
+                            </td>
+                            <td className="p-2 space-y-1">
+                              <input
+                                type="text"
+                                value={r.tenantPan}
+                                onChange={(e) => updatePreviewRow(idx, "tenantPan", e.target.value.toUpperCase())}
+                                placeholder="PAN"
+                                className="w-full px-1.5 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                              />
+                              <input
+                                type="text"
+                                value={r.tenantGstin}
+                                onChange={(e) => updatePreviewRow(idx, "tenantGstin", e.target.value.toUpperCase())}
+                                placeholder="GSTIN"
+                                className="w-full px-1.5 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <input
+                                type="number"
+                                value={r.areaSqft}
+                                onChange={(e) => updatePreviewRow(idx, "areaSqft", parseFloat(e.target.value) || 0)}
+                                className="w-full px-1.5 py-1 rounded border border-slate-200 font-mono bg-white"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <input
+                                type="number"
+                                value={r.monthlyRent}
+                                onChange={(e) => updatePreviewRow(idx, "monthlyRent", parseFloat(e.target.value) || 0)}
+                                className="w-full px-1.5 py-1 rounded border border-slate-200 font-mono font-bold bg-white"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <input
+                                type="number"
+                                step="0.5"
+                                value={r.camRate}
+                                onChange={(e) => updatePreviewRow(idx, "camRate", parseFloat(e.target.value) || 0)}
+                                className="w-full px-1.5 py-1 rounded border border-slate-200 font-mono bg-white"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <input
+                                type="number"
+                                value={r.securityDeposit}
+                                onChange={(e) => updatePreviewRow(idx, "securityDeposit", parseFloat(e.target.value) || 0)}
+                                className="w-full px-1.5 py-1 rounded border border-slate-200 font-mono bg-white"
+                              />
+                            </td>
+                            <td className="p-2 space-y-1">
+                              <input
+                                type="date"
+                                value={r.startDate}
+                                onChange={(e) => updatePreviewRow(idx, "startDate", e.target.value)}
+                                className="w-full px-1.5 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                              />
+                              <input
+                                type="date"
+                                value={r.endDate}
+                                onChange={(e) => updatePreviewRow(idx, "endDate", e.target.value)}
+                                className="w-full px-1.5 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                              />
+                            </td>
+                            <td className="p-2 space-y-1">
+                              <div className="flex gap-1">
+                                <input
+                                  type="number"
+                                  title="Fitout Days"
+                                  placeholder="Fitout"
+                                  value={r.rentFreeDays}
+                                  onChange={(e) => updatePreviewRow(idx, "rentFreeDays", parseInt(e.target.value || "0", 10) || 0)}
+                                  className="w-1/3 px-1 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                                />
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  title="Annual Escalation %"
+                                  placeholder="Esc%"
+                                  value={r.escalationPct}
+                                  onChange={(e) => updatePreviewRow(idx, "escalationPct", parseFloat(e.target.value || "0") || 0)}
+                                  className="w-1/3 px-1 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                                />
+                                <input
+                                  type="number"
+                                  title="Lock-in Months"
+                                  placeholder="Lock"
+                                  value={r.lockInMonths}
+                                  onChange={(e) => updatePreviewRow(idx, "lockInMonths", parseInt(e.target.value || "0", 10) || 0)}
+                                  className="w-1/3 px-1 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                                />
+                              </div>
+                              <span className="text-[9px] text-slate-400 block">
+                                Fitout d | Esc % | Lock mo
+                              </span>
+                            </td>
+                            <td className="p-2 text-right font-mono">
+                              <span className="font-bold text-slate-900 block">₹{grossEst.toLocaleString("en-IN")}</span>
+                              <span className="text-[9px] text-slate-500">Base + CAM + 18% GST</span>
+                            </td>
+                            <td className="p-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => removePreviewRow(idx)}
+                                className="p-1 rounded text-rose-500 hover:bg-rose-100 cursor-pointer"
+                                title="Remove row"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* STEP 4: IMPORTING */}
           {step === "importing" && (
@@ -978,10 +1198,15 @@ export default function RentRollExcelImporterModal({
               <button
                 type="button"
                 disabled={!mapping.propertyName || !mapping.tenantName}
-                onClick={() => setStep("preview")}
+                onClick={() => {
+                  setEditableRows(getMappedRows());
+                  setPreviewSearch("");
+                  setErrorMsg("");
+                  setStep("preview");
+                }}
                 className="px-5 py-2.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-bold transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
               >
-                <span>Continue to Preview →</span>
+                <span>Continue to Editable Preview →</span>
               </button>
             )}
 
@@ -992,7 +1217,7 @@ export default function RentRollExcelImporterModal({
                 className="px-6 py-2.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-black uppercase tracking-wider transition flex items-center gap-2 shadow-md cursor-pointer"
               >
                 <Sparkles className="w-4 h-4 text-yellow-300" />
-                <span>Import {rawRows.length} Rows Now</span>
+                <span>Confirm &amp; Import {editableRows.length} Contracts</span>
               </button>
             )}
           </div>

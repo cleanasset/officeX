@@ -209,7 +209,7 @@ export default function BillingRunsPage() {
           </div>
           <div className="text-base font-bold">Pre-Run Diff Validation</div>
           <div className="text-xs opacity-80 mt-1">
-            Seat cutoff lock (AL-14), meter logs (AL-15), GSTIN status
+            Seat cutoff lock, meter logs, GSTIN status
           </div>
         </div>
 
@@ -396,7 +396,7 @@ export default function BillingRunsPage() {
                 ₹{(data?.summary?.rent_subtotal || 2424200).toLocaleString("en-IN")}
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                SAC 997212 &middot; 10% TDS (§194-I)
+                SAC 997212 &middot; 10% TDS (Sec 194-I)
               </div>
             </div>
 
@@ -413,7 +413,7 @@ export default function BillingRunsPage() {
                 ₹{(data?.summary?.cam_subtotal || 238000).toLocaleString("en-IN")}
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                FM Entity &middot; 2% TDS (§194-C)
+                FM Entity &middot; 2% TDS (Sec 194-C)
               </div>
             </div>
 

@@ -1,7 +1,4 @@
-import fs from "fs";
-import path from "path";
-import os from "os";
-import { persistDbToCloud, fetchDbFromCloud } from "./cloud-db-sync";
+import { readOrgKv, writeOrgKv } from "./org-kv-store";
 
 export interface StatutoryCertificate {
   id: string;
@@ -64,47 +61,14 @@ const DEFAULT_COMPLIANCE_DB: ComplianceDatabase = {
   ppmSchedule: []
 };
 
-const TMP_PATH = path.join(os.tmpdir(), "compliance-db.json");
+const NAMESPACE = "compliance_db";
 
-function getStoragePath(): string {
-  return TMP_PATH;
+export async function getComplianceDb(orgId: string): Promise<ComplianceDatabase> {
+  return readOrgKv<ComplianceDatabase>(NAMESPACE, orgId, DEFAULT_COMPLIANCE_DB);
 }
 
-let inMemoryCache: ComplianceDatabase | null = null;
-
-export function getComplianceDb(): ComplianceDatabase {
-  if (inMemoryCache) {
-    return inMemoryCache;
-  }
-
-  const p = getStoragePath();
-  if (fs.existsSync(p)) {
-    try {
-      const raw = fs.readFileSync(p, "utf-8");
-      inMemoryCache = JSON.parse(raw);
-      return inMemoryCache!;
-    } catch {
-      // Fallback below
-    }
-  }
-
-  inMemoryCache = JSON.parse(JSON.stringify(DEFAULT_COMPLIANCE_DB));
-  return inMemoryCache!;
-}
-
-export function saveComplianceDb(data: ComplianceDatabase): void {
-  inMemoryCache = data;
-  const p = getStoragePath();
-  try {
-    fs.writeFileSync(p, JSON.stringify(data, null, 2), "utf-8");
-  } catch (fsErr) {
-    console.warn("[COMPLIANCE] Local file write notice:", fsErr);
-  }
-
-  // Cloud PostgreSQL persistence
-  persistDbToCloud(data, "compliance_db").catch((err) => {
-    console.warn("[COMPLIANCE] Cloud persistence notice:", err);
-  });
+export async function saveComplianceDb(orgId: string, data: ComplianceDatabase): Promise<void> {
+  await writeOrgKv(NAMESPACE, orgId, data);
 }
 
 export function parseDate(d: string | Date): Date {

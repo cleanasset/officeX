@@ -54,6 +54,9 @@ export default function TenantProfilePage() {
         setProfileData(json.profile);
         setEmail(json.profile.email || "");
         setPhone(json.profile.phone || "");
+        if (json.profile.notification_preferences?.whatsapp !== undefined) {
+          setWhatsappEnabled(Boolean(json.profile.notification_preferences.whatsapp));
+        }
       }
     } catch (e) {
       console.error(e);
@@ -62,8 +65,9 @@ export default function TenantProfilePage() {
     }
   }
 
-  async function handleSaveProfile(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSaveProfile(e?: React.FormEvent, nextWhatsapp?: boolean) {
+    if (e) e.preventDefault();
+    if (!profileData?.id) return;
     try {
       const authHeaders = getClientAuthHeaders();
       const res = await fetch("/api/portal/profile", {
@@ -73,6 +77,7 @@ export default function TenantProfilePage() {
           occupant_id: profileData.id,
           email,
           phone,
+          whatsapp_enabled: nextWhatsapp !== undefined ? nextWhatsapp : whatsappEnabled,
           requested_gstin_change: requestedGstin || undefined,
         }),
       });
@@ -82,10 +87,14 @@ export default function TenantProfilePage() {
         setSaveToast(json.message);
         if (requestedGstin) setGstinChangeRequested(true);
         setTimeout(() => setSaveToast(null), 4000);
+      } else {
+        setSaveToast(json.error || "Could not update preferences");
+        setTimeout(() => setSaveToast(null), 4000);
       }
     } catch (e) {
       console.error(e);
-      alert("Failed to save profile");
+      setSaveToast("Failed to save profile");
+      setTimeout(() => setSaveToast(null), 4000);
     }
   }
 
@@ -174,7 +183,7 @@ export default function TenantProfilePage() {
         <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900 space-y-2">
           <div className="flex items-center gap-2 font-bold text-amber-800">
             <Lock size={14} className="text-amber-700" />
-            <span>Statutory Field Lock (§T-08 Covenants)</span>
+            <span>Statutory Field Lock (Lease Covenants)</span>
           </div>
           <p className="text-[11px] text-amber-800/90 leading-relaxed">
             Changes to your legal GSTIN, PAN, or billing state require verification against TRACES before updating your monthly tax invoice series.
@@ -260,7 +269,7 @@ export default function TenantProfilePage() {
               </span>
             </div>
             <span className="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-700 text-[10px] font-bold">
-              Mandatory (§T-08)
+              Mandatory
             </span>
           </div>
 
@@ -273,7 +282,11 @@ export default function TenantProfilePage() {
             </div>
             <button
               type="button"
-              onClick={() => setWhatsappEnabled(!whatsappEnabled)}
+              onClick={() => {
+                const next = !whatsappEnabled;
+                setWhatsappEnabled(next);
+                handleSaveProfile(undefined, next);
+              }}
               className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${
                 whatsappEnabled ? "bg-indigo-600" : "bg-slate-300"
               }`}

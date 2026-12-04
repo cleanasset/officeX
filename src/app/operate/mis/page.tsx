@@ -282,7 +282,7 @@ export default function MonthlyMisPage() {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="p-4 border-b border-slate-200 flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900">
-              4-Bucket Accounts Receivable Aging Schedule (§S-45)
+              4-Bucket Accounts Receivable Aging Schedule
             </h3>
             <span className="text-xs font-bold text-amber-700">
               Dunning Cadence Active
@@ -328,7 +328,7 @@ export default function MonthlyMisPage() {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="p-4 border-b border-slate-200">
             <h3 className="text-sm font-bold text-slate-900">
-              Lease Expiry & Rollover Schedule (§S-24)
+              Lease Expiry & Rollover Schedule
             </h3>
           </div>
           <div className="overflow-x-auto">

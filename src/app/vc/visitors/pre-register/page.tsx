@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -35,6 +37,7 @@ export default function VisitorPreRegistrationPage() {
   const [email, setEmail] = useState("");
   const [visitorType, setVisitorType] = useState("guest");
   const [hostName, setHostName] = useState("");
+  const [hostEmail, setHostEmail] = useState("");
   const [tenantName, setTenantName] = useState("");
   const [purpose, setPurpose] = useState("Business Meeting");
   const [visitDate, setVisitDate] = useState(today);
@@ -42,6 +45,7 @@ export default function VisitorPreRegistrationPage() {
   const [vehicleNo, setVehicleNo] = useState("");
   const [zone, setZone] = useState("Floor 8 East Wing");
   const [specialInstructions, setSpecialInstructions] = useState("");
+  const [requiresApproval, setRequiresApproval] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -67,7 +71,7 @@ export default function VisitorPreRegistrationPage() {
 
       const res = await fetch("/api/vc/visitors", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           orgId: org,
           name: visitorName,
@@ -76,13 +80,15 @@ export default function VisitorPreRegistrationPage() {
           email,
           visitorType,
           hostName: hostName || "Reception Desk",
-          tenantName: tenantName || "OfficeX Facility",
+          hostEmail: hostEmail || undefined,
+          tenantName: tenantName || "General Office",
           purpose,
           visitStart: startDateTime.toISOString(),
           visitEnd: endDateTime.toISOString(),
           floor: zone,
           vehicleReg: vehicleNo || undefined,
           specialInstructions,
+          requiresApproval,
         }),
       });
 
@@ -118,7 +124,7 @@ export default function VisitorPreRegistrationPage() {
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Link href="/vc/dashboard" className="hover:text-blue-400">Dashboard</Link>
             <span>/</span>
-            <span className="text-slate-200">Pre-Registration (VC-02)</span>
+            <span className="text-slate-200">Pre-Registration</span>
           </div>
           <h1 className="text-2xl font-black text-white mt-1">Pre-Register Commercial Visitor</h1>
           <p className="text-xs text-slate-400">
@@ -262,14 +268,26 @@ export default function VisitorPreRegistrationPage() {
 
               <div>
                 <label className="text-xs font-semibold text-slate-300 block mb-1">
-                  Tenant / Organization *
+                  Office / Department / Host Tenant (Optional)
                 </label>
                 <input
                   type="text"
-                  required
-                  placeholder="e.g. TechCorp Solutions Ltd"
+                  placeholder="e.g. Engineering Dept or Suite 402"
                   value={tenantName}
                   onChange={(e) => setTenantName(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">
+                  Host Email (for arrival alerts, optional)
+                </label>
+                <input
+                  type="email"
+                  placeholder="host@company.com"
+                  value={hostEmail}
+                  onChange={(e) => setHostEmail(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -340,11 +358,16 @@ export default function VisitorPreRegistrationPage() {
           </div>
 
           {/* Submit */}
-          <div className="pt-4 border-t border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Real-time watchlist & tenant verification applied</span>
-            </div>
+          <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requiresApproval}
+                onChange={(e) => setRequiresApproval(e.target.checked)}
+                className="w-4 h-4 accent-blue-600 rounded"
+              />
+              <span>Require Host Approval before check-in</span>
+            </label>
 
             <button
               type="submit"
@@ -391,8 +414,12 @@ export default function VisitorPreRegistrationPage() {
             </div>
 
             <div className="flex justify-center py-2">
-              <div className="w-36 h-36 bg-white p-3 rounded-2xl flex items-center justify-center">
-                <QrCode className="w-full h-full text-slate-900" />
+              <div className="w-36 h-36 bg-white p-2.5 rounded-2xl flex items-center justify-center">
+                <img
+                  src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(createdPass.qrToken || createdPass.passNumber)}`}
+                  alt="Visitor QR Pass"
+                  className="w-full h-full object-contain"
+                />
               </div>
             </div>
 
@@ -415,6 +442,14 @@ export default function VisitorPreRegistrationPage() {
               <Copy className="w-4 h-4" />
               <span>Copy Pass Number</span>
             </button>
+
+            <Link
+              href={`/vc/badges?pass=${encodeURIComponent(createdPass.passNumber)}&name=${encodeURIComponent(createdPass.visitorName)}`}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 flex items-center gap-2"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Print / Share Badge</span>
+            </Link>
 
             <Link
               href={`/vc/visitors/check-in`}

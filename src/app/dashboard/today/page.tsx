@@ -297,7 +297,7 @@ function TodayQueueContent() {
               <span>Active Alerts</span>
             </div>
             <div className="text-2xl font-black text-slate-900 mt-1">{activeAlertsCount}</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">AL-01..AL-22 triggers</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Automated operational triggers</div>
           </div>
         </div>
 
@@ -306,11 +306,11 @@ function TodayQueueContent() {
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: "all", label: "All Items" },
-              { id: "approval", label: "Approvals (§S-06)" },
-              { id: "renewal", label: "Expiries (§S-24)" },
-              { id: "escalation", label: "Escalations (§S-25)" },
-              { id: "meter", label: "Utilities (§S-31)" },
-              { id: "ptp", label: "Collections (§S-45)" },
+              { id: "approval", label: "Approvals" },
+              { id: "renewal", label: "Expiries" },
+              { id: "escalation", label: "Escalations" },
+              { id: "meter", label: "Utilities" },
+              { id: "ptp", label: "Collections" },
             ].map((f) => (
               <button
                 key={f.id}

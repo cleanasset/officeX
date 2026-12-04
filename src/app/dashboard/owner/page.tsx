@@ -88,7 +88,7 @@ interface ExpirationItem {
   renewalStatusText: string;
 }
 
-export function formatINR(val: number): string {
+function formatINR(val: number): string {
   if (!val || isNaN(val)) return "₹0";
   if (val >= 10000000) {
     return `₹${(val / 10000000).toFixed(2)} Cr`;
@@ -134,6 +134,8 @@ export default function OwnerDashboardPage() {
   const [monthlyRevenueData, setMonthlyRevenueData] = useState<Array<{ month: string; collected: number; pending: number; projected: number }>>([]);
   const [delegatedCount, setDelegatedCount] = useState(0);
   const [ownerRemittanceDue, setOwnerRemittanceDue] = useState(0);
+  const [openDisputes, setOpenDisputes] = useState<any[]>([]);
+  const [pendingUtrs, setPendingUtrs] = useState<any[]>([]);
   const [brandLogo, setBrandLogo] = useState<string>("");
   const [brandName, setBrandName] = useState<string>("");
 
@@ -583,13 +585,39 @@ export default function OwnerDashboardPage() {
         setDelegatedCount(clients.filter((c: any) => !c.is_self).length);
       }
 
-      const stmtRes = await fetch("/api/multi-client/owner-statement", { headers: authHeaders }).catch(() => null);
+      const [stmtRes, dispRes, payRes] = await Promise.all([
+        fetch("/api/multi-client/owner-statement", { headers: authHeaders }).catch(() => null),
+        fetch("/api/collections/dispute", { headers: authHeaders }).catch(() => null),
+        fetch("/api/payments", { headers: authHeaders }).catch(() => null),
+      ]);
       if (stmtRes && stmtRes.ok) {
         const sJson = await stmtRes.json();
         const stmt = sJson.statement || sJson.data;
         if (stmt) {
           setOwnerRemittanceDue(stmt.net_remittance_inr || 0);
         }
+      }
+      if (dispRes && dispRes.ok) {
+        const dJson = await dispRes.json().catch(() => ({}));
+        const allDisp = Array.isArray(dJson.data)
+          ? dJson.data
+          : Array.isArray(dJson.disputes)
+            ? dJson.disputes
+            : [];
+        setOpenDisputes(
+          allDisp.filter(
+            (d: any) => d.dispute_status === "open" || d.dispute_status === "under_investigation"
+          )
+        );
+      } else {
+        setOpenDisputes([]);
+      }
+      if (payRes && payRes.ok) {
+        const pJson = await payRes.json().catch(() => ({}));
+        const allPmts = Array.isArray(pJson.data) ? pJson.data : [];
+        setPendingUtrs(allPmts.filter((p: any) => p.status === "pending_verification"));
+      } else {
+        setPendingUtrs([]);
       }
 
       setLastRefreshed(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
@@ -992,6 +1020,68 @@ export default function OwnerDashboardPage() {
               <X size={15} />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Open Tenant Billing Disputes Alert Strip */}
+      {openDisputes.length > 0 && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-100 border border-rose-200 flex items-center justify-center text-rose-700 shrink-0">
+              <AlertTriangle size={18} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-600 text-white">
+                  {openDisputes.length} Open {openDisputes.length === 1 ? "Dispute" : "Disputes"}
+                </span>
+                <span className="text-xs font-bold text-rose-950 truncate">
+                  {openDisputes[0].dispute_code} · {openDisputes[0].occupant_name || "Corporate Tenant"} ({openDisputes[0].invoice_number || "Invoice"})
+                </span>
+              </div>
+              <p className="text-xs text-rose-800 mt-0.5 truncate">
+                {openDisputes[0].dispute_reason}
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/operate/disputes"
+            className="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold transition flex items-center gap-1.5 shrink-0 shadow-2xs self-start sm:self-auto"
+          >
+            <span>Review &amp; Resolve</span>
+            <ArrowRight size={13} />
+          </Link>
+        </div>
+      )}
+
+      {/* Pending Bank Wire UTR Verifications Strip */}
+      {pendingUtrs.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-200 flex items-center justify-center text-amber-800 shrink-0">
+              <Landmark size={18} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-600 text-white">
+                  {pendingUtrs.length} Pending Bank {pendingUtrs.length === 1 ? "Transfer" : "Transfers"}
+                </span>
+                <span className="text-xs font-bold text-amber-950 truncate">
+                  {pendingUtrs[0].occupant_name || "Tenant"} · UTR {pendingUtrs[0].payment_ref || pendingUtrs[0].payment_code} · ₹{Number(pendingUtrs[0].amount_inr || 0).toLocaleString("en-IN")}
+                </span>
+              </div>
+              <p className="text-xs text-amber-800 mt-0.5 truncate">
+                Confirm bank statement credit to mark the tenant&apos;s invoice as Paid.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/operate/payments"
+            className="px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold transition flex items-center gap-1.5 shrink-0 shadow-2xs self-start sm:self-auto"
+          >
+            <span>Verify &amp; Mark Paid</span>
+            <ArrowRight size={13} />
+          </Link>
         </div>
       )}
 

@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Building2,
   Receipt,
@@ -38,6 +38,7 @@ export default function TenantPortalLayout({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [currentOccupant, setCurrentOccupant] = useState<any>(null);
   const [outstandingAmount, setOutstandingAmount] = useState<number>(0);
@@ -219,6 +220,14 @@ export default function TenantPortalLayout({
             setNextDueDate(retryJson.summary?.next_due_date || null);
             return;
           }
+          if (retryRes.status === 401) {
+            router.replace(`/login?redirect=${encodeURIComponent(pathname || "/portal")}`);
+            return;
+          }
+        }
+        if (res.status === 401) {
+          router.replace(`/login?redirect=${encodeURIComponent(pathname || "/portal")}`);
+          return;
         }
         setAccessRestricted(true);
         return;

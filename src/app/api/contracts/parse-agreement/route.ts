@@ -1,10 +1,19 @@
 import { NextResponse } from "next/server";
 import { parseCommercialLeaseText } from "@/lib/rent-roll/lease-agreement-parser";
+import { isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrf } from "@/lib/csrf";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ success: false, error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
     const contentType = req.headers.get("content-type") || "";
     let extractedText = "";
     let fileName = "agreement";

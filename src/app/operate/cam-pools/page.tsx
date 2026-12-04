@@ -383,7 +383,7 @@ export default function CamPoolsPage() {
             <div className="flex items-center justify-between border-b border-slate-200 pb-4">
               <div>
                 <span className="px-2.5 py-0.5 text-[10px] font-bold bg-teal-100 text-teal-800 rounded">
-                  Formula F-22 Engine
+                  CAM True-Up Engine
                 </span>
                 <h2 className="text-xl font-black text-slate-900 mt-1">
                   Year-End CAM True-Up Reconciliation
@@ -413,7 +413,7 @@ export default function CamPoolsPage() {
                 <div className="p-4 bg-teal-50 border border-teal-200 rounded-xl flex items-center justify-between">
                   <div>
                     <div className="text-xs font-bold text-teal-900">
-                      Formula F-22 Conservation Check: Validated
+                      CAM Conservation Check: Validated
                     </div>
                     <div className="text-xs text-teal-700 mt-0.5">
                       Σ True-Ups (₹{simulationData?.conservation_check?.total_occupant_trueups?.toLocaleString("en-IN")}) = Actual Costs − Billed (₹{simulationData?.conservation_check?.pool_actual_minus_billed?.toLocaleString("en-IN")})

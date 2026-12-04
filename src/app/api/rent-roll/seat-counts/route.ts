@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { occupant, contract, space } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import { eq, and, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
+
+const SEAT_KV_NS = "rr_seat_counts";
 
 interface MemberSeatRecord {
   memberId: string;
@@ -21,8 +25,6 @@ interface MemberSeatRecord {
   submissionStatus: "approved" | "pending_submission" | "locked";
 }
 
-const memberSeatsStore: Record<string, Record<string, MemberSeatRecord[]>> = {};
-
 /**
  * §S-32: Flex & Managed Office Seat Count Submission API
  * Captures monthly seat utilisation (contracted vs minimum vs actual occupied)
@@ -30,15 +32,25 @@ const memberSeatsStore: Record<string, Record<string, MemberSeatRecord[]>> = {};
  */
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || "Oct-2026";
-    const orgKey = auth.orgId || "default-org";
+    const orgKey = auth.orgId || (auth.isSuperAdmin ? (searchParams.get("orgId") || "platform") : "");
+    if (!orgKey) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
 
-    let records = memberSeatsStore[orgKey]?.[period] || [];
+    const store = await readOrgKv<Record<string, MemberSeatRecord[]>>(SEAT_KV_NS, orgKey, {});
+    let records = store[period] || [];
 
     // RR-10: Only list contracts that actually use seat-based billing (no fake sample plans or area leases)
-    if (records.length === 0) {
+    if (records.length === 0 && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(orgKey)) {
       const activeSeatContracts = await db
         .select({
           occupantId: occupant.id,
@@ -51,7 +63,7 @@ export async function GET(req: Request) {
         .leftJoin(space, eq(contract.space_id, space.id))
         .where(
           and(
-            eq(contract.org_id, auth.orgId),
+            eq(contract.org_id, orgKey),
             sql`${contract.deleted_at} IS NULL`,
             sql`${contract.billing_model} IN ('seat', 'seats')`
           )
@@ -99,13 +111,26 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
     const { period = "Oct-2026", records = [] } = body;
-    const orgKey = auth.orgId || "default-org";
+    const orgKey = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgKey) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
 
-    if (!memberSeatsStore[orgKey]) memberSeatsStore[orgKey] = {};
-    memberSeatsStore[orgKey][period] = records;
+    const store = await readOrgKv<Record<string, MemberSeatRecord[]>>(SEAT_KV_NS, orgKey, {});
+    store[period] = Array.isArray(records) ? records : [];
+    await writeOrgKv(SEAT_KV_NS, orgKey, store);
 
     return NextResponse.json({
       success: true,

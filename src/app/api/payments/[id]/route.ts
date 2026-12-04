@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
+import { alertNotifications } from "@/db/schema";
 import { payment, payment_allocation, invoice, occupant } from "@/db/rent-roll-schema";
+import { sendUtrConfirmationEmail } from "@/lib/email-service";
+import { getCanonicalAppUrl } from "@/lib/app-url";
+import { getOrgHostBooksConfig, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
-import { eq, and, isNull, inArray, sql } from "drizzle-orm";
+import { eq, and, asc, isNull, inArray, sql } from "drizzle-orm";
 
 async function findAuthorizedPayment(req: NextRequest, id: string) {
   const auth = getAuthContext(req);
@@ -94,15 +99,245 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const { id } = await params;
     const body = await req.json();
     const { auth, pmt } = await findAuthorizedPayment(req, id);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to update payment" }, { status: 403 });
+    }
 
     if (!pmt) {
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });
+    }
+
+    if (pmt.payment_status === "reversed") {
+      return NextResponse.json({ error: "Cannot modify a reversed payment." }, { status: 400 });
+    }
+
+    if (body.action === "reject_utr") {
+      if (pmt.is_matched) {
+        return NextResponse.json({ error: "Cannot reject an already reconciled/matched payment." }, { status: 400 });
+      }
+      const cleanNotes = (pmt.notes || "").replace(/\[PENDING_UTR_APPROVAL[^\]]*\]\s*/g, "").trim();
+      const rejectTag = `[UTR_REJECTED by ${auth.userEmail || auth.userId}: ${String(body.reason || "Bank credit not found").slice(0, 140)}]`;
+      const [rejected] = await db
+        .update(payment)
+        .set({
+          payment_status: "reversed",
+          is_matched: false,
+          notes: `${rejectTag} ${cleanNotes}`.trim(),
+          updated_at: new Date(),
+          updated_by: auth.userId || null,
+        })
+        .where(eq(payment.id, id))
+        .returning();
+
+      try {
+        await db
+          .update(alertNotifications)
+          .set({ isRead: true })
+          .where(
+            and(
+              eq(alertNotifications.entityType, "payment"),
+              eq(alertNotifications.entityId, id)
+            )
+          );
+        const [occ] = await db
+          .select({ occupant_name: occupant.occupant_name, email: occupant.email })
+          .from(occupant)
+          .where(eq(occupant.id, pmt.occupant_id))
+          .limit(1);
+        if (occ?.email) {
+          await sendUtrConfirmationEmail({
+            to: occ.email,
+            tenantName: occ.occupant_name || "Tenant",
+            paymentCode: pmt.payment_code,
+            utrReference: pmt.payment_ref || pmt.payment_code,
+            amountInr: Number(pmt.amount_inr || 0),
+            verified: false,
+            reasonOrNotes: String(body.reason || "Bank credit not matched"),
+            portalUrl: `${getCanonicalAppUrl()}/portal/invoices`,
+          });
+        }
+      } catch {}
+
+      return NextResponse.json({
+        success: true,
+        message: "Bank transfer UTR proof rejected. Linked invoices remain unpaid.",
+        payment: rejected,
+      });
+    }
+
+    if (body.action === "approve_utr") {
+      if (pmt.is_matched) {
+        return NextResponse.json({ error: "Payment is already verified and matched." }, { status: 400 });
+      }
+      const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+      let targetInvIds: string[] = Array.isArray(body.invoice_ids) ? body.invoice_ids : [];
+      if (targetInvIds.length === 0 && pmt.notes) {
+        const match = pmt.notes.match(/invoices=(\[[^\]]*\])/);
+        if (match) {
+          try {
+            const parsed = JSON.parse(match[1]);
+            if (Array.isArray(parsed)) targetInvIds = parsed.map(String);
+          } catch {}
+        }
+      }
+
+      const approvalResult = await db.transaction(async (tx) => {
+        const candidateInvoices = targetInvIds.length > 0
+          ? await tx
+              .select()
+              .from(invoice)
+              .where(
+                and(
+                  eq(invoice.org_id, pmt.org_id),
+                  eq(invoice.occupant_id, pmt.occupant_id),
+                  inArray(invoice.id, targetInvIds),
+                  sql`CAST(${invoice.balance_due} AS numeric) > 0`
+                )
+              )
+              .orderBy(asc(invoice.due_date), asc(invoice.created_at))
+          : await tx
+              .select()
+              .from(invoice)
+              .where(
+                and(
+                  eq(invoice.org_id, pmt.org_id),
+                  eq(invoice.occupant_id, pmt.occupant_id),
+                  sql`CAST(${invoice.balance_due} AS numeric) > 0`,
+                  sql`${invoice.status} != 'written_off'`
+                )
+              )
+              .orderBy(asc(invoice.due_date), asc(invoice.created_at));
+
+        let remaining = Number(pmt.amount_inr || 0);
+        const allocationsCreated: any[] = [];
+
+        for (const inv of candidateInvoices) {
+          if (remaining <= 0.005) break;
+          const curBal = Number(inv.balance_due || 0);
+          if (curBal <= 0) continue;
+
+          const allocAmt = Math.round(Math.min(remaining, curBal) * 100) / 100;
+          remaining = Math.round((remaining - allocAmt) * 100) / 100;
+
+          const [allocRow] = await tx
+            .insert(payment_allocation)
+            .values({
+              org_id: pmt.org_id,
+              client_account_id: pmt.client_account_id,
+              payment_id: pmt.id,
+              invoice_id: inv.id,
+              amount_allocated_inr: allocAmt.toFixed(2),
+              allocation_date: todayIst,
+              allocated_by: auth.userId || null,
+              notes: `UTR verified & allocated by ${auth.userEmail || "Owner"}`,
+              created_by: auth.userId || null,
+              updated_by: auth.userId || null,
+            })
+            .returning();
+
+          const newPaid = Math.round((Number(inv.amount_paid || 0) + allocAmt) * 100) / 100;
+          const newBal = Math.max(0, Math.round((curBal - allocAmt) * 100) / 100);
+          const newStatus = newBal <= 0.01 ? "paid" : "partially_paid";
+
+          await tx
+            .update(invoice)
+            .set({
+              amount_paid: newPaid.toFixed(2),
+              balance_due: newBal.toFixed(2),
+              status: newStatus,
+              updated_at: new Date(),
+            })
+            .where(eq(invoice.id, inv.id));
+
+          allocationsCreated.push({
+            id: allocRow.id,
+            invoice_id: inv.id,
+            invoice_number: inv.invoice_number,
+            amount_allocated_inr: allocAmt,
+            new_balance_due: newBal,
+            status: newStatus,
+          });
+        }
+
+        const isFullyAllocated = remaining <= 0.01;
+        const cleanNotes = (pmt.notes || "").replace(/\[PENDING_UTR_APPROVAL[^\]]*\]\s*/g, "").trim();
+        const verifiedTag = `[UTR_VERIFIED by ${auth.userEmail || auth.userId} on ${todayIst}]`;
+
+        const [updatedPmt] = await tx
+          .update(payment)
+          .set({
+            is_matched: true,
+            payment_status: isFullyAllocated ? "reconciled" : "received",
+            notes: `${verifiedTag} ${cleanNotes}`.trim(),
+            updated_at: new Date(),
+            updated_by: auth.userId || null,
+          })
+          .where(eq(payment.id, id))
+          .returning();
+
+        return { updatedPmt, allocationsCreated, isFullyAllocated };
+      });
+
+      try {
+        await db
+          .update(alertNotifications)
+          .set({ isRead: true })
+          .where(
+            and(
+              eq(alertNotifications.entityType, "payment"),
+              eq(alertNotifications.entityId, id)
+            )
+          );
+        const [occ] = await db
+          .select({ occupant_name: occupant.occupant_name, email: occupant.email })
+          .from(occupant)
+          .where(eq(occupant.id, pmt.occupant_id))
+          .limit(1);
+        if (occ?.email) {
+          await sendUtrConfirmationEmail({
+            to: occ.email,
+            tenantName: occ.occupant_name || "Tenant",
+            paymentCode: pmt.payment_code,
+            utrReference: pmt.payment_ref || pmt.payment_code,
+            amountInr: Number(pmt.amount_inr || 0),
+            verified: true,
+            portalUrl: `${getCanonicalAppUrl()}/portal/invoices`,
+          });
+        }
+        const hbCfg = await getOrgHostBooksConfig(pmt.org_id);
+        if (hbCfg.enabled && hbCfg.auto_sync && hbCfg.api_base_url) {
+          await pushHostBooksEvent({
+            orgId: pmt.org_id,
+            eventType: "payment.verified",
+            forceCfg: hbCfg,
+            payload: {
+              payment_id: pmt.id,
+              payment_code: pmt.payment_code,
+              payment_date: pmt.payment_date,
+              utr_reference: pmt.payment_ref,
+              amount_inr: Number(pmt.amount_inr || 0),
+              party_name: occ?.occupant_name || "Corporate Tenant",
+              allocations: approvalResult.allocationsCreated,
+            },
+          });
+        }
+      } catch {}
+
+      return NextResponse.json({
+        success: true,
+        message: "Bank transfer UTR verified and allocated to invoices.",
+        payment: approvalResult.updatedPmt,
+        allocations: approvalResult.allocationsCreated,
+      });
     }
 
     if (pmt.is_matched) {
@@ -136,11 +371,17 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const { id } = await params;
     const { auth, pmt } = await findAuthorizedPayment(req, id);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete payment" }, { status: 403 });
+    }
 
     if (!pmt) {
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice } from "@/db/rent-roll-schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, inArray } from "drizzle-orm";
@@ -119,10 +120,16 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot allocate payments" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { id } = await params;
@@ -215,7 +222,7 @@ export async function POST(
     }
 
     const createdAllocations: any[] = [];
-    const today = new Date().toISOString().split("T")[0];
+    const today = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
 
     for (const alloc of allocations as any[]) {
       const allocAmt = Number(alloc.amount_allocated ?? alloc.amount_allocated_inr);
@@ -250,18 +257,25 @@ export async function POST(
 
       createdAllocations.push(newAlloc);
 
-      // 3. Update invoice amount_paid and balance_due
+      // 3. Update invoice amount_paid and balance_due respecting TDS (net_payable) & credit notes
       const currentPaid = parseFloat(targetInv.amount_paid || "0");
       const grossTotal = parseFloat(targetInv.gross_total || "0");
-      const newPaid = currentPaid + allocAmt;
-      const newBalance = Math.max(0, grossTotal - newPaid);
+      const tdsDeducted = parseFloat(targetInv.tds_deducted || "0");
+      const netCollectible =
+        targetInv.net_payable != null && parseFloat(targetInv.net_payable) > 0
+          ? parseFloat(targetInv.net_payable)
+          : Math.max(0, grossTotal - tdsDeducted);
+      const currentBalance =
+        targetInv.balance_due != null ? parseFloat(targetInv.balance_due) : netCollectible;
+      const newPaid = Math.round((currentPaid + allocAmt) * 100) / 100;
+      const newBalance = Math.max(0, Math.round((currentBalance - allocAmt) * 100) / 100);
       const newStatus = newBalance <= 0.01 ? "paid" : "partially_paid";
 
       await db
         .update(invoice)
         .set({
-          amount_paid: String(newPaid),
-          balance_due: String(newBalance),
+          amount_paid: newPaid.toFixed(2),
+          balance_due: newBalance.toFixed(2),
           status: newStatus,
           updated_at: new Date(),
         })
@@ -310,7 +324,17 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot delete payment allocations" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const { searchParams } = new URL(req.url);
 
@@ -319,7 +343,7 @@ export async function DELETE(
       return NextResponse.json({ error: "allocation_id query parameter is required" }, { status: 400 });
     }
 
-    // 1. Fetch allocation
+    // 1. Fetch allocation strictly within authorized orgs
     const [alloc] = await db
       .select()
       .from(payment_allocation)
@@ -327,7 +351,11 @@ export async function DELETE(
         and(
           eq(payment_allocation.id, allocationId),
           eq(payment_allocation.payment_id, id),
-          eq(payment_allocation.org_id, auth.orgId)
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(payment_allocation.org_id, scope.authorizedOrgIds)
+              : eq(payment_allocation.org_id, auth.orgId)
         )
       );
 
@@ -346,15 +374,22 @@ export async function DELETE(
     if (targetInv) {
       const currentPaid = parseFloat(targetInv.amount_paid || "0");
       const grossTotal = parseFloat(targetInv.gross_total || "0");
-      const newPaid = Math.max(0, currentPaid - allocAmt);
-      const newBalance = grossTotal - newPaid;
+      const tdsDeducted = parseFloat(targetInv.tds_deducted || "0");
+      const netCollectible =
+        targetInv.net_payable != null && parseFloat(targetInv.net_payable) > 0
+          ? parseFloat(targetInv.net_payable)
+          : Math.max(0, grossTotal - tdsDeducted);
+      const currentBalance =
+        targetInv.balance_due != null ? parseFloat(targetInv.balance_due) : netCollectible;
+      const newPaid = Math.max(0, Math.round((currentPaid - allocAmt) * 100) / 100);
+      const newBalance = Math.min(netCollectible, Math.round((currentBalance + allocAmt) * 100) / 100);
       const newStatus = newPaid <= 0 ? "issued" : "partially_paid";
 
       await db
         .update(invoice)
         .set({
-          amount_paid: String(newPaid),
-          balance_due: String(newBalance),
+          amount_paid: newPaid.toFixed(2),
+          balance_due: newBalance.toFixed(2),
           status: newStatus,
           updated_at: new Date(),
         })

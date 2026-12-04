@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const role = (searchParams.get("role") || "owner").toLowerCase();
+    const role = (searchParams.get("role") || auth.role || "owner").toLowerCase();
     const hasOnboarded = searchParams.get("hasOnboarded") === "true";
     const hasContactVerified = searchParams.get("hasContactVerified") === "true";
     const hasOrg = searchParams.get("hasOrg") === "true";

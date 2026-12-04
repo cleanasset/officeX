@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -70,7 +72,7 @@ export default function SecurityDepositsPage() {
   const [txType, setTxType] = useState<"receipt" | "top_up_demand" | "adjustment_against_dues" | "refund" | "forfeiture">("receipt");
   const [instrumentType, setInstrumentType] = useState<"bank_transfer" | "cash" | "bank_guarantee">("bank_transfer");
   const [txAmount, setTxAmount] = useState("");
-  const [txDate, setTxDate] = useState(new Date().toISOString().split("T")[0]);
+  const [txDate, setTxDate] = useState(() => getTodayYmdIst());
   const [txRef, setTxRef] = useState("");
   const [bankName, setBankName] = useState("");
   const [bgNumber, setBgNumber] = useState("");
@@ -85,10 +87,33 @@ export default function SecurityDepositsPage() {
   async function fetchDeposits() {
     try {
       setLoading(true);
-      const res = await fetch("/api/deposits");
+      const res = await fetch("/api/deposits", { headers: getClientAuthHeaders() });
       const json = await res.json();
-      if (json.success) {
-        setItems(json.items || []);
+      const rawList = Array.isArray(json.deposits) ? json.deposits : (Array.isArray(json.items) ? json.items : []);
+      if (res.ok && (json.deposits || json.items || json.summary)) {
+        const normalized: DepositItem[] = rawList.map((d: any) => ({
+          id: d.id || d.contract_id,
+          contract_code: d.contract_code || "—",
+          property_name: d.property_name || "Commercial Asset",
+          occupant_name: d.occupant_name || "Occupant",
+          occupant_id: d.occupant_id || "",
+          contract_status: d.contract_status || "active",
+          cash_held: Number(d.cash_held || 0),
+          bg_held: Number(d.bg_held || 0),
+          total_held: Number(d.total_held ?? d.held_amount ?? 0),
+          monthly_rent: Number(d.monthly_rent || 0),
+          deposit_months: Number(d.deposit_months || 6),
+          required_amount: Number(d.required_amount || 0),
+          shortfall_amount: Number(d.shortfall_amount || 0),
+          cover_months: Number(d.cover_months || 0),
+          active_bg_number: d.active_bg_number ?? d.bg_number ?? null,
+          active_bg_bank: d.active_bg_bank ?? d.bg_bank ?? null,
+          active_bg_expiry: d.active_bg_expiry ?? d.bg_expiry_date ?? null,
+          days_to_bg_expiry: d.days_to_bg_expiry ?? null,
+          bg_expiring_soon: Boolean(d.bg_expiring_soon),
+          transactions_count: Number(d.transactions_count ?? d.transactions?.length ?? 0),
+        }));
+        setItems(normalized);
         setSummary(json.summary || null);
       }
     } catch (e) {
@@ -126,14 +151,14 @@ export default function SecurityDepositsPage() {
 
       const res = await fetch("/api/deposits/transaction", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           contract_id: selectedContract.id,
           transaction_type: txType,
           instrument_type: instrumentType,
           amount: amt,
-          transaction_date: txDate,
-          instrument_reference: txRef || bgNumber || "DEP-TXN",
+          date: txDate,
+          reference: txRef || bgNumber || "DEP-TXN",
           bank_name: bankName || null,
           bg_number: instrumentType === "bank_guarantee" ? bgNumber : null,
           validity_date: instrumentType === "bank_guarantee" ? bgValidityDate : null,
@@ -183,7 +208,7 @@ export default function SecurityDepositsPage() {
             Security Deposit &amp; BG Ledger
           </h1>
           <p className="text-xs sm:text-sm text-gray-600 mt-0.5">
-            Track held cash deposits, Bank Guarantee expirations (AL-11), escalations shortfall (AL-12), and statutory refund approvals.
+            Track held cash deposits, Bank Guarantee expirations, escalation shortfalls, and statutory refund approvals.
           </p>
         </div>
 
@@ -226,7 +251,7 @@ export default function SecurityDepositsPage() {
           >
             ₹{summary ? Math.round(summary.total_shortfall).toLocaleString("en-IN") : "0"}
           </span>
-          <span className="text-[11px] text-gray-500 mt-0.5 block">AL-12 Top-up demanded</span>
+          <span className="text-[11px] text-gray-500 mt-0.5 block">Top-up demanded</span>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-2xs">
@@ -238,7 +263,7 @@ export default function SecurityDepositsPage() {
           >
             {summary?.expiring_bg_count ?? 0} active
           </span>
-          <span className="text-[11px] text-gray-500 mt-0.5 block">Alert AL-11 trigger</span>
+          <span className="text-[11px] text-gray-500 mt-0.5 block">Renewal alert active</span>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-2xs col-span-2 lg:col-span-1">
@@ -246,7 +271,7 @@ export default function SecurityDepositsPage() {
           <span className="text-lg sm:text-xl font-black text-indigo-700 mt-1 block">
             {summary && summary.total_required > 0
               ? `${((summary.total_held / summary.total_required) * 6).toFixed(1)} mo`
-              : "6.0 mo"}
+              : "0.0 mo"}
           </span>
           <span className="text-[11px] text-gray-500 mt-0.5 block">D-13 cover ratio</span>
         </div>
@@ -268,8 +293,8 @@ export default function SecurityDepositsPage() {
         <div className="flex items-center gap-2 overflow-x-auto">
           {[
             { key: "all", label: "All Leases" },
-            { key: "shortfall", label: "Shortfalls Only (AL-12)" },
-            { key: "bg_expiring", label: "BG Expiring Soon (AL-11)" },
+            { key: "shortfall", label: "Shortfalls Only" },
+            { key: "bg_expiring", label: "BG Expiring Soon" },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -314,8 +339,8 @@ export default function SecurityDepositsPage() {
                     <th className="py-2.5 px-3 text-right">Cash Held</th>
                     <th className="py-2.5 px-3 text-right">BG Held</th>
                     <th className="py-2.5 px-3 text-right">Total Held</th>
-                    <th className="py-2.5 px-3 text-right">Shortfall (AL-12)</th>
-                    <th className="py-2.5 px-3 text-center">BG Expiry (AL-11)</th>
+                    <th className="py-2.5 px-3 text-right">Shortfall</th>
+                    <th className="py-2.5 px-3 text-center">BG Expiry</th>
                     <th className="py-2.5 px-3 text-center w-28">Actions</th>
                   </tr>
                 </thead>
@@ -517,7 +542,7 @@ export default function SecurityDepositsPage() {
               {instrumentType === "bank_guarantee" ? (
                 <div className="p-3 bg-teal-50/50 rounded-xl border border-teal-200/80 space-y-2.5">
                   <span className="text-[10px] font-bold text-[#0F8B7D] uppercase tracking-wider block">
-                    Bank Guarantee Details (AL-11 Countdown)
+                    Bank Guarantee Details (Expiry Countdown)
                   </span>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>

@@ -1,7 +1,18 @@
 import { NextResponse } from 'next/server';
 import { normalizeIdentifier } from '@/lib/auth-utils';
-import { supabase } from '@/lib/supabase';
+import { createEphemeralSupabaseClient } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
+import { db } from '@/db';
+import { users } from '@/db/schema';
+import { eq } from 'drizzle-orm';
+import {
+  applyAuthenticatedSessionCookies,
+  buildWorkspaceMemberships,
+  extractVerifiedSession,
+  MASTER_ADMIN_EMAILS,
+  resolveTenantPortalAccess,
+} from '@/lib/auth-server';
 
 export const revalidate = 0;
 
@@ -12,121 +23,137 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
     }
 
-    const body = await request.json().catch(() => ({}));
-    const { identifier, code, trust_device = false } = body;
+    const ip = getClientIp(request);
+    const ipLimit = checkRateLimit(`mfa_verify_ip_${ip}`, 15, 60);
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: `Too many MFA verification attempts. Please wait ${ipLimit.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
+    }
 
-    if (!code || !/^\d{6}$/.test(code)) {
+    const body = await request.json().catch(() => ({}));
+    const { identifier, code, trust_device = false, refresh_token } = body;
+    const authHeader = request.headers.get('authorization') || '';
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const accessToken = String(body.access_token || bearerToken || '').trim();
+
+    if (!code || !/^\d{6}$/.test(String(code))) {
       return NextResponse.json(
         { error: 'Enter the complete 6-digit numeric code from your authenticator app.' },
         { status: 400 }
       );
     }
 
-    if (!identifier) {
+    if (!accessToken) {
       return NextResponse.json(
-        { error: 'Identifier is missing.' },
-        { status: 400 }
-      );
-    }
-
-    const norm = normalizeIdentifier(identifier);
-
-    // Verify TOTP MFA challenge with Supabase Auth
-    try {
-      const { data: factors } = await supabase.auth.mfa.listFactors();
-      const totpFactor = factors?.totp?.[0];
-
-      if (totpFactor) {
-        const { error: challengeError } = await supabase.auth.mfa.challengeAndVerify({
-          factorId: totpFactor.id,
-          code
-        });
-
-        if (challengeError) {
-          return NextResponse.json(
-            { error: 'Invalid or expired authenticator code. Please check your authenticator app and try again.' },
-            { status: 401 }
-          );
-        }
-      } else {
-        // If MFA factor is not enrolled in Supabase, reject unverified arbitrary code
-        return NextResponse.json(
-          { error: 'MFA authenticator is not enrolled for this account. Please sign in via email code.' },
-          { status: 400 }
-        );
-      }
-    } catch {
-      // In case MFA challenge fails, return error rather than blindly approving
-      return NextResponse.json(
-        { error: 'Invalid authenticator code. Please check your app and try again.' },
+        { error: 'Unauthorized: Verified pre-authentication session token is required for MFA.' },
         { status: 401 }
       );
     }
 
-    const defaultRole = 'Super Administrator';
-    const defaultWorkspace = '/admin';
+    const supaClient = createEphemeralSupabaseClient();
+    const { data: userRes, error: userErr } = await supaClient.auth.getUser(accessToken);
+    if (userErr || !userRes?.user?.email) {
+      return NextResponse.json(
+        { error: 'Unauthorized: Invalid or expired Supabase authentication token.' },
+        { status: 401 }
+      );
+    }
 
-    const memberships = [
-      {
-        id: 'mem_super_admin',
-        orgId: 'org_officex_core',
-        orgName: 'OfficeX Platform HQ',
-        role: defaultRole,
-        roleCode: 'ADMIN' as const,
-        workspaceTitle: 'Super Admin Console',
-        workspaceUrl: defaultWorkspace,
-        propertyScope: 'Global Platform Ecosystem',
-        badge: 'Super Admin',
-        badgeColor: 'bg-rose-500/20 text-rose-300 border-rose-400/30',
-        isLastUsed: true
-      }
-    ];
+    const verifiedEmail = userRes.user.email.trim().toLowerCase();
+    if (identifier && normalizeIdentifier(identifier).toLowerCase() !== verifiedEmail) {
+      return NextResponse.json(
+        { error: 'Forbidden: Identifier mismatch against authenticated session.' },
+        { status: 403 }
+      );
+    }
+
+    // Bind ephemeral Supabase session strictly to caller's verified JWT before TOTP verification
+    if (refresh_token) {
+      await supaClient.auth.setSession({
+        access_token: accessToken,
+        refresh_token: String(refresh_token),
+      });
+    }
+
+    const { data: factors, error: factorsErr } = await supaClient.auth.mfa.listFactors();
+    const totpFactor = factors?.totp?.[0];
+    if (factorsErr || !totpFactor) {
+      return NextResponse.json(
+        { error: 'MFA authenticator is not enrolled for this account.' },
+        { status: 400 }
+      );
+    }
+
+    const { error: challengeError } = await supaClient.auth.mfa.challengeAndVerify({
+      factorId: totpFactor.id,
+      code: String(code),
+    });
+    if (challengeError) {
+      return NextResponse.json(
+        { error: 'Invalid or expired authenticator code. Please check your authenticator app and try again.' },
+        { status: 401 }
+      );
+    }
+
+    let dbUser: any = null;
+    try {
+      const [found] = await db
+        .select({ id: users.id, fullName: users.fullName, role: users.role })
+        .from(users)
+        .where(eq(users.email, verifiedEmail))
+        .limit(1);
+      if (found) dbUser = found;
+    } catch {}
+
+    const existingSession = extractVerifiedSession(request);
+    const isSuperAdmin = Boolean(
+      existingSession.authenticated &&
+      existingSession.signed &&
+      existingSession.isSuperAdmin &&
+      existingSession.email === verifiedEmail &&
+      MASTER_ADMIN_EMAILS.has(verifiedEmail)
+    );
+
+    const displayName =
+      dbUser?.fullName ||
+      userRes.user.user_metadata?.full_name ||
+      verifiedEmail.split('@')[0] ||
+      'Member';
+
+    const workspaceData = await buildWorkspaceMemberships({
+      email: verifiedEmail,
+      userId: dbUser?.id || userRes.user.id,
+      userRole: isSuperAdmin ? 'Super Administrator' : dbUser?.role || 'owner',
+      isSuperAdmin,
+    });
+    const portalAccess = await resolveTenantPortalAccess(verifiedEmail);
 
     const response = NextResponse.json({
       success: true,
       assurance_level: 'aal2',
       user: {
-        id: `usr_${Date.now()}`,
-        name: norm.split('@')[0] || 'Admin',
-        identifier: norm,
-        role: defaultRole
+        id: dbUser?.id || userRes.user.id,
+        name: displayName,
+        identifier: verifiedEmail,
+        role: workspaceData.effectiveRole,
+        role_key: workspaceData.effectiveRoleKey,
+        isAdmin: isSuperAdmin,
       },
-      memberships,
-      needs_context_choice: false,
-      redirect_url: defaultWorkspace
+      memberships: workspaceData.memberships,
+      needs_context_choice: workspaceData.memberships.length > 1,
+      redirect_url: workspaceData.redirectUrl,
     });
 
-    // Set secure HttpOnly session cookies
-    response.cookies.set('officex_auth', '1', {
-      path: '/',
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
-    });
-
-    response.cookies.set('officex_session_active', '1', {
-      path: '/',
-      httpOnly: false,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
-    });
-
-    response.cookies.set('officex_user_email', encodeURIComponent(norm), {
-      path: '/',
-      httpOnly: false,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
-    });
-
-    response.cookies.set('officex_user_role', defaultRole, {
-      path: '/',
-      httpOnly: false,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 86400 * 7
+    applyAuthenticatedSessionCookies(response, {
+      email: verifiedEmail,
+      userRole: workspaceData.effectiveRole,
+      roleKey: workspaceData.effectiveRoleKey,
+      isSuperAdmin,
+      occupantId: portalAccess.primaryOccupant?.id || null,
     });
 
     if (trust_device) {

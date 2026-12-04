@@ -10,11 +10,23 @@ const PAYLOAD_BYTES = 18; // 1B version + 1B flags + 16B UUID
 function getEncryptionKey(): Buffer {
   const secret =
     process.env.INVITE_TOKEN_SECRET ||
+    process.env.AUTH_SESSION_SECRET ||
     process.env.NEXTAUTH_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.DATABASE_URL ||
-    "officex-invite-token-dev-secret-v1";
-  return crypto.createHash("sha256").update(secret).digest();
+    process.env.DATABASE_URL;
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("[INVITE_TOKEN] Missing encryption secret in production environment.");
+    }
+    return crypto
+      .createHash("sha256")
+      .update("officex-invite-token-local-dev-only-v1")
+      .digest();
+  }
+  return crypto
+    .createHmac("sha256", "officex-invite-token-key-derivation-v1")
+    .update(secret)
+    .digest();
 }
 
 function uuidToBuffer(uuid: string): Buffer | null {
@@ -96,6 +108,62 @@ export function parseTenantInviteToken(
     const ownerSubscribed = Boolean(decrypted[1] & FLAG_OWNER_SUBSCRIBED);
     const occupantId = bufferToUuid(decrypted.subarray(2, 18));
     return { occupantId, ownerSubscribed };
+  } catch {
+    return null;
+  }
+}
+
+export interface DelegationInvitePayload {
+  email: string;
+  role: string;
+  orgId: string;
+  exp: number;
+}
+
+/**
+ * Signs a delegated property/team invitation payload with HMAC-SHA256.
+ */
+export function createDelegationInviteToken(params: {
+  email: string;
+  role: string;
+  orgId: string;
+  ttlDays?: number;
+}): string {
+  const payload: DelegationInvitePayload = {
+    email: params.email.trim().toLowerCase(),
+    role: params.role.trim().toLowerCase(),
+    orgId: params.orgId.trim(),
+    exp: Date.now() + (params.ttlDays || 14) * 86400 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getEncryptionKey())
+    .update(`deleg:${encoded}`)
+    .digest("base64url");
+  return `inv_v1.${encoded}.${sig}`;
+}
+
+export function parseDelegationInviteToken(token: string): DelegationInvitePayload | null {
+  try {
+    const clean = (token || "").trim();
+    if (!clean.startsWith("inv_v1.")) return null;
+    const parts = clean.split(".");
+    if (parts.length !== 3) return null;
+    const [, encoded, sig] = parts;
+    const expected = crypto
+      .createHmac("sha256", getEncryptionKey())
+      .update(`deleg:${encoded}`)
+      .digest("base64url");
+    const bufSig = Buffer.from(sig, "utf8");
+    const bufExp = Buffer.from(expected, "utf8");
+    if (bufSig.length !== bufExp.length || !crypto.timingSafeEqual(bufSig, bufExp)) {
+      return null;
+    }
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as DelegationInvitePayload;
+    if (!parsed?.email || !parsed?.role || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }

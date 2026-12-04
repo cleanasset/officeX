@@ -39,7 +39,7 @@ export async function GET(request: Request) {
   const googleApiKey =
     process.env.GOOGLE_MAPS_API_KEY?.trim() ||
     process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY?.trim() ||
-    "AIzaSyAUqeIOyFbOArzeNFYwoFDVnzT0_fQLSHk";
+    "";
 
   // 0. Direct Place Details Lookup (for selected autocomplete suggestions)
   const placeIdParam = searchParams.get("place_id");

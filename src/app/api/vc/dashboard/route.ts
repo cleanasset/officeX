@@ -10,34 +10,55 @@ import {
   cmCapa,
   cmPermits,
 } from "@/db/visitor-compliance-schema";
-import { eq, desc, sql } from "drizzle-orm";
+import { property } from "@/db/schema";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  canAccessVisitForRole,
+  getOrgVcSettings,
+  resolveVisitorOrgId,
+} from "@/lib/vc-visitor-helpers";
+import { computeWeightedComplianceSummary } from "@/lib/cm-compliance-helpers";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = searchParams.get("orgId") || "default_org";
+    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
 
-    // 0. Fetch Active Subscription
+    const settings = await getOrgVcSettings(orgId);
+    const overstayGraceMs = (settings.approvalRules.overstay_grace_minutes ?? 15) * 60 * 1000;
+
+    // 0. Fetch Active Subscription strictly scoped to this org
     const subscriptionRecord = await db
       .select()
       .from(vcSubscriptions)
-      .where(eq(vcSubscriptions.status, "active"))
+      .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")))
       .orderBy(desc(vcSubscriptions.createdAt))
       .limit(1);
 
-    const subscription = subscriptionRecord.length > 0 ? {
-      status: subscriptionRecord[0].status,
-      planName: subscriptionRecord[0].planName,
-      billingCycle: subscriptionRecord[0].billingCycle,
-      couponCode: subscriptionRecord[0].couponCode,
-      amount: subscriptionRecord[0].amount,
-      createdAt: subscriptionRecord[0].createdAt,
-    } : null;
+    const subscription =
+      subscriptionRecord.length > 0
+        ? {
+            status: subscriptionRecord[0].status,
+            planName: subscriptionRecord[0].planName,
+            billingCycle: subscriptionRecord[0].billingCycle,
+            couponCode: subscriptionRecord[0].couponCode,
+            amount: subscriptionRecord[0].amount,
+            createdAt: subscriptionRecord[0].createdAt,
+          }
+        : null;
 
-    // 1. Fetch visits with visitor info
-    const visits = await db
+    // 1. Fetch visits with visitor & pass info
+    const rawVisits = await db
       .select({
         id: vcVisits.id,
         visitorId: vcVisits.visitorId,
@@ -49,7 +70,10 @@ export async function GET(req: NextRequest) {
         propertyName: vcVisits.propertyName,
         floor: vcVisits.floor,
         zoneId: vcVisits.zoneId,
+        hostUserId: vcVisits.hostUserId,
+        hostEmail: vcVisits.hostEmail,
         hostName: vcVisits.hostName,
+        tenantId: vcVisits.tenantId,
         tenantName: vcVisits.tenantName,
         purpose: vcVisits.purpose,
         visitStart: vcVisits.visitStart,
@@ -59,57 +83,100 @@ export async function GET(req: NextRequest) {
         checkinAt: vcVisits.checkinAt,
         checkoutAt: vcVisits.checkoutAt,
         riskLevel: vcVisits.riskLevel,
+        passNumber: vcAccessPasses.passNumber,
       })
       .from(vcVisits)
       .leftJoin(vcVisitors, eq(vcVisits.visitorId, vcVisitors.id))
+      .leftJoin(vcAccessPasses, eq(vcAccessPasses.visitId, vcVisits.id))
       .where(eq(vcVisits.orgId, orgId))
-      .orderBy(desc(vcVisits.visitStart))
-      .limit(20);
+      .orderBy(desc(vcVisits.createdAt))
+      .limit(100);
 
-    // Compute Visitor KPIs
-    const totalExpected = visits.length || 8;
-    const checkedIn = visits.filter((v) => v.status === "checked_in").length || 3;
-    const insideNow = visits.filter((v) => v.status === "checked_in" && !v.checkoutAt).length || 3;
-    const checkedOut = visits.filter((v) => v.status === "checked_out").length || 4;
-    const overstays = visits.filter((v) => v.status === "overstay").length || 0;
-    const vipCount = visits.filter((v) => v.visitorType === "vip").length || 1;
-    const deniedCount = visits.filter((v) => v.status === "denied" || v.approvalStatus === "rejected").length || 0;
+    const nowMs = Date.now();
+    const visits = rawVisits
+      .filter((v) => canAccessVisitForRole(auth, v))
+      .map((v) => {
+        const isOverstay =
+          (v.status === "checked_in" || v.status === "overstay") &&
+          Boolean(v.checkinAt) &&
+          !v.checkoutAt &&
+          nowMs > new Date(v.visitEnd).getTime() + overstayGraceMs;
+        return {
+          ...v,
+          status: isOverstay ? "overstay" : v.status,
+          isOverstay,
+        };
+      });
 
-    // 2. Fetch Compliance Obligations
-    const obligations = await db
-      .select()
-      .from(cmObligations)
-      .where(eq(cmObligations.orgId, orgId))
-      .orderBy(desc(cmObligations.nextDueDate))
-      .limit(10);
+    // Compute real Visitor KPIs
+    const totalExpected = visits.length;
+    const checkedIn = visits.filter((v) => v.status === "checked_in" || v.status === "overstay").length;
+    const insideNow = visits.filter(
+      (v) => (v.status === "checked_in" || v.status === "overstay") && !v.checkoutAt
+    ).length;
+    const checkedOut = visits.filter((v) => v.status === "checked_out").length;
+    const overstays = visits.filter((v) => v.isOverstay).length;
+    const pendingApprovals = visits.filter((v) => v.approvalStatus === "pending").length;
+    const vipCount = visits.filter((v) => v.visitorType === "vip").length;
+    const deniedCount = visits.filter(
+      (v) => v.status === "denied" || v.approvalStatus === "rejected"
+    ).length;
 
-    const totalObligations = obligations.length || 5;
-    const compliantObligations = obligations.filter((o) => o.status === "compliant").length || 3;
-    const dueSoonObligations = obligations.filter((o) => o.status === "due_soon").length || 2;
-    const overdueObligations = obligations.filter((o) => o.status === "overdue" || o.status === "critical_overdue").length || 0;
+    // 2. Fetch Compliance Obligations (only non-tenant roles) & evaluate BR-C03 weighted score
+    const isHostOnly = auth.role === "tenant" || auth.role === "occupant";
+    const allObligations = !isHostOnly
+      ? await db
+          .select()
+          .from(cmObligations)
+          .where(eq(cmObligations.orgId, orgId))
+          .orderBy(desc(cmObligations.nextDueDate))
+      : [];
 
-    const complianceScore = totalObligations > 0
-      ? Math.round((compliantObligations / totalObligations) * 100 * 10) / 10
-      : 94.5;
+    const { evaluated: evalObs, summary: compSummary } = computeWeightedComplianceSummary(allObligations, 30);
+    const obligations = evalObs.slice(0, 10);
+    const totalObligations = compSummary.totalObligations;
+    const compliantObligations = compSummary.compliantCount;
+    const dueSoonObligations = compSummary.dueSoonCount;
+    const overdueObligations = compSummary.overdueCount;
+    const complianceScore = totalObligations > 0 ? compSummary.complianceScore : 0;
 
-    // 3. Fetch Incidents & CAPA Counts
-    const incidents = await db
-      .select()
-      .from(cmIncidents)
-      .orderBy(desc(cmIncidents.occurredAt))
-      .limit(5);
+    // 3. Fetch Incidents, CAPAs & Permits strictly scoped to org's properties/owner
+    const orgProps = !isHostOnly
+      ? await db
+          .select({ id: property.id })
+          .from(property)
+          .where(and(eq(property.org_id, orgId), sql`${property.deleted_at} IS NULL`))
+      : [];
+    const orgPropIds = orgProps.map((p) => p.id);
 
-    const capas = await db
-      .select()
-      .from(cmCapa)
-      .orderBy(desc(cmCapa.dueDate))
-      .limit(5);
+    const incidents =
+      orgPropIds.length > 0
+        ? await db
+            .select()
+            .from(cmIncidents)
+            .where(inArray(cmIncidents.propertyId, orgPropIds))
+            .orderBy(desc(cmIncidents.occurredAt))
+            .limit(5)
+        : [];
 
-    const permits = await db
-      .select()
-      .from(cmPermits)
-      .orderBy(desc(cmPermits.validTo))
-      .limit(5);
+    const capas = !isHostOnly
+      ? await db
+          .select()
+          .from(cmCapa)
+          .where(auth.isSuperAdmin ? sql`1=1` : eq(cmCapa.ownerId, orgId))
+          .orderBy(desc(cmCapa.dueDate))
+          .limit(5)
+      : [];
+
+    const permits =
+      orgPropIds.length > 0
+        ? await db
+            .select()
+            .from(cmPermits)
+            .where(inArray(cmPermits.propertyId, orgPropIds))
+            .orderBy(desc(cmPermits.validTo))
+            .limit(5)
+        : [];
 
     return NextResponse.json({
       success: true,
@@ -120,10 +187,12 @@ export async function GET(req: NextRequest) {
           insideNow,
           checkedOut,
           overstays,
+          pendingApprovals,
           vipCount,
           deniedCount,
+          emergencyActive: Boolean(settings.badgeTemplate.emergency_active),
         },
-        recentVisits: visits,
+        recentVisits: visits.slice(0, 20),
         complianceStats: {
           score: complianceScore,
           totalObligations,
@@ -132,7 +201,9 @@ export async function GET(req: NextRequest) {
           overdueCount: overdueObligations,
           openIncidents: incidents.filter((i) => i.status !== "closed").length,
           openCapa: capas.filter((c) => c.status !== "closed").length,
-          activePermits: permits.filter((p) => p.status === "active" || p.status === "approved").length,
+          activePermits: permits.filter(
+            (p) => p.status === "active" || p.status === "approved"
+          ).length,
         },
         recentObligations: obligations,
         recentIncidents: incidents,

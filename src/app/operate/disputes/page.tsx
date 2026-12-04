@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -76,7 +78,7 @@ export default function DisputesRegisterPage() {
     try {
       setLoading(true);
       const url = statusFilter === "all" ? "/api/collections/dispute" : `/api/collections/dispute?status=${statusFilter}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setDisputes(json.data);
@@ -96,7 +98,7 @@ export default function DisputesRegisterPage() {
       setProcessingAction(true);
       const res = await fetch("/api/collections/dispute", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           id: disputeId,
           dispute_status: newStatus,
@@ -124,7 +126,7 @@ export default function DisputesRegisterPage() {
       setProcessingAction(true);
       const res = await fetch("/api/collections/dispute", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           id: selectedDispute.id,
           dispute_status: resolutionAction,
@@ -154,7 +156,7 @@ export default function DisputesRegisterPage() {
       setSubmittingNew(true);
       const res = await fetch("/api/collections/dispute", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           invoice_id: newInvoiceId,
           dispute_type: newDisputeType,
@@ -228,7 +230,7 @@ export default function DisputesRegisterPage() {
             className="px-3.5 py-2.5 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-bold transition-all flex items-center gap-1.5"
           >
             <FileCheck size={14} />
-            <span>Credit Notes (S-42)</span>
+            <span>Credit Notes</span>
           </Link>
           <button
             onClick={() => setIsNewDisputeModalOpen(true)}
@@ -704,7 +706,7 @@ export default function DisputesRegisterPage() {
                       onChange={(e) => setIssueCreditNote(e.target.checked)}
                       className="rounded text-teal-600 focus:ring-teal-500"
                     />
-                    <span>Issue Credit Note (RR-BIL-08 / S-42)</span>
+                    <span>Issue Credit Note</span>
                   </label>
                   <p className="text-[11px] text-teal-700">
                     Marks invoice as credited in the rent roll ledger and prompts issuance of tax credit adjustment note.
@@ -753,7 +755,7 @@ export default function DisputesRegisterPage() {
           <div className="w-full max-w-md bg-white rounded-2xl shadow-xl overflow-hidden animate-in zoom-in-95 duration-150">
             <div className="p-4 border-b border-gray-100 flex items-center justify-between bg-slate-50">
               <h3 className="text-sm font-black text-gray-900">
-                Log New Invoice Dispute (RR-PAY-04)
+                Log New Invoice Dispute
               </h3>
               <button
                 onClick={() => setIsNewDisputeModalOpen(false)}

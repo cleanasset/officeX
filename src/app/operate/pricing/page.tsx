@@ -38,8 +38,6 @@ function OperatePricingContent() {
     visitor: "Visitor Flow & Speed-Gate Access Control",
     visitors: "Visitor Flow & Speed-Gate Access Control",
     compliance: "Statutory Compliance Calendar & Vault",
-    leasecrm: "Commercial Lease Dealflow CRM",
-    crm: "Commercial Lease Dealflow CRM",
     helpdesk: "Tenant Helpdesk & Boardroom Booking",
   };
 
@@ -50,8 +48,6 @@ function OperatePricingContent() {
     visitor: "/operate/visitors",
     visitors: "/operate/visitors",
     compliance: "/operate/compliance",
-    leasecrm: "/operate/lease-crm",
-    crm: "/operate/lease-crm",
     helpdesk: "/operate/helpdesk",
   };
   const headerActivePath = (focusedTitle && focusedHeaderPaths[cleanMod]) || "/operate/pricing";
@@ -102,10 +98,8 @@ function OperatePricingContent() {
       ],
     },
     {
-      title: "5. Commercial Lease CRM & Helpdesk",
+      title: "5. Tenant Helpdesk & Enterprise Platform",
       items: [
-        { feature: "Interactive Spatial Stacking Plan", essentials: true, pro: true, enterprise: true },
-        { feature: "Instant LOI Term Sheet Generator", essentials: true, pro: true, enterprise: true },
         { feature: "Tenant 10-Second QR Work Order Capture", essentials: true, pro: true, enterprise: true },
         { feature: "Meeting Room & Amenity Reservation System", essentials: true, pro: true, enterprise: true },
         { feature: "Custom ERP / SAP & Accounting Connector", essentials: false, pro: false, enterprise: true },

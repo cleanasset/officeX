@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -88,7 +90,7 @@ export default function HeadLeasesPage() {
   const fetchHeadLeases = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/head-leases?period=${selectedPeriod}`);
+      const res = await fetch(`/api/head-leases?period=${selectedPeriod}`, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.data) {
         setData(json.data);
@@ -104,7 +106,7 @@ export default function HeadLeasesPage() {
     try {
       const res = await fetch("/api/head-leases", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           payable_id: payableId,
           payment_reference: `RTGS-PAY-${Math.floor(100000 + Math.random() * 900000)}`,
@@ -265,7 +267,7 @@ export default function HeadLeasesPage() {
 
                 <div className="flex items-center gap-2 text-xs">
                   <span className="px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-800 font-bold uppercase">
-                    Direction: Payable Contract (RR-FLX-08)
+                    Direction: Payable Contract
                   </span>
                 </div>
               </div>
@@ -365,7 +367,7 @@ export default function HeadLeasesPage() {
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Centre Monthly P&L Ledger (§13.7 Specification)</h3>
+                  <h3 className="text-sm font-bold text-slate-900">Centre Monthly P&L Ledger</h3>
                   <p className="text-xs text-slate-500 mt-0.5">Contracted member revenue vs. head lease rent and centre opex</p>
                 </div>
                 <div className="text-xs font-mono font-bold text-[#0D7B6C]">Formulas F-20, F-23, F-24 Verified</div>
@@ -401,7 +403,7 @@ export default function HeadLeasesPage() {
                   <span className="font-semibold">-₹{data.kpis.centre_opex.toLocaleString()}</span>
                 </div>
                 <div className="py-3.5 flex justify-between bg-emerald-50 px-3 rounded-lg border border-emerald-200 font-extrabold text-sm text-emerald-950">
-                  <span>Centre Contribution (Formula F-23)</span>
+                  <span>Centre Contribution</span>
                   <span className="text-[#0D7B6C]">
                     ₹{data.kpis.centre_contribution.toLocaleString()} ({data.kpis.contribution_margin_pct}% margin)
                   </span>

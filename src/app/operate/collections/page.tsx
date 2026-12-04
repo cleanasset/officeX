@@ -237,11 +237,7 @@ export default function AgeingCollectionsPage() {
   };
 
   const filteredRows = rows.filter((r) => {
-    // Exclude unassigned placeholder or test dummy seeds
     if (!r.occupant_name || r.occupant_name === "Unassigned Occupant" || r.occupant_id === "unassigned") {
-      return false;
-    }
-    if (r.property_name && r.property_name.toLowerCase().includes("divi")) {
       return false;
     }
 
@@ -591,7 +587,7 @@ export default function AgeingCollectionsPage() {
             <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div>
                 <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-100 text-rose-800 rounded">
-                  Dunning Workflow &middot; AL-10
+                  Dunning Workflow &middot; Automated Follow-Up
                 </span>
                 <h3 className="text-base font-bold text-slate-900 mt-1">Dispatch Payment Demand Notice</h3>
               </div>
@@ -746,7 +742,7 @@ export default function AgeingCollectionsPage() {
             <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div>
                 <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 rounded">
-                  Formula F-13 &middot; RR-COL-06
+                  Automated Receivables Aging
                 </span>
                 <h3 className="text-base font-bold text-slate-900 mt-1">Request Bad Debt Write-Off</h3>
               </div>
@@ -780,7 +776,7 @@ export default function AgeingCollectionsPage() {
               </div>
 
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-slate-600 text-[11px]">
-                Per governance controls (`S-66`), this write-off request will be routed to the <strong>Finance Manager & Asset Owner</strong> Checker approval matrix before the ledger adjustment note is posted.
+                Per governance controls, this write-off request will be routed to the <strong>Finance Manager & Asset Owner</strong> Checker approval matrix before the ledger adjustment note is posted.
               </div>
 
               <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
@@ -796,7 +792,7 @@ export default function AgeingCollectionsPage() {
                   disabled={submittingWriteOff}
                   className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold transition shadow-sm"
                 >
-                  {submittingWriteOff ? "Submitting..." : "Submit for Approval (S-06)"}
+                  {submittingWriteOff ? "Submitting..." : "Submit for Approval"}
                 </button>
               </div>
             </form>
@@ -886,7 +882,7 @@ export default function AgeingCollectionsPage() {
                     </div>
                   </div>
                   <p className="text-[10px] text-teal-800">
-                    If this date passes without matching receipt, system triggers <strong>Alert AL-10 (Promise Broken)</strong> to Finance.
+                    If this date passes without matching receipt, system triggers a <strong>Promise Broken Alert</strong> to Finance.
                   </p>
                 </div>
               )}
@@ -925,7 +921,7 @@ export default function AgeingCollectionsPage() {
                   disabled={submittingFollowup}
                   className="px-5 py-2 bg-[#0F8B7D] hover:bg-[#0c6e63] text-white rounded-xl font-bold transition shadow-sm"
                 >
-                  {submittingFollowup ? "Saving..." : "Save Follow-up (Task S-45)"}
+                  {submittingFollowup ? "Saving..." : "Save Follow-up"}
                 </button>
               </div>
             </form>

@@ -43,19 +43,17 @@ export default function AdminLoginPage() {
 
       const data = await res.json();
 
-      if (!res.ok || !data.success) {
+      if (!res.ok || !data.success || !(data.user?.isAdmin || data.user?.role_key === "super_admin")) {
         throw new Error(data.error || "Invalid Super Admin credentials");
       }
 
-      // Store admin session tokens
+      // Server sets HttpOnly signed officex_session_token; client only stores display hints.
       if (typeof window !== "undefined") {
         localStorage.setItem("officex_admin", "1");
         localStorage.setItem("officex_role", "super_admin");
         localStorage.setItem("officex_user_email", email.trim().toLowerCase());
-        localStorage.setItem("officex_user_name", "OfficeX Super Administrator");
+        localStorage.setItem("officex_user_name", data.user?.fullName || "OfficeX Super Administrator");
         sessionStorage.setItem("officex_admin", "1");
-        document.cookie = "officex_admin=1; path=/; max-age=604800; SameSite=Lax";
-        document.cookie = "officex_role=super_admin; path=/; max-age=604800; SameSite=Lax";
       }
 
       router.push("/admin");

@@ -5,7 +5,7 @@ import { verifyStoredOtp } from "@/lib/otp-store";
 import { supabaseAdmin } from "@/lib/supabase";
 import { validateCsrf } from "@/lib/csrf";
 import { checkRateLimit } from "@/lib/rate-limiter";
-import { findSupabaseAuthUserByEmail } from "@/lib/auth-server";
+import { findSupabaseAuthUserByEmail, MASTER_ADMIN_EMAILS } from "@/lib/auth-server";
 
 export async function POST(req: Request) {
   try {
@@ -35,14 +35,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Email or mobile number is required to verify OTP." }, { status: 400 });
     }
 
-    const result = verifyStoredOtp(identifier, String(otp).trim());
+    const result = verifyStoredOtp(identifier, String(otp).trim(), true, "v1_visitor");
     if (!result.valid) {
       return NextResponse.json({ error: result.error || "Invalid verification code." }, { status: 400 });
     }
 
     if (email) {
+      const cleanEmail = email.trim().toLowerCase();
+      if (MASTER_ADMIN_EMAILS.has(cleanEmail)) {
+        return NextResponse.json({ error: "Reserved administrator email." }, { status: 403 });
+      }
       try {
-        const cleanEmail = email.trim().toLowerCase();
         let supaId: string | undefined;
         let existingUser: any = null;
         let targetRole =
@@ -88,7 +91,7 @@ export async function POST(req: Request) {
           passwordHash: "SUPABASE_AUTH_MANAGED"
         }).onConflictDoUpdate({
           target: users.email,
-          set: { role: targetRole as any, fullName: finalName }
+          set: { fullName: finalName }
         });
       } catch (e) {
         console.warn("[VERIFY-OTP] Supabase sync notice:", e);

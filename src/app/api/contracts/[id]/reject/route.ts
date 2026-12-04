@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, task, auditLogs } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 
 /**
@@ -13,6 +14,13 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
@@ -31,7 +39,7 @@ export async function POST(
       return NextResponse.json(
         {
           error: "Permission denied",
-          message: `Role '${auth.role}' is not authorized to reject contracts. Approver, Finance Manager, or Owner role required (§5.14).`,
+          message: `Role '${auth.role}' is not authorized to reject contracts. Approver, Finance Manager, or Owner role required.`,
         },
         { status: 403 }
       );

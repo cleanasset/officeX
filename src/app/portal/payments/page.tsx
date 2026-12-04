@@ -40,10 +40,13 @@ export default function TenantPaymentsPage() {
   } | null>(null);
 
   // TDS Certificate Upload state (§T-04)
-  const [tdsQuarter, setTdsQuarter] = useState("Q2 (Jul - Sep 2026)");
+  const [tdsQuarter, setTdsQuarter] = useState("Q2");
   const [tdsAmount, setTdsAmount] = useState("");
   const [tdsFileName, setTdsFileName] = useState("");
   const [tdsSubmitted, setTdsSubmitted] = useState(false);
+  const [primaryContractId, setPrimaryContractId] = useState<string>("");
+  const [tdsCerts, setTdsCerts] = useState<any[]>([]);
+  const [tdsMessage, setTdsMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -81,6 +84,16 @@ export default function TenantPaymentsPage() {
         if (json.landlord_bank_details?.account_number) {
           setLandlordBank(json.landlord_bank_details);
         }
+        if (Array.isArray(json.contracts) && json.contracts[0]?.id) {
+          setPrimaryContractId(json.contracts[0].id);
+        }
+      }
+      const docsUrl = savedOccId ? `/api/portal/documents?occupant_id=${encodeURIComponent(savedOccId)}` : "/api/portal/documents";
+      const dRes = await fetch(docsUrl, { headers: authHeaders });
+      if (dRes.ok) {
+        const dJson = await dRes.json();
+        const form16Docs = (dJson.documents || []).filter((d: any) => String(d.doc_type || "").toLowerCase().includes("form_16a") || String(d.file_name || "").toLowerCase().includes("form16a"));
+        setTdsCerts(form16Docs);
       }
     } catch {}
   }
@@ -104,19 +117,45 @@ export default function TenantPaymentsPage() {
     }
   }
 
-  function handleTdsSubmit(e: React.FormEvent) {
+  async function handleTdsSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!tdsAmount || !tdsFileName) {
-      alert("Please enter TDS certificate amount and select a Form 16A PDF file.");
+    setTdsMessage(null);
+    if (!tdsAmount || Number(tdsAmount) <= 0 || !tdsFileName) {
+      setTdsMessage({ type: "err", text: "Please enter a valid TDS amount and select a Form 16A PDF file." });
       return;
     }
-    setTdsSubmitted(true);
-    setTimeout(() => {
-      setTdsSubmitted(false);
+    if (!primaryContractId) {
+      setTdsMessage({ type: "err", text: "Active lease contract not resolved. Please reload the page." });
+      return;
+    }
+    try {
+      setTdsSubmitted(true);
+      const safeFileLabel = `Form16A_${tdsQuarter.replace(/[^A-Za-z0-9]/g, "")}_INR${Math.round(Number(tdsAmount))}_${tdsFileName}`;
+      const res = await fetch("/api/portal/documents", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          contract_id: primaryContractId,
+          doc_type: "form_16a",
+          file_name: safeFileLabel,
+          file_url: `/uploads/tds/${encodeURIComponent(safeFileLabel)}`,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to record Form 16A certificate");
+      }
+      if (json.document) {
+        setTdsCerts((prev) => [json.document, ...prev]);
+      }
       setTdsAmount("");
       setTdsFileName("");
-      alert("Form 16A TDS certificate uploaded successfully! Our Finance team will reconcile your tax credit.");
-    }, 1500);
+      setTdsMessage({ type: "ok", text: "Form 16A TDS certificate saved for Finance reconciliation." });
+    } catch (err: any) {
+      setTdsMessage({ type: "err", text: err?.message || "Upload failed" });
+    } finally {
+      setTdsSubmitted(false);
+    }
   }
 
   function handleDownloadStatement() {
@@ -303,6 +342,12 @@ export default function TenantPaymentsPage() {
               )}
             </div>
 
+            {tdsMessage && (
+              <div className={`p-2.5 rounded-xl text-[11px] font-bold ${tdsMessage.type === "ok" ? "bg-emerald-50 text-emerald-800 border border-emerald-200" : "bg-rose-50 text-rose-800 border border-rose-200"}`}>
+                {tdsMessage.text}
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={tdsSubmitted}
@@ -311,6 +356,20 @@ export default function TenantPaymentsPage() {
               {tdsSubmitted ? "Uploading Certificate..." : "Submit TDS Certificate"}
             </button>
           </form>
+
+          {tdsCerts.length > 0 && (
+            <div className="pt-3 border-t border-slate-100 space-y-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Submitted Form 16A Certificates ({tdsCerts.length})
+              </span>
+              {tdsCerts.slice(0, 4).map((c) => (
+                <div key={c.id} className="flex items-center justify-between text-[11px] bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200">
+                  <span className="font-mono font-semibold text-slate-800 truncate max-w-[170px]">{c.file_name}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-bold text-[10px]">{c.status || "under_review"}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

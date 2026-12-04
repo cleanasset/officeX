@@ -1,25 +1,19 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   Users,
   Search,
-  Filter,
   Clock,
-  Building,
-  QrCode,
   LogOut,
   Flame,
   CheckCircle2,
-  AlertTriangle,
   RefreshCw,
-  Phone,
-  Mail,
   Printer,
-  ChevronRight,
-  ShieldCheck,
   Loader2,
+  AlertTriangle,
 } from "lucide-react";
 
 export default function LiveVisitorsInsidePage() {
@@ -30,12 +24,16 @@ export default function LiveVisitorsInsidePage() {
   const [selectedType, setSelectedType] = useState("all");
   const [actionMsg, setActionMsg] = useState("");
   const [checkingOutId, setCheckingOutId] = useState<string | null>(null);
+  const [extendingId, setExtendingId] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
       setLoading(true);
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/visitors?status=inside&orgId=${encodeURIComponent(org)}`);
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const res = await fetch(
+        `/api/vc/visitors?status=inside${org ? `&orgId=${encodeURIComponent(org)}` : ""}`,
+        { headers: getClientAuthHeaders() }
+      );
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setVisitors(json.data);
@@ -49,19 +47,24 @@ export default function LiveVisitorsInsidePage() {
 
   useEffect(() => {
     loadData();
-    const interval = setInterval(loadData, 10000); // 10s auto-refresh
+    const interval = setInterval(loadData, 10000);
     return () => clearInterval(interval);
   }, []);
 
-  const handleCheckout = async (visitId: string, visitorName: string) => {
+  const handleCheckout = async (visitId: string, visitorName: string, isOverstay?: boolean) => {
+    const reason = isOverstay
+      ? prompt(`Visitor ${visitorName} is in OVERSTAY. Enter checkout reason:`) || "Security overstay checkout"
+      : "Checked out via Live Occupancy Radar";
+
     setCheckingOutId(visitId);
     try {
       const res = await fetch("/api/vc/visitors/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           visitId,
-          checkoutNotes: "Checked out via Live Occupancy Radar",
+          checkoutNotes: reason,
+          isManualOverride: Boolean(isOverstay),
         }),
       });
 
@@ -81,6 +84,37 @@ export default function LiveVisitorsInsidePage() {
     }
   };
 
+  const handleExtend = async (visitId: string, visitorName: string) => {
+    const reason = prompt(`Enter reason to extend visit for ${visitorName} by 1 hour:`);
+    if (!reason || !reason.trim()) return;
+
+    setExtendingId(visitId);
+    try {
+      const res = await fetch("/api/vc/visitors/extend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          visitId,
+          extraMinutes: 60,
+          reason: reason.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        setActionMsg(json.message || `Visit extended for ${visitorName}.`);
+        await loadData();
+        setTimeout(() => setActionMsg(""), 4000);
+      } else {
+        alert(json.message || "Failed to extend visit");
+      }
+    } catch (err) {
+      console.error("Extend error:", err);
+    } finally {
+      setExtendingId(null);
+    }
+  };
+
+  const floors = Array.from(new Set(visitors.map((v) => v.floor).filter(Boolean)));
   const filtered = visitors.filter((v) => {
     const q = searchQuery.toLowerCase();
     const matchesSearch =
@@ -98,21 +132,19 @@ export default function LiveVisitorsInsidePage() {
 
   return (
     <div className="space-y-6 animate-fadeIn">
-      {/* Toast */}
       {actionMsg && (
-        <div className="fixed top-20 right-6 z-50 p-4 rounded-2xl bg-emerald-950/90 border border-emerald-500/40 text-emerald-200 text-xs font-semibold shadow-2xl flex items-center gap-2 backdrop-blur-md animate-bounce">
+        <div className="fixed top-20 right-6 z-50 p-4 rounded-2xl bg-emerald-950/90 border border-emerald-500/40 text-emerald-200 text-xs font-semibold shadow-2xl flex items-center gap-2 backdrop-blur-md">
           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           <span>{actionMsg}</span>
         </div>
       )}
 
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-800">
         <div>
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
             <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-              Live Real-Time Radar (VC-08)
+              Live Real-Time Radar
             </span>
           </div>
           <h1 className="text-2xl font-black text-white mt-1">Live Visitors Inside Campus</h1>
@@ -141,7 +173,6 @@ export default function LiveVisitorsInsidePage() {
         </div>
       </div>
 
-      {/* Filter and Search Bar */}
       <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
@@ -160,11 +191,10 @@ export default function LiveVisitorsInsidePage() {
             onChange={(e) => setSelectedFloor(e.target.value)}
             className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-300 focus:outline-none focus:border-blue-500"
           >
-            <option value="all">All Floors</option>
-            <option value="Floor 8">Floor 8</option>
-            <option value="Floor 4">Floor 4</option>
-            <option value="Lobby">Lobby</option>
-            <option value="Service">Service Core</option>
+            <option value="all">All Floors / Zones</option>
+            {floors.map((f) => (
+              <option key={f} value={f}>{f}</option>
+            ))}
           </select>
 
           <select
@@ -186,15 +216,14 @@ export default function LiveVisitorsInsidePage() {
         </div>
       </div>
 
-      {/* Visitors Inside Table */}
       <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/60 shadow-xl">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-950/80 text-slate-400 font-bold border-b border-slate-800 uppercase tracking-wider">
             <tr>
-              <th className="py-3 px-4">Visitor & Entity</th>
-              <th className="py-3 px-4">Host & Tenant</th>
+              <th className="py-3 px-4">Visitor &amp; Entity</th>
+              <th className="py-3 px-4">Host &amp; Dept</th>
               <th className="py-3 px-4">Zone / Floor</th>
-              <th className="py-3 px-4">Check-In Time</th>
+              <th className="py-3 px-4">Check-In / Valid Till</th>
               <th className="py-3 px-4">Pass Status</th>
               <th className="py-3 px-4 text-right">Actions</th>
             </tr>
@@ -236,7 +265,7 @@ export default function LiveVisitorsInsidePage() {
 
                   <td className="py-3.5 px-4">
                     <div className="font-semibold text-white">{v.hostName || "Reception Desk"}</div>
-                    <div className="text-slate-400 text-[11px]">{v.tenantName || "OfficeX Facility"}</div>
+                    <div className="text-slate-400 text-[11px]">{v.tenantName || "General Office"}</div>
                   </td>
 
                   <td className="py-3.5 px-4">
@@ -245,18 +274,38 @@ export default function LiveVisitorsInsidePage() {
                   </td>
 
                   <td className="py-3.5 px-4 font-mono text-slate-300">
-                    {v.checkinAt ? new Date(v.checkinAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "Active"}
-                    <div className="text-[10px] text-emerald-400 font-sans">SpeedGate Verified</div>
+                    <div>
+                      In: {v.checkinAt ? new Date(v.checkinAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Active"}
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      End: {v.visitEnd ? new Date(v.visitEnd).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "--"}
+                    </div>
                   </td>
 
                   <td className="py-3.5 px-4">
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                      Active Inside
-                    </span>
+                    {v.isOverstay ? (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-bold">
+                        <AlertTriangle className="w-3 h-3" />
+                        Overstay Alert
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                        Active Inside
+                      </span>
+                    )}
                   </td>
 
-                  <td className="py-3.5 px-4 text-right space-x-2">
+                  <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      disabled={extendingId === v.visitId}
+                      onClick={() => handleExtend(v.visitId, v.name)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 text-xs font-semibold border border-slate-700 inline-flex items-center gap-1"
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>+1h</span>
+                    </button>
                     <Link
                       href={`/vc/badges?name=${encodeURIComponent(v.name)}&pass=${encodeURIComponent(v.passNumber || "")}`}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 inline-flex items-center gap-1"
@@ -267,7 +316,7 @@ export default function LiveVisitorsInsidePage() {
                     <button
                       type="button"
                       disabled={checkingOutId === v.visitId}
-                      onClick={() => handleCheckout(v.visitId, v.name)}
+                      onClick={() => handleCheckout(v.visitId, v.name, v.isOverstay)}
                       className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all inline-flex items-center gap-1 shadow-sm disabled:opacity-50"
                     >
                       {checkingOutId === v.visitId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}

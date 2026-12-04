@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, expenses, property, camPools, camPoolCosts } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { addMonthsYmd, getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { sql, eq, and } from "drizzle-orm";
 
 export async function GET(req: Request) {
@@ -16,7 +17,8 @@ export async function GET(req: Request) {
 
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
-    const period = searchParams.get("period") || new Date().toISOString().slice(0, 7); // e.g. "2026-10"
+    const todayIst = getTodayYmdIst();
+    const period = searchParams.get("period") || todayIst.slice(0, 7); // e.g. "2026-10"
 
     // 1. Resolve real property details strictly scoped to auth.orgId
     let propertyName = "All Portfolio Properties";
@@ -44,8 +46,10 @@ export async function GET(req: Request) {
       } catch (e) {}
     }
 
-    // 2. Query real live invoices
-    const invoiceConditions = [sql`${invoice.status} IS NOT NULL`];
+    // 2. Query real issued invoices (exclude draft/cancelled/void from realized revenue)
+    const invoiceConditions = [
+      sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+    ];
     if (auth.orgId) {
       invoiceConditions.push(eq(invoice.org_id, auth.orgId));
     }
@@ -149,13 +153,12 @@ export async function GET(req: Request) {
     const noiMarginPct = totalRevenue > 0 ? Math.round((noi / totalRevenue) * 1000) / 10 : 0;
     const marginStatus = noiMarginPct >= 65 ? "green" : noiMarginPct >= 60 ? "amber" : "red";
 
-    // 5. Real 12-Month Historical Trend from actual invoices
+    // 5. Real 12-Month Historical Trend from actual invoices (IST calendar-safe)
     const monthlyMap = new Map<string, { revenue: number; opex: number }>();
-    const now = new Date();
+    const currentMonthFirst = `${todayIst.slice(0, 7)}-01`;
     for (let i = 11; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      monthlyMap.set(key, { revenue: 0, opex: 0 });
+      const mStart = addMonthsYmd(currentMonthFirst, -i);
+      monthlyMap.set(mStart.slice(0, 7), { revenue: 0, opex: 0 });
     }
 
     invoices.forEach((inv) => {

@@ -38,7 +38,8 @@ interface PaymentItem {
   amount_inr: number;
   amount_allocated_inr: number;
   unallocated_amount_inr: number;
-  status: "reconciled" | "allocated" | "partially_allocated" | "unallocated";
+  pending_verification?: boolean;
+  status: "pending_verification" | "reconciled" | "allocated" | "partially_allocated" | "unallocated" | "reversed";
   bank_account?: string;
   notes?: string;
   allocations?: Array<{
@@ -228,7 +229,7 @@ export default function PaymentCentrePage() {
       if (json.success) {
         setIsAllocModalOpen(false);
         fetchPayments();
-        alert(json.message || "Payment allocated successfully (Formula F-12)!");
+        alert(json.message || "Payment allocated successfully!");
       } else {
         alert(json.error || "Failed to commit allocation");
       }
@@ -236,6 +237,31 @@ export default function PaymentCentrePage() {
       alert("Error: " + err.message);
     } finally {
       setAllocating(false);
+    }
+  };
+
+  const handleVerifyUtr = async (p: PaymentItem, approve: boolean) => {
+    const confirmMsg = approve
+      ? `Confirm bank credit received for UTR '${p.reference_number}' (₹${Number(p.amount_inr || 0).toLocaleString("en-IN")}) and mark linked invoices as paid?`
+      : `Reject submitted UTR '${p.reference_number}'? Invoices will remain unpaid.`;
+    if (!confirm(confirmMsg)) return;
+    try {
+      const res = await fetch(`/api/payments/${p.id}`, {
+        method: "PATCH",
+        headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: approve ? "approve_utr" : "reject_utr",
+        }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        await fetchPayments();
+        alert(json.message || (approve ? "UTR verified and allocated." : "UTR rejected."));
+      } else {
+        alert(json.error || "Action failed");
+      }
+    } catch (err: any) {
+      alert("Error: " + err.message);
     }
   };
 
@@ -370,7 +396,7 @@ export default function PaymentCentrePage() {
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto w-full sm:w-auto">
-          {["all", "unallocated", "partially_allocated", "allocated"].map((st) => (
+          {["all", "pending_verification", "unallocated", "partially_allocated", "allocated"].map((st) => (
             <button
               key={st}
               onClick={() => setFilterStatus(st)}
@@ -402,10 +428,12 @@ export default function PaymentCentrePage() {
                 </div>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                   p.status === "allocated" ? "bg-emerald-100 text-emerald-800" :
-                  p.status === "partially_allocated" ? "bg-amber-100 text-amber-800" :
+                  p.status === "pending_verification" ? "bg-amber-100 text-amber-900 border border-amber-300" :
+                  p.status === "partially_allocated" ? "bg-indigo-100 text-indigo-800" :
+                  p.status === "reversed" ? "bg-slate-200 text-slate-700" :
                   "bg-rose-100 text-rose-800"
                 }`}>
-                  {p.status.replace("_", " ")}
+                  {p.status === "pending_verification" ? "Pending UTR Check" : p.status.replace("_", " ")}
                 </span>
               </div>
 
@@ -426,7 +454,24 @@ export default function PaymentCentrePage() {
                   <div className="text-base font-black text-slate-900">₹{(p.amount_inr || 0).toLocaleString("en-IN")}</div>
                 </div>
 
-                {p.unallocated_amount_inr > 0 ? (
+                {p.status === "pending_verification" ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => handleVerifyUtr(p, true)}
+                      className="px-2.5 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold shadow-sm cursor-pointer"
+                    >
+                      Approve UTR
+                    </button>
+                    <button
+                      onClick={() => handleVerifyUtr(p, false)}
+                      className="px-2.5 py-1.5 bg-rose-100 text-rose-700 rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                ) : p.status === "reversed" ? (
+                  <span className="text-xs font-semibold text-slate-500">Rejected</span>
+                ) : p.unallocated_amount_inr > 0 ? (
                   <button
                     onClick={() => handleOpenAllocationModal(p)}
                     className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold shadow-sm"
@@ -489,19 +534,38 @@ export default function PaymentCentrePage() {
                     <td className="py-3 px-4">
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                         p.status === "allocated" ? "bg-emerald-100 text-emerald-800" :
-                        p.status === "partially_allocated" ? "bg-amber-100 text-amber-800" :
+                        p.status === "pending_verification" ? "bg-amber-100 text-amber-900 border border-amber-300" :
+                        p.status === "partially_allocated" ? "bg-indigo-100 text-indigo-800" :
+                        p.status === "reversed" ? "bg-slate-200 text-slate-700" :
                         "bg-rose-100 text-rose-800"
                       }`}>
-                        {p.status.replace("_", " ")}
+                        {p.status === "pending_verification" ? "Pending UTR" : p.status.replace("_", " ")}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-center">
-                      {p.unallocated_amount_inr > 0 ? (
+                      {p.status === "pending_verification" ? (
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            onClick={() => handleVerifyUtr(p, true)}
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition shadow-sm cursor-pointer"
+                          >
+                            Verify &amp; Mark Paid
+                          </button>
+                          <button
+                            onClick={() => handleVerifyUtr(p, false)}
+                            className="px-2 py-1 bg-rose-100 hover:bg-rose-200 text-rose-700 rounded-lg text-[10px] font-bold transition cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      ) : p.status === "reversed" ? (
+                        <span className="text-slate-400 text-[11px]">Rejected</span>
+                      ) : p.unallocated_amount_inr > 0 ? (
                         <button
                           onClick={() => handleOpenAllocationModal(p)}
                           className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition shadow-sm"
                         >
-                          Allocate (S-44)
+                          Allocate Payment
                         </button>
                       ) : (
                         <span className="text-slate-400 text-[11px]">&mdash;</span>
@@ -523,7 +587,7 @@ export default function PaymentCentrePage() {
               <div className="p-4 sm:p-6 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
                 <div>
                   <span className="px-2 py-0.5 text-[10px] font-bold bg-emerald-100 text-emerald-800 rounded">
-                    S-43 Drawer
+                    Payment Entry Drawer
                   </span>
                   <h2 className="text-base sm:text-lg font-bold text-slate-900 mt-1">
                     Record Offline Collection / Payment
@@ -631,7 +695,7 @@ export default function PaymentCentrePage() {
                 <div className="p-3 bg-emerald-50/70 rounded-xl border border-emerald-100 flex items-center justify-between">
                   <div>
                     <div className="font-bold text-emerald-900">Auto-Allocate to Invoices</div>
-                    <div className="text-[11px] text-emerald-700">Applies to oldest outstanding invoice first (Formula F-12)</div>
+                    <div className="text-[11px] text-emerald-700">Applies to oldest outstanding invoice first</div>
                   </div>
                   <input
                     type="checkbox"

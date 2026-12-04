@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server';
 import { detectIdentifierType, maskIdentifier, normalizeIdentifier } from '@/lib/auth-utils';
 import { generateAndStoreOtp } from '@/lib/otp-store';
 import { sendOtpEmail } from '@/lib/email-service';
-import { supabase, supabaseAdmin } from '@/lib/supabase';
+import { supabaseAdmin } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
+import { MASTER_ADMIN_EMAILS } from '@/lib/auth-server';
 
 export const revalidate = 0;
 
@@ -12,6 +14,15 @@ export async function POST(request: Request) {
     const csrf = validateCsrf(request);
     if (!csrf.valid) {
       return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
+    }
+
+    const ip = getClientIp(request);
+    const ipLimit = checkRateLimit(`otp_send_ip_${ip}`, 15, 60);
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: `Too many verification requests. Please wait ${ipLimit.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
     }
 
     const body = await request.json().catch(() => ({}));
@@ -33,6 +44,19 @@ export async function POST(request: Request) {
     }
 
     const normalized = normalizeIdentifier(identifier);
+    if (MASTER_ADMIN_EMAILS.has(normalized.toLowerCase())) {
+      return NextResponse.json(
+        { error: 'Administrator accounts must sign in using verified password credentials.' },
+        { status: 403 }
+      );
+    }
+    const idLimit = checkRateLimit(`otp_send_id_${normalized.toLowerCase()}`, 5, 60);
+    if (!idLimit.allowed) {
+      return NextResponse.json(
+        { error: `Too many requests for this account. Please wait ${idLimit.retryAfterSeconds} seconds.` },
+        { status: 429 }
+      );
+    }
     const masked = maskIdentifier(normalized);
 
     // If account was registered with Google, they must compulsory sign in with Google
@@ -62,7 +86,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const { code, error: otpError } = generateAndStoreOtp(normalized);
+    const { code, error: otpError } = generateAndStoreOtp(normalized, 'login');
     if (otpError) {
       return NextResponse.json({ error: otpError }, { status: 429 });
     }

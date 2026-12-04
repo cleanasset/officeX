@@ -68,8 +68,15 @@ function persistRateLimitsToDisk(map: Map<string, RateLimitEntry>) {
 const memoryStore: Map<string, RateLimitEntry> =
   globalForRateLimit._officexRateLimitMap || readRateLimitsFromDisk();
 
-if (process.env.NODE_ENV !== 'production') {
-  globalForRateLimit._officexRateLimitMap = memoryStore;
+globalForRateLimit._officexRateLimitMap = memoryStore;
+
+export function getClientIp(request: Request): string {
+  const realIp = request.headers.get('x-real-ip')?.trim();
+  if (realIp) return realIp;
+  const vercelIp = request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim();
+  if (vercelIp) return vercelIp;
+  const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  return forwarded || '127.0.0.1';
 }
 
 /**

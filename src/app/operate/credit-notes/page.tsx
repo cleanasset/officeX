@@ -506,7 +506,7 @@ export default function CreditNotesPage() {
               <div className="p-6 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
                 <div>
                   <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 rounded">
-                    S-42 Drawer
+                    Issue Adjustment Note
                   </span>
                   <h2 className="text-lg font-bold text-slate-900 mt-1">
                     Issue Credit / Debit Note

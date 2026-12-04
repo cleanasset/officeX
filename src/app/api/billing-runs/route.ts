@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 import { db } from "@/db";
 import {
   contract,
@@ -18,6 +19,7 @@ import {
   billingEntities,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import {
   resolveWorkspaceDelegationScope,
   resolveScopedAccessTargets,
@@ -29,6 +31,7 @@ import {
   addMonthsYmd,
   computeInvoiceDueDateYmd,
   getTodayYmdIst,
+  normalizeTdsPolicy,
   parseContractFinancialMeta,
 } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { getFiscalYear } from "@/lib/rent-roll/jobs/invoice-generation";
@@ -46,17 +49,19 @@ import { eq, and, sql, desc, or, ne, inArray } from "drizzle-orm";
  * Handles: Pre-run diff checks, Split Invoices Mode (Rent, CAM, Utility separate series), Consolidation option
  */
 function parsePeriodDates(periodStr?: string | null): { yyyyMm: string; pStart: string; pEnd: string; daysInMonth: number } {
-  const d = new Date();
-  const currentYear = d.getFullYear();
+  const todayIst = getTodayYmdIst();
+  const [istYearStr, istMonthStr] = todayIst.split("-");
+  const currentYear = parseInt(istYearStr, 10);
+  const currentMonthIdx = parseInt(istMonthStr, 10) - 1;
   const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-  const currentMonthName = monthNames[d.getMonth()];
+  const currentMonthName = monthNames[currentMonthIdx] || "jan";
   const fallbackPeriod = `${currentMonthName.charAt(0).toUpperCase() + currentMonthName.slice(1)}-${currentYear}`;
 
   const clean = (periodStr || fallbackPeriod).toLowerCase().replace(/[^a-z0-9]/g, " ").trim();
   const parts = clean.split(/\s+/);
   
   let year = currentYear;
-  let monthNum = d.getMonth() + 1;
+  let monthNum = currentMonthIdx + 1;
 
   for (const part of parts) {
     if (/^\d{4}$/.test(part)) year = parseInt(part, 10);
@@ -67,7 +72,7 @@ function parsePeriodDates(periodStr?: string | null): { yyyyMm: string; pStart: 
     }
   }
 
-  const daysInMonth = new Date(year, monthNum, 0).getDate();
+  const daysInMonth = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
   const mm = String(monthNum).padStart(2, "0");
   const yyyyMm = `${year}-${mm}`;
   const pStart = `${year}-${mm}-01`;
@@ -476,9 +481,9 @@ export async function GET(req: Request) {
       const camAmt = computed.camAmt;
       const utilAmt = computed.parkingAmt + computed.meterUtilAmt;
 
-      const subtotal = Math.round(baseRentAmt + camAmt + utilAmt);
-      const gst = Math.round(subtotal * 0.18);
-      const gross = subtotal + gst;
+      const subtotal = Math.round((baseRentAmt + camAmt + utilAmt) * 100) / 100;
+      const gst = Math.round(subtotal * 0.18 * 100) / 100;
+      const gross = Math.round((subtotal + gst) * 100) / 100;
 
       const matchingInv = existingInvoices.find((inv) => inv.contract_id === c.id);
 
@@ -582,7 +587,7 @@ export async function GET(req: Request) {
           severity: "red",
           title: `${unapprovedSeatCounts.length} flex contracts without approved seat counts (Blocks billing)`,
           action_link: "/operations/seat-counts",
-          action_label: "Open S-32",
+          action_label: "Open Seat Counts",
           passed: unapprovedSeatCounts.length === 0,
         },
         {
@@ -600,7 +605,7 @@ export async function GET(req: Request) {
             ? `${unappliedEscalations.length} escalation(s) due and not applied — billing uses old rate`
             : "All contractual escalations are up to date",
           action_link: "/escalations",
-          action_label: "Open S-25",
+          action_label: "Open Escalations",
           passed: unappliedEscalations.length === 0,
         },
         {
@@ -608,7 +613,7 @@ export async function GET(req: Request) {
           severity: "amber",
           title: `${missingMetersCount} meter(s) without readings for ${period} — utility skipped`,
           action_link: "/operations/meters",
-          action_label: "Open S-31",
+          action_label: "Open Sub-Meters",
           passed: missingMetersCount === 0,
         },
       ],
@@ -665,13 +670,16 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot trigger billing runs" }, { status: 403 });
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to trigger billing runs" }, { status: 403 });
     }
 
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -738,13 +746,9 @@ export async function POST(req: Request) {
     const { yyyyMm, pStart, pEnd, daysInMonth } = parsePeriodDates(period);
 
     // Calculate default due date: 10 days after invoice date for commercial AP / TDS compliance
-    const calculatedDueDate = customDueDate || (() => {
-      const d = new Date(invoice_date);
-      d.setDate(d.getDate() + 10);
-      return d.toISOString().split("T")[0];
-    })();
+    const calculatedDueDate = customDueDate || addDaysYmd(invoice_date, 10);
 
-    const fy = getFiscalYear(new Date());
+    const fy = getFiscalYear(new Date(Date.now() + 330 * 60 * 1000));
 
     if (action === "approve") {
       const scopedDrafts = await fetchScopedDraftInvoices();
@@ -1020,7 +1024,7 @@ export async function POST(req: Request) {
     const [invCount] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(invoice);
-    let invoiceSeq = (invCount?.count || 0) + 1001 + Math.floor(Math.random() * 100);
+    let invoiceSeq = (invCount?.count || 0) + 1001 + crypto.randomInt(1, 99);
 
     // Helper: Map state name/code to 2-digit Indian GST State Code
     function resolveStateCode(input?: string | null): string {
@@ -1123,21 +1127,33 @@ export async function POST(req: Request) {
       const adjustmentObj = adjustments && adjustments[c.id] ? adjustments[c.id] : null;
       const adjAmount = adjustmentObj?.adjustment_amount ? Number(adjustmentObj.adjustment_amount) : 0;
       const adjReason = adjustmentObj?.reason || "Special rental concession / adjustment";
+      const tdsPolicy = normalizeTdsPolicy(computed.meta.tds_policy);
 
       if (consolidate) {
         // Consolidated single invoice per contract — skip ₹0 empty fit-out periods
-        const subtotal = Math.max(0, baseRentAmt + camAmt + utilAmt + adjAmount);
+        const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+        const subtotal = Math.max(0, r2(baseRentAmt + camAmt + utilAmt + adjAmount));
         if (subtotal <= 0) {
           skippedZeroAmount.push(c.id);
           continue;
         }
         const invNum = `INV-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
-        const rentTax = Math.round(baseRentAmt * 0.18);
-        const camTax = Math.round(camAmt * 0.18);
-        const utilTax = Math.round(utilAmt * 0.18);
-        const adjTax = Math.round(adjAmount * 0.18);
-        const gst = rentTax + camTax + utilTax + adjTax;
-        const gross = subtotal + gst;
+        const rentTax = r2(baseRentAmt * 0.18);
+        const camTax = r2(camAmt * 0.18);
+        const utilTax = r2(utilAmt * 0.18);
+        const adjTax = r2(adjAmount * 0.18);
+        const gst = Math.max(0, r2(subtotal * 0.18));
+        const gross = r2(subtotal + gst);
+        const netRentForTds = Math.max(0, baseRentAmt + adjAmount);
+        const tdsDeducted = tdsPolicy.enabled
+          ? r2(
+              (netRentForTds * tdsPolicy.rentRatePercent) / 100 +
+                (camAmt * tdsPolicy.camRatePercent) / 100 +
+                (parkingAmt * tdsPolicy.parkingRatePercent) / 100 +
+                (meterUtilAmt * tdsPolicy.utilityRatePercent) / 100
+            )
+          : 0;
+        const netPayable = Math.max(0, r2(gross - tdsDeducted));
 
         const [createdInv] = await db
           .insert(invoice)
@@ -1153,33 +1169,46 @@ export async function POST(req: Request) {
             due_date: contractDueDate,
             period_start: pStart,
             period_end: pEnd,
-            base_rent: String(baseRentAmt),
-            cam_charges: String(camAmt),
-            utility_charges: String(utilAmt),
-            other_charges: String(adjAmount),
-            subtotal: String(subtotal),
+            base_rent: baseRentAmt.toFixed(2),
+            cam_charges: camAmt.toFixed(2),
+            utility_charges: utilAmt.toFixed(2),
+            other_charges: adjAmount.toFixed(2),
+            subtotal: subtotal.toFixed(2),
             gst_rate: "18.00",
-            gst_amount: String(gst),
-            gross_total: String(gross),
-            net_payable: String(gross),
-            balance_due: String(gross),
+            gst_amount: gst.toFixed(2),
+            gross_total: gross.toFixed(2),
+            tds_deducted: tdsDeducted.toFixed(2),
+            net_payable: netPayable.toFixed(2),
+            balance_due: netPayable.toFixed(2),
             status: targetStatus,
             sent_at: targetStatus === "issued" ? new Date() : null,
           } as any)
           .returning();
 
+        // Reconcile line tax rounding delta into the last line so sum(line.tax_amount_inr) === gst
+        const lineTaxDelta = r2(gst - (rentTax + camTax + utilTax + adjTax));
+        const lastGroup =
+          adjAmount !== 0
+            ? "adj"
+            : utilAmt > 0
+              ? "util"
+              : camAmt > 0
+                ? "cam"
+                : "rent";
+
         // Line 1: Base Rent
         if (baseRentAmt > 0) {
+          const tAmt = lastGroup === "rent" ? r2(rentTax + lineTaxDelta) : rentTax;
           await db.insert(invoice_line).values({
             org_id: targetOrgId,
             client_account_id: targetClientAccountId,
             invoice_id: createdInv.id,
             description: `Commercial Space Lease Rental (SAC: 997212) - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
             quantity: "1.00",
-            rate: String(baseRentAmt),
-            amount_inr: String(baseRentAmt),
+            rate: baseRentAmt.toFixed(2),
+            amount_inr: baseRentAmt.toFixed(2),
             tax_rate_percent: "18.00",
-            tax_amount_inr: String(rentTax),
+            tax_amount_inr: tAmt.toFixed(2),
             created_by: auth.userId,
             updated_by: auth.userId,
           });
@@ -1187,16 +1216,17 @@ export async function POST(req: Request) {
 
         // Line 2: CAM
         if (camAmt > 0) {
+          const tAmt = lastGroup === "cam" ? r2(camTax + lineTaxDelta) : camTax;
           await db.insert(invoice_line).values({
             org_id: targetOrgId,
             client_account_id: targetClientAccountId,
             invoice_id: createdInv.id,
             description: `Common Area Maintenance (CAM) & Facilities (SAC: 997221) - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
             quantity: "1.00",
-            rate: String(camAmt),
-            amount_inr: String(camAmt),
+            rate: camAmt.toFixed(2),
+            amount_inr: camAmt.toFixed(2),
             tax_rate_percent: "18.00",
-            tax_amount_inr: String(camTax),
+            tax_amount_inr: tAmt.toFixed(2),
             created_by: auth.userId,
             updated_by: auth.userId,
           });
@@ -1204,6 +1234,7 @@ export async function POST(req: Request) {
 
         // Line 3: Parking / Metered Utilities
         if (utilAmt > 0) {
+          const tAmt = lastGroup === "util" ? r2(utilTax + lineTaxDelta) : utilTax;
           const utilLabel =
             parkingAmt > 0 && meterUtilAmt > 0
               ? "Parking & Metered Utilities Recovery (SAC: 9967/9969)"
@@ -1216,10 +1247,10 @@ export async function POST(req: Request) {
             invoice_id: createdInv.id,
             description: `${utilLabel} - ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}`,
             quantity: "1.00",
-            rate: String(utilAmt),
-            amount_inr: String(utilAmt),
+            rate: utilAmt.toFixed(2),
+            amount_inr: utilAmt.toFixed(2),
             tax_rate_percent: "18.00",
-            tax_amount_inr: String(utilTax),
+            tax_amount_inr: tAmt.toFixed(2),
             created_by: auth.userId,
             updated_by: auth.userId,
           });
@@ -1227,16 +1258,17 @@ export async function POST(req: Request) {
 
         // Line 4 (Optional): Manual Concession or Adjustment
         if (adjAmount !== 0) {
+          const tAmt = lastGroup === "adj" ? r2(adjTax + lineTaxDelta) : adjTax;
           await db.insert(invoice_line).values({
             org_id: targetOrgId,
             client_account_id: targetClientAccountId,
             invoice_id: createdInv.id,
             description: `Manual Adjustment / Concession: ${adjReason} (SAC: 997212)`,
             quantity: "1.00",
-            rate: String(adjAmount),
-            amount_inr: String(adjAmount),
+            rate: adjAmount.toFixed(2),
+            amount_inr: adjAmount.toFixed(2),
             tax_rate_percent: "18.00",
-            tax_amount_inr: String(adjTax),
+            tax_amount_inr: tAmt.toFixed(2),
             created_by: auth.userId,
             updated_by: auth.userId,
           });
@@ -1263,11 +1295,14 @@ export async function POST(req: Request) {
         }
       } else {
         // SPLIT INVOICES MODE: Separate invoices for Rent, CAM, and Utility (skip ₹0 fit-out groups)
-        const finalRent = Math.max(0, baseRentAmt + adjAmount);
+        const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+        const finalRent = Math.max(0, r2(baseRentAmt + adjAmount));
         if (include_groups.includes("rent") && finalRent > 0) {
           const invRentNum = `INV-RENT-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
-          const gst = Math.round(finalRent * 0.18);
-          const gross = finalRent + gst;
+          const gst = r2(finalRent * 0.18);
+          const gross = r2(finalRent + gst);
+          const rentTds = tdsPolicy.enabled ? r2((finalRent * tdsPolicy.rentRatePercent) / 100) : 0;
+          const rentNet = Math.max(0, r2(gross - rentTds));
 
           const [rentInv] = await db
             .insert(invoice)
@@ -1283,14 +1318,15 @@ export async function POST(req: Request) {
               due_date: contractDueDate,
               period_start: pStart,
               period_end: pEnd,
-              base_rent: String(finalRent),
-              other_charges: String(adjAmount),
-              subtotal: String(finalRent),
+              base_rent: finalRent.toFixed(2),
+              other_charges: adjAmount.toFixed(2),
+              subtotal: finalRent.toFixed(2),
               gst_rate: "18.00",
-              gst_amount: String(gst),
-              gross_total: String(gross),
-              net_payable: String(gross),
-              balance_due: String(gross),
+              gst_amount: gst.toFixed(2),
+              gross_total: gross.toFixed(2),
+              tds_deducted: rentTds.toFixed(2),
+              net_payable: rentNet.toFixed(2),
+              balance_due: rentNet.toFixed(2),
               status: targetStatus,
               sent_at: targetStatus === "issued" ? new Date() : null,
             } as any)
@@ -1302,10 +1338,10 @@ export async function POST(req: Request) {
             invoice_id: rentInv.id,
             description: `Commercial Space Lease Rental (SAC: 997212) ${adjAmount !== 0 ? `[Adj: ${adjReason}] ` : ""}[POS: ${occStateCode} • ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}]`,
             quantity: "1.00",
-            rate: String(finalRent),
-            amount_inr: String(finalRent),
+            rate: finalRent.toFixed(2),
+            amount_inr: finalRent.toFixed(2),
             tax_rate_percent: "18.00",
-            tax_amount_inr: String(gst),
+            tax_amount_inr: gst.toFixed(2),
             created_by: auth.userId,
             updated_by: auth.userId,
           });
@@ -1333,8 +1369,10 @@ export async function POST(req: Request) {
 
         if (include_groups.includes("cam") && camAmt > 0) {
           const invCamNum = `INV-CAM-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
-          const gst = Math.round(camAmt * 0.18);
-          const gross = camAmt + gst;
+          const gst = r2(camAmt * 0.18);
+          const gross = r2(camAmt + gst);
+          const camTds = tdsPolicy.enabled ? r2((camAmt * tdsPolicy.camRatePercent) / 100) : 0;
+          const camNet = Math.max(0, r2(gross - camTds));
 
           const [camInv] = await db
             .insert(invoice)
@@ -1350,13 +1388,14 @@ export async function POST(req: Request) {
               due_date: contractDueDate,
               period_start: pStart,
               period_end: pEnd,
-              cam_charges: String(camAmt),
-              subtotal: String(camAmt),
+              cam_charges: camAmt.toFixed(2),
+              subtotal: camAmt.toFixed(2),
               gst_rate: "18.00",
-              gst_amount: String(gst),
-              gross_total: String(gross),
-              net_payable: String(gross),
-              balance_due: String(gross),
+              gst_amount: gst.toFixed(2),
+              gross_total: gross.toFixed(2),
+              tds_deducted: camTds.toFixed(2),
+              net_payable: camNet.toFixed(2),
+              balance_due: camNet.toFixed(2),
               status: targetStatus,
               sent_at: targetStatus === "issued" ? new Date() : null,
             } as any)
@@ -1368,10 +1407,10 @@ export async function POST(req: Request) {
             invoice_id: camInv.id,
             description: `Common Area Maintenance (CAM) & Operations (SAC: 997221) [POS: ${occStateCode} • ${isInterState ? "IGST 18%" : "CGST 9% + SGST 9%"}]`,
             quantity: "1.00",
-            rate: String(camAmt),
-            amount_inr: String(camAmt),
+            rate: camAmt.toFixed(2),
+            amount_inr: camAmt.toFixed(2),
             tax_rate_percent: "18.00",
-            tax_amount_inr: String(gst),
+            tax_amount_inr: gst.toFixed(2),
             created_by: auth.userId,
             updated_by: auth.userId,
           });
@@ -1399,8 +1438,12 @@ export async function POST(req: Request) {
 
         if (include_groups.includes("electricity") && utilAmt > 0) {
           const invUtilNum = `INV-UTIL-${fy}-${String(invoiceSeq++).padStart(4, "0")}`;
-          const gst = Math.round(utilAmt * 0.18);
-          const gross = utilAmt + gst;
+          const gst = r2(utilAmt * 0.18);
+          const gross = r2(utilAmt + gst);
+          const utilTds = tdsPolicy.enabled
+            ? r2((parkingAmt * tdsPolicy.parkingRatePercent) / 100 + (meterUtilAmt * tdsPolicy.utilityRatePercent) / 100)
+            : 0;
+          const utilNet = Math.max(0, r2(gross - utilTds));
 
           const [utilInv] = await db
             .insert(invoice)
@@ -1416,13 +1459,14 @@ export async function POST(req: Request) {
               due_date: contractDueDate,
               period_start: pStart,
               period_end: pEnd,
-              utility_charges: String(utilAmt),
-              subtotal: String(utilAmt),
+              utility_charges: utilAmt.toFixed(2),
+              subtotal: utilAmt.toFixed(2),
               gst_rate: "18.00",
-              gst_amount: String(gst),
-              gross_total: String(gross),
-              net_payable: String(gross),
-              balance_due: String(gross),
+              gst_amount: gst.toFixed(2),
+              gross_total: gross.toFixed(2),
+              tds_deducted: utilTds.toFixed(2),
+              net_payable: utilNet.toFixed(2),
+              balance_due: utilNet.toFixed(2),
               status: targetStatus,
               sent_at: targetStatus === "issued" ? new Date() : null,
             } as any)

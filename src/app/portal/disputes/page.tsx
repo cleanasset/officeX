@@ -125,8 +125,8 @@ export default function TenantDisputesPage() {
       return;
     }
 
-    if (!description || description.trim().length < 20) {
-      setSubmitError("Description must be at least 20 characters detailing the discrepancy (§T-05).");
+    if (!description || description.trim().length < 5) {
+      setSubmitError("Please enter at least 5 characters explaining the billing discrepancy.");
       return;
     }
 
@@ -141,6 +141,7 @@ export default function TenantDisputesPage() {
         description: description.trim(),
         disputed_amount: disputedAmount ? parseFloat(disputedAmount) : null,
         occupant_id: occId || undefined,
+        attachment_name: attachmentName || undefined,
       };
 
       const res = await fetch("/api/portal/disputes", {
@@ -192,7 +193,7 @@ export default function TenantDisputesPage() {
         <div>
           <div className="flex items-center gap-2 text-xs font-bold text-indigo-600 uppercase tracking-wider mb-1">
             <ShieldAlert size={14} />
-            <span>Resolution & Discrepancies Desk (§T-05)</span>
+            <span>Resolution &amp; Discrepancies Desk</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
             Invoice Disputes & Billing Inquiries
@@ -385,7 +386,7 @@ export default function TenantDisputesPage() {
                       Assigned to Landlord Finance Desk · Resolution SLA: <strong>{d.sla_deadline}</strong>
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      Invoice balance is protected from late fees while under active dispute (§RR-COL-02).
+                      Invoice balance is protected from late fees while under active dispute.
                     </span>
                   </div>
                 )}
@@ -407,10 +408,10 @@ export default function TenantDisputesPage() {
                 </div>
                 <div>
                   <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                    Raise Billing Dispute (§T-05)
+                    Raise Billing Dispute
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Assigned directly to Landlord Accounts Desk under 7-day SLA
+                    Assigned directly to Property Owner &amp; Manager Desk under 7-day SLA
                   </p>
                 </div>
               </div>
@@ -504,12 +505,12 @@ export default function TenantDisputesPage() {
                 </div>
               </div>
 
-              {/* 4. Description (Min 20 chars per §T-05) */}
+              {/* 4. Description (Min 5 chars) */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
                   <span>Description of Discrepancy *</span>
                   <span className="text-[10px] text-slate-400 font-normal">
-                    {description.length}/20 chars minimum
+                    {description.trim().length}/5 chars minimum
                   </span>
                 </label>
                 <textarea
@@ -557,7 +558,7 @@ export default function TenantDisputesPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || description.trim().length < 20}
+                  disabled={submitting}
                   className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md transition disabled:opacity-50 cursor-pointer"
                 >
                   {submitting ? (

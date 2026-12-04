@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, client_account } from "@/db/rent-roll-schema";
-import { getCleanPrefixFromName } from "@/app/api/rent-roll/properties/generate-code/route";
+import { getCleanPrefixFromName } from "@/lib/rent-roll/property-code";
 import { eq, sql } from "drizzle-orm";
 import { requireAdmin } from "@/lib/api-auth-guard";
+import { validateCsrf } from "@/lib/csrf";
 
 export async function POST(request: NextRequest) {
   try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
     const guard = requireAdmin(request);
     if (guard.error) return guard.error;
 

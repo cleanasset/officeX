@@ -1,14 +1,24 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getComplianceDb, saveComplianceDb, enrichCertificate, calculateComplianceHealth } from "@/lib/compliance-engine";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const { searchParams } = new URL(req.url);
     const category = searchParams.get("category");
     const status = searchParams.get("status");
     const search = searchParams.get("search");
 
-    const db = getComplianceDb();
+    const db = await getComplianceDb(auth.orgId);
     let certs = db.certificates.map(c => enrichCertificate(c));
 
     if (category && category !== "all") {
@@ -44,20 +54,31 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const body = await req.json();
-    const db = getComplianceDb();
+    const db = await getComplianceDb(auth.orgId);
 
     const newId = `CERT-DG-${String(db.certificates.length + 1).padStart(3, "0")}`;
     const newCert = {
       id: newId,
-      propertyId: db.property.id,
+      propertyId: body.propertyId || db.property.id,
       name: body.name || "New Statutory Certificate",
       category: body.category || "structural",
       categoryLabel: body.categoryLabel || "Statutory Compliance",
-      property: db.property.name,
+      property: body.property || db.property.name,
       authority: body.authority || "Government Authority",
       regNumber: body.regNumber || `REG-${Date.now()}`,
-      issueDate: body.issueDate || new Date().toISOString().split("T")[0],
+      issueDate: body.issueDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
       expiry: body.expiry || new Date(Date.now() + 365*24*60*60*1000).toISOString().split("T")[0],
       expiryDateObj: body.expiryDateObj || body.expiry || new Date(Date.now() + 365*24*60*60*1000).toISOString().split("T")[0],
       inspectingOfficer: body.inspectingOfficer || "Auditing Officer",
@@ -70,7 +91,7 @@ export async function POST(req: Request) {
     };
 
     db.certificates.unshift(newCert);
-    saveComplianceDb(db);
+    await saveComplianceDb(auth.orgId, db);
 
     return NextResponse.json({ success: true, certificate: enrichCertificate(newCert) });
   } catch (error: any) {
@@ -81,10 +102,21 @@ export async function POST(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const body = await req.json();
     const { id, action, targetDate, vendor, notes } = body;
 
-    const db = getComplianceDb();
+    const db = await getComplianceDb(auth.orgId);
     const certIndex = db.certificates.findIndex(c => c.id === id);
     if (certIndex === -1) {
       return NextResponse.json({ error: "Certificate not found" }, { status: 404 });
@@ -99,13 +131,13 @@ export async function PATCH(req: Request) {
     } else if (action === "complete_renewal") {
       db.certificates[certIndex].status = "Valid";
       if (targetDate) {
-        db.certificates[certIndex].issueDate = new Date().toISOString().split("T")[0];
+        db.certificates[certIndex].issueDate = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
         db.certificates[certIndex].expiry = targetDate;
         db.certificates[certIndex].expiryDateObj = targetDate;
       }
     }
 
-    saveComplianceDb(db);
+    await saveComplianceDb(auth.orgId, db);
     return NextResponse.json({ success: true, certificate: enrichCertificate(db.certificates[certIndex]) });
   } catch (error: any) {
     console.error("PATCH /api/compliance/certificates error:", error);

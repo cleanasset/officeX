@@ -12,6 +12,7 @@ import {
 } from "@/db/schema";
 import { validateSpaceOverlap } from "@/db/validation";
 import { eq, and, sql, inArray, asc } from "drizzle-orm";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { verifyApiAuth } from "@/lib/api-auth-guard";
@@ -22,22 +23,12 @@ import {
   resolveAmendedContractTerms,
 } from "@/lib/rent-roll/contract-recalculation";
 
-const ADMIN_EMAILS = new Set([
-  "admin@gmail.com",
-  "medistationlifecare@gmail.com",
-  "admin@officex.pro",
-]);
-
 function isVerifiedSuperAdmin(req: Request, auth: ReturnType<typeof getAuthContext>): boolean {
   const cookieAuth = verifyApiAuth(req);
-  if (cookieAuth.authenticated && cookieAuth.isAdmin) {
-    return true;
+  if (!cookieAuth.authenticated || !cookieAuth.isAdmin) {
+    return false;
   }
-  const email = (auth.userEmail || cookieAuth.userEmail || "").toLowerCase().trim();
-  if (auth.isAuthenticated && (auth.role === "super_admin" || ADMIN_EMAILS.has(email))) {
-    return true;
-  }
-  return false;
+  return Boolean(auth.isAuthenticated && auth.isSuperAdmin);
 }
 
 function parseRemarksContainer(raw?: string | null): Record<string, any> {
@@ -227,6 +218,9 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json(
         { error: "Authentication required to submit contract revision" },
@@ -235,7 +229,7 @@ export async function POST(
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
+    if (auth.role === "occupant" || auth.role === "tenant" || auth.role === "auditor") {
       return NextResponse.json(
         { error: "Forbidden: Tenants cannot submit contract amendments" },
         { status: 403 }
@@ -453,6 +447,9 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json(
         { error: "Authentication required" },

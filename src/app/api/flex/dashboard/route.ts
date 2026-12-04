@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { calculateCentrePnL } from "@/lib/rent-roll/flex/centre-pnl";
 import { db } from "@/db";
 import { contract, space } from "@/db/rent-roll-schema";
@@ -7,7 +7,13 @@ import { eq, and } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const pnlList = await calculateCentrePnL(auth.orgId);
 
     const totalSeats = pnlList.reduce((sum, c) => sum + c.total_seats, 0);

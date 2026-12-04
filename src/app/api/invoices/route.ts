@@ -10,6 +10,7 @@ import {
   property,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import {
   resolveWorkspaceDelegationScope,
   resolveScopedAccessTargets,
@@ -264,7 +265,7 @@ export async function GET(req: Request) {
       })
     );
 
-    const todayStr = new Date().toISOString().split("T")[0];
+    const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
 
     let totalInvoicedInr = 0;
     let pendingApprovalCount = 0;
@@ -331,6 +332,9 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required to generate invoices" }, { status: 401 });
     }

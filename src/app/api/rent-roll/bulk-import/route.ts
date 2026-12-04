@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { property, building, space, occupant, contract, contractSpace, contractCharge } from "@/db/schema";
+import { property, building, space, occupant, contract, contractSpace, contractCharge, concession, rentStep } from "@/db/schema";
 import { client_account } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
+import { addDaysYmd } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { eq, and, sql } from "drizzle-orm";
 
 interface ImportRow {
@@ -142,7 +144,18 @@ function parseStrictDate(val: any, fieldName: string): { date: string | null; er
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to bulk import rent roll records" }, { status: 403 });
+    }
+
     const ensured = await ensureTenantOrgRecord(auth.orgId, auth.clientAccountId, auth.userEmail);
     const clientAccountId = ensured.clientAccountId || auth.clientAccountId || auth.orgId;
 
@@ -465,24 +478,18 @@ export async function POST(req: Request) {
         );
 
       if (existingContracts.length === 0) {
-        const todayStr = new Date().toISOString().split("T")[0];
+        const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
         const isCurrentlyActive = startDate <= todayStr;
         const contractCode = `LC-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
 
-        const lockInDays = row.lockInMonths ? Math.round(Number(row.lockInMonths) * 30) : 365;
+        const lockInDays = row.lockInMonths ? Math.round(Number(row.lockInMonths) * 30) : 0;
         const noticeDays = row.noticePeriodMonths ? Math.round(Number(row.noticePeriodMonths) * 30) : 90;
+        const fitoutDays = row.rentFreeDays && Number(row.rentFreeDays) > 0 ? Math.round(Number(row.rentFreeDays)) : 0;
 
-        let commencementDate = startDate;
-        if (row.rentFreeDays && Number(row.rentFreeDays) > 0) {
-          const st = new Date(startDate);
-          if (!isNaN(st.getTime())) {
-            st.setDate(st.getDate() + Number(row.rentFreeDays));
-            commencementDate = st.toISOString().split("T")[0];
-          }
-        }
+        const commencementDate = fitoutDays > 0 ? addDaysYmd(startDate, fitoutDays) : startDate;
 
         const remarksParts = [
-          row.rentFreeDays ? `Fit-out Period: ${row.rentFreeDays} days` : null,
+          fitoutDays > 0 ? `Fit-out Period: ${fitoutDays} days` : null,
           row.lockInMonths ? `Lock-in: ${row.lockInMonths} months` : null,
           row.noticePeriodMonths ? `Notice: ${row.noticePeriodMonths} months` : null,
           row.escalationPct ? `Annual Escalation: ${row.escalationPct}%` : null,
@@ -513,11 +520,22 @@ export async function POST(req: Request) {
             notice_period_days: noticeDays,
             remarks: remarksParts || null,
             source_row_id: JSON.stringify({
-              rent_free_days: row.rentFreeDays || 0,
-              lock_in_months: row.lockInMonths || 12,
+              fitout_days: fitoutDays,
+              rent_free_days: fitoutDays,
+              rcd_date: commencementDate,
+              lock_in_months: row.lockInMonths || 0,
               notice_period_months: row.noticePeriodMonths || 3,
-              escalation_pct: row.escalationPct || 5,
+              escalation_pct: row.escalationPct || 0,
               landlord_spv: row.landlordSpv || "",
+              tds_policy: {
+                enabled: true,
+                presetMode: "standard_194i_194c",
+                rentRatePercent: 10,
+                camRatePercent: 2,
+                parkingRatePercent: 2,
+                utilityRatePercent: 0,
+                sectionNote: "Sec 194-I (10% Rent) / 194-C (2% CAM)",
+              },
             }),
             version: 1,
             created_by: auth.userId,
@@ -539,24 +557,70 @@ export async function POST(req: Request) {
           })
           .onConflictDoNothing();
 
-        // Add base rent charge
-        await db.insert(contractCharge).values({
-          org_id: auth.orgId,
-          client_account_id: clientAccountId,
-          contract_id: newContract.id,
-          component: "base_rent",
-          calc_basis: "fixed",
-          rate: String(rentAmt),
-          rate_period: "month",
-          billing_mode: "advance",
-          invoice_group: "rent",
-          start_date: startDate,
-          end_date: endDate,
-          created_by: auth.userId,
-          updated_by: auth.userId,
-        });
+        // Add base rent charge and capture id for real multi-year rentStep schedule
+        const [insertedRentCharge] = await db
+          .insert(contractCharge)
+          .values({
+            org_id: auth.orgId,
+            client_account_id: clientAccountId,
+            contract_id: newContract.id,
+            component: "base_rent",
+            calc_basis: "fixed",
+            rate: String(rentAmt),
+            rate_period: "month",
+            billing_mode: "advance",
+            invoice_group: "rent",
+            start_date: startDate,
+            end_date: endDate,
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          })
+          .returning({ id: contractCharge.id });
 
-        // If CAM rate provided, add CAM charge
+        // Insert real fit-out concession row so billing engine computes identically to UI-created contracts
+        if (fitoutDays > 0 && commencementDate > startDate) {
+          await db.insert(concession).values({
+            org_id: auth.orgId,
+            client_account_id: clientAccountId,
+            contract_id: newContract.id,
+            concession_type: "rent_free",
+            start_date: startDate,
+            end_date: addDaysYmd(commencementDate, -1),
+            concession_value: "100",
+            description: `${fitoutDays} days rent-free fit-out period (Excel Import)`,
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          });
+        }
+
+        // Insert real multi-year escalation rent steps across contract tenure
+        const escPct = Number(row.escalationPct || 0);
+        if (insertedRentCharge?.id && escPct > 0 && rentAmt > 0 && startDate && endDate) {
+          const [sy, sm, sd] = startDate.split("-").map(Number);
+          let runningRate = rentAmt;
+          for (let yr = 1; yr <= 15; yr++) {
+            const ty = sy + yr;
+            const lastDay = new Date(Date.UTC(ty, sm, 0)).getUTCDate();
+            const effDate = `${ty}-${String(sm).padStart(2, "0")}-${String(Math.min(sd, lastDay)).padStart(2, "0")}`;
+            if (effDate > endDate) break;
+            runningRate = Math.round(runningRate * (1 + escPct / 100) * 100) / 100;
+            await db.insert(rentStep).values({
+              org_id: auth.orgId,
+              client_account_id: clientAccountId,
+              contract_charge_id: insertedRentCharge.id,
+              step_no: yr + 1,
+              effective_date: effDate,
+              escalation_type: "percentage",
+              escalation_value: String(escPct),
+              rate: runningRate.toFixed(2),
+              status: effDate <= todayStr ? "due" : "scheduled",
+              created_by: auth.userId,
+              updated_by: auth.userId,
+            });
+          }
+        }
+
+        // If CAM rate provided, add CAM charge with explicit area basis
         if (row.camRate && row.camRate > 0) {
           await db.insert(contractCharge).values({
             org_id: auth.orgId,
@@ -564,6 +628,7 @@ export async function POST(req: Request) {
             contract_id: newContract.id,
             component: "cam",
             calc_basis: "per_area",
+            quantity_basis: row.areaSqft && Number(row.areaSqft) > 0 ? String(row.areaSqft) : null,
             rate: String(row.camRate),
             rate_period: "month",
             billing_mode: "advance",

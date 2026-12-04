@@ -210,7 +210,7 @@ export default function EscalationCalendarView({
         <div className="px-6 py-3 border-t border-slate-100 bg-white flex justify-between items-center text-xs text-slate-500">
           <div className="flex items-center gap-1.5 text-slate-500">
             <ShieldAlert className="w-4 h-4 text-amber-500" />
-            <span>Role Constraint: Only Finance users can apply escalations (§5.7). Retroactive application is blocked.</span>
+            <span>Role Constraint: Only Finance / Owner users can apply escalations. Retroactive application is blocked.</span>
           </div>
           <button
             onClick={onClose}

@@ -4,7 +4,7 @@ import { checkRateLimit } from '@/lib/rate-limiter';
 import { db } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { supabase, supabaseAdmin } from '@/lib/supabase';
+import { createEphemeralSupabaseClient, supabaseAdmin } from '@/lib/supabase';
 import {
   hashPassword,
   isSentinelPasswordHash,
@@ -37,10 +37,17 @@ export async function POST(request: Request) {
     }
 
     const session = extractVerifiedSession(request);
-    if (!session.authenticated || !session.email) {
+    if (!session.authenticated || !session.signed || !session.email) {
       return NextResponse.json(
         { error: 'Authenticated session required. Please sign in again to change your password.' },
         { status: 401 }
+      );
+    }
+
+    if (MASTER_ADMIN_EMAILS.has(session.email.toLowerCase())) {
+      return NextResponse.json(
+        { error: 'Super Administrator credentials are managed via server configuration.' },
+        { status: 403 }
       );
     }
 
@@ -115,7 +122,7 @@ export async function POST(request: Request) {
 
     if (!currentPasswordVerified) {
       try {
-        const { data: supaAuth, error: supaErr } = await supabase.auth.signInWithPassword({
+        const { data: supaAuth, error: supaErr } = await createEphemeralSupabaseClient().auth.signInWithPassword({
           email: normEmail,
           password: currentPassword,
         });

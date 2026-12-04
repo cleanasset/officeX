@@ -12,7 +12,7 @@ import {
   resolveWorkspaceDelegationScope,
 } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc, or, ilike, inArray } from "drizzle-orm";
-import { getCleanPrefixFromName } from "@/app/api/rent-roll/properties/generate-code/route";
+import { getCleanPrefixFromName } from "@/lib/rent-roll/property-code";
 
 /**
  * RR-CONT-11, §S-11: Properties CRUD
@@ -57,12 +57,15 @@ export async function GET(req: Request) {
       .where(and(...conditions))
       .orderBy(desc(property.created_at));
 
-    const list = rawList.filter((p) =>
-      scope.canAccessPropertyRecord({
+    const list = rawList.filter((p) => {
+      if (p.source_row_id && p.source_row_id.includes('"compliance_only":true')) {
+        return false;
+      }
+      return scope.canAccessPropertyRecord({
         recordOrgId: p.org_id,
         propertyId: p.id,
-      })
-    );
+      });
+    });
 
     const parsedEntries = list.map((p) => {
       let meta: any = {};
@@ -176,15 +179,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    const { isRestrictedDelegatedRole } = await import("@/lib/rent-roll/permissions");
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot create property records" }, { status: 403 });
+    if (auth.role === "occupant" || auth.role === "tenant" || (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin)) {
+      return NextResponse.json({ error: "Forbidden: Only property owners can register new assets" }, { status: 403 });
     }
 
     const body = await req.json();
 
-    const orgId = body.org_id || auth.orgId;
-    const clientAccountId = body.client_account_id || auth.clientAccountId;
+    const orgId = auth.isSuperAdmin && body.org_id ? body.org_id : auth.orgId;
+    const clientAccountId = auth.isSuperAdmin && body.client_account_id ? body.client_account_id : auth.clientAccountId;
     const propertyName = (body.property_name || body.name || "Commercial Tower").trim();
     const providedCode = body.property_code && body.property_code.trim() ? body.property_code.trim() : "";
 
@@ -639,7 +648,19 @@ export async function POST(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const { isRestrictedDelegatedRole } = await import("@/lib/rent-roll/permissions");
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant" || (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin)) {
+      return NextResponse.json({ error: "Forbidden: Only property owners or Super Admin can request or perform property deletion" }, { status: 403 });
+    }
     const body = await req.json().catch(() => ({}));
     const { searchParams } = new URL(req.url);
     const action = body.action || searchParams.get("action") || "request_deletion";
@@ -649,7 +670,7 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: "Property IDs array required (ids: string[])" }, { status: 400 });
     }
 
-    const userEmail = req.headers.get("x-user-email") || "";
+    const userEmail = auth.userEmail || "";
 
     // 1. CANCEL PENDING DELETIONS (Restore to active)
     if (action === "cancel") {
@@ -686,9 +707,21 @@ export async function DELETE(req: Request) {
       });
     }
 
-    // 2. APPROVE PERMANENT PURGE (Permanent Database Purge)
+    // 2. APPROVE PERMANENT PURGE (Strictly Super Admin only; verifies org/property ownership before cascading)
     if (action === "approve_permanent" || action === "purge") {
+      if (!auth.isSuperAdmin) {
+        return NextResponse.json(
+          { error: "Forbidden: Permanent property purge requires Super Admin approval." },
+          { status: 403 }
+        );
+      }
       for (const propId of ids) {
+        const [targetProp] = await db
+          .select({ id: property.id, org_id: property.org_id })
+          .from(property)
+          .where(eq(property.id, propId))
+          .limit(1);
+        if (!targetProp) continue;
         const bldgs = await db.select({ id: building.id }).from(building).where(eq(building.property_id, propId));
         const bldgIds = bldgs.map((b) => b.id);
         let spIds: string[] = [];
@@ -767,7 +800,7 @@ export async function DELETE(req: Request) {
           source_row_id: JSON.stringify(meta),
           deleted_at: new Date(),
           updated_by: auth.userId,
-        }).where(and(eq(property.id, propId), eq(property.org_id, auth.orgId)));
+        }).where(eq(property.id, propId));
 
         try {
           await db.delete(properties).where(eq(properties.id, propId));

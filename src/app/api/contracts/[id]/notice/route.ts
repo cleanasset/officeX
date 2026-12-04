@@ -18,6 +18,11 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -26,8 +31,9 @@ export async function POST(
     const { id } = await params;
     const body = await req.json();
 
+    const { getTodayYmdIst } = await import("@/lib/rent-roll/billing/lease-financial-engine");
     const {
-      notice_date = new Date().toISOString().split("T")[0],
+      notice_date = getTodayYmdIst(),
       vacate_date,
       notice_reason = "lease_expiry",
       initiated_by = "tenant",
@@ -86,7 +92,9 @@ export async function POST(
       isSuperAdmin: auth.isSuperAdmin,
     });
 
-    if (pmRights?.evictionNotice === "owner_only" && initiated_by !== "tenant") {
+    const isActualTenantInitiator =
+      (auth.role === "tenant" || auth.role === "occupant") && initiated_by === "tenant";
+    if (pmRights?.evictionNotice === "owner_only" && !isActualTenantInitiator) {
       return NextResponse.json(
         {
           error:

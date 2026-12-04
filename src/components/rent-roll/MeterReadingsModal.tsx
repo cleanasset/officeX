@@ -108,7 +108,7 @@ export default function MeterReadingsModal({ isOpen, onClose, onSuccess }: Meter
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-white">Sub-Meter Utility Readings (S-31)</h3>
+                <h3 className="text-base font-bold text-white">Sub-Meter Utility Readings</h3>
                 <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-teal-500/20 text-teal-300 font-bold border border-teal-500/30">
                   Day 1 Pre-Check
                 </span>
@@ -228,7 +228,7 @@ export default function MeterReadingsModal({ isOpen, onClose, onSuccess }: Meter
         <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <ShieldCheck size={16} className="text-teal-600" />
-            <span>DISCOM meter readings pass through without GST markup (§4.10).</span>
+            <span>DISCOM meter readings pass through without GST markup.</span>
           </div>
 
           <div className="flex items-center gap-3">

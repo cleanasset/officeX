@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contractDocument } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 /**
@@ -15,7 +16,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    const isTenant = auth.role === "occupant" || auth.role === "tenant";
     const { id } = await params;
 
     const docs = await db
@@ -24,7 +29,8 @@ export async function GET(
       .where(
         and(
           eq(contractDocument.contract_id, id),
-          eq(contractDocument.org_id, auth.orgId),
+          auth.isSuperAdmin ? sql`1=1` : eq(contractDocument.org_id, auth.orgId),
+          isTenant ? sql`${contractDocument.visibility} != 'internal'` : sql`1=1`,
           sql`${contractDocument.deleted_at} IS NULL`
         )
       )
@@ -41,7 +47,16 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to upload contract documents" }, { status: 403 });
+    }
     const { id } = await params;
     const body = await req.json();
 

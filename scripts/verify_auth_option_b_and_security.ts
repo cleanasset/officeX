@@ -66,6 +66,12 @@ import { PUT as adminSaasPut } from "@/app/api/admin/saas/route";
 import { resolvePortalOccupant } from "@/lib/rent-roll/portal-occupant";
 import { getAuthContext } from "@/lib/rent-roll/auth-context";
 import { generateAndStoreOtp } from "@/lib/otp-store";
+import { signSessionToken } from "@/lib/auth-server";
+import { GET as couponValidateGet } from "@/app/api/subscription/coupons/validate/route";
+import { POST as subStatusPost } from "@/app/api/subscription/status/route";
+import { POST as portalNetbankingPost } from "@/app/api/portal/payments/netbanking/route";
+import { POST as portalPayVerifyPost } from "@/app/api/portal/payments/verify/route";
+import { invoice as rrInvoice, payment as rrPayment } from "@/db/rent-roll-schema";
 
 let passed = 0;
 let failed = 0;
@@ -493,7 +499,18 @@ async function main() {
       );
       assert.equal(oldTry.status, 401);
 
-      const { code } = generateAndStoreOtp(normalUserEmail);
+      // Login-purposed OTP must NOT be reused for recovery
+      const { code: loginOtp } = generateAndStoreOtp(normalUserEmail, "login");
+      const wrongPurposeRes = await recoverConfirmPost(
+        makeJsonReq("http://localhost:3000/api/auth/recover/confirm", {
+          identifier: normalUserEmail,
+          code: loginOtp,
+          new_password: "RecoveredPass1234",
+        })
+      );
+      assert.equal(wrongPurposeRes.status, 400);
+
+      const { code } = generateAndStoreOtp(normalUserEmail, "recover");
       const recRes = await recoverConfirmPost(
         makeJsonReq("http://localhost:3000/api/auth/recover/confirm", {
           identifier: normalUserEmail,
@@ -512,12 +529,31 @@ async function main() {
       assert.equal(recLogin.status, 200);
     });
 
-    await test("10. /api/portal/summary & resolvePortalOccupant resolve invited tenant even with owner/pm role cookie while isolating non-tenants", async () => {
+    await test("10. /api/portal/summary & resolvePortalOccupant require signed token, resolve invited tenant with owner/pm cookie & isolate non-tenants", async () => {
+      // Unsigned cookie without signed session token must be rejected (401)
+      const unsignedReq = new NextRequest("http://localhost:3000/api/portal/summary", {
+        headers: {
+          cookie: `officex_auth=1; officex_user_email=${encodeURIComponent(dualEmail)}; officex_role_key=owner`,
+          "x-user-email": dualEmail,
+        },
+      });
+      assert.equal((await portalSummaryGet(unsignedReq)).status, 401);
+
+      const dualToken = signSessionToken({
+        email: dualEmail,
+        roleKey: "owner",
+        isSuperAdmin: false,
+      });
+      const normToken = signSessionToken({
+        email: normalUserEmail,
+        roleKey: "owner",
+        isSuperAdmin: false,
+      });
+
       // Simulate dual-role or legacy property_manager cookie visiting /portal directly (without ?occupant_id=)
       const dualPmReq = new NextRequest("http://localhost:3000/api/portal/summary", {
         headers: {
-          cookie: `officex_auth=1; officex_user_email=${encodeURIComponent(dualEmail)}; officex_role_key=property_manager`,
-          "x-user-email": dualEmail,
+          cookie: `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(dualToken)}; officex_user_email=${encodeURIComponent(dualEmail)}; officex_role_key=property_manager`,
         },
       });
       const dualSumRes = await portalSummaryGet(dualPmReq);
@@ -528,8 +564,7 @@ async function main() {
       // Simulate visiting with ?occupant_id= + owner role cookie
       const dualOccReq = new NextRequest(`http://localhost:3000/api/portal/summary?occupant_id=${dualOcc.id}`, {
         headers: {
-          cookie: `officex_auth=1; officex_user_email=${encodeURIComponent(dualEmail)}; officex_role_key=owner`,
-          "x-user-email": dualEmail,
+          cookie: `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(dualToken)}; officex_user_email=${encodeURIComponent(dualEmail)}; officex_role_key=owner`,
         },
       });
       const dualOccJson = await (await portalSummaryGet(dualOccReq)).json();
@@ -544,8 +579,7 @@ async function main() {
       // Non-tenant owner cannot access /portal directly or peek at dualOcc across orgs
       const normPortalReq = new NextRequest("http://localhost:3000/api/portal/summary", {
         headers: {
-          cookie: `officex_auth=1; officex_user_email=${encodeURIComponent(normalUserEmail)}; officex_role_key=owner`,
-          "x-user-email": normalUserEmail,
+          cookie: `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(normToken)}; officex_user_email=${encodeURIComponent(normalUserEmail)}; officex_role_key=owner`,
         },
       });
       const normPortalJson = await (await portalSummaryGet(normPortalReq)).json();
@@ -554,8 +588,7 @@ async function main() {
 
       const normCrossOrgReq = new NextRequest(`http://localhost:3000/api/portal/summary?occupant_id=${dualOcc.id}`, {
         headers: {
-          cookie: `officex_auth=1; officex_user_email=${encodeURIComponent(normalUserEmail)}; officex_role_key=owner`,
-          "x-user-email": normalUserEmail,
+          cookie: `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(normToken)}; officex_user_email=${encodeURIComponent(normalUserEmail)}; officex_role_key=owner`,
         },
       });
       const normCrossOrgJson = await (await portalSummaryGet(normCrossOrgReq)).json();
@@ -611,16 +644,177 @@ async function main() {
       );
     });
 
-    await test("12. Admin property deletion approval deactivates occupant, removes Tenant Dashboard, and allows reusing tenant email on a new property", async () => {
+    await test("12. Hardcoded free coupons & forged payment IDs rejected; Net Banking UTR stays pending until owner approval; CSRF enforces Origin", async () => {
+      const normToken = signSessionToken({
+        email: normalUserEmail,
+        roleKey: "owner",
+        isSuperAdmin: false,
+      });
+      const normCookie = `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(normToken)}; officex_user_email=${encodeURIComponent(normalUserEmail)}; officex_role_key=owner`;
+
+      // A. Hardcoded coupons must be rejected
+      for (const badCode of ["OFFICEX100", "FREE100", "PROMO100", "FREETRIAL", "DISCOUNT100"]) {
+        const valRes = await couponValidateGet(
+          new NextRequest(`http://localhost:3000/api/subscription/coupons/validate?code=${badCode}`, {
+            headers: { cookie: normCookie },
+          })
+        );
+        const valJson = await valRes.json();
+        assert.equal(valJson.valid, false, `Legacy coupon ${badCode} must be rejected`);
+
+        const subRes = await subStatusPost(
+          new NextRequest("http://localhost:3000/api/subscription/status", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              origin: "http://localhost:3000",
+              cookie: normCookie,
+            },
+            body: JSON.stringify({
+              email: normalUserEmail,
+              coupon: badCode,
+              plan: "starter",
+            }),
+          })
+        );
+        assert.equal(subRes.status, 400, `Subscription activation with ${badCode} must fail`);
+      }
+
+      // B. Portal DEMO_PAY_ bypass & unverified Razorpay IDs must be rejected
+      const tenantToken = signSessionToken({
+        email: pureTenantEmail,
+        roleKey: "tenant",
+        isSuperAdmin: false,
+      });
+      const tenantCookie = `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(tenantToken)}; officex_user_email=${encodeURIComponent(pureTenantEmail)}; officex_role_key=tenant; officex_tenant_occupant_id=${pureOcc.id}`;
+
+      const [seededCtr] = await db
+        .select({ id: contract.id })
+        .from(contract)
+        .where(eq(contract.occupant_id, pureOcc.id))
+        .limit(1);
+
+      const [seededInv] = await db
+        .insert(rrInvoice)
+        .values({
+          org_id: landlordOrgId,
+          client_account_id: landlordCtx.clientAccountId,
+          contract_id: seededCtr.id,
+          occupant_id: pureOcc.id,
+          invoice_number: `INV-SEC-${ts}`,
+          invoice_date: "2026-11-01",
+          due_date: "2026-11-10",
+          period_start: "2026-11-01",
+          period_end: "2026-11-30",
+          invoice_group: "rent",
+          base_rent: "100000.00",
+          subtotal: "100000.00",
+          gst_amount: "18000.00",
+          tds_deducted: "10000.00",
+          gross_total: "118000.00",
+          net_payable: "108000.00",
+          amount_paid: "0.00",
+          balance_due: "108000.00",
+          status: "issued",
+        })
+        .returning();
+
+      const fakeDemoPayRes = await portalPayVerifyPost(
+        new NextRequest("http://localhost:3000/api/portal/payments/verify", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "http://localhost:3000",
+            cookie: tenantCookie,
+          },
+          body: JSON.stringify({
+            razorpay_payment_id: "DEMO_PAY_999999",
+            razorpay_order_id: "order_fake_123",
+            razorpay_signature: "sig_fake_123",
+            invoice_ids: [seededInv.id],
+          }),
+        })
+      );
+      assert.equal(fakeDemoPayRes.status, 400, "Fake DEMO_PAY_* must be blocked");
+
+      // C. Net Banking UTR submission MUST stay pending_owner_verification and NOT settle invoice balance
+      const utrRes = await portalNetbankingPost(
+        new NextRequest("http://localhost:3000/api/portal/payments/netbanking", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "http://localhost:3000",
+            cookie: tenantCookie,
+          },
+          body: JSON.stringify({
+            occupant_id: pureOcc.id,
+            invoice_ids: [seededInv.id],
+            amount: 108000,
+            reference_id: `HDFC${ts}`,
+            bank_name: "HDFC Corporate",
+          }),
+        })
+      );
+      assert.equal(utrRes.status, 200);
+      const utrJson = await utrRes.json();
+      assert.equal(utrJson.status, "pending");
+      assert.equal(utrJson.approval_status, "pending_owner_verification");
+
+      const [invAfterUtr] = await db
+        .select({ status: rrInvoice.status, balance_due: rrInvoice.balance_due, amount_paid: rrInvoice.amount_paid })
+        .from(rrInvoice)
+        .where(eq(rrInvoice.id, seededInv.id));
+      assert.equal(invAfterUtr.status, "issued", "Invoice must remain issued until owner verifies UTR");
+      assert.equal(Number(invAfterUtr.balance_due), 108000, "Invoice balance_due must remain unsettled on UTR upload");
+      assert.equal(Number(invAfterUtr.amount_paid), 0, "amount_paid must stay 0 until owner verification");
+
+      // D. Mismatched Origin header must fail CSRF (403)
+      const csrfFailRes = await sessionContextPost(
+        new NextRequest("http://localhost:3000/api/session/context", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://attacker.invalid",
+            cookie: normCookie,
+          },
+          body: JSON.stringify({ workspace_url: "/dashboard/owner", role: "Property Owner" }),
+        })
+      );
+      assert.equal(csrfFailRes.status, 403, "Cross-origin POST with valid session must fail CSRF check");
+
+      await db.delete(rrPayment).where(eq(rrPayment.org_id, landlordOrgId)).catch(() => {});
+      await db.delete(rrInvoice).where(eq(rrInvoice.id, seededInv.id)).catch(() => {});
+    });
+
+    await test("13. Admin property deletion approval requires Super Admin session, deactivates occupant, removes Tenant Dashboard, and allows reusing tenant email", async () => {
       const beforeAccess = await resolveTenantPortalAccess(pureTenantEmail);
       assert.equal(beforeAccess.isTenant, true);
       assert.equal(beforeAccess.isPureTenant, true);
       assert.equal(beforeAccess.occupants.length, 1);
 
+      // Unauthenticated PUT /api/admin/saas must return 401
+      const unauthAdmin = await adminSaasPut(
+        new NextRequest("http://localhost:3000/api/admin/saas", {
+          method: "PUT",
+          headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+          body: JSON.stringify({ action: "approve_deletion", id: prop.id }),
+        })
+      );
+      assert.equal(unauthAdmin.status, 401);
+
+      const adminToken = signSessionToken({
+        email: "admin@gmail.com",
+        roleKey: "super_admin",
+        isSuperAdmin: true,
+      });
       const delRes = await adminSaasPut(
         new NextRequest("http://localhost:3000/api/admin/saas", {
           method: "PUT",
-          headers: { "content-type": "application/json" },
+          headers: {
+            "content-type": "application/json",
+            origin: "http://localhost:3000",
+            cookie: `officex_auth=1; officex_session_active=1; officex_admin=1; officex_session_token=${encodeURIComponent(adminToken)}; officex_user_email=${encodeURIComponent("admin@gmail.com")}; officex_role_key=super_admin`,
+          },
           body: JSON.stringify({ action: "approve_deletion", id: prop.id }),
         })
       );

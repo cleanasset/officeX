@@ -2,18 +2,30 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, payment, occupant } from "@/db/rent-roll-schema";
 import { adjustmentNotes } from "@/db/schema";
-import { sql, eq } from "drizzle-orm";
+import { sql, eq, and, inArray } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { validateCsrf } from "@/lib/csrf";
+import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 
 export const revalidate = 0;
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
+
     const { searchParams } = new URL(req.url);
     const voucherType = searchParams.get("type") || "all"; // sales, receipts, credit_notes, all
     const format = searchParams.get("format") || "json"; // xml, csv, json
     const period = searchParams.get("period") || "Oct-2026";
+    const todayIst = getTodayYmdIst();
 
-    // 1. Fetch live Sales Invoices
+    // 1. Fetch live Sales Invoices (scoped strictly to authorized orgs)
     const salesVouchers: any[] = [];
     if (voucherType === "sales" || voucherType === "all") {
       try {
@@ -28,7 +40,12 @@ export async function GET(req: Request) {
           })
           .from(invoice)
           .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
-          .where(sql`${invoice.status} IS NOT NULL`)
+          .where(
+            and(
+              sql`${invoice.status} IS NOT NULL`,
+              auth.isSuperAdmin ? undefined : inArray(invoice.org_id, allowedOrgIds)
+            )
+          )
           .limit(100);
 
         invoices.forEach((inv) => {
@@ -39,7 +56,7 @@ export async function GET(req: Request) {
 
           salesVouchers.push({
             voucher_number: inv.invoiceNumber || "INV-NEW",
-            date: inv.date || new Date().toISOString().split("T")[0],
+            date: inv.date || todayIst,
             party_ledger: party,
             total_amount: gross,
             narration: `Commercial Lease Rent & Charges billed for ${party}`,
@@ -53,7 +70,7 @@ export async function GET(req: Request) {
       } catch (e) {}
     }
 
-    // 2. Fetch live Receipt Vouchers
+    // 2. Fetch live Receipt Vouchers (scoped strictly to authorized orgs)
     const receiptVouchers: any[] = [];
     if (voucherType === "receipts" || voucherType === "all") {
       try {
@@ -67,7 +84,12 @@ export async function GET(req: Request) {
           })
           .from(payment)
           .leftJoin(occupant, eq(payment.occupant_id, occupant.id))
-          .where(sql`${payment.deleted_at} IS NULL`)
+          .where(
+            and(
+              sql`${payment.deleted_at} IS NULL`,
+              auth.isSuperAdmin ? undefined : inArray(payment.org_id, allowedOrgIds)
+            )
+          )
           .limit(100);
 
         payments.forEach((p, idx) => {
@@ -75,7 +97,7 @@ export async function GET(req: Request) {
           const party = p.occupantName || "Tenant";
           receiptVouchers.push({
             voucher_number: `RCT-${(p.utr || String(idx + 1)).slice(-8)}`,
-            date: p.date || new Date().toISOString().split("T")[0],
+            date: p.date || todayIst,
             party_ledger: party,
             total_amount: amt,
             narration: `Settlement via UTR ${p.utr || "Direct Bank Credit"}`,
@@ -88,7 +110,7 @@ export async function GET(req: Request) {
       } catch (e) {}
     }
 
-    // 3. Fetch live Credit Notes
+    // 3. Fetch live Credit Notes (scoped strictly to authorized orgs)
     const creditNoteVouchers: any[] = [];
     if (voucherType === "credit_notes" || voucherType === "all") {
       try {
@@ -104,6 +126,7 @@ export async function GET(req: Request) {
           .from(adjustmentNotes)
           .leftJoin(invoice, eq(adjustmentNotes.invoiceId, invoice.id))
           .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+          .where(auth.isSuperAdmin ? undefined : inArray(adjustmentNotes.orgId, allowedOrgIds))
           .limit(100);
 
         notes.forEach((n) => {
@@ -113,7 +136,7 @@ export async function GET(req: Request) {
           const party = n.occupantName || "Tenant";
           creditNoteVouchers.push({
             voucher_number: n.noteNumber || "CN-NEW",
-            date: n.date || new Date().toISOString().split("T")[0],
+            date: n.date || todayIst,
             party_ledger: party,
             total_amount: tot,
             narration: `Credit Note issued: ${n.reason || "Commercial adjustment"}`,
@@ -233,6 +256,13 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const body = await req.json();
     return NextResponse.json({
       success: true,

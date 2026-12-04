@@ -2,15 +2,64 @@ import * as dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 dotenv.config();
 
-import { NextRequest } from "next/server";
+import crypto from "node:crypto";
+import { NextRequest as BaseNextRequest } from "next/server";
+import { db } from "../src/db";
+import { eq, inArray, like, or } from "drizzle-orm";
+import { alertNotifications, auditLogs, entitlements, organization, properties, property } from "../src/db/schema";
+import {
+  vcVisitors,
+  vcVisits,
+  vcAccessEvents,
+  vcAccessPasses,
+  vcVehicles,
+  vcApprovals,
+  vcSettings,
+  vcWatchlist,
+  vcSubscriptions,
+  cmPermits,
+  cmObligations,
+  cmSchedules,
+  cmEvidence,
+  cmInspections,
+  cmFindings,
+  cmIncidents,
+  cmRisks,
+  cmAuditFindings,
+  cmCapa,
+} from "../src/db/visitor-compliance-schema";
+import { ensureTenantOrgRecord, getDeterministicOrgId } from "../src/lib/rent-roll/ensure-org";
+import { signSessionToken } from "../src/lib/auth-server";
+import { getVisitorEntitlements, getComplianceEntitlements } from "../src/lib/vc-entitlements";
 import { POST as createVisitor, GET as getVisitors } from "../src/app/api/vc/visitors/route";
 import { GET as verifyVisitor } from "../src/app/api/vc/visitors/verify/route";
 import { POST as checkinVisitor } from "../src/app/api/vc/visitors/check-in/route";
 import { POST as checkoutVisitor } from "../src/app/api/vc/visitors/checkout/route";
-import { GET as getEmergency } from "../src/app/api/vc/visitors/emergency/route";
+import { GET as getEmergency, POST as postEmergency } from "../src/app/api/vc/visitors/emergency/route";
 import { POST as addWatchlist, DELETE as deleteWatchlist } from "../src/app/api/vc/visitors/watchlist/route";
-import { POST as createObligation, GET as getObligations } from "../src/app/api/cm/obligations/route";
-import { POST as uploadEvidence, GET as getEvidence } from "../src/app/api/cm/evidence/route";
+import { POST as decideApproval } from "../src/app/api/vc/visitors/approvals/route";
+import { POST as extendVisit } from "../src/app/api/vc/visitors/extend/route";
+import { GET as getVcSettings, POST as saveVcSettings } from "../src/app/api/vc/settings/route";
+import { GET as getAccessEvents, POST as postAccessEvent } from "../src/app/api/vc/access-events/route";
+import { POST as validateVcCoupon } from "../src/app/api/vc/coupon/validate/route";
+import { POST as createVcOrder } from "../src/app/api/vc/razorpay/create-order/route";
+import { GET as getVcSubStatus } from "../src/app/api/vc/subscription/status/route";
+import { GET as getCmProps, POST as createCmProp, PATCH as patchCmProp } from "../src/app/api/cm/properties/route";
+import { GET as getChecklistTemplates, POST as initChecklistTemplates } from "../src/app/api/cm/properties/checklist/route";
+import { GET as getRentRollProps } from "../src/app/api/rent-roll/properties/route";
+import { GET as getCmReminders, POST as postCmReminders } from "../src/app/api/cm/reminders/route";
+import { GET as getScopedNotifications } from "../src/app/api/notifications/route";
+import { POST as createObligation, GET as getObligations, PATCH as patchObligation } from "../src/app/api/cm/obligations/route";
+import { POST as extendObligation } from "../src/app/api/cm/obligations/extend/route";
+import { GET as getEvidence, POST as uploadEvidence, PATCH as patchEvidence } from "../src/app/api/cm/evidence/route";
+import { POST as parseEvidenceDoc } from "../src/app/api/cm/evidence/parse/route";
+import { POST as createInspection, GET as getInspections } from "../src/app/api/cm/inspections/route";
+import { POST as createIncident, GET as getIncidents } from "../src/app/api/cm/incidents/route";
+import { POST as createRisk, PATCH as patchRisk } from "../src/app/api/cm/risks/route";
+import { POST as createAuditFinding, GET as getAuditFindings } from "../src/app/api/cm/audit/route";
+import { GET as getCalendar } from "../src/app/api/cm/calendar/route";
+import { POST as createPortfolioItem, GET as getPortfolio } from "../src/app/api/cm/portfolio/route";
+import { GET as getReports } from "../src/app/api/cm/reports/route";
 import { POST as handleCapa, GET as getCapas } from "../src/app/api/cm/capa/route";
 import { POST as createPermit } from "../src/app/api/cm/permits/route";
 
@@ -19,7 +68,40 @@ async function runTests() {
   console.log("OFFICEX VISITOR & COMPLIANCE SAAS: EMPIRICAL VERIFICATION SUITE");
   console.log("=================================================================\n");
 
-  const testOrgId = `test_org_${Date.now()}`;
+  const vcOwnerEmail = `vc-suite-owner-${Date.now()}@example.com`;
+  const { orgId: testOrgId, clientAccountId } = await ensureTenantOrgRecord(
+    getDeterministicOrgId(vcOwnerEmail),
+    undefined,
+    vcOwnerEmail
+  );
+  const [vcProp] = await db
+    .insert(property)
+    .values({
+      org_id: testOrgId,
+      client_account_id: clientAccountId,
+      property_code: `VC-${Date.now().toString().slice(-6)}`,
+      property_name: "VC Empirical Test Tower",
+      property_type: "office",
+      total_leasable_area_sqft: "10000",
+    })
+    .returning();
+  const vcToken = signSessionToken({
+    email: vcOwnerEmail,
+    roleKey: "owner",
+    isSuperAdmin: false,
+  });
+  const vcAuthCookie = `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(vcToken)}; officex_user_email=${encodeURIComponent(vcOwnerEmail)}; officex_role_key=owner`;
+
+  const mkReq = (url: string, init: RequestInit = {}) => {
+    const hdrs = new Headers(init.headers);
+    hdrs.set("cookie", vcAuthCookie);
+    hdrs.set("origin", "http://localhost:3000");
+    if (init.body && !hdrs.has("content-type")) {
+      hdrs.set("content-type", "application/json");
+    }
+    return new BaseNextRequest(url, { ...(init as any), headers: hdrs });
+  };
+
   let passedCount = 0;
   let totalCount = 0;
 
@@ -34,12 +116,18 @@ async function runTests() {
     }
   }
 
+  // Negative Auth Check: unauthenticated request to VC API must return 401
+  const unauthVcRes = await getVisitors(new BaseNextRequest("http://localhost/api/vc/visitors"));
+  assert(unauthVcRes.status === 401, "SEC-VC-01: Unauthenticated GET /api/vc/visitors returns 401");
+
+  try {
+
   // -------------------------------------------------------------
   // TEST 1: Visitor Pre-Registration & Database Persistence (VC-02, V-001)
   // -------------------------------------------------------------
   console.log("\n--- Wave 1: Visitor Registration & QR Code Generation ---");
   const testMobile = `+91 99${Math.floor(10000000 + Math.random() * 90000000)}`;
-  const regReq = new NextRequest("http://localhost/api/vc/visitors", {
+  const regReq = mkReq("http://localhost/api/vc/visitors", {
     method: "POST",
     body: JSON.stringify({
       orgId: testOrgId,
@@ -69,7 +157,7 @@ async function runTests() {
   // -------------------------------------------------------------
   console.log("\n--- Wave 2: Watchlist & Security Interception ---");
   const watchMobile = `+91 98${Math.floor(10000000 + Math.random() * 90000000)}`;
-  const wlReq = new NextRequest("http://localhost/api/vc/visitors/watchlist", {
+  const wlReq = mkReq("http://localhost/api/vc/visitors/watchlist", {
     method: "POST",
     body: JSON.stringify({
       orgId: testOrgId,
@@ -84,7 +172,7 @@ async function runTests() {
   assert(wlRes.status === 200 && wlJson.success === true, "VC-14: Add restricted person to watchlist table");
 
   // Try to register that watchlisted person
-  const blockedRegReq = new NextRequest("http://localhost/api/vc/visitors", {
+  const blockedRegReq = mkReq("http://localhost/api/vc/visitors", {
     method: "POST",
     body: JSON.stringify({
       orgId: testOrgId,
@@ -101,7 +189,7 @@ async function runTests() {
   // TEST 3: Pass Verification at Speed-Gate Desk (VC-04, V-008)
   // -------------------------------------------------------------
   console.log("\n--- Wave 3: Reception / Gate Verification ---");
-  const verifyReq = new NextRequest(`http://localhost/api/vc/visitors/verify?token=${encodeURIComponent(qrToken)}&orgId=${encodeURIComponent(testOrgId)}`);
+  const verifyReq = mkReq(`http://localhost/api/vc/visitors/verify?token=${encodeURIComponent(qrToken)}&orgId=${encodeURIComponent(testOrgId)}`);
   const verifyRes = await verifyVisitor(verifyReq);
   const verifyJson = await verifyRes.json();
   assert(verifyRes.status === 200 && verifyJson.data.canCheckIn === true && verifyJson.data.clearance === "CLEARED", "V-008: Valid QR token scanned at turnstile clears check-in", verifyJson);
@@ -110,7 +198,7 @@ async function runTests() {
   // TEST 4: Official Turnstile Check-In (VC-04, V-015)
   // -------------------------------------------------------------
   console.log("\n--- Wave 4: Check-In & Real-Time Access Event Logging ---");
-  const checkinReq = new NextRequest("http://localhost/api/vc/visitors/check-in", {
+  const checkinReq = mkReq("http://localhost/api/vc/visitors/check-in", {
     method: "POST",
     body: JSON.stringify({
       visitId,
@@ -127,7 +215,7 @@ async function runTests() {
   // TEST 5: Live Occupancy & Emergency Roll-Call (VC-08, VC-13, V-030)
   // -------------------------------------------------------------
   console.log("\n--- Wave 5: Real-Time Occupancy & Evacuation Roll-Call ---");
-  const emergReq = new NextRequest(`http://localhost/api/vc/visitors/emergency?orgId=${encodeURIComponent(testOrgId)}`);
+  const emergReq = mkReq(`http://localhost/api/vc/visitors/emergency?orgId=${encodeURIComponent(testOrgId)}`);
   const emergRes = await getEmergency(emergReq);
   const emergJson = await emergRes.json();
   const foundOccupant = emergJson.occupants.find((o: any) => o.visitId === visitId);
@@ -137,7 +225,7 @@ async function runTests() {
   // TEST 6: Check-Out & Pass Returned (VC-09, V-020)
   // -------------------------------------------------------------
   console.log("\n--- Wave 6: Check-Out & Credential Return ---");
-  const checkoutReq = new NextRequest("http://localhost/api/vc/visitors/checkout", {
+  const checkoutReq = mkReq("http://localhost/api/vc/visitors/checkout", {
     method: "POST",
     body: JSON.stringify({
       visitId,
@@ -149,6 +237,71 @@ async function runTests() {
   assert(checkoutRes.status === 200 && checkoutJson.data.status === "checked_out", "V-020: Visitor checked out; pass revoked and parking exit recorded");
 
   // -------------------------------------------------------------
+  // TEST 6B: Unsubscribed Compliance Lock Gate (Property Setup Allowed, Obligations Blocked -> Activate OFFICEX001)
+  // -------------------------------------------------------------
+  console.log("\n--- Wave 6B: Unsubscribed Compliance Lock & OFFICEX001 Activation ---");
+  const unsubPropRes = await createCmProp(
+    mkReq("http://localhost/api/cm/properties", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, propertyName: "Pre-Subscription Setup Tower", city: "Mumbai" }),
+    })
+  );
+  const unsubOblRes = await createObligation(
+    mkReq("http://localhost/api/cm/obligations", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, category: "fire_safety", requirement: "Blocked Without Subscription" }),
+    })
+  );
+  const unsubOblJson = await unsubOblRes.json();
+  assert(
+    unsubPropRes.status === 200 && unsubOblRes.status === 402 && unsubOblJson.code === "SUBSCRIPTION_REQUIRED",
+    "SEC-CM-GATE: Unsubscribed user can add property (200) while Compliance obligations are locked (402)",
+    { propStatus: unsubPropRes.status, oblStatus: unsubOblRes.status, code: unsubOblJson.code }
+  );
+
+  // Activate Compliance for testOrgId using OFFICEX001 so Compliance tests 7-14 run with an active license
+  const couponValRes = await validateVcCoupon(
+    mkReq("http://localhost/api/vc/coupon/validate", {
+      method: "POST",
+      body: JSON.stringify({ code: "officex001", propertyCount: 3 }),
+    })
+  );
+  const couponValJson = await couponValRes.json();
+  assert(
+    couponValRes.status === 200 &&
+      couponValJson.valid === true &&
+      couponValJson.basePrice === 4500 &&
+      couponValJson.finalPrice === 0 &&
+      couponValJson.discountPercent === 100,
+    "BILL-01: OFFICEX001 grants 100% off on 3 x ₹1,500 = ₹4,500"
+  );
+
+  const bypassOrderRes = await createVcOrder(
+    mkReq("http://localhost/api/vc/razorpay/create-order", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        planName: "Compliance Per-Property Pass",
+        productCode: "COMPLIANCE",
+        propertyCount: 3,
+        couponCode: "officex001",
+      }),
+    })
+  );
+  const bypassOrderJson = await bypassOrderRes.json();
+  const subStatRes = await getVcSubStatus(mkReq(`http://localhost/api/vc/subscription/status?orgId=${encodeURIComponent(testOrgId)}`));
+  const subStatJson = await subStatRes.json();
+  assert(
+    bypassOrderRes.status === 200 &&
+      bypassOrderJson.freeAccess === true &&
+      subStatJson.subscribed === true &&
+      subStatJson.unlimitedProperties === true &&
+      subStatJson.complianceEntitlements?.tier !== "none" &&
+      subStatJson.visitorEntitlements?.tier === "none",
+    "BILL-02: OFFICEX001 bypasses Razorpay, unlocks Compliance unlimited properties, without leaking Visitor tier"
+  );
+
+  // -------------------------------------------------------------
   // TEST 7: Contractor Gate Compliance Bridge (WF-V03, V-026, BR-C11)
   // -------------------------------------------------------------
   console.log("\n--- Wave 7: Contractor Gatekeeper (Visitor + Compliance Bridge) ---");
@@ -157,7 +310,7 @@ async function runTests() {
   const contractorCompany = `HVAC_Solutions_${uniqueContId}`;
 
   // Pre-register contractor
-  const contRegReq = new NextRequest("http://localhost/api/vc/visitors", {
+  const contRegReq = mkReq("http://localhost/api/vc/visitors", {
     method: "POST",
     body: JSON.stringify({
       orgId: testOrgId,
@@ -173,7 +326,7 @@ async function runTests() {
   const contVisitId = contRegJson.data.visitId;
 
   // Try checking in WITHOUT Work Permit -> Expect 403 Gate Refusal (Rule BR-C11)
-  const failCheckinReq = new NextRequest("http://localhost/api/vc/visitors/check-in", {
+  const failCheckinReq = mkReq("http://localhost/api/vc/visitors/check-in", {
     method: "POST",
     body: JSON.stringify({ visitId: contVisitId }),
   });
@@ -182,7 +335,7 @@ async function runTests() {
   assert(failCheckinRes.status === 403 && failCheckinJson.message.includes("Rule BR-C11"), "V-026 & BR-C11: Gatekeeper refuses contractor entry without active approved Work Permit (PTW)", failCheckinJson.message);
 
   // Now create approved Work Permit (PTW) in Compliance module
-  const permitReq = new NextRequest("http://localhost/api/cm/permits", {
+  const permitReq = mkReq("http://localhost/api/cm/permits", {
     method: "POST",
     body: JSON.stringify({
       contractorName: contractorCompany,
@@ -198,7 +351,7 @@ async function runTests() {
   assert(permitRes.status === 200 && permitJson.success === true, "CM-09: Work Permit (PTW) created and authorized");
 
   // Re-attempt contractor check-in -> Expect 200 OK
-  const retryCheckinReq = new NextRequest("http://localhost/api/vc/visitors/check-in", {
+  const retryCheckinReq = mkReq("http://localhost/api/vc/visitors/check-in", {
     method: "POST",
     body: JSON.stringify({ visitId: contVisitId }),
   });
@@ -210,7 +363,7 @@ async function runTests() {
   // TEST 8: Compliance Obligations & Recurrence (CM-02, C-001, BR-C03)
   // -------------------------------------------------------------
   console.log("\n--- Wave 8: Compliance Obligations & Weighted Scoring ---");
-  const oblReq = new NextRequest("http://localhost/api/cm/obligations", {
+  const oblReq = mkReq("http://localhost/api/cm/obligations", {
     method: "POST",
     body: JSON.stringify({
       orgId: testOrgId,
@@ -227,7 +380,7 @@ async function runTests() {
   assert(oblRes.status === 200 && oblJson.success === true, "C-001: Register statutory obligation and generate recurrence schedule");
 
   const obligationId = oblJson.data.id;
-  const getOblReq = new NextRequest(`http://localhost/api/cm/obligations?orgId=${encodeURIComponent(testOrgId)}`);
+  const getOblReq = mkReq(`http://localhost/api/cm/obligations?orgId=${encodeURIComponent(testOrgId)}`);
   const getOblRes = await getObligations(getOblReq);
   const getOblJson = await getOblRes.json();
   assert(getOblJson.summary.complianceScore === 100, "BR-C03: Weighted property compliance score computed from live data", getOblJson.summary);
@@ -236,7 +389,7 @@ async function runTests() {
   // TEST 9: Evidence Upload & Expiry Synchronization (CM-05, C-008)
   // -------------------------------------------------------------
   console.log("\n--- Wave 9: Digital Evidence Vault ---");
-  const evReq = new NextRequest("http://localhost/api/cm/evidence", {
+  const evReq = mkReq("http://localhost/api/cm/evidence", {
     method: "POST",
     body: JSON.stringify({
       obligationId,
@@ -255,7 +408,7 @@ async function runTests() {
   // TEST 10: CAPA Rule BR-C08 (Closure blocked without proof)
   // -------------------------------------------------------------
   console.log("\n--- Wave 10: CAPA Resolution & Rule BR-C08 ---");
-  const capaReq = new NextRequest("http://localhost/api/cm/capa", {
+  const capaReq = mkReq("http://localhost/api/cm/capa", {
     method: "POST",
     body: JSON.stringify({
       title: "Repair Exit Signage on Stairwell B",
@@ -268,7 +421,7 @@ async function runTests() {
   const capaId = capaJson.data.id;
 
   // Attempt to close CAPA WITHOUT evidence URL -> Expect 400 Refusal
-  const badCloseReq = new NextRequest("http://localhost/api/cm/capa", {
+  const badCloseReq = mkReq("http://localhost/api/cm/capa", {
     method: "POST",
     body: JSON.stringify({
       id: capaId,
@@ -279,7 +432,7 @@ async function runTests() {
   assert(badCloseRes.status === 400, "C-022 & BR-C08: CAPA closure blocked when resolution evidence proof is missing");
 
   // Close CAPA WITH evidence URL -> Expect 200 OK
-  const goodCloseReq = new NextRequest("http://localhost/api/cm/capa", {
+  const goodCloseReq = mkReq("http://localhost/api/cm/capa", {
     method: "POST",
     body: JSON.stringify({
       id: capaId,
@@ -290,13 +443,742 @@ async function runTests() {
   const goodCloseRes = await handleCapa(goodCloseReq);
   assert(goodCloseRes.status === 200, "C-023: CAPA verified and closed with valid evidence URL");
 
+  // -------------------------------------------------------------
+  // TEST 11: Entitlement Tier Mapping & Visitor Settings (VC-15)
+  // -------------------------------------------------------------
+  console.log("\n--- Wave 11: Entitlements & Visitor Configuration Settings ---");
+  assert(
+    getVisitorEntitlements("none").tier === "none" &&
+      getVisitorEntitlements("none").canAccessDashboard === false &&
+      getComplianceEntitlements("none").tier === "none",
+    "ENT-01: Unsubscribed/none resolves to tier none instead of granting starter"
+  );
+  assert(
+    getVisitorEntitlements("Commercial Pass").tier === "pro" &&
+      getComplianceEntitlements("Commercial Pass").tier === "enterprise",
+    "ENT-02: Commercial Pass maps cleanly to Visitor pro & Compliance enterprise"
+  );
+
+  const saveSetReq = mkReq("http://localhost/api/vc/settings", {
+    method: "POST",
+    body: JSON.stringify({
+      orgId: testOrgId,
+      approvalRules: {
+        overstay_grace_minutes: 25,
+        require_host_approval_walkin: true,
+        require_host_approval_prereg: false,
+      },
+    }),
+  });
+  const saveSetRes = await saveVcSettings(saveSetReq);
+  const getSetRes = await getVcSettings(mkReq(`http://localhost/api/vc/settings?orgId=${encodeURIComponent(testOrgId)}`));
+  const getSetJson = await getSetRes.json();
+  assert(
+    saveSetRes.status === 200 && getSetJson.data?.approvalRules?.overstay_grace_minutes === 25,
+    "VC-15: Visitor org settings saved & loaded from PostgreSQL"
+  );
+
+  // -------------------------------------------------------------
+  // TEST 12: Cross-Org Contractor Isolation (C-035), Approval Gate, Extend, Roll-Call & Idempotency
+  // -------------------------------------------------------------
+  console.log("\n--- Wave 12: Isolation, Approval Gate, Extend, Roll-Call & Turnstile Idempotency ---");
+  const otherEmail = `vc-suite-other-${Date.now()}@example.com`;
+  const { orgId: otherOrgId } = await ensureTenantOrgRecord(
+    getDeterministicOrgId(otherEmail),
+    undefined,
+    otherEmail
+  );
+  const otherToken = signSessionToken({ email: otherEmail, roleKey: "owner", isSuperAdmin: false });
+  const otherCookie = `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(otherToken)}; officex_user_email=${encodeURIComponent(otherEmail)}; officex_role_key=owner`;
+  const mkOtherReq = (url: string, init: RequestInit = {}) => {
+    const hdrs = new Headers(init.headers);
+    hdrs.set("cookie", otherCookie);
+    hdrs.set("origin", "http://localhost:3000");
+    if (init.body && !hdrs.has("content-type")) hdrs.set("content-type", "application/json");
+    return new BaseNextRequest(url, { ...(init as any), headers: hdrs });
+  };
+
+  try {
+    // Same contractorCompany as testOrgId's approved PTW must NOT authorize otherOrgId!
+    const otherContRes = await createVisitor(
+      mkOtherReq("http://localhost/api/vc/visitors", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: otherOrgId,
+          name: `OtherOrgTech_${uniqueContId}`,
+          company: contractorCompany,
+          mobile: "+91 92222 33344",
+          visitorType: "contractor",
+          purpose: "Cross-org permit isolation test",
+        }),
+      })
+    );
+    const otherContJson = await otherContRes.json();
+    const otherContCheckin = await checkinVisitor(
+      mkOtherReq("http://localhost/api/vc/visitors/check-in", {
+        method: "POST",
+        body: JSON.stringify({ orgId: otherOrgId, visitId: otherContJson.data.visitId }),
+      })
+    );
+    assert(
+      otherContCheckin.status === 403,
+      "C-035: Contractor PTW in Org A does NOT authorize contractor check-in in Org B"
+    );
+
+    // Approval Gate (BR-V02): pending walk-in blocked at direct check-in until approved
+    const pendingRes = await createVisitor(
+      mkReq("http://localhost/api/vc/visitors", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          name: "Pending WalkIn Guest",
+          mobile: `+91 97${Math.floor(10000000 + Math.random() * 90000000)}`,
+          isWalkIn: true,
+          requiresApproval: true,
+          purpose: "Executive Briefing",
+        }),
+      })
+    );
+    const pendingJson = await pendingRes.json();
+    const pendingVisitId = pendingJson.data.visitId;
+    const blockedPendingCheckin = await checkinVisitor(
+      mkReq("http://localhost/api/vc/visitors/check-in", {
+        method: "POST",
+        body: JSON.stringify({ orgId: testOrgId, visitId: pendingVisitId }),
+      })
+    );
+    assert(
+      blockedPendingCheckin.status === 403,
+      "BR-V02: Direct check-in blocked while host approval is pending"
+    );
+
+    const approveRes = await decideApproval(
+      mkReq("http://localhost/api/vc/visitors/approvals", {
+        method: "POST",
+        body: JSON.stringify({ orgId: testOrgId, visitId: pendingVisitId, decision: "approved" }),
+      })
+    );
+    const approvedCheckin = await checkinVisitor(
+      mkReq("http://localhost/api/vc/visitors/check-in", {
+        method: "POST",
+        body: JSON.stringify({ orgId: testOrgId, visitId: pendingVisitId }),
+      })
+    );
+    assert(
+      approveRes.status === 200 && approvedCheckin.status === 200,
+      "VC-03: Approving visit unblocks turnstile check-in"
+    );
+
+    // Extend active visit (+60m)
+    const extRes = await extendVisit(
+      mkReq("http://localhost/api/vc/visitors/extend", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          visitId: pendingVisitId,
+          extraMinutes: 60,
+          reason: "Meeting running late",
+        }),
+      })
+    );
+    assert(extRes.status === 200, "V-023: Active visit window extended with mandatory audit reason");
+
+    // Emergency toggle + persisted occupant safe roll-call
+    const markSafeRes = await postEmergency(
+      mkReq("http://localhost/api/vc/visitors/emergency", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          active: true,
+          visitId: pendingVisitId,
+          evacuationStatus: "safe",
+        }),
+      })
+    );
+    const getEmAfter = await getEmergency(mkReq(`http://localhost/api/vc/visitors/emergency?orgId=${encodeURIComponent(testOrgId)}`));
+    const getEmAfterJson = await getEmAfter.json();
+    const safeOcc = getEmAfterJson.occupants?.find((o: any) => o.visitId === pendingVisitId);
+    assert(
+      markSafeRes.status === 200 && getEmAfterJson.emergencyActive === true && safeOcc?.evacuationStatus === "safe",
+      "V-031: Emergency mode & occupant roll-call status persist across reloads"
+    );
+
+    // Idempotent access-event ingestion & checkout
+    const idemInRes = await postAccessEvent(
+      mkReq("http://localhost/api/vc/access-events", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          visitId: pendingVisitId,
+          direction: "in",
+          idempotencyKey: `idem-${Date.now()}`,
+        }),
+      })
+    );
+    const idemInJson = await idemInRes.json();
+    const outEventRes = await postAccessEvent(
+      mkReq("http://localhost/api/vc/access-events", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          visitId: pendingVisitId,
+          direction: "out",
+        }),
+      })
+    );
+    const listEvRes = await getAccessEvents(mkReq(`http://localhost/api/vc/access-events?orgId=${encodeURIComponent(testOrgId)}`));
+    const listEvJson = await listEvRes.json();
+    const reuseRes = await checkinVisitor(
+      mkReq("http://localhost/api/vc/visitors/check-in", {
+        method: "POST",
+        body: JSON.stringify({ orgId: testOrgId, visitId: pendingVisitId }),
+      })
+    );
+    assert(
+      idemInRes.status === 200 &&
+        idemInJson.idempotent === true &&
+        outEventRes.status === 200 &&
+        Array.isArray(listEvJson.data) &&
+        listEvJson.data.length > 0 &&
+        reuseRes.status >= 400,
+      "V-035 & V-011: Access events ingest idempotently and checked-out pass cannot be reused"
+    );
+  } finally {
+    const otherVisitRows = await db.select({ id: vcVisits.id }).from(vcVisits).where(eq(vcVisits.orgId, otherOrgId)).catch(() => []);
+    const otherVisitIds = otherVisitRows.map((r) => r.id);
+    if (otherVisitIds.length > 0) {
+      await db.delete(vcAccessEvents).where(inArray(vcAccessEvents.visitId, otherVisitIds)).catch(() => {});
+      await db.delete(vcAccessPasses).where(inArray(vcAccessPasses.visitId, otherVisitIds)).catch(() => {});
+      await db.delete(vcApprovals).where(inArray(vcApprovals.visitId, otherVisitIds)).catch(() => {});
+      await db.delete(vcVehicles).where(inArray(vcVehicles.visitId, otherVisitIds)).catch(() => {});
+    }
+    await db.delete(vcVisits).where(eq(vcVisits.orgId, otherOrgId)).catch(() => {});
+    await db.delete(vcVisitors).where(eq(vcVisitors.orgId, otherOrgId)).catch(() => {});
+    await db.delete(vcSettings).where(eq(vcSettings.orgId, otherOrgId)).catch(() => {});
+    await db.delete(auditLogs).where(like(auditLogs.action, `%${otherOrgId}%`)).catch(() => {});
+    await db.delete(organization).where(eq(organization.id, otherOrgId)).catch(() => {});
+  }
+
+  // -------------------------------------------------------------
+  // TEST 13: Post-Subscription Multi-Property Onboarding
+  // -------------------------------------------------------------
+  console.log("\n--- Wave 13: Dynamic Multi-Property Onboarding After Activation ---");
+  // Add unlimited real properties via /api/cm/properties
+  const addProp2Res = await createCmProp(
+    mkReq("http://localhost/api/cm/properties", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, propertyName: "Nexus Business Tower 2", city: "Bengaluru" }),
+    })
+  );
+  const addProp2Json = await addProp2Res.json();
+  const listPropsRes = await getCmProps(mkReq(`http://localhost/api/cm/properties?orgId=${encodeURIComponent(testOrgId)}`));
+  const listPropsJson = await listPropsRes.json();
+  assert(
+    addProp2Res.status === 200 && listPropsJson.data?.length >= 2,
+    "PROP-01: Users can add unlimited real compliance properties seamlessly"
+  );
+  const prop2Id = addProp2Json.data.id;
+
+  // -------------------------------------------------------------
+  // TEST 14: Compliance Rules (BR-C05, BR-C06, BR-C07, BR-C09, BR-C10, BR-C11, MIS)
+  // -------------------------------------------------------------
+  console.log("\n--- Wave 14: End-to-End Compliance Governance & Zero Dummy Flows ---");
+  const evReqObRes = await createObligation(
+    mkReq("http://localhost/api/cm/obligations", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: prop2Id,
+        category: "hvac_lift",
+        requirement: "Annual Lift Safety Certificate",
+        frequency: "annual",
+        criticality: "critical",
+        evidenceRequired: true,
+        nextDueDate: "2026-12-15",
+      }),
+    })
+  );
+  const evReqObJson = await evReqObRes.json();
+  const ob2Id = evReqObJson.data.id;
+
+  // Put it in_progress first, then try marking compliant without evidence -> expect 400 BR-C06
+  await patchObligation(
+    mkReq("http://localhost/api/cm/obligations", {
+      method: "PATCH",
+      body: JSON.stringify({ orgId: testOrgId, id: ob2Id, status: "in_progress" }),
+    })
+  );
+  const noEvComplete = await patchObligation(
+    mkReq("http://localhost/api/cm/obligations", {
+      method: "PATCH",
+      body: JSON.stringify({ orgId: testOrgId, id: ob2Id, status: "compliant" }),
+    })
+  );
+  assert(
+    noEvComplete.status === 400,
+    "C-009 & BR-C06: Cannot mark obligation compliant when mandatory verified evidence is missing"
+  );
+
+  // Due-date extension preserves original history (BR-C07)
+  const extObRes = await extendObligation(
+    mkReq("http://localhost/api/cm/obligations/extend", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        obligationId: ob2Id,
+        extendedTo: "2027-01-10",
+        reason: "PWD Inspector visit rescheduled",
+      }),
+    })
+  );
+  const extObJson = await extObRes.json();
+  assert(
+    extObRes.status === 200 && extObJson.originalDueDate === "2026-12-15" && extObJson.extendedTo === "2027-01-10",
+    "C-014 & BR-C07: Due-date extension updates target while keeping original due date"
+  );
+
+  // Inspection with critical-fail checklist item -> overall failed + auto-CAPA (BR-C09)
+  const inspRes = await createInspection(
+    mkReq("http://localhost/api/cm/inspections", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: prop2Id,
+        title: "Fire & Sprinkler Pressure Check",
+        type: "fire_safety_audit",
+        scheduledDate: "2026-12-02",
+        checklist: [
+          { label: "Sprinkler valve open", weight: 1, isCritical: true, passed: false, remarks: "Jammed main riser" },
+          { label: "Lobby signage", weight: 3, isCritical: false, passed: true },
+          { label: "Hose cabinet clean", weight: 2, isCritical: false, passed: true },
+        ],
+      }),
+    })
+  );
+  const inspJson = await inspRes.json();
+  assert(
+    inspRes.status === 200 && inspJson.data?.status === "failed" && inspJson.data?.criticalFailed === true,
+    "C-017 & BR-C09: Critical checklist fail overrides numeric score and marks inspection failed"
+  );
+
+  // Critical Incident -> critical escalation + auto CAPA (C-024, C-025)
+  const incRes = await createIncident(
+    mkReq("http://localhost/api/cm/incidents", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: prop2Id,
+        location: "Basement 2 LT Panel",
+        incidentType: "power_outage",
+        severity: "critical",
+        description: "Arc flash observed in bus coupler",
+        immediateAction: "Main breaker isolated and LOTO applied",
+      }),
+    })
+  );
+  const incJson = await incRes.json();
+  assert(
+    incRes.status === 200 && incJson.criticalEscalated === true && Boolean(incJson.data?.capaId),
+    "C-025: Critical incident triggers escalation & links corrective CAPA"
+  );
+
+  // Risk 5x5 calculation & residual recalculation (C-026, C-027)
+  const riskRes = await createRisk(
+    mkReq("http://localhost/api/cm/risks", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: prop2Id,
+        category: "fire_life_safety",
+        statement: "Hydrant booster pump standby failure",
+        likelihood: 4,
+        impact: 5,
+        mitigation: "Auto diesel jockey pump backup installed",
+      }),
+    })
+  );
+  const riskJson = await riskRes.json();
+  const patchRiskRes = await patchRisk(
+    mkReq("http://localhost/api/cm/risks", {
+      method: "PATCH",
+      body: JSON.stringify({ orgId: testOrgId, id: riskJson.data.id, residualLikelihood: 1, residualImpact: 3 }),
+    })
+  );
+  const patchRiskJson = await patchRiskRes.json();
+  assert(
+    riskRes.status === 200 && riskJson.data?.inherentScore === 20 && patchRiskJson.data?.residualScore === 3,
+    "C-026 & C-027: Risk matrix calculates LxI=20 inherent & recalculates residual score=3"
+  );
+
+  // Audit finding & calendar & MIS CSV (CM-14, CM-04, CM-15)
+  const audRes = await createAuditFinding(
+    mkReq("http://localhost/api/cm/audit", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: prop2Id,
+        auditId: "ISO-45001",
+        severity: "high",
+        finding: "Earthing pit resistance log overdue",
+        clauseReference: "Cl 8.1",
+      }),
+    })
+  );
+  const calRes = await getCalendar(mkReq(`http://localhost/api/cm/calendar?orgId=${encodeURIComponent(testOrgId)}`));
+  const calJson = await calRes.json();
+  const portRes = await getPortfolio(mkReq(`http://localhost/api/cm/portfolio?orgId=${encodeURIComponent(testOrgId)}`));
+  const repRes = await getReports(mkReq(`http://localhost/api/cm/reports?orgId=${encodeURIComponent(testOrgId)}&format=csv`));
+  const repText = await repRes.text();
+  assert(
+    audRes.status === 200 &&
+      Array.isArray(calJson.data) &&
+      calJson.data.length > 0 &&
+      portRes.status === 200 &&
+      repRes.status === 200 &&
+      repText.includes("Nexus Business Tower 2"),
+    "CM-04, CM-10/11, CM-14 & CM-15: Calendar, Portfolio, Audit & live MIS CSV export work cleanly"
+  );
+
+  // Expired prerequisite vendor blocks Permit approval (BR-C11, C-029)
+  const blockedVendor = `ExpiredVendor_${Date.now()}`;
+  await createObligation(
+    mkReq("http://localhost/api/cm/obligations", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: prop2Id,
+        category: "vendor_contract",
+        requirement: `${blockedVendor} Safety Insurance`,
+        ownerName: blockedVendor,
+        nextDueDate: "2025-01-01", // past due / expired!
+      }),
+    })
+  );
+  const blockedPtwRes = await createPermit(
+    mkReq("http://localhost/api/cm/permits", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: prop2Id,
+        contractorName: blockedVendor,
+        permitType: "hot_work",
+      }),
+    })
+  );
+  assert(
+    blockedPtwRes.status === 400,
+    "C-029 & BR-C11: Work Permit approval blocked when contractor compliance prerequisite is expired"
+  );
+
+  console.log("\n--- Wave 15: Notification & Property Compliance Scope Isolation ---");
+  await db.insert(alertNotifications).values({
+    orgId: testOrgId,
+    entityType: "invoice",
+    alertType: "AUTO_DISPATCH",
+    title: "Auto-Dispatched: INV-TEST-SCOPE-99",
+    message: "Rent Roll alert that must never leak into Compliance notifications",
+    isRead: false,
+    triggerDate: new Date().toISOString().split("T")[0],
+  });
+
+  const allNotifs = await (
+    await getScopedNotifications(mkReq("http://localhost/api/notifications?module=all"))
+  ).json();
+  const cmNotifs = await (
+    await getScopedNotifications(mkReq("http://localhost/api/notifications?module=compliance"))
+  ).json();
+  assert(
+    Array.isArray(allNotifs.data) &&
+      allNotifs.data.some((n: any) => String(n.title).includes("INV-TEST-SCOPE-99")) &&
+      Array.isArray(cmNotifs.data) &&
+      !cmNotifs.data.some((n: any) => String(n.title).includes("INV-TEST-SCOPE-99")),
+    "NOTIF-SCOPE: Rent Roll alerts appear in module=all and are excluded from module=compliance"
+  );
+
+  // Create a Rent Roll-only property directly and verify it is NOT auto-enrolled in Compliance
+  const [rrOnlyProp] = await db
+    .insert(property)
+    .values({
+      org_id: testOrgId,
+      client_account_id: clientAccountId,
+      property_name: "Rent Roll Only Tower",
+      property_code: `RRO-${Date.now().toString().slice(-4)}`,
+      property_type: "office",
+      total_leasable_area_sqft: "10000",
+    })
+    .returning();
+
+  const propsBefore = await (await getCmProps(mkReq(`http://localhost/api/cm/properties?orgId=${testOrgId}`))).json();
+  const rrRowBefore = propsBefore.data?.find((p: any) => p.id === rrOnlyProp.id);
+  const patchEnrollRes = await patchCmProp(
+    mkReq("http://localhost/api/cm/properties", {
+      method: "PATCH",
+      body: JSON.stringify({ orgId: testOrgId, action: "set_compliance_enrollment", propertyId: rrOnlyProp.id, enrolled: true }),
+    })
+  );
+  const propsAfter = await (await getCmProps(mkReq(`http://localhost/api/cm/properties?orgId=${testOrgId}`))).json();
+  const rrRowAfter = propsAfter.data?.find((p: any) => p.id === rrOnlyProp.id);
+  assert(
+    rrRowBefore?.enrolledForCompliance === false &&
+      patchEnrollRes.status === 200 &&
+      rrRowAfter?.enrolledForCompliance === true,
+    "PROP-SCOPE: Rent Roll properties stay unselected until user opts them into Compliance"
+  );
+
+  console.log("\n--- Wave 16: Compliance Dashboard Alerts & Email Reminder Engine ---");
+  const remPreviewRes = await getCmReminders(mkReq(`http://localhost/api/cm/reminders?orgId=${testOrgId}`));
+  const remPreviewJson = await remPreviewRes.json();
+  assert(
+    remPreviewRes.status === 200 &&
+      remPreviewJson.success === true &&
+      typeof remPreviewJson.data?.alertCount === "number" &&
+      remPreviewJson.data.alertCount > 0,
+    "CM-REM-01: Reminders preview collects live overdue/due-soon obligations and expiring certificates"
+  );
+
+  const remSendRes = await postCmReminders(
+    mkReq("http://localhost/api/cm/reminders", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        emails: ["compliance-qa@officex.test"],
+        sendTestIfClear: true,
+      }),
+    })
+  );
+  const remSendJson = await remSendRes.json();
+  assert(
+    remSendRes.status === 200 &&
+      remSendJson.success === true &&
+      remSendJson.data?.recipients?.includes("compliance-qa@officex.test") &&
+      (remSendJson.data?.sentCount > 0 || remSendJson.data?.simulatedCount > 0),
+    "CM-REM-02: Compliance reminder email dispatch processes recipients cleanly & logs audit entry"
+  );
+
+  const cmNotifWithExpiring = await (
+    await getScopedNotifications(mkReq("http://localhost/api/notifications?module=compliance"))
+  ).json();
+  assert(
+    Array.isArray(cmNotifWithExpiring.data) &&
+      cmNotifWithExpiring.data.some((n: any) => String(n.id).startsWith("cm-ob-") || String(n.id).startsWith("cm-due-") || String(n.id).startsWith("cm-ev-")),
+    "CM-REM-03: Dashboard Compliance Bell surfaces real obligation & certificate alerts"
+  );
+
+  const directPropDocRes = await uploadEvidence(
+    mkReq("http://localhost/api/cm/evidence", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: rrOnlyProp.id,
+        requirement: "Lift Form A Operating License",
+        category: "hvac_lift",
+        documentName: "Lift_Form_A_2026.pdf",
+        documentUrl: "https://officex-vault.s3.ap-south-1.amazonaws.com/lift_form_a.pdf",
+        expiryDate: new Date(Date.now() + 300 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
+      }),
+    })
+  );
+  const directPropDocJson = await directPropDocRes.json();
+  assert(
+    directPropDocRes.status === 200 && directPropDocJson.success === true && Boolean(directPropDocJson.data?.obligationId),
+    "CM-DOC-01: Upload property document directly auto-creates linked statutory obligation & saves document"
+  );
+
+  const parseRes = await parseEvidenceDoc(
+    mkReq("http://localhost/api/cm/evidence/parse", {
+      method: "POST",
+      body: JSON.stringify({
+        fileName: "Fire_NOC_FormB_2025.pdf",
+        text: "FIRE SAFETY CERTIFICATE (FORM B)\nDate of Issue: 15/01/2025\nValid Upto: 14/01/2026\nIssued for commercial office building.",
+      }),
+    })
+  );
+  const parseJson = await parseRes.json();
+  assert(
+    parseRes.status === 200 &&
+      parseJson.success === true &&
+      parseJson.data?.issueDate === "2025-01-15" &&
+      parseJson.data?.expiryDate === "2026-01-14" &&
+      parseJson.data?.category === "fire_safety" &&
+      parseJson.data?.confidence === "high",
+    "CM-DOC-PARSE: Document parser extracts Issue Date, Expiry Date & Fire Safety domain automatically"
+  );
+
+  // Verify standalone Compliance properties do NOT leak into Rent Roll portfolio list
+  const cmOnlyRes = await createCmProp(
+    mkReq("http://localhost/api/cm/properties", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyName: "Compliance Isolated Depot",
+        city: "Pune",
+      }),
+    })
+  );
+  const cmOnlyJson = await cmOnlyRes.json();
+  const rrListRes = await getRentRollProps(
+    mkReq("http://localhost/api/rent-roll/properties", {
+      headers: { "x-org-id": testOrgId },
+    })
+  );
+  const rrListJson = await rrListRes.json();
+  const rrIds = Array.isArray(rrListJson.data) ? rrListJson.data.map((r: any) => r.id) : [];
+  assert(
+    cmOnlyRes.status === 200 &&
+      rrListRes.status === 200 &&
+      !rrIds.includes(cmOnlyJson.data?.id) &&
+      rrIds.includes(rrOnlyProp.id),
+    "CM-RENTROLL-ISOLATION: Standalone Compliance properties stay out of Rent Roll while Rent Roll properties stay intact"
+  );
+
+  console.log("\n--- Wave 17: Guided Property Document Checklist & Certificate Date Editing ---");
+  const checklistGetRes = await getChecklistTemplates(
+    mkReq(`http://localhost/api/cm/properties/checklist?propertyId=${cmOnlyJson.data?.id}&propertyType=office&orgId=${testOrgId}`)
+  );
+  const checklistGetJson = await checklistGetRes.json();
+  assert(
+    checklistGetRes.status === 200 &&
+      checklistGetJson.success === true &&
+      Array.isArray(checklistGetJson.data) &&
+      checklistGetJson.data.some((t: any) => t.key === "fire_noc") &&
+      checklistGetJson.data.some((t: any) => t.key === "lift_license"),
+    "CM-CHECKLIST-01: Recommended Indian CRE document checklist templates load for property"
+  );
+
+  const checklistPostRes = await initChecklistTemplates(
+    mkReq("http://localhost/api/cm/properties/checklist", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        propertyId: cmOnlyJson.data?.id,
+        templateKeys: ["fire_noc", "lift_license"],
+      }),
+    })
+  );
+  const checklistPostJson = await checklistPostRes.json();
+
+  const cmOnlyObsPendingRes = await getObligations(
+    mkReq(`http://localhost/api/cm/obligations?propertyId=${cmOnlyJson.data?.id}&orgId=${testOrgId}`)
+  );
+  const cmOnlyObsPendingJson = await cmOnlyObsPendingRes.json();
+  assert(
+    checklistPostRes.status === 200 &&
+      checklistPostJson.createdCount === 2 &&
+      cmOnlyObsPendingJson.summary?.totalObligations === 2 &&
+      cmOnlyObsPendingJson.summary?.pendingCount === 2 &&
+      cmOnlyObsPendingJson.summary?.complianceScore === 0,
+    "CM-CHECKLIST-02: Initialized property document checklist starts at 0% (Missing Proof) until documents uploaded"
+  );
+
+  const firstPendingObId = cmOnlyObsPendingJson.data?.[0]?.id;
+  const uploadForChecklistRes = await uploadEvidence(
+    mkReq("http://localhost/api/cm/evidence", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        obligationId: firstPendingObId,
+        documentName: "Fire_NOC_Checklist_Proof.pdf",
+        documentUrl: "https://officex-vault.s3.ap-south-1.amazonaws.com/fire_checklist.pdf",
+        issueDate: "2026-01-10",
+        expiryDate: new Date(Date.now() + 240 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
+      }),
+    })
+  );
+  const uploadForChecklistJson = await uploadForChecklistRes.json();
+  const cmOnlyObsAfterOneRes = await getObligations(
+    mkReq(`http://localhost/api/cm/obligations?propertyId=${cmOnlyJson.data?.id}&orgId=${testOrgId}`)
+  );
+  const cmOnlyObsAfterOneJson = await cmOnlyObsAfterOneRes.json();
+  assert(
+    uploadForChecklistRes.status === 200 &&
+      uploadForChecklistJson.success === true &&
+      cmOnlyObsAfterOneJson.summary?.pendingCount === 1 &&
+      cmOnlyObsAfterOneJson.summary?.complianceScore > 0,
+    "CM-CHECKLIST-03: Uploading PDF against Missing Proof checklist item flips status to compliant and raises score"
+  );
+
+  const editedExpiry = new Date(Date.now() + 330 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
+  const editDocRes = await patchEvidence(
+    mkReq("http://localhost/api/cm/evidence", {
+      method: "PATCH",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        id: uploadForChecklistJson.data?.id,
+        documentName: "Fire_NOC_Verified_Final.pdf",
+        issueDate: "2026-02-01",
+        expiryDate: editedExpiry,
+      }),
+    })
+  );
+  const editDocJson = await editDocRes.json();
+  assert(
+    editDocRes.status === 200 &&
+      editDocJson.success === true &&
+      editDocJson.data?.documentName === "Fire_NOC_Verified_Final.pdf" &&
+      editDocJson.data?.expiryDate === editedExpiry,
+    "CM-DOC-EDIT: Document viewer PATCH updates certificate title and expiry date cleanly"
+  );
+  } finally {
+    const visitRows = await db.select({ id: vcVisits.id }).from(vcVisits).where(eq(vcVisits.orgId, testOrgId)).catch(() => []);
+    const visitIds = visitRows.map((r) => r.id);
+    if (visitIds.length > 0) {
+      await db.delete(vcAccessEvents).where(inArray(vcAccessEvents.visitId, visitIds)).catch(() => {});
+      await db.delete(vcAccessPasses).where(inArray(vcAccessPasses.visitId, visitIds)).catch(() => {});
+      await db.delete(vcApprovals).where(inArray(vcApprovals.visitId, visitIds)).catch(() => {});
+      await db.delete(vcVehicles).where(inArray(vcVehicles.visitId, visitIds)).catch(() => {});
+    }
+    const orgProps = await db.select({ id: property.id }).from(property).where(eq(property.org_id, testOrgId)).catch(() => []);
+    const orgPropIds = orgProps.map((p) => p.id);
+    const orgObs = await db.select({ id: cmObligations.id }).from(cmObligations).where(eq(cmObligations.orgId, testOrgId)).catch(() => []);
+    const orgObIds = orgObs.map((o) => o.id);
+    const orgCapas = await db.select({ id: cmCapa.id }).from(cmCapa).where(eq(cmCapa.ownerId, testOrgId)).catch(() => []);
+    const orgCapaIds = orgCapas.map((c) => c.id);
+
+    if (orgCapaIds.length > 0) {
+      await db.delete(cmAuditFindings).where(inArray(cmAuditFindings.capaId, orgCapaIds)).catch(() => {});
+    }
+    if (orgPropIds.length > 0) {
+      const insps = await db.select({ id: cmInspections.id }).from(cmInspections).where(inArray(cmInspections.propertyId, orgPropIds)).catch(() => []);
+      if (insps.length > 0) {
+        await db.delete(cmFindings).where(inArray(cmFindings.inspectionId, insps.map((i) => i.id))).catch(() => {});
+      }
+      await db.delete(cmInspections).where(inArray(cmInspections.propertyId, orgPropIds)).catch(() => {});
+      await db.delete(cmIncidents).where(inArray(cmIncidents.propertyId, orgPropIds)).catch(() => {});
+      await db.delete(cmRisks).where(inArray(cmRisks.propertyId, orgPropIds)).catch(() => {});
+      await db.delete(cmPermits).where(inArray(cmPermits.propertyId, orgPropIds)).catch(() => {});
+    }
+    if (orgObIds.length > 0) {
+      await db.delete(cmSchedules).where(inArray(cmSchedules.obligationId, orgObIds)).catch(() => {});
+      await db.delete(cmEvidence).where(inArray(cmEvidence.obligationId, orgObIds)).catch(() => {});
+    }
+    await db.delete(cmObligations).where(eq(cmObligations.orgId, testOrgId)).catch(() => {});
+    await db.delete(cmCapa).where(eq(cmCapa.ownerId, testOrgId)).catch(() => {});
+    await db.delete(vcVisits).where(eq(vcVisits.orgId, testOrgId)).catch(() => {});
+    await db.delete(vcWatchlist).where(eq(vcWatchlist.orgId, testOrgId)).catch(() => {});
+    await db.delete(vcVisitors).where(eq(vcVisitors.orgId, testOrgId)).catch(() => {});
+    await db.delete(vcSettings).where(eq(vcSettings.orgId, testOrgId)).catch(() => {});
+    await db.delete(vcSubscriptions).where(eq(vcSubscriptions.orgId, testOrgId)).catch(() => {});
+    await db.delete(entitlements).where(eq(entitlements.orgId, testOrgId)).catch(() => {});
+    await db.delete(alertNotifications).where(eq(alertNotifications.orgId, testOrgId)).catch(() => {});
+    await db.delete(auditLogs).where(or(like(auditLogs.action, `%${testOrgId}%`), like(auditLogs.action, `%[Org: ${testOrgId}]%`))).catch(() => {});
+    await db.delete(properties).where(eq(properties.orgId, testOrgId)).catch(() => {});
+    await db.delete(property).where(eq(property.org_id, testOrgId)).catch(() => {});
+    await db.delete(organization).where(eq(organization.id, testOrgId)).catch(() => {});
+  }
+
   console.log("\n=================================================================");
-  console.log(`TEST SUMMARY: ${passedCount} / ${totalCount} TESTS PASSED (100% SUCCESS)`);
-  console.log("ZERO DUMMY DATA. REAL POSTGRESQL TRANSACTIONS VERIFIED.");
+  console.log(`TEST SUMMARY: ${passedCount} / ${totalCount} TESTS PASSED`);
+  if (passedCount !== totalCount) {
+    process.exitCode = 1;
+  }
   console.log("=================================================================\n");
 }
 
-runTests().catch((err) => {
-  console.error("Test runner failed:", err);
-  process.exit(1);
-});
+runTests()
+  .then(() => {
+    process.exit(process.exitCode ? 1 : 0);
+  })
+  .catch((err) => {
+    console.error("Test runner failed:", err);
+    process.exit(1);
+  });

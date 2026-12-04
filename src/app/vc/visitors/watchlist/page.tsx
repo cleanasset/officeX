@@ -1,5 +1,7 @@
 "use client";
 
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
@@ -35,7 +37,7 @@ export default function SecurityWatchlistPage() {
     setLoading(true);
     try {
       const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/visitors/watchlist?orgId=${encodeURIComponent(org)}`);
+      const res = await fetch(`/api/vc/visitors/watchlist?orgId=${encodeURIComponent(org)}`, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setWatchlist(json.data);
@@ -60,7 +62,7 @@ export default function SecurityWatchlistPage() {
       const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
       const res = await fetch("/api/vc/visitors/watchlist", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           orgId: org,
           name,
@@ -99,6 +101,7 @@ export default function SecurityWatchlistPage() {
     try {
       const res = await fetch(`/api/vc/visitors/watchlist?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
+        headers: getClientAuthHeaders(),
       });
       const json = await res.json();
       if (json.success) {
@@ -136,7 +139,7 @@ export default function SecurityWatchlistPage() {
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Link href="/vc/dashboard" className="hover:text-blue-400">Dashboard</Link>
             <span>/</span>
-            <span className="text-rose-400 font-bold">Security Watchlist (VC-14)</span>
+            <span className="text-rose-400 font-bold">Security Watchlist</span>
           </div>
           <h1 className="text-2xl font-black text-white mt-1">Campus Blacklist & Watchlist</h1>
           <p className="text-xs text-slate-400">

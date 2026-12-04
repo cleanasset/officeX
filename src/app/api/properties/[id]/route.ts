@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, building, space, properties } from "@/db/schema";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql, inArray } from "drizzle-orm";
 
@@ -58,6 +59,9 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json(
         { error: "Authentication required to delete property" },
@@ -66,6 +70,12 @@ export async function DELETE(
     }
 
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager", "property_manager", "manager"].includes(auth.role)) {
+      return NextResponse.json(
+        { error: "Forbidden: Only the property owner or Super Admin can delete a property" },
+        { status: 403 }
+      );
+    }
     const { id } = await params;
 
     // Verify ownership before deleting

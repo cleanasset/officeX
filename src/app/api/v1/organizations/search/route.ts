@@ -1,10 +1,15 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { organizations } from "@/db/schema";
-import { ilike, or, eq } from "drizzle-orm";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { and, ilike, or, eq, sql } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
     const q = searchParams.get("q") || "";
 
@@ -17,13 +22,21 @@ export async function GET(req: Request) {
 
     try {
       matches = await db
-        .select()
+        .select({
+          id: organizations.id,
+          name: organizations.name,
+          city: organizations.city,
+          state: organizations.state,
+        })
         .from(organizations)
         .where(
-          or(
-            ilike(organizations.name, `%${cleanQuery}%`),
-            cleanQuery.length === 10 ? eq(organizations.pan, cleanQuery.toUpperCase()) : undefined,
-            cleanQuery.length === 15 ? eq(organizations.gstin, cleanQuery.toUpperCase()) : undefined
+          and(
+            auth.isSuperAdmin ? sql`1=1` : eq(organizations.id, auth.orgId),
+            or(
+              ilike(organizations.name, `%${cleanQuery}%`),
+              cleanQuery.length === 10 ? eq(organizations.pan, cleanQuery.toUpperCase()) : undefined,
+              cleanQuery.length === 15 ? eq(organizations.gstin, cleanQuery.toUpperCase()) : undefined
+            )
           )
         )
         .limit(10);

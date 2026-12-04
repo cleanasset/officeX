@@ -12,7 +12,7 @@ import {
   rentStep,
   contractCharge,
 } from "@/db/schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql, or, isNull, ne } from "drizzle-orm";
 
 export interface ExceptionItem {
@@ -33,7 +33,14 @@ export interface ExceptionItem {
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const orgId = auth.orgId;
     const exceptions: ExceptionItem[] = [];
 
     // -------------------------------------------------------------------------
@@ -52,11 +59,15 @@ export async function GET(req: Request) {
       .from(contract)
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(
-        or(
-          eq(contract.contract_status, "holding_over"),
-          and(
-            eq(contract.contract_status, "active"),
-            sql`${contract.end_date} < CURRENT_DATE`
+        and(
+          eq(contract.org_id, orgId),
+          sql`${contract.deleted_at} IS NULL`,
+          or(
+            eq(contract.contract_status, "holding_over"),
+            and(
+              eq(contract.contract_status, "active"),
+              sql`${contract.end_date} < CURRENT_DATE`
+            )
           )
         )
       );
@@ -98,6 +109,7 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(
         and(
+          eq(rentStep.org_id, orgId),
           sql`${rentStep.deleted_at} IS NULL`,
           ne(rentStep.status, "applied"),
           sql`${rentStep.effective_date} <= CURRENT_DATE`
@@ -115,7 +127,7 @@ export async function GET(req: Request) {
         entity_type: "escalation",
         entity_id: e.stepId,
         entity_name: `${e.contractCode} - ${(e.component || "base_rent").toUpperCase()}`,
-        action_label: "Apply Escalation (S-25)",
+        action_label: "Apply Escalation",
         action_href: `/escalations?stepId=${e.stepId}`,
         created_at: new Date().toISOString(),
         status: "open",
@@ -138,6 +150,7 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(
         and(
+          eq(rentStep.org_id, orgId),
           sql`${rentStep.deleted_at} IS NULL`,
           ne(rentStep.status, "applied"),
           sql`${rentStep.effective_date} > CURRENT_DATE`,
@@ -152,11 +165,11 @@ export async function GET(req: Request) {
         code: "AL-03",
         severity: "warning",
         title: "Contract Rent Step Escalation Due Soon",
-        description: `${(e.component || "Base rent").toUpperCase()} for ${e.contractCode} rises ${e.escalationValue || "5"}% on ${e.effectiveDate}. Issue 30-day tenant notice (AL-03T) and review calendar.`,
+        description: `${(e.component || "Base rent").toUpperCase()} for ${e.contractCode} rises ${e.escalationValue || "5"}% on ${e.effectiveDate}. Issue 30-day tenant notice and review calendar.`,
         entity_type: "escalation",
         entity_id: e.stepId,
         entity_name: `${e.contractCode} (${e.occupantName})`,
-        action_label: "Review S-25",
+        action_label: "Review Escalations",
         action_href: `/escalations?stepId=${e.stepId}`,
         created_at: new Date().toISOString(),
         status: "open",
@@ -174,6 +187,8 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(
         and(
+          eq(contract.org_id, orgId),
+          sql`${contract.deleted_at} IS NULL`,
           eq(contract.contract_status, "active"),
           eq(contract.approval_status, "draft")
         )
@@ -209,6 +224,8 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(
         and(
+          eq(contract.org_id, orgId),
+          sql`${contract.deleted_at} IS NULL`,
           eq(contract.contract_status, "active"),
           sql`${contract.end_date} > CURRENT_DATE`,
           sql`${contract.end_date} <= CURRENT_DATE + INTERVAL '90 days'`
@@ -226,7 +243,7 @@ export async function GET(req: Request) {
         entity_type: "contract",
         entity_id: c.id,
         entity_name: c.occupantName || c.code,
-        action_label: "Open Renewal (S-18)",
+        action_label: "Open Renewal",
         action_href: `/properties/rent-roll?contractId=${c.id}`,
         created_at: new Date().toISOString(),
         status: "open",
@@ -240,7 +257,7 @@ export async function GET(req: Request) {
     const unapprovedSeats = await db
       .select()
       .from(seatCounts)
-      .where(sql`${seatCounts.status} != 'approved'`);
+      .where(and(eq(seatCounts.org_id, orgId), sql`${seatCounts.status} != 'approved'`));
 
     unapprovedSeats.forEach((s) => {
       exceptions.push({
@@ -253,7 +270,7 @@ export async function GET(req: Request) {
         entity_type: "seat_count",
         entity_id: s.id,
         entity_name: `Period ${s.period}`,
-        action_label: "Approve Seats (S-32)",
+        action_label: "Approve Seats",
         action_href: "/operations/seat-counts",
         created_at: new Date().toISOString(),
         status: "open",
@@ -270,6 +287,7 @@ export async function GET(req: Request) {
       .from(occupant)
       .where(
         and(
+          eq(occupant.org_id, orgId),
           sql`${occupant.deleted_at} IS NULL`,
           or(sql`${occupant.gst_number} IS NULL`, sql`trim(${occupant.gst_number}) = ''`)
         )
@@ -294,8 +312,14 @@ export async function GET(req: Request) {
     });
 
     // C. Active Meters Missing Readings (AL-15)
-    const activeMeters = await db.select().from(meters).where(eq(meters.status, "active"));
-    const currentReadings = await db.select().from(meterReadings).where(eq(meterReadings.period, "Oct-2026"));
+    const activeMeters = await db
+      .select()
+      .from(meters)
+      .where(and(eq(meters.org_id, orgId), eq(meters.status, "active")));
+    const currentReadings = await db
+      .select()
+      .from(meterReadings)
+      .where(and(eq(meterReadings.org_id, orgId), eq(meterReadings.period, "Oct-2026")));
     const readMeterIds = new Set(currentReadings.map((r) => r.meter_id));
     const unreadMeters = activeMeters.filter((m) => !readMeterIds.has(m.id));
 
@@ -310,7 +334,7 @@ export async function GET(req: Request) {
         entity_type: "meter",
         entity_id: m.id,
         entity_name: m.meter_code,
-        action_label: "Log Reading (S-31)",
+        action_label: "Log Reading",
         action_href: "/operations/meters",
         created_at: new Date().toISOString(),
         status: "open",
@@ -333,6 +357,7 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
       .where(
         and(
+          eq(invoice.org_id, orgId),
           sql`CAST(${invoice.balance_due} AS NUMERIC) > 0`,
           sql`${invoice.due_date} < CURRENT_DATE - INTERVAL '30 days'`,
           sql`${invoice.status} != 'draft'`
@@ -364,6 +389,8 @@ export async function GET(req: Request) {
       .from(payment)
       .where(
         and(
+          eq(payment.org_id, orgId),
+          sql`${payment.deleted_at} IS NULL`,
           eq(payment.is_matched, false),
           sql`${payment.payment_date} < CURRENT_DATE - INTERVAL '7 days'`
         )
@@ -396,6 +423,7 @@ export async function GET(req: Request) {
       .from(depositTransactions)
       .where(
         and(
+          eq(depositTransactions.orgId, orgId),
           eq(depositTransactions.instrumentType, "bank_guarantee"),
           sql`${depositTransactions.validityDate} < CURRENT_DATE + INTERVAL '30 days'`
         )
@@ -423,9 +451,9 @@ export async function GET(req: Request) {
     // K-23 DATA QUALITY SCORE CALCULATION
     // Formula: Records with data_quality_status passed ÷ all records × 100%
     // -------------------------------------------------------------------------
-    const totalContractsCount = await db.$count(contract);
-    const totalOccupantsCount = await db.$count(occupant);
-    const totalInvoicesCount = await db.$count(invoice);
+    const totalContractsCount = await db.$count(contract, and(eq(contract.org_id, orgId), sql`${contract.deleted_at} IS NULL`));
+    const totalOccupantsCount = await db.$count(occupant, and(eq(occupant.org_id, orgId), sql`${occupant.deleted_at} IS NULL`));
+    const totalInvoicesCount = await db.$count(invoice, eq(invoice.org_id, orgId));
     const actualTotalRecords = totalContractsCount + totalOccupantsCount + totalInvoicesCount + activeMeters.length;
 
     const activeCriticalExceptions = exceptions.filter((e) => e.severity === "critical").length;

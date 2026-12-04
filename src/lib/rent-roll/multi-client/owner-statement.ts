@@ -1,13 +1,13 @@
 import { db } from "@/db";
+import { expenses } from "@/db/schema";
 import {
   client_account,
   management_mandate,
   billing_entity,
   invoice,
-  payment,
-  payment_allocation,
   occupant,
 } from "@/db/rent-roll-schema";
+import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 export interface OwnerStatementResult {
@@ -30,6 +30,8 @@ export interface OwnerStatementResult {
     rate_or_fixed: string;
     fee_amount_inr: number;
   };
+  mgmt_fee_percent: number;
+  gst_on_fee_inr: number;
   operating_expenses_inr: number;
   net_payable_to_owner_inr: number;
   invoices_summary: Array<{
@@ -127,43 +129,62 @@ export async function generateOwnerStatement(
     0
   );
 
-  // 5. Calculate management fee
+  // 5. Calculate management fee + 18% GST + live operating expenses
   let feeStructure = "percentage";
-  let feeRateStr = "10%";
+  let feePct = 4.0;
+  let feeRateStr = "4.0% of collections";
   let feeAmount = 0;
 
   if (mandate) {
     feeStructure = mandate.fee_structure;
     const pct = parseFloat(mandate.fee_percent || "0");
     const fixed = parseFloat(mandate.fee_fixed_inr || "0");
+    feePct = pct;
 
     if (feeStructure === "percentage") {
       feeRateStr = `${pct}% of collections`;
-      feeAmount = (grossCollections * pct) / 100;
+      feeAmount = Math.round((grossCollections * pct) / 100);
     } else if (feeStructure === "fixed") {
       feeRateStr = `₹${fixed.toLocaleString("en-IN")} fixed`;
-      feeAmount = fixed;
+      feeAmount = Math.round(fixed);
+      feePct = grossCollections > 0 ? Math.round((fixed / grossCollections) * 10000) / 100 : 0;
     } else if (feeStructure === "hybrid") {
       feeRateStr = `₹${fixed.toLocaleString("en-IN")} fixed + ${pct}% of collections`;
-      feeAmount = fixed + (grossCollections * pct) / 100;
+      feeAmount = Math.round(fixed + (grossCollections * pct) / 100);
     }
   } else {
-    // Default 10% management fee if not customized
-    feeAmount = (grossCollections * 10) / 100;
+    // Consistent institutional baseline: 4.0% of collections (F-20)
+    feeAmount = Math.round((grossCollections * 4.0) / 100);
   }
 
-  // Pass-through operating expenses
-  const operatingExpenses = Math.round(grossCollections * 0.05 * 100) / 100; // estimated 5% pass-through
-  const netPayable = Math.max(0, grossCollections - feeAmount - operatingExpenses);
+  const gstOnFee = Math.round(feeAmount * 0.18);
+
+  // Query real operating expenses for this organization/period (never fabricated percentage)
+  let operatingExpenses = 0;
+  try {
+    const expConds = [eq(expenses.orgId, orgId || client.org_id)];
+    if (periodStart) expConds.push(sql`${expenses.expenseDate} >= ${periodStart}`);
+    if (periodEnd) expConds.push(sql`${expenses.expenseDate} <= ${periodEnd}`);
+    const expRows = await db
+      .select({ totalAmount: expenses.totalAmount, amount: expenses.amount })
+      .from(expenses)
+      .where(and(...expConds));
+    operatingExpenses = Math.round(
+      expRows.reduce((s, e) => s + (parseFloat(String(e.totalAmount || e.amount || "0")) || 0), 0) * 100
+    ) / 100;
+  } catch {}
+
+  const todayIst = getTodayYmdIst();
+  const netPayable = Math.max(0, Math.round((grossCollections - feeAmount - gstOnFee - operatingExpenses) * 100) / 100);
 
   return {
     client_account_id: client.id,
     client_name: client.client_name,
     client_code: client.client_code,
     billing_entity: billingEntityInfo,
-    period_start: periodStart || "2026-01-01",
-    period_end: periodEnd || new Date().toISOString().split("T")[0],
-    statement_date: new Date().toISOString().split("T")[0],
+    period_start: periodStart || `${todayIst.slice(0, 7)}-01`,
+    period_end: periodEnd || todayIst,
+    statement_date: todayIst,
     gross_invoiced_inr: Math.round(grossInvoiced * 100) / 100,
     gross_collections_inr: Math.round(grossCollections * 100) / 100,
     management_fee: {
@@ -171,8 +192,10 @@ export async function generateOwnerStatement(
       rate_or_fixed: feeRateStr,
       fee_amount_inr: Math.round(feeAmount * 100) / 100,
     },
+    mgmt_fee_percent: feePct,
+    gst_on_fee_inr: gstOnFee,
     operating_expenses_inr: operatingExpenses,
-    net_payable_to_owner_inr: Math.round(netPayable * 100) / 100,
+    net_payable_to_owner_inr: netPayable,
     invoices_summary: invoicesList.map((inv) => ({
       invoice_number: inv.invoice_number,
       invoice_date: inv.invoice_date,

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { occupant, task } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   parseJsonMeta,
   resolvePortalOccupant,
@@ -10,6 +10,9 @@ import { eq, and, sql } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
     const requestedOccupantId = searchParams.get("occupant_id");
@@ -68,7 +71,7 @@ export async function GET(req: NextRequest) {
 
     const notificationPreferences = {
       email: true, // mandatory for invoices per spec
-      whatsapp: true,
+      whatsapp: occMeta.whatsapp_enabled !== false,
       sms: false,
     };
 
@@ -101,9 +104,17 @@ export async function GET(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
+    const { validateCsrf } = await import("@/lib/csrf");
+    const csrf = validateCsrf(req);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
+    }
     const auth = getAuthContext(req);
+    if (!auth.isAuthenticated) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const body = await req.json();
-    const { occupant_id, email, phone, requested_gstin_change } = body;
+    const { occupant_id, email, phone, requested_gstin_change, whatsapp_enabled } = body;
 
     if (!occupant_id) {
       return NextResponse.json({ error: "Occupant ID required" }, { status: 400 });
@@ -118,10 +129,17 @@ export async function PATCH(req: NextRequest) {
 
     const targetOrgId = resolved.occupant.org_id;
 
-    // Direct updates allowed for contact email and phone
+    // Direct updates allowed for contact email, phone, and WhatsApp notification toggle in source_row_id JSON
     const updateData: any = { updated_at: new Date() };
     if (email) updateData.email = email;
     if (phone) updateData.phone = phone;
+    if (typeof whatsapp_enabled === "boolean") {
+      const prevMeta = parseJsonMeta(resolved.occupant.source_row_id);
+      updateData.source_row_id = JSON.stringify({
+        ...prevMeta,
+        whatsapp_enabled,
+      });
+    }
 
     await db
       .update(occupant)

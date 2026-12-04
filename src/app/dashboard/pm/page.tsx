@@ -45,7 +45,8 @@ type TaskCategory =
   | "escalation_due"
   | "deposit_collection"
   | "document_expiry"
-  | "overdue_payment";
+  | "overdue_payment"
+  | "billing_dispute";
 
 interface TaskItem {
   id: string;
@@ -159,11 +160,12 @@ export default function PropertyManagerDashboardPage() {
     }
 
     try {
-      const [propsRes, contractsRes, regRes, escRes] = await Promise.all([
+      const [propsRes, contractsRes, regRes, escRes, dispRes] = await Promise.all([
         fetch("/api/rent-roll/properties", { headers: authHeaders }).catch(() => null),
         fetch("/api/contracts", { headers: authHeaders }).catch(() => null),
         fetch("/api/rent-roll/register?view=contracted", { headers: authHeaders }).catch(() => null),
         fetch("/api/escalations/calendar", { headers: authHeaders }).catch(() => null),
+        fetch("/api/collections/dispute", { headers: authHeaders }).catch(() => null),
       ]);
 
       let propsDataList: any[] = [];
@@ -340,7 +342,7 @@ export default function PropertyManagerDashboardPage() {
             id: `esc_${ev.id}`,
             stepId: ev.id,
             category: "escalation_due",
-            categoryLabel: daysLeft <= 0 ? "Overdue Escalation (AL-04)" : "Scheduled Escalation",
+            categoryLabel: daysLeft <= 0 ? "Overdue Escalation" : "Scheduled Escalation",
             priority: daysLeft <= 0 ? "HIGH" : daysLeft <= 30 ? "MEDIUM" : "LOW",
             title: `Rent Step-Up (+${ev.escalation_pct}%): ${ev.occupant_name}`,
             info: `${ev.charge_name} rises on ${formatDisplayDateInr(ev.effective_date)} (+₹${Number(ev.monthly_uplift_inr || 0).toLocaleString("en-IN")}/mo) under ${ev.contract_code}.`,
@@ -357,6 +359,42 @@ export default function PropertyManagerDashboardPage() {
             },
           });
         });
+
+      // 4. Open / Investigating Tenant Billing Disputes from /api/collections/dispute
+      if (dispRes && dispRes.ok) {
+        const dispJson = await dispRes.json().catch(() => ({}));
+        const rawDisputes = Array.isArray(dispJson.data)
+          ? dispJson.data
+          : Array.isArray(dispJson.disputes)
+            ? dispJson.disputes
+            : [];
+        rawDisputes
+          .filter((d: any) => d.dispute_status === "open" || d.dispute_status === "under_investigation")
+          .forEach((d: any) => {
+            const occName = d.occupant_name || "Corporate Tenant";
+            if (!matchesPmScopeFilter("", occName, "")) return;
+            generatedTasks.push({
+              id: `disp_${d.id}`,
+              category: "billing_dispute",
+              categoryLabel: "Billing Dispute",
+              priority: "HIGH",
+              title: `Billing Dispute ${d.dispute_code}: ${occName}`,
+              info: `${d.invoice_number || "Invoice"} — ${d.dispute_reason}`,
+              property: delegatedProp && delegatedProp !== "all" ? delegatedProp : "Managed Portfolio",
+              occupantSpace: `${occName} · ${d.invoice_number || "Tax Invoice"}`,
+              dueDate: d.created_at ? String(d.created_at).slice(0, 10) : todayIst,
+              dueStatus: "overdue",
+              financialDetail:
+                d.invoice_gross_total || d.gross_total
+                  ? `₹${Number(d.invoice_gross_total || d.gross_total).toLocaleString("en-IN")}`
+                  : undefined,
+              actions: {
+                primaryText: "Review & Resolve",
+                secondaryText: "Disputes Desk",
+              },
+            });
+          });
+      }
 
       setTasks(generatedTasks);
     } finally {
@@ -433,6 +471,10 @@ export default function PropertyManagerDashboardPage() {
         router.push(t.category === "deposit_collection" ? "/operate/payments" : "/operate/collections");
         return;
       }
+      if (t.category === "billing_dispute") {
+        router.push("/operate/disputes");
+        return;
+      }
       if (t.category === "document_expiry") {
         setTasks((prev) => prev.map((item) => (item.id === taskId ? { ...item, isCompleted: true } : item)));
         showFeedback(`Document compliance verified and renewed.`);
@@ -441,6 +483,10 @@ export default function PropertyManagerDashboardPage() {
     }
 
     if (actionType === "secondary") {
+      if (t.category === "billing_dispute") {
+        router.push("/operate/disputes");
+        return;
+      }
       if (t.actions.secondaryText === "Send Reminder") {
         setReminderTarget(t.occupantSpace);
         setReminderModalOpen(true);
@@ -729,7 +775,7 @@ export default function PropertyManagerDashboardPage() {
         </div>
       )}
 
-      {/* §2.6 Empty State Banner / Pre-Operational Banner */}
+      {/* Clean Empty State Banner / Pre-Operational Banner */}
       {tasks.length === 0 && (
         <div className="p-6 rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50 to-emerald-50 border border-amber-200/80 flex flex-col md:flex-row items-center justify-between gap-4 shadow-2xs">
           <div className="flex items-center gap-4">
@@ -739,7 +785,7 @@ export default function PropertyManagerDashboardPage() {
             <div>
               <div className="flex items-center gap-2">
                 <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded ${contractsCount === 0 ? "bg-amber-500 text-white" : "bg-amber-100 text-amber-800 border border-amber-200"}`}>
-                  {contractsCount === 0 ? "Pre-Operational · Setup Mode" : "§2.6 Clean Workspace"}
+                  {contractsCount === 0 ? "Pre-Operational · Setup Mode" : "Clean Workspace"}
                 </span>
                 <h3 className="text-sm font-bold text-slate-900">
                   {contractsCount === 0 ? "Property Setup in Progress · Awaiting Tenant Leases" : "Zero Pending PM Operational Tasks"}
@@ -758,7 +804,7 @@ export default function PropertyManagerDashboardPage() {
               className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Add First Lease (§S-21)</span>
+              <span>Add First Lease</span>
             </button>
             <Link
               href="/contracts"
@@ -767,6 +813,37 @@ export default function PropertyManagerDashboardPage() {
               View Leases Register
             </Link>
           </div>
+        </div>
+      )}
+
+      {/* Open Tenant Billing Disputes Alert Strip */}
+      {activeTasks.some((t) => t.category === "billing_dispute") && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-100 border border-rose-200 flex items-center justify-center text-rose-700 shrink-0">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-600 text-white">
+                  {activeTasks.filter((t) => t.category === "billing_dispute").length} Open Billing Dispute(s)
+                </span>
+                <span className="text-xs font-bold text-rose-950 truncate">
+                  {activeTasks.find((t) => t.category === "billing_dispute")?.title}
+                </span>
+              </div>
+              <p className="text-xs text-rose-800 mt-0.5 truncate">
+                {activeTasks.find((t) => t.category === "billing_dispute")?.info}
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/operate/disputes"
+            className="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold transition flex items-center gap-1.5 shrink-0 shadow-2xs self-start sm:self-auto"
+          >
+            <span>Review &amp; Resolve</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
         </div>
       )}
 
@@ -905,7 +982,7 @@ export default function PropertyManagerDashboardPage() {
                   onClick={() => setWizardOpen(true)}
                   className="px-3.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition cursor-pointer"
                 >
-                  + Create New Lease Contract (§S-21)
+                  + Create New Lease Contract
                 </button>
               </div>
             </div>
@@ -941,6 +1018,7 @@ export default function PropertyManagerDashboardPage() {
                     {t.category === "deposit_collection" && <DollarSign className="w-5 h-5" />}
                     {t.category === "document_expiry" && <FileCheck className="w-5 h-5" />}
                     {t.category === "overdue_payment" && <AlertTriangle className="w-5 h-5" />}
+                    {t.category === "billing_dispute" && <AlertCircle className="w-5 h-5" />}
                   </div>
 
                   <div className="space-y-1">

@@ -324,7 +324,7 @@ export default function PricingPlansPage() {
             <div className="p-5 border-b border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-white">
-                  {editingId ? "Edit Pricing Plan" : "Create Pricing Plan (S-15)"}
+                  {editingId ? "Edit Pricing Plan" : "Create Pricing Plan"}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">Define seat rates, inclusions, and extras</p>
               </div>

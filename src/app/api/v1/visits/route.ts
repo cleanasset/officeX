@@ -1,15 +1,28 @@
 import { NextResponse } from "next/server";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getVisits, createVisit } from "@/lib/visitor-compliance-store";
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (searchParams.get("orgId") || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
     const propertyId = searchParams.get("propertyId") || "";
     const status = searchParams.get("status") || "all";
     const visitorType = searchParams.get("visitorType") || "all";
     const search = searchParams.get("search") || "";
 
-    const data = getVisits({
+    const data = await getVisits(orgId, {
       propertyId: propertyId || undefined,
       status,
       visitorType,
@@ -24,6 +37,16 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (auth.role === "auditor") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
     const {
       visitorName,
@@ -62,7 +85,12 @@ export async function POST(req: Request) {
       );
     }
 
-    const result = createVisit({
+    const orgId = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+
+    const result = await createVisit(orgId, {
       visitorName,
       company,
       mobile,

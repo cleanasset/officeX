@@ -2,21 +2,28 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, space, building, property } from "@/db/schema";
 import { invoice } from "@/db/rent-roll-schema";
-import { getAuthContext } from "@/lib/rent-roll/auth-context";
+import { validateCsrfOrResponse } from "@/lib/csrf";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 export const revalidate = 0;
 
 export async function GET(req: Request) {
   try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
     const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || "Oct-2026";
     const centreName = "Cyber City Flex Hub (Tower B)";
     const rentRatePsf = 95;
     const camRatePsf = 18;
 
-    // 1. Fetch head lease contracts (direction = payable or contract_type = head_lease)
+    // 1. Fetch head lease contracts strictly scoped to auth.orgId
     let headLeasesList: any[] = [];
     try {
       headLeasesList = await db
@@ -33,6 +40,8 @@ export async function GET(req: Request) {
         .from(contract)
         .where(
           and(
+            auth.isSuperAdmin ? sql`1=1` : eq(contract.org_id, auth.orgId),
+            sql`${contract.deleted_at} IS NULL`,
             eq(contract.contract_type, "head_lease" as any),
             eq(contract.direction, "payable" as any)
           )
@@ -183,6 +192,16 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
     const { payable_id, payment_reference, paid_date } = body;
 

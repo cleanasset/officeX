@@ -114,7 +114,7 @@ export default function EscalationsCalendarPage() {
   const handleApplySingle = async (esc: EscalationItem) => {
     const isOverdue = esc.status === "overdue";
     const confirmPrompt = isOverdue
-      ? `[AL-04 Resolution] Apply OVERDUE ${esc.escalation_pct}% escalation for contract ${esc.contract_code} (${esc.occupant_name})?\n\nNew monthly rent will increase from ₹${esc.current_monthly_rent.toLocaleString("en-IN")} to ₹${esc.new_monthly_rent.toLocaleString("en-IN")}. Base contract charge rate will update immediately.`
+      ? `Apply OVERDUE ${esc.escalation_pct}% escalation for contract ${esc.contract_code} (${esc.occupant_name})?\n\nNew monthly rent will increase from ₹${esc.current_monthly_rent.toLocaleString("en-IN")} to ₹${esc.new_monthly_rent.toLocaleString("en-IN")}. Base contract charge rate will update immediately.`
       : `Apply scheduled ${esc.escalation_pct}% escalation for contract ${esc.contract_code} (${esc.occupant_name})?\n\nNew monthly rent will increase from ₹${esc.current_monthly_rent.toLocaleString("en-IN")} to ₹${esc.new_monthly_rent.toLocaleString("en-IN")}.`;
 
     if (!confirm(confirmPrompt)) return;
@@ -244,7 +244,7 @@ export default function EscalationsCalendarPage() {
             Rent Escalation Calendar & Rate Step Execution
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Apply contracted rent steps with Finance Checker approval, manage overdue notices (AL-04), and notify occupants 30 days prior (AL-03T).
+            Apply contracted rent steps with Finance Checker approval, manage overdue notices, and notify occupants 30 days prior.
           </p>
         </div>
 
@@ -257,7 +257,7 @@ export default function EscalationsCalendarPage() {
                 ? "bg-teal-50 border-teal-200 text-teal-800"
                 : "bg-slate-100 border-slate-200 text-slate-500"
             }`}
-            title="Auto-dispatch AL-03T notice to tenant portal 30 days prior"
+            title="Auto-dispatch escalation notice to tenant portal 30 days prior"
           >
             <Bell className="w-3.5 h-3.5" />
             <span>Notify occupants 30d before: {notifyTenantAuto ? "ON" : "OFF"}</span>
@@ -268,7 +268,7 @@ export default function EscalationsCalendarPage() {
               href="/operate/forecast"
               className="px-3.5 py-2 sm:px-4 sm:py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition border border-slate-200"
             >
-              12-Mo Forecast (S-51)
+              12-Mo Forecast
             </Link>
           )}
 
@@ -309,7 +309,7 @@ export default function EscalationsCalendarPage() {
             {dueCount}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
-            Triggering Alert AL-03
+            30-Day Due Notice Active
           </div>
         </div>
 
@@ -317,7 +317,7 @@ export default function EscalationsCalendarPage() {
           overdueCount > 0 ? "bg-rose-50/70 border-rose-200" : "bg-white border-slate-200/80"
         }`}>
           <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider block mb-1 text-slate-500">
-            Overdue Unapplied (AL-04)
+            Overdue Unapplied
           </span>
           <div className={`text-xl sm:text-2xl font-black ${overdueCount > 0 ? "text-rose-600" : "text-slate-900"}`}>
             {overdueCount}
@@ -400,7 +400,7 @@ export default function EscalationsCalendarPage() {
             >
               <option value="all">Due, Scheduled, Overdue, Applied</option>
               <option value="due">Due (&le;30 Days)</option>
-              <option value="overdue">Overdue (AL-04)</option>
+              <option value="overdue">Overdue Escalations</option>
               <option value="scheduled">Scheduled (&gt;30 Days)</option>
               <option value="applied">Applied</option>
             </select>
@@ -498,7 +498,7 @@ export default function EscalationsCalendarPage() {
                         : "bg-blue-50 text-blue-800 border border-blue-200"
                     }`}
                   >
-                    {isOverdue ? "Overdue (AL-04)" : isDue ? "Due (AL-03)" : esc.status}
+                    {isOverdue ? "Overdue" : isDue ? "Due" : esc.status}
                   </span>
                 </div>
 
@@ -531,7 +531,7 @@ export default function EscalationsCalendarPage() {
                     <button
                       onClick={() => setPreviewItem(esc)}
                       className="p-1.5 text-slate-500 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition"
-                      title="Preview AL-03T Notice"
+                      title="Preview Escalation Notice"
                     >
                       <Eye className="w-4 h-4" />
                     </button>
@@ -682,7 +682,7 @@ export default function EscalationsCalendarPage() {
                               : "bg-blue-50 text-blue-700"
                           }`}
                         >
-                          {isOverdue ? "Overdue (AL-04)" : isDue ? "Due (AL-03)" : esc.status}
+                          {isOverdue ? "Overdue" : isDue ? "Due" : esc.status}
                         </span>
                       </td>
                       <td className="py-3 px-4 text-center whitespace-nowrap">
@@ -690,7 +690,7 @@ export default function EscalationsCalendarPage() {
                           <button
                             onClick={() => setPreviewItem(esc)}
                             className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded transition"
-                            title="Preview AL-03T Tenant Notice"
+                            title="Preview Tenant Escalation Notice"
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
@@ -740,7 +740,7 @@ export default function EscalationsCalendarPage() {
               <div className="flex items-center gap-2">
                 <Bell className="w-4 h-4 text-[#0F8B7D]" />
                 <h3 className="font-bold text-sm text-slate-900">
-                  AL-03T &middot; Tenant 30-Day Escalation Notice
+                  Tenant 30-Day Escalation Notice
                 </h3>
               </div>
               <button onClick={() => setPreviewItem(null)} className="text-slate-400 hover:text-slate-700">✕</button>
@@ -748,7 +748,7 @@ export default function EscalationsCalendarPage() {
             <div className="p-5 space-y-4 text-xs text-slate-600">
               <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 font-mono text-slate-800 space-y-2">
                 <div className="text-[11px] text-slate-400 font-sans uppercase font-bold tracking-wider">
-                  Dispatched via Email & Tenant Portal (T-01/T-07)
+                  Dispatched via Email & Tenant Portal
                 </div>
                 <div className="font-sans text-sm font-semibold text-slate-900">
                   {previewItem.notice_template_al03t}
@@ -828,7 +828,7 @@ export default function EscalationsCalendarPage() {
 
               <div>
                 <label className="font-bold text-slate-700 block mb-1">
-                  Mandatory Audit Reason (§2.4 Compliance) *
+                  Mandatory Audit Reason *
                 </label>
                 <textarea
                   rows={3}

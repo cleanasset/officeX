@@ -2,13 +2,13 @@ import { NextResponse } from 'next/server';
 import { detectIdentifierType, maskIdentifier, normalizeIdentifier } from '@/lib/auth-utils';
 import { generateAndStoreOtp } from '@/lib/otp-store';
 import { sendOtpEmail } from '@/lib/email-service';
-import { supabase } from '@/lib/supabase';
+import { createEphemeralSupabaseClient } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
-import { checkRateLimit } from '@/lib/rate-limiter';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
 import { db } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { findSupabaseAuthUserByEmail } from '@/lib/auth-server';
+import { findSupabaseAuthUserByEmail, MASTER_ADMIN_EMAILS } from '@/lib/auth-server';
 
 export const revalidate = 0;
 
@@ -19,7 +19,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: csrf.error || 'CSRF validation failed.' }, { status: 403 });
     }
 
-    const ip = request.headers.get('x-forwarded-for')?.split(',')[0].trim() || '127.0.0.1';
+    const ip = getClientIp(request);
     const rl = checkRateLimit(`recover_req_ip_${ip}`, 15, 60);
     if (!rl.allowed) {
       return NextResponse.json(
@@ -49,6 +49,13 @@ export async function POST(request: Request) {
     const normalized = normalizeIdentifier(identifier);
     const masked = maskIdentifier(normalized);
 
+    if (MASTER_ADMIN_EMAILS.has(normalized.toLowerCase())) {
+      return NextResponse.json({
+        success: true,
+        message: 'If this email is eligible for self-service recovery, verification instructions have been sent.',
+      });
+    }
+
     let userExists = false;
     try {
       const [dbUser] = await db
@@ -68,13 +75,13 @@ export async function POST(request: Request) {
 
     // Never confirm email ownership or expose account existence before OTP verification
     if (userExists) {
-      const { code: otp, error: otpError } = generateAndStoreOtp(normalized);
+      const { code: otp, error: otpError } = generateAndStoreOtp(normalized, 'recover');
       if (otpError) {
         return NextResponse.json({ error: otpError }, { status: 429 });
       }
 
       try {
-        await supabase.auth.resetPasswordForEmail(normalized, {
+        await createEphemeralSupabaseClient().auth.resetPasswordForEmail(normalized, {
           redirectTo: `${process.env.NEXT_PUBLIC_APP_URL || 'https://www.officex.pro'}/login?reset=true`,
         });
       } catch (e) {
