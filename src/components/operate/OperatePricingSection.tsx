@@ -406,6 +406,18 @@ function OperatePricingInner({
       return;
     }
 
+    const authHeaders = getClientAuthHeaders();
+    const resolvedEmail = userEmail || authHeaders["x-user-email"] || "";
+    if (!resolvedEmail) {
+      showToast("Please sign in to your OfficeX account before making a payment.", "error");
+      setTimeout(() => {
+        if (typeof window !== "undefined") {
+          window.location.href = `/login?redirect=${encodeURIComponent(window.location.pathname)}`;
+        }
+      }, 900);
+      return;
+    }
+
     const billedAmount = billingCycle === "annual" ? plan.monthlyPrice * 12 : plan.monthlyPrice;
     setProcessingPlan(plan.planName);
 
@@ -414,6 +426,7 @@ function OperatePricingInner({
         amount: Math.round(billedAmount * 100), // convert to paise
         receipt: `SUB_${plan.productCode}_${Date.now()}`,
         description: `OfficeX ${plan.planName} (₹${plan.sqftRate}/sq.ft · ${billingCycle === "annual" ? "Annual" : "Monthly"})`,
+        prefillEmail: resolvedEmail,
         notes: {
           productCode: plan.productCode,
           planName: plan.planName,
@@ -464,8 +477,8 @@ function OperatePricingInner({
           }
         },
         onFailure: (err) => {
-          console.info("[Checkout] Payment cancelled or modal closed:", err);
-          showToast(err?.description || "Payment was cancelled.", "error");
+          console.info("[Checkout] Payment cancelled or failed:", err);
+          showToast(err?.description || err?.message || "Payment was cancelled.", "error");
           setProcessingPlan(null);
         },
       });

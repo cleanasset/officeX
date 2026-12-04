@@ -82,8 +82,11 @@ export async function initiateRazorpayPayment(
       });
 
       if (!orderRes.ok) {
-        const err = await orderRes.json();
-        throw new Error(err.error || "Failed to create payment order");
+        const err = await orderRes.json().catch(() => ({}));
+        if (orderRes.status === 401) {
+          throw new Error("Please sign in to your OfficeX account to continue payment.");
+        }
+        throw new Error(err.error || err.message || "Failed to create payment order");
       }
 
       orderData = await orderRes.json();
