@@ -21,6 +21,12 @@ export function validateCsrf(request: Request): { valid: boolean; error?: string
   const origin = request.headers.get('origin');
   const referer = request.headers.get('referer');
   const host = (request.headers.get('host') || '').trim().toLowerCase();
+  const forwardedHost = (request.headers.get('x-forwarded-host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const activeHost = forwardedHost || host;
+  const activeHostname = activeHost.split(':')[0];
 
   const allowedHostnames = new Set([
     'localhost',
@@ -31,10 +37,19 @@ export function validateCsrf(request: Request): { valid: boolean; error?: string
     'office-x-cleanassets-projects.vercel.app',
   ]);
 
-  const canonicalAppUrl = process.env.NEXT_PUBLIC_APP_URL;
-  if (canonicalAppUrl) {
+  const envUrls = [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.APP_URL,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+    process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : undefined,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : undefined,
+  ];
+  for (const envUrl of envUrls) {
+    if (!envUrl) continue;
     try {
-      allowedHostnames.add(new URL(canonicalAppUrl).hostname.toLowerCase());
+      allowedHostnames.add(new URL(envUrl).hostname.toLowerCase());
     } catch {}
   }
 
@@ -42,10 +57,24 @@ export function validateCsrf(request: Request): { valid: boolean; error?: string
     const parsed = new URL(urlStr);
     const parsedHost = parsed.host.toLowerCase();
     const parsedHostname = parsed.hostname.toLowerCase();
-    if (host && parsedHost === host && (allowedHostnames.has(parsedHostname) || parsedHostname.startsWith('localhost') || parsedHostname === '127.0.0.1')) {
+
+    if (
+      allowedHostnames.has(parsedHostname) ||
+      parsedHostname.startsWith('localhost') ||
+      parsedHostname === '127.0.0.1'
+    ) {
       return true;
     }
-    return allowedHostnames.has(parsedHostname);
+
+    // Allow same-origin requests on any deployed domain/preview (e.g. Vercel preview or custom domain)
+    if (
+      activeHost &&
+      (parsedHost === activeHost || parsedHost === host || parsedHostname === activeHostname)
+    ) {
+      return true;
+    }
+
+    return false;
   };
 
   if (origin) {
