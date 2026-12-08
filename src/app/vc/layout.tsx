@@ -72,16 +72,7 @@ export default function VisitorComplianceLayout({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedProperty, setSelectedProperty] = useState("Main Office");
   const [visitorGateOpen, setVisitorGateOpen] = useState(false);
-  const isCompliancePath = pathname?.startsWith("/vc/compliance");
-  const isVisitorPath =
-    pathname === "/vc/dashboard" ||
-    pathname?.startsWith("/vc/visitors") ||
-    pathname?.startsWith("/vc/badges");
-  const effectiveMode: "all" | "visitor" | "compliance" = isCompliancePath
-    ? "compliance"
-    : isVisitorPath
-      ? "visitor"
-      : "all";
+  const [moduleQuery, setModuleQuery] = useState("");
   const [currentTime, setCurrentTime] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [liveKpis, setLiveKpis] = useState<{
@@ -93,6 +84,37 @@ export default function VisitorComplianceLayout({
   const [liveAlerts, setLiveAlerts] = useState<any[]>([]);
   const [complianceSubActive, setComplianceSubActive] = useState<boolean | null>(null);
   const [visitorSubActive, setVisitorSubActive] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncModule = () => {
+      const m = (new URLSearchParams(window.location.search).get("module") || "").toLowerCase();
+      setModuleQuery(m);
+    };
+    syncModule();
+    window.addEventListener("popstate", syncModule);
+    return () => window.removeEventListener("popstate", syncModule);
+  }, [pathname]);
+
+  const isSettingsOrBilling = pathname === "/vc/settings" || pathname === "/vc/billing";
+  const isCompliancePath =
+    Boolean(pathname?.startsWith("/vc/compliance")) ||
+    (isSettingsOrBilling &&
+      (moduleQuery === "compliance" ||
+        (!moduleQuery && complianceSubActive === true && visitorSubActive === false)));
+  const isVisitorPath =
+    pathname === "/vc/dashboard" ||
+    Boolean(pathname?.startsWith("/vc/visitors")) ||
+    Boolean(pathname?.startsWith("/vc/badges")) ||
+    (isSettingsOrBilling &&
+      (moduleQuery === "visitor" ||
+        moduleQuery === "visitors" ||
+        (!moduleQuery && visitorSubActive === true && complianceSubActive === false)));
+  const effectiveMode: "all" | "visitor" | "compliance" = isCompliancePath
+    ? "compliance"
+    : isVisitorPath
+      ? "visitor"
+      : "all";
   const [orgPropertyCount, setOrgPropertyCount] = useState<number>(1);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [userProfile, setUserProfile] = useState<{
