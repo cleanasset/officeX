@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { CameraQrScanner } from "@/components/visitor/CameraQrScanner";
 import {
   LogOut,
   Search,
@@ -26,8 +27,6 @@ export default function VisitorCheckoutPage() {
   const [matchedVisit, setMatchedVisit] = useState<any>(null);
   const [checkoutResult, setCheckoutResult] = useState<any>(null);
   const [qrScanActive, setQrScanActive] = useState(false);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
 
   const lookupQuery = async (rawQ: string) => {
     if (!rawQ.trim()) return;
@@ -58,42 +57,12 @@ export default function VisitorCheckoutPage() {
   };
 
   const stopCamera = () => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
     setQrScanActive(false);
   };
 
-  const startQrScanner = async () => {
+  const startQrScanner = () => {
     setErrorMsg("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-      streamRef.current = stream;
-      setQrScanActive(true);
-      setTimeout(() => {
-        if (videoRef.current) videoRef.current.srcObject = stream;
-      }, 100);
-      const BarcodeDet = (window as any).BarcodeDetector;
-      if (BarcodeDet) {
-        const detector = new BarcodeDet({ formats: ["qr_code"] });
-        const timer = setInterval(async () => {
-          if (!videoRef.current || !streamRef.current) {
-            clearInterval(timer);
-            return;
-          }
-          try {
-            const codes = await detector.detect(videoRef.current);
-            if (codes.length > 0 && codes[0].rawValue) {
-              clearInterval(timer);
-              stopCamera();
-              setPassInput(codes[0].rawValue);
-              void lookupQuery(codes[0].rawValue);
-            }
-          } catch {}
-        }, 500);
-      }
-    } catch {
-      setErrorMsg("Camera scanner unavailable. Enter Pass # or Mobile manually.");
-    }
+    setQrScanActive(true);
   };
 
   useEffect(() => {
@@ -105,14 +74,15 @@ export default function VisitorCheckoutPage() {
         void lookupQuery(passParam);
       }
     }
-    return () => {
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-    };
   }, []);
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!passInput.trim() && !matchedVisit?.visitId) return;
+    if (!matchedVisit && passInput.trim()) {
+      await lookupQuery(passInput);
+      return;
+    }
     if (isManualOverride && !checkoutNotes.trim()) {
       setErrorMsg("Override reason is mandatory when performing a manual security checkout.");
       return;
@@ -219,15 +189,15 @@ export default function VisitorCheckoutPage() {
           </div>
 
           {qrScanActive && (
-            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                <span>Scan Exit QR Badge</span>
-                <button type="button" onClick={stopCamera} className="text-slate-500 hover:text-slate-900">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <video ref={videoRef} autoPlay playsInline className="w-full max-h-52 rounded-xl bg-slate-900 object-cover" />
-            </div>
+            <CameraQrScanner
+              title="Scan Exit QR Badge"
+              onDecoded={(raw) => {
+                setQrScanActive(false);
+                setPassInput(raw);
+                void lookupQuery(raw);
+              }}
+              onClose={() => setQrScanActive(false)}
+            />
           )}
 
           {matchedVisit && (

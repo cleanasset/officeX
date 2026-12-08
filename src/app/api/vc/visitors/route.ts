@@ -19,6 +19,7 @@ import {
   emitOverstayAlertsIfNeeded,
   findActiveWatchlistMatch,
   getOrgVcSettings,
+  getVisitorBuildingCapacity,
   isVisitorHostScopedRole,
   isWithinQuietHours,
   recordVcAuditLog,
@@ -401,6 +402,20 @@ export async function POST(req: NextRequest) {
     if (subErr) return subErr;
 
     const settings = await getOrgVcSettings(orgId);
+    if (propertyId && String(propertyId).trim() !== "") {
+      const capacity = await getVisitorBuildingCapacity(orgId, auth.isSuperAdmin, settings);
+      if (capacity.hasExplicitSelection && !capacity.activatedPropertyIds.includes(String(propertyId))) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: "VISITOR_BUILDING_NOT_ACTIVATED",
+            message:
+              "Selected building is not activated under your Visitor Management plan. Activate it from your building quota first.",
+          },
+          { status: 403 }
+        );
+      }
+    }
 
     if (strictValidation) {
       const missingFields: string[] = [];
@@ -796,6 +811,12 @@ export async function POST(req: NextRequest) {
         },
         `You are invited to ${propertyName} to meet ${hostName?.trim() || "your host"}. Present pass ${passNumber} at reception.`
       );
+      const publicOrigin =
+        process.env.NEXT_PUBLIC_APP_URL ||
+        (req.nextUrl?.origin && !req.nextUrl.origin.includes("null") ? req.nextUrl.origin : "");
+      const passLink = publicOrigin
+        ? `${publicOrigin}/pass/${encodeURIComponent(qrToken)}`
+        : undefined;
       void sendVisitorNotificationEmail({
         to: email.trim(),
         subject: `Your Digital Visitor Pass: ${passNumber} (${propertyName})`,
@@ -803,9 +824,12 @@ export async function POST(req: NextRequest) {
         bodyText: inviteText,
         visitorName: name.trim(),
         passNumber,
+        qrToken,
         hostName: hostName?.trim() || "Host",
         zone: `${floor} (${zoneId})`,
         visitWindow: `${startDate.toLocaleString("en-IN")} – ${endDate.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`,
+        ctaUrl: passLink,
+        ctaLabel: "Open Digital QR Pass",
       });
     }
 

@@ -275,10 +275,19 @@ export async function POST(req: NextRequest) {
         });
         const curSettings = await getOrgVcSettings(targetOrgId);
         const prevLicensed = Number((curSettings.approvalRules as any)?.licensed_property_count || 0);
+        const prevVisitorLicensed = Number((curSettings.approvalRules as any)?.visitor_licensed_building_count || 0);
+        const upperCode = String(productCode || "").toUpperCase();
+        const isVisitorProduct = ["VISITOR", "VC", "CAFM"].includes(upperCode);
         await upsertOrgVcSettings(targetOrgId, {
           approvalRules: {
             ...curSettings.approvalRules,
             licensed_property_count: Math.max(prevLicensed, propertyCount),
+            ...(isVisitorProduct
+              ? {
+                  visitor_licensed_building_count: Math.max(prevVisitorLicensed, propertyCount),
+                  visitor_unlimited_buildings: upperCode === "CAFM",
+                }
+              : {}),
             unlimited_test_coupon: appliedCouponCode === "OFFICEX001" || productCode === "CAFM",
             unit_price_inr: COMPLIANCE_PRICE_PER_PROPERTY_INR,
           } as any,

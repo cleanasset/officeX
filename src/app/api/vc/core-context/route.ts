@@ -18,9 +18,11 @@ import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import {
   canRoleManageVisitorSettings,
   getOrgVcSettings,
+  getVisitorBuildingCapacity,
   recordVcAuditLog,
   requireVisitorSubscription,
   resolveVisitorOrgId,
+  upsertOrgVcSettings,
 } from "@/lib/vc-visitor-helpers";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
@@ -193,11 +195,15 @@ export async function GET(req: NextRequest) {
       spacesByBuilding.set(s.buildingId, list);
     }
 
-    const properties = rawProperties.map((p) => {
+    const capacity = await getVisitorBuildingCapacity(orgId, auth.isSuperAdmin, settings);
+    const activatedSet = new Set(capacity.activatedPropertyIds);
+
+    const allPortfolioProperties = rawProperties.map((p) => {
       const pBuildings = buildingsByProperty.get(p.id) || [];
       const pSpaces = pBuildings.flatMap((b) => spacesByBuilding.get(b.id) || []);
       return {
         ...p,
+        activatedForVisitor: capacity.hasExplicitSelection ? activatedSet.has(p.id) : false,
         buildings: pBuildings,
         floors: Array.from(
           new Set(
@@ -209,10 +215,24 @@ export async function GET(req: NextRequest) {
       };
     });
 
+    const properties = capacity.hasExplicitSelection
+      ? allPortfolioProperties.filter((p) => activatedSet.has(p.id))
+      : [];
+    const needsBuildingSelection = !capacity.hasExplicitSelection && allPortfolioProperties.length > 0;
+    const usedBuildings = properties.length;
+
     return NextResponse.json({
       success: true,
       data: {
         properties,
+        allPortfolioProperties,
+        visitorQuota: {
+          licensedBuildings: capacity.licensedBuildings,
+          usedBuildings,
+          remainingBuildings: capacity.unlimited ? 99 : Math.max(0, capacity.licensedBuildings - usedBuildings),
+          unlimited: capacity.unlimited,
+          needsBuildingSelection,
+        },
         tenants: rawOccupants,
         hosts: orgHosts,
         vendors: coreVendors,
@@ -254,6 +274,21 @@ export async function POST(req: NextRequest) {
 
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
+
+    const curSettings = await getOrgVcSettings(orgId);
+    const capacity = await getVisitorBuildingCapacity(orgId, auth.isSuperAdmin, curSettings);
+    if (!capacity.unlimited && capacity.activatedPropertyIds.length >= capacity.licensedBuildings) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "VISITOR_BUILDING_LIMIT_REACHED",
+          licensedBuildings: capacity.licensedBuildings,
+          usedBuildings: capacity.activatedPropertyIds.length,
+          message: `Building limit reached (${capacity.activatedPropertyIds.length}/${capacity.licensedBuildings} active). Upgrade your Visitor plan slots in Billing to add more buildings.`,
+        },
+        { status: 403 }
+      );
+    }
 
     const propertyName = String(body.propertyName || body.buildingName || "").trim();
     if (!propertyName) {
@@ -300,10 +335,18 @@ export async function POST(req: NextRequest) {
       })
       .returning();
 
+    const nextActivatedIds = Array.from(new Set([...capacity.activatedPropertyIds, createdProperty.id]));
+    await upsertOrgVcSettings(orgId, {
+      approvalRules: {
+        ...curSettings.approvalRules,
+        visitor_property_ids: nextActivatedIds,
+      },
+    });
+
     await recordVcAuditLog({
       orgId,
       actorEmail: auth.userEmail,
-      action: `Added building "${createdProperty.property_name}" (${createdProperty.property_code}) to shared OfficeX Core via Visitor Management`,
+      action: `Added & activated building "${createdProperty.property_name}" (${createdProperty.property_code}) for Visitor Management (${nextActivatedIds.length}/${capacity.unlimited ? "unlimited" : capacity.licensedBuildings})`,
       entityType: "property",
       entityId: createdProperty.id,
       severity: "info",
@@ -311,13 +354,14 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      message: `Building "${createdProperty.property_name}" added`,
+      message: `Building "${createdProperty.property_name}" added and activated`,
       data: {
         id: createdProperty.id,
         propertyName: createdProperty.property_name,
         propertyCode: createdProperty.property_code,
         city: createdProperty.city,
         address: createdProperty.address,
+        activatedForVisitor: true,
         buildings: [
           {
             id: createdBuilding.id,
@@ -333,6 +377,102 @@ export async function POST(req: NextRequest) {
     console.error("POST /api/vc/core-context error:", err);
     return NextResponse.json(
       { success: false, message: err?.message || "Failed to add building" },
+      { status: 500 }
+    );
+  }
+}
+
+// PATCH /api/vc/core-context — Explicitly choose which Core buildings are activated for Visitor Management (within paid building quota)
+export async function PATCH(req: NextRequest) {
+  try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (!canRoleManageVisitorSettings(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const body = await req.json();
+    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    if (!orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
+
+    const requestedIds: string[] = Array.isArray(body.propertyIds)
+      ? Array.from(new Set(body.propertyIds.map((v: any) => String(v).trim()).filter(Boolean)))
+      : [];
+
+    if (requestedIds.length === 0) {
+      return NextResponse.json(
+        { success: false, message: "Select at least 1 building to activate for Visitor Management." },
+        { status: 400 }
+      );
+    }
+
+    const orgProps = await db
+      .select({ id: property.id, propertyName: property.property_name })
+      .from(property)
+      .where(and(eq(property.org_id, orgId), isNull(property.deleted_at)));
+    const validIdSet = new Set(orgProps.map((p) => p.id));
+    const verifiedIds = requestedIds.filter((id) => validIdSet.has(id));
+
+    if (verifiedIds.length !== requestedIds.length) {
+      return NextResponse.json(
+        { success: false, message: "One or more selected buildings do not belong to your organization." },
+        { status: 400 }
+      );
+    }
+
+    const curSettings = await getOrgVcSettings(orgId);
+    const capacity = await getVisitorBuildingCapacity(orgId, auth.isSuperAdmin, curSettings);
+    if (!capacity.unlimited && verifiedIds.length > capacity.licensedBuildings) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "VISITOR_BUILDING_LIMIT_REACHED",
+          licensedBuildings: capacity.licensedBuildings,
+          requestedCount: verifiedIds.length,
+          message: `Your Visitor plan covers ${capacity.licensedBuildings} active building(s). You selected ${verifiedIds.length}. Upgrade building slots in Billing or reduce selection.`,
+        },
+        { status: 403 }
+      );
+    }
+
+    await upsertOrgVcSettings(orgId, {
+      approvalRules: {
+        ...curSettings.approvalRules,
+        visitor_property_ids: verifiedIds,
+      },
+    });
+
+    await recordVcAuditLog({
+      orgId,
+      actorEmail: auth.userEmail,
+      action: `Updated active Visitor buildings: ${verifiedIds.length}/${capacity.unlimited ? "unlimited" : capacity.licensedBuildings} active`,
+      entityType: "settings",
+      before: { visitor_property_ids: capacity.activatedPropertyIds },
+      after: { visitor_property_ids: verifiedIds },
+      severity: "info",
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: `Activated ${verifiedIds.length} building(s) for Visitor Management.`,
+      data: {
+        activatedPropertyIds: verifiedIds,
+        licensedBuildings: capacity.licensedBuildings,
+      },
+    });
+  } catch (err: any) {
+    console.error("PATCH /api/vc/core-context error:", err);
+    return NextResponse.json(
+      { success: false, message: err?.message || "Failed to update active buildings" },
       { status: 500 }
     );
   }

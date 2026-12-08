@@ -2,6 +2,7 @@
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { VisitorPropertyPicker, useVisitorCoreContext } from "@/components/visitor/VisitorCoreContext";
+import { QrCodeImage, downloadQrPng } from "@/components/visitor/QrCodeImage";
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
@@ -18,6 +19,8 @@ import {
   AlertCircle,
   Loader2,
   Repeat,
+  Download,
+  Link as LinkIcon,
 } from "lucide-react";
 
 const VISITOR_TYPE_VALUE_MAP: Record<string, string> = {
@@ -699,11 +702,11 @@ export default function VisitorPreRegistrationPage() {
             </div>
 
             <div className="flex justify-center py-2">
-              <div className="w-36 h-36 bg-white p-2.5 rounded-2xl flex items-center justify-center">
-                <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(createdPass.qrToken || createdPass.passNumber)}`}
+              <div className="w-36 h-36 bg-white p-2.5 rounded-2xl flex items-center justify-center border border-slate-200">
+                <QrCodeImage
+                  value={createdPass.qrToken || createdPass.passNumber}
+                  size={180}
                   alt="Visitor QR Pass"
-                  className="w-full h-full object-contain"
                 />
               </div>
             </div>
@@ -727,6 +730,35 @@ export default function VisitorPreRegistrationPage() {
           </div>
 
           <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() =>
+                void downloadQrPng(
+                  createdPass.qrToken || createdPass.passNumber,
+                  `officex-pass-${createdPass.passNumber}.png`
+                )
+              }
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold border border-slate-300 flex items-center gap-2 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#0D7B6C]" />
+              <span>Download QR PNG</span>
+            </button>
+
+            {createdPass.qrToken && (
+              <button
+                type="button"
+                onClick={() => {
+                  const url = `${window.location.origin}/pass/${encodeURIComponent(createdPass.qrToken)}`;
+                  navigator.clipboard.writeText(url);
+                  alert(`Guest Pass Link copied!\n\n${url}\n\nYour guest can open this link on WhatsApp without logging in.`);
+                }}
+                className="px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0D7B6C] text-xs font-bold border border-teal-200 flex items-center gap-2 cursor-pointer"
+              >
+                <LinkIcon className="w-4 h-4" />
+                <span>Copy Guest Pass Link</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {

@@ -99,19 +99,27 @@ export async function POST(req: NextRequest) {
         .returning();
 
       // Persist licensed property count & coupon bypass metadata in vc_settings
+      const canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase();
       const curSettings = await getOrgVcSettings(resolvedOrgId);
       const prevLicensed = Number((curSettings.approvalRules as any)?.licensed_property_count || 0);
+      const prevVisitorLicensed = Number((curSettings.approvalRules as any)?.visitor_licensed_building_count || 0);
+      const isVisitorProduct = ["VISITOR", "VC", "CAFM"].includes(canonicalProduct);
       await upsertOrgVcSettings(resolvedOrgId, {
         approvalRules: {
           ...curSettings.approvalRules,
           licensed_property_count: Math.max(prevLicensed, propertyCount),
+          ...(isVisitorProduct
+            ? {
+                visitor_licensed_building_count: Math.max(prevVisitorLicensed, propertyCount),
+                visitor_unlimited_buildings: canonicalProduct === "CAFM",
+              }
+            : {}),
           unlimited_test_coupon: verifiedCouponCode === "OFFICEX001",
           unit_price_inr: unitPrice,
         } as any,
       });
 
       // Mirror active entitlement into `entitlements` + `officex_user_subscriptions` so all status checks stay synced
-      const canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase();
       try {
         const existingEnt = await db
           .select({ id: entitlements.id })

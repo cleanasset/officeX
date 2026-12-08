@@ -12,6 +12,7 @@ import {
 import { CountryPhoneInput } from "@/components/ui/CountryPhoneInput";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { getVisitorEntitlements, VisitorEntitlements } from "@/lib/vc-entitlements";
+import { QrCodeImage } from "@/components/visitor/QrCodeImage";
 
 interface VisitorManagementConsoleProps {
   portalRole?: "tenant" | "security" | "fm" | "admin";
@@ -1906,8 +1907,9 @@ export default function VisitorManagementConsole({
               {/* Dynamic Optical QR Code */}
               <div className="my-4 p-3 bg-slate-50 border border-slate-200 rounded-2xl inline-block">
                 <div className="w-36 h-36 bg-white border border-slate-300 rounded-xl flex items-center justify-center font-mono text-[10px] text-slate-500 flex-col gap-1 p-2 mx-auto shadow-inner relative overflow-hidden">
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(selectedVisitForBadge.qrToken || selectedVisitForBadge.passId || selectedVisitForBadge.id)}`}
+                  <QrCodeImage
+                    value={String(selectedVisitForBadge.qrToken || selectedVisitForBadge.passId || selectedVisitForBadge.id)}
+                    size={160}
                     alt="Visitor QR Token"
                     className="w-28 h-28 object-contain"
                   />

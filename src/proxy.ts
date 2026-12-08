@@ -57,6 +57,7 @@ const PUBLIC_EXACT_PATHS = new Set([
 
 const PUBLIC_PATH_PREFIXES = [
   '/public/',
+  '/pass/',
   '/marketplace',
   '/coworking-space',
   '/managed-office',
@@ -73,6 +74,7 @@ const PUBLIC_PATH_PREFIXES = [
 // ─── Public API routes ──────────────────────────────────────────────────────
 const PUBLIC_API_PREFIXES = [
   '/api/auth/',
+  '/api/vc/pass/',
   '/api/marketplace/listings',
   '/api/marketplace/detect-location',
   '/api/marketplace/enquiries',

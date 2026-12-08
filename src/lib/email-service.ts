@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
+import QRCode from "qrcode";
 
 export interface SendOtpOptions {
   to: string;
@@ -1267,6 +1268,7 @@ export async function sendVisitorNotificationEmail(params: {
   headline: string;
   bodyText: string;
   passNumber?: string;
+  qrToken?: string;
   visitorName?: string;
   hostName?: string;
   zone?: string;
@@ -1280,6 +1282,22 @@ export async function sendVisitorNotificationEmail(params: {
     return { success: true, simulated: true };
   }
 
+  let qrAttachment: { filename: string; content: Buffer; cid: string } | null = null;
+  if (params.qrToken) {
+    try {
+      const qrBuf = await QRCode.toBuffer(params.qrToken, {
+        width: 220,
+        margin: 1,
+        color: { dark: "#0f172a", light: "#ffffff" },
+      });
+      qrAttachment = {
+        filename: `visitor-pass-${params.passNumber || "qr"}.png`,
+        content: qrBuf,
+        cid: "visitorqr@officex",
+      };
+    } catch {}
+  }
+
   const html = `
 <!DOCTYPE html>
 <html>
@@ -1291,6 +1309,14 @@ export async function sendVisitorNotificationEmail(params: {
     </div>
     <div style="padding:24px 28px;">
       <p style="font-size:13px;color:#334155;line-height:1.6;margin:0 0 16px 0;">${params.bodyText}</p>
+      ${
+        qrAttachment
+          ? `<div style="text-align:center;margin:0 0 18px 0;padding:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
+               <img src="cid:visitorqr@officex" alt="Visitor QR Pass" width="160" height="160" style="display:block;margin:0 auto 8px auto;border-radius:8px;background:#ffffff;padding:6px;" />
+               <div style="font-size:11px;color:#0D7B6C;font-weight:700;">Present this QR at the Security / Reception Gate</div>
+             </div>`
+          : ""
+      }
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:18px;font-size:12px;">
         ${params.visitorName ? `<div><strong>Visitor:</strong> ${params.visitorName}</div>` : ""}
         ${params.passNumber ? `<div><strong>Pass #:</strong> ${params.passNumber}</div>` : ""}
@@ -1298,7 +1324,7 @@ export async function sendVisitorNotificationEmail(params: {
         ${params.zone ? `<div><strong>Zone:</strong> ${params.zone}</div>` : ""}
         ${params.visitWindow ? `<div><strong>Window:</strong> ${params.visitWindow}</div>` : ""}
       </div>
-      ${params.ctaUrl ? `<a href="${params.ctaUrl}" style="display:inline-block;background:#0F8B7D;color:#ffffff;padding:12px 24px;border-radius:10px;font-size:13px;font-weight:700;text-decoration:none;">${params.ctaLabel || "Open Visitor Console"}</a>` : ""}
+      ${params.ctaUrl ? `<a href="${params.ctaUrl}" style="display:inline-block;background:#0F8B7D;color:#ffffff;padding:12px 24px;border-radius:10px;font-size:13px;font-weight:700;text-decoration:none;">${params.ctaLabel || "Open Digital Pass"}</a>` : ""}
     </div>
   </div>
 </body>
@@ -1310,7 +1336,8 @@ export async function sendVisitorNotificationEmail(params: {
       to: params.to,
       subject: params.subject,
       html,
-      text: `${params.headline}\n\n${params.bodyText}`,
+      text: `${params.headline}\n\n${params.bodyText}${params.ctaUrl ? `\n\nDigital Pass Link: ${params.ctaUrl}` : ""}`,
+      ...(qrAttachment ? { attachments: [qrAttachment] } : {}),
     });
     return { success: true, messageId: info.messageId };
   } catch (error: unknown) {

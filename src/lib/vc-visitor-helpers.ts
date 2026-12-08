@@ -35,6 +35,9 @@ export interface VcApprovalRulesConfig {
   late_arrival_minutes: number;
   overstay_grace_minutes: number;
   block_duplicate_visits: boolean;
+  visitor_property_ids?: string[];
+  visitor_licensed_building_count?: number;
+  visitor_unlimited_buildings?: boolean;
 }
 
 export const DEFAULT_VC_APPROVAL_RULES: VcApprovalRulesConfig = {
@@ -827,6 +830,76 @@ export async function requireVisitorSubscription(
     );
   }
   return null;
+}
+
+export async function getVisitorBuildingCapacity(
+  orgId: string,
+  isSuperAdmin?: boolean,
+  resolvedSettings?: VcSettingsResolved
+): Promise<{
+  licensedBuildings: number;
+  unlimited: boolean;
+  hasExplicitSelection: boolean;
+  activatedPropertyIds: string[];
+}> {
+  const settings = resolvedSettings || (await getOrgVcSettings(orgId));
+  const rules = (settings.approvalRules || {}) as Record<string, any>;
+  const hasExplicitSelection = Array.isArray(rules.visitor_property_ids);
+  const activatedPropertyIds: string[] = hasExplicitSelection
+    ? Array.from(
+        new Set<string>(
+          rules.visitor_property_ids
+            .map((id: any): string => String(id).trim())
+            .filter((v: string) => Boolean(v))
+        )
+      )
+    : [];
+
+  let licensedBuildings = Number(rules.visitor_licensed_building_count || 0);
+  if (!licensedBuildings || Number.isNaN(licensedBuildings)) {
+    licensedBuildings = Number(rules.licensed_property_count || 0);
+  }
+  let hasCafm = Boolean(rules.visitor_unlimited_buildings);
+
+  try {
+    const now = new Date();
+    const [subs, ents] = await Promise.all([
+      db
+        .select({ planName: vcSubscriptions.planName, endsAt: vcSubscriptions.endsAt })
+        .from(vcSubscriptions)
+        .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")))
+        .orderBy(desc(vcSubscriptions.createdAt)),
+      db
+        .select({ productCode: entitlements.productCode, validUntil: entitlements.validUntil })
+        .from(entitlements)
+        .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active"))),
+    ]);
+
+    for (const e of ents) {
+      if (e.validUntil && new Date(e.validUntil) < now) continue;
+      if (String(e.productCode || "").toUpperCase() === "CAFM") {
+        hasCafm = true;
+      }
+    }
+
+    if (!licensedBuildings || licensedBuildings <= 0) {
+      for (const s of subs) {
+        if (s.endsAt && new Date(s.endsAt) < now) continue;
+        if (getVisitorEntitlements(s.planName).tier === "cafm") hasCafm = true;
+        const m = String(s.planName || "").match(/\((\d+)\s*(?:building|property|properties)/i);
+        if (m) {
+          licensedBuildings = Math.max(licensedBuildings, Number(m[1]) || 1);
+        }
+      }
+    }
+  } catch {}
+
+  return {
+    licensedBuildings: Math.max(1, licensedBuildings || 1),
+    unlimited: Boolean(isSuperAdmin || hasCafm),
+    hasExplicitSelection,
+    activatedPropertyIds,
+  };
 }
 
 export async function recordVcAuditLog(params: {

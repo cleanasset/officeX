@@ -2,6 +2,7 @@
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { VisitorPropertyPicker, useVisitorCoreContext } from "@/components/visitor/VisitorCoreContext";
+import { QrCodeImage, downloadQrPng } from "@/components/visitor/QrCodeImage";
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
@@ -13,6 +14,7 @@ import {
   Sparkles,
   AlertCircle,
   Loader2,
+  Download,
 } from "lucide-react";
 
 export default function WalkInRegistrationPage() {
@@ -352,14 +354,18 @@ export default function WalkInRegistrationPage() {
             Approval Status: {approvalStatus.replace("_", " ")}
           </div>
           {qrToken && (
-            <div className="flex justify-center py-1">
-              <div className="w-32 h-32 bg-white p-2 rounded-2xl">
-                <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(qrToken)}`}
-                  alt="Walk-In QR Pass"
-                  className="w-full h-full object-contain"
-                />
+            <div className="flex flex-col items-center gap-2 py-1">
+              <div className="w-32 h-32 bg-white p-2 rounded-2xl border border-slate-200">
+                <QrCodeImage value={qrToken} size={160} alt="Walk-In QR Pass" />
               </div>
+              <button
+                type="button"
+                onClick={() => void downloadQrPng(qrToken, `officex-walkin-${passNumber}.png`)}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold border border-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#0D7B6C]" />
+                <span>Download QR PNG</span>
+              </button>
             </div>
           )}
           <p className="text-xs text-slate-500 max-w-sm mx-auto">

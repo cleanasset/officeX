@@ -4,12 +4,15 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { QrCodeImage, downloadQrPng } from "@/components/visitor/QrCodeImage";
 import {
   Printer,
   QrCode,
   Smartphone,
   Search,
   Loader2,
+  Download,
+  Link as LinkIcon,
 } from "lucide-react";
 
 function BadgePassContent() {
@@ -103,7 +106,14 @@ function BadgePassContent() {
     window.print();
   };
 
-  const whatsappText = `*OFFICEX DIGITAL ACCESS PASS*\nGuest: ${visitorName} (${company})\nPass #: ${passNumber}\nHost: ${hostName}\nZone: ${zone}\nValid: ${validWindow}`;
+  const publicPassUrl =
+    typeof window !== "undefined" && qrToken && qrToken !== "PASS-PREVIEW"
+      ? `${window.location.origin}/pass/${encodeURIComponent(qrToken)}`
+      : "";
+
+  const whatsappText = `*OFFICEX DIGITAL ACCESS PASS*\nGuest: ${visitorName} (${company})\nPass #: ${passNumber}\nHost: ${hostName}\nZone: ${zone}\nValid: ${validWindow}${
+    publicPassUrl ? `\nOpen QR Pass: ${publicPassUrl}` : ""
+  }`;
 
   return (
     <div className="max-w-3xl mx-auto space-y-6 animate-fadeIn">
@@ -121,7 +131,28 @@ function BadgePassContent() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {publicPassUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(publicPassUrl);
+                alert("Guest pass link copied! Share directly with visitor (no login needed).");
+              }}
+              className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <LinkIcon className="w-4 h-4 text-[#0D7B6C]" />
+              <span>Copy Pass Link</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void downloadQrPng(qrToken || passNumber, `officex-pass-${passNumber}.png`)}
+            className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-[#0D7B6C]" />
+            <span>Download QR</span>
+          </button>
           <a
             href={`https://api.whatsapp.com/send?text=${encodeURIComponent(whatsappText)}`}
             target="_blank"
@@ -134,7 +165,7 @@ function BadgePassContent() {
           <button
             type="button"
             onClick={handlePrint}
-            className="px-4 py-2 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-xs"
+            className="px-4 py-2 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-xs cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             <span>Print Pass</span>
@@ -223,11 +254,7 @@ function BadgePassContent() {
             <div className="flex justify-center py-1">
               <div className="w-36 h-36 bg-white p-2.5 rounded-2xl flex items-center justify-center border border-slate-200 shadow-sm">
                 {qrToken ? (
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(qrToken)}`}
-                    alt="Visitor QR Pass"
-                    className="w-full h-full object-contain"
-                  />
+                  <QrCodeImage value={qrToken} size={180} alt="Visitor QR Pass" />
                 ) : (
                   <QrCode className="w-full h-full text-slate-950" />
                 )}

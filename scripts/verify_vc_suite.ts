@@ -32,7 +32,8 @@ import { ensureTenantOrgRecord, getDeterministicOrgId } from "../src/lib/rent-ro
 import { signSessionToken } from "../src/lib/auth-server";
 import { getVisitorEntitlements, getComplianceEntitlements } from "../src/lib/vc-entitlements";
 import { GET as getVcDashboard } from "../src/app/api/vc/dashboard/route";
-import { GET as getVcCoreContext, POST as postVcCoreContext } from "../src/app/api/vc/core-context/route";
+import { GET as getVcCoreContext, POST as postVcCoreContext, PATCH as patchVcCoreContext } from "../src/app/api/vc/core-context/route";
+import { GET as getPublicPass } from "../src/app/api/vc/pass/[token]/route";
 import { POST as createVisitor, GET as getVisitors, PATCH as patchVisitor } from "../src/app/api/vc/visitors/route";
 import { GET as verifyVisitor } from "../src/app/api/vc/visitors/verify/route";
 import { POST as checkinVisitor } from "../src/app/api/vc/visitors/check-in/route";
@@ -1663,6 +1664,60 @@ async function runTests() {
   assert(
     v1Reg.status === 200 && v1Appr.status === 200 && v1In.status === 200 && v1Out.status === 200,
     "SEC-12 REST: /api/v1/visitors -> approve -> checkin -> checkout works end-to-end"
+  );
+
+  // BILL-QUOTA-01 & 02: Strict Visitor Building Limit & Explicit Activation Enforcement
+  const overQuotaAddRes = await postVcCoreContext(
+    mkReq("http://localhost/api/vc/core-context", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, propertyName: "Unauthorized Excess Tower", city: "Delhi" }),
+    })
+  );
+  const overQuotaAddJson = await overQuotaAddRes.json();
+  const overQuotaPatchRes = await patchVcCoreContext(
+    mkReq("http://localhost/api/vc/core-context", {
+      method: "PATCH",
+      body: JSON.stringify({ orgId: testOrgId, propertyIds: [vcProp.id, addBldgJson.data.id] }),
+    })
+  );
+  const overQuotaPatchJson = await overQuotaPatchRes.json();
+  assert(
+    overQuotaAddRes.status === 403 &&
+      overQuotaAddJson.code === "VISITOR_BUILDING_LIMIT_REACHED" &&
+      overQuotaPatchRes.status === 403 &&
+      overQuotaPatchJson.code === "VISITOR_BUILDING_LIMIT_REACHED",
+    "BILL-QUOTA-01: Visitor subscription enforces paid building count on Add & Activate"
+  );
+
+  const unactivatedVisitRes = await createVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        name: "Unactivated Building Guest",
+        mobile: "+91 90000 99999",
+        propertyId: vcProp.id,
+        hostName: "Priya Host",
+      }),
+    })
+  );
+  const unactivatedVisitJson = await unactivatedVisitRes.json();
+  assert(
+    unactivatedVisitRes.status === 403 && unactivatedVisitJson.code === "VISITOR_BUILDING_NOT_ACTIVATED",
+    "BILL-QUOTA-02: Visitor registration blocked on unactivated Core building"
+  );
+
+  // PASS-PUBLIC-01: Zero-login Public Digital Pass endpoint resolves exact qrToken
+  const pubPassRes = await getPublicPass(
+    new BaseNextRequest(`http://localhost/api/vc/pass/${encodeURIComponent(v1RegJson.data.qrToken)}`),
+    { params: Promise.resolve({ token: v1RegJson.data.qrToken }) }
+  );
+  const pubPassJson = await pubPassRes.json();
+  assert(
+    pubPassRes.status === 200 &&
+      pubPassJson.data?.passNumber === v1RegJson.data.passNumber &&
+      pubPassJson.data?.visitorName === "REST v1 Integrator",
+    "PASS-PUBLIC-01: Zero-login /api/vc/pass/[token] returns exact QR pass without auth cookie"
   );
   } finally {
     const visitRows = await db.select({ id: vcVisits.id }).from(vcVisits).where(eq(vcVisits.orgId, testOrgId)).catch(() => []);

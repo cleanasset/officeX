@@ -1,6 +1,7 @@
 "use client";
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { CameraQrScanner } from "@/components/visitor/CameraQrScanner";
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -89,39 +90,10 @@ export default function ReceptionCheckInPage() {
     setWebcamActive(false);
   };
 
-  const startQrScanner = async () => {
+  const startQrScanner = () => {
     setErrorMsg("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-      streamRef.current = stream;
-      setQrScanActive(true);
-      setWebcamActive(false);
-      setTimeout(() => {
-        if (videoRef.current) videoRef.current.srcObject = stream;
-      }, 100);
-
-      const BarcodeDet = (window as any).BarcodeDetector;
-      if (BarcodeDet) {
-        const detector = new BarcodeDet({ formats: ["qr_code"] });
-        const pollTimer = setInterval(async () => {
-          if (!videoRef.current || !streamRef.current) {
-            clearInterval(pollTimer);
-            return;
-          }
-          try {
-            const codes = await detector.detect(videoRef.current);
-            if (codes.length > 0 && codes[0].rawValue) {
-              clearInterval(pollTimer);
-              stopCamera();
-              setPassQuery(codes[0].rawValue);
-              void runVerifyLookup(codes[0].rawValue);
-            }
-          } catch {}
-        }, 500);
-      }
-    } catch {
-      setErrorMsg("Camera unavailable or blocked by browser permissions. Enter Pass # or Mobile manually.");
-    }
+    stopCamera();
+    setQrScanActive(true);
   };
 
   const startPhotoCamera = async () => {
@@ -261,24 +233,34 @@ export default function ReceptionCheckInPage() {
           </button>
         </form>
 
-        {(qrScanActive || webcamActive) && (
+        {qrScanActive && (
+          <CameraQrScanner
+            title="Point Camera at Visitor QR Pass"
+            onDecoded={(raw) => {
+              setQrScanActive(false);
+              setPassQuery(raw);
+              void runVerifyLookup(raw);
+            }}
+            onClose={() => setQrScanActive(false)}
+          />
+        )}
+
+        {webcamActive && (
           <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
             <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-              <span>{qrScanActive ? "Point camera at Visitor QR Pass" : "Live Reception Photo Capture"}</span>
+              <span>Live Reception Photo Capture</span>
               <button type="button" onClick={stopCamera} className="text-slate-500 hover:text-slate-900">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <video ref={videoRef} autoPlay playsInline className="w-full max-h-56 rounded-xl bg-slate-900 object-cover" />
-            {webcamActive && (
-              <button
-                type="button"
-                onClick={captureSnapshot}
-                className="px-4 py-2 rounded-xl bg-[#0D7B6C] text-white text-xs font-bold"
-              >
-                Capture Photo Snapshot
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={captureSnapshot}
+              className="px-4 py-2 rounded-xl bg-[#0D7B6C] text-white text-xs font-bold"
+            >
+              Capture Photo Snapshot
+            </button>
           </div>
         )}
 

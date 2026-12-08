@@ -141,10 +141,18 @@ export async function POST(req: NextRequest) {
 
     const curSettings = await getOrgVcSettings(resolvedOrgId);
     const prevLicensed = Number((curSettings.approvalRules as any)?.licensed_property_count || 0);
+    const prevVisitorLicensed = Number((curSettings.approvalRules as any)?.visitor_licensed_building_count || 0);
+    const isVisitorProduct = ["VISITOR", "VC", "CAFM"].includes(canonicalProduct);
     await upsertOrgVcSettings(resolvedOrgId, {
       approvalRules: {
         ...curSettings.approvalRules,
         licensed_property_count: prevLicensed + propertyCount,
+        ...(isVisitorProduct
+          ? {
+              visitor_licensed_building_count: prevVisitorLicensed + propertyCount,
+              visitor_unlimited_buildings: canonicalProduct === "CAFM",
+            }
+          : {}),
         unit_price_inr: unitPriceInr,
       } as any,
     });
