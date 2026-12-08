@@ -315,7 +315,7 @@ export default function TenantPortalLayout({
 
   if (!checkingSubscription && accessRestricted) {
     return (
-      <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6 font-sans">
         <div className="w-full max-w-md bg-white rounded-3xl p-7 sm:p-8 shadow-2xl border border-slate-200 text-center space-y-5">
           <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center mx-auto">
             <Lock size={28} />
@@ -361,7 +361,7 @@ export default function TenantPortalLayout({
       "Commercial Property";
 
     return (
-      <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6 font-sans">
         <div className="w-full max-w-lg bg-white rounded-3xl p-7 sm:p-9 shadow-2xl border border-slate-200 text-center space-y-5 animate-in fade-in zoom-in-95 duration-200">
           <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto shadow-sm">
             <Lock size={30} />
@@ -426,9 +426,9 @@ export default function TenantPortalLayout({
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-900 flex">
       {/* 1. Left Sidebar for Desktop (Width 256px) */}
-      <aside className="hidden md:flex flex-col w-64 bg-slate-900 border-r border-slate-800 text-white fixed inset-y-0 left-0 z-40 shadow-xl">
+      <aside className="hidden md:flex flex-col w-64 bg-white border-r border-slate-200 text-slate-900 fixed inset-y-0 left-0 z-40 shadow-xs">
         {/* Brand & Logo Header */}
-        <div className="px-4 py-3.5 border-b border-slate-800 shrink-0">
+        <div className="px-4 py-3.5 border-b border-slate-200 shrink-0">
           <Link href="/portal" className="flex items-center gap-2.5 group min-w-0">
             {brandLogo ? (
               <img 
@@ -448,31 +448,31 @@ export default function TenantPortalLayout({
             )}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="font-black text-sm tracking-tight text-white truncate">
+                <span className="font-black text-sm tracking-tight text-slate-900 truncate">
                   {brandName ? brandName.toUpperCase() : "OFFICEX"}
                 </span>
-                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 shrink-0">
+                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-teal-50 text-[#0D7B6C] border border-teal-200 shrink-0">
                   TENANT
                 </span>
               </div>
-              <p className="text-[10px] text-slate-400 font-medium truncate">Self-Service Lease Portal</p>
+              <p className="text-[10px] text-slate-500 font-medium truncate">Self-Service Lease Portal</p>
             </div>
           </Link>
         </div>
 
         {/* Compact Active Occupant & Space Strip */}
-        <div className="px-3.5 py-2.5 mx-3 mt-3 mb-2 rounded-xl bg-slate-800/75 border border-slate-700/60 space-y-1 shrink-0">
+        <div className="px-3.5 py-2.5 mx-3 mt-3 mb-2 rounded-xl bg-slate-50 border border-slate-200 space-y-1 shrink-0">
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-black text-white truncate" title={tenantDisplayName}>
+            <p className="text-xs font-black text-slate-900 truncate" title={tenantDisplayName}>
               {tenantDisplayName}
             </p>
-            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="Active Lease" />
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="Active Lease" />
           </div>
-          <p className="text-[11px] text-indigo-300 font-semibold truncate" title={assignedSpaceName}>
+          <p className="text-[11px] text-[#0D7B6C] font-semibold truncate" title={assignedSpaceName}>
             {assignedSpaceName}
           </p>
           {primaryContract?.chargeable_area_sqft && (
-            <p className="text-[10px] text-slate-400">
+            <p className="text-[10px] text-slate-500">
               {Number(primaryContract.chargeable_area_sqft).toLocaleString("en-IN")} sq.ft. · Commercial
             </p>
           )}
@@ -490,8 +490,8 @@ export default function TenantPortalLayout({
                 href={dynamicHref}
                 className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all ${
                   isActive
-                    ? "bg-indigo-600 text-white shadow-md font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-800/70"
+                    ? "bg-[#0D7B6C] text-white shadow-xs font-black"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -499,7 +499,7 @@ export default function TenantPortalLayout({
                   <span className="truncate">{link.label}</span>
                 </div>
                 {link.badge && (
-                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${link.badgeColor || "bg-slate-800 text-slate-300"}`}>
+                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${link.badgeColor || "bg-slate-100 text-slate-700"}`}>
                     {link.badge}
                   </span>
                 )}
@@ -509,22 +509,22 @@ export default function TenantPortalLayout({
         </nav>
 
         {/* User Footer Strip */}
-        <div className="px-3 py-3 border-t border-slate-800/90 shrink-0">
-          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+        <div className="px-3 py-3 border-t border-slate-200 shrink-0">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
             <Link
               href={`/portal/profile${currentOccupant?.id ? `?occupant_id=${encodeURIComponent(currentOccupant.id)}` : ""}`}
-              className="flex items-center gap-2 truncate hover:text-white transition-colors min-w-0"
+              className="flex items-center gap-2 truncate hover:text-slate-900 transition-colors min-w-0"
               title="Profile & Contacts"
             >
-              <div className="w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
+              <div className="w-6 h-6 rounded-full bg-[#0D7B6C] text-white flex items-center justify-center font-bold text-[10px] shrink-0">
                 {tenantDisplayName.charAt(0).toUpperCase()}
               </div>
-              <span className="truncate font-semibold text-slate-300">{tenantDisplayName}</span>
+              <span className="truncate font-semibold text-slate-700">{tenantDisplayName}</span>
             </Link>
             <button
               type="button"
               onClick={() => exitDashboardToOfficeX(pathname)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 hover:text-rose-200 font-bold text-[11px] transition-colors shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition-colors shrink-0 cursor-pointer border border-rose-200"
               title="Exit Dashboard (stay signed in to OfficeX)"
             >
               <LogOut size={12} />
@@ -651,8 +651,8 @@ export default function TenantPortalLayout({
 
         {/* Mobile Navigation Drawer */}
         {mobileMenuOpen && (
-          <div className="md:hidden border-b border-slate-200 bg-slate-900 text-white p-4 space-y-3 animate-in fade-in slide-in-from-top duration-150 z-30">
-            <div className="flex items-center gap-3 pb-3 border-b border-slate-800">
+          <div className="md:hidden border-b border-slate-200 bg-white text-slate-900 p-4 space-y-3 animate-in fade-in slide-in-from-top duration-150 z-30 shadow-md">
+            <div className="flex items-center gap-3 pb-3 border-b border-slate-200">
               <Image 
                 src="/logo-removebg-preview.png" 
                 alt="OfficeX Logo" 
@@ -662,8 +662,8 @@ export default function TenantPortalLayout({
                 style={{ width: "auto", height: "26px" }}
               />
               <div className="min-w-0">
-                <p className="text-xs font-bold text-white truncate">{tenantDisplayName}</p>
-                <p className="text-[10px] text-slate-400 truncate">{assignedSpaceName}</p>
+                <p className="text-xs font-bold text-slate-900 truncate">{tenantDisplayName}</p>
+                <p className="text-[10px] text-slate-500 truncate">{assignedSpaceName}</p>
               </div>
             </div>
             <div className="grid grid-cols-1 gap-1">
@@ -677,7 +677,7 @@ export default function TenantPortalLayout({
                     href={dynamicHref}
                     onClick={() => setMobileMenuOpen(false)}
                     className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold ${
-                      isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"
+                      isActive ? "bg-[#0D7B6C] text-white" : "text-slate-700 hover:bg-slate-100"
                     }`}
                   >
                     <div className="flex items-center gap-2.5">
@@ -685,21 +685,21 @@ export default function TenantPortalLayout({
                       <span>{link.label}</span>
                     </div>
                     {link.badge && (
-                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-slate-800 text-indigo-300">
+                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
                         {link.badge}
                       </span>
                     )}
                   </Link>
                 );
               })}
-              <div className="pt-2 mt-2 border-t border-slate-800 grid grid-cols-1 gap-1.5">
+              <div className="pt-2 mt-2 border-t border-slate-200 grid grid-cols-1 gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
                     exitDashboardToOfficeX(pathname);
                   }}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-rose-400 hover:bg-rose-950/50 text-left cursor-pointer"
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 text-left cursor-pointer"
                 >
                   <LogOut size={15} />
                   <span>Exit Dashboard</span>

@@ -90,12 +90,12 @@ export default function MarketingHeader({
     },
     {
       prefix: "/visitor-compliance",
-      label: "Visitor & Compliance",
+      label: "Commercial Operations",
       overviewHref: "/visitor-compliance",
       featuresHref: "/visitor-compliance",
       pricingHref: "/visitor-compliance/pricing",
-      consoleLabel: "Operations Console",
-      consoleHref: "/vc/dashboard",
+      consoleLabel: "Operations Workspace",
+      consoleHref: "/operate",
     },
   ];
 

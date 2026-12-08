@@ -9,9 +9,12 @@ import {
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
-  canRoleManageWatchlistOrSettings,
+  canRoleManageWatchlist,
+  canRoleWriteVisitors,
   getOrgVcSettings,
   recordVcAuditLog,
+  recordVcNotification,
+  requireVisitorSubscription,
   resolveVisitorOrgId,
   upsertOrgVcSettings,
 } from "@/lib/vc-visitor-helpers";
@@ -35,6 +38,8 @@ export async function GET(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
     const propertyId = searchParams.get("propertyId");
 
     const settings = await getOrgVcSettings(orgId);
@@ -85,6 +90,7 @@ export async function GET(req: NextRequest) {
         .select({
           visitId: vcAccessEvents.visitId,
           result: vcAccessEvents.result,
+          accessPoint: vcAccessEvents.accessPoint,
           timestamp: vcAccessEvents.timestamp,
         })
         .from(vcAccessEvents)
@@ -100,20 +106,22 @@ export async function GET(req: NextRequest) {
         if (ev.visitId && !rollcallMap.has(ev.visitId)) {
           rollcallMap.set(ev.visitId, {
             status: ev.result.toLowerCase(),
+            markedBy: ev.accessPoint || null,
             timestamp: ev.timestamp,
-          });
+          } as any);
         }
       }
     }
 
     const nowMs = Date.now();
     const occupants = filteredOccupants.map((occ) => {
-      const rc = rollcallMap.get(occ.visitId);
+      const rc: any = rollcallMap.get(occ.visitId);
       const isOverstay = nowMs > new Date(occ.visitEnd).getTime() + overstayGraceMs;
       return {
         ...occ,
         isOverstay,
         evacuationStatus: rc?.status || "inside", // "safe" | "missing" | "inside"
+        evacuationMarkedBy: rc?.markedBy || null,
         evacuationUpdatedAt: rc?.timestamp || null,
       };
     });
@@ -161,17 +169,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!canRoleManageWatchlistOrSettings(auth.role)) {
+    const body = await req.json();
+    const { active, visitId, evacuationStatus, assemblyPoint = "Assembly Point A", incidentNote } = body;
+
+    // Toggling building emergency alarm is restricted to security/property/admin roles;
+    // marking occupants Safe/Missing during active drill allows receptionists too.
+    if (typeof active === "boolean") {
+      if (!canRoleManageWatchlist(auth.role)) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+    } else if (!canRoleWriteVisitors(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const body = await req.json();
     const orgId = resolveVisitorOrgId(auth, body.orgId);
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
-
-    const { active, visitId, evacuationStatus, assemblyPoint = "Assembly Point A" } = body;
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
 
     // 1. Toggle emergency alarm mode if `active` boolean passed
     if (typeof active === "boolean") {
@@ -190,7 +206,29 @@ export async function POST(req: NextRequest) {
         action: active
           ? "EMERGENCY EVACUATION DECLARED: Roll-call mode activated"
           : "Emergency evacuation stood down; normal access resumed",
+        entityType: "emergency",
         severity: active ? "critical" : "info",
+      });
+
+      await recordVcNotification({
+        orgId,
+        alertType: "visitor_emergency",
+        title: active ? "CRITICAL: Building Emergency Evacuation Activated" : "Emergency Evacuation Stood Down",
+        message: active
+          ? `Emergency mode activated by ${auth.userEmail || auth.role}. Open Emergency Roll Call to account for all visitors.`
+          : `Emergency stand-down issued by ${auth.userEmail || auth.role}.`,
+        entityType: "emergency",
+        severity: active ? "critical" : "info",
+      });
+    }
+
+    if (incidentNote && String(incidentNote).trim()) {
+      await recordVcAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        action: `Emergency Incident Summary Logged (WF-V04): ${String(incidentNote).trim()}`,
+        entityType: "emergency_incident",
+        severity: "critical",
       });
     }
 
@@ -214,10 +252,11 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, message: "Visit not found" }, { status: 404 });
       }
 
+      const actorStamp = `${assemblyPoint} • Marked by ${auth.userEmail || auth.role}`;
       await db.insert(vcAccessEvents).values({
         visitId: visit.id,
         visitorId: visit.visitorId,
-        accessPoint: assemblyPoint,
+        accessPoint: actorStamp,
         direction: "rollcall",
         sourceSystem: "emergency_rollcall",
         result: normalized,
@@ -226,7 +265,9 @@ export async function POST(req: NextRequest) {
       await recordVcAuditLog({
         orgId,
         actorEmail: auth.userEmail,
-        action: `Emergency Roll Call updated visit ${visitId} -> ${normalized.toUpperCase()} at ${assemblyPoint}`,
+        action: `Emergency Roll Call updated visit ${visitId} -> ${normalized.toUpperCase()} (${actorStamp})`,
+        entityType: "visit",
+        entityId: visitId,
         severity: normalized === "missing" ? "critical" : "info",
       });
     }

@@ -47,6 +47,7 @@ import {
   User,
 } from "lucide-react";
 import ComplianceSubscriptionGateway from "@/components/compliance/ComplianceSubscriptionGateway";
+import SubscriptionGateModal from "@/components/visitor/SubscriptionGateModal";
 
 interface NavItem {
   name: string;
@@ -70,14 +71,17 @@ export default function VisitorComplianceLayout({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedProperty, setSelectedProperty] = useState("Main Office");
-  const [activeMode, setActiveMode] = useState<"all" | "visitor" | "compliance">("all");
+  const [visitorGateOpen, setVisitorGateOpen] = useState(false);
   const isCompliancePath = pathname?.startsWith("/vc/compliance");
-  const isVisitorPath = pathname?.startsWith("/vc/visitors") || pathname?.startsWith("/vc/badges");
+  const isVisitorPath =
+    pathname === "/vc/dashboard" ||
+    pathname?.startsWith("/vc/visitors") ||
+    pathname?.startsWith("/vc/badges");
   const effectiveMode: "all" | "visitor" | "compliance" = isCompliancePath
     ? "compliance"
     : isVisitorPath
       ? "visitor"
-      : activeMode;
+      : "all";
   const [currentTime, setCurrentTime] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [liveKpis, setLiveKpis] = useState<{
@@ -88,6 +92,7 @@ export default function VisitorComplianceLayout({
   }>({ insideCount: 0, pendingApprovals: 0, complianceScore: 0, emergencyActive: false });
   const [liveAlerts, setLiveAlerts] = useState<any[]>([]);
   const [complianceSubActive, setComplianceSubActive] = useState<boolean | null>(null);
+  const [visitorSubActive, setVisitorSubActive] = useState<boolean | null>(null);
   const [orgPropertyCount, setOrgPropertyCount] = useState<number>(1);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [userProfile, setUserProfile] = useState<{
@@ -97,9 +102,7 @@ export default function VisitorComplianceLayout({
   }>({ name: "Account", email: "", role: "Workspace Member" });
   const profileRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
-  const isLightShell = Boolean(
-    isCompliancePath || pathname?.startsWith("/vc/billing") || pathname?.startsWith("/vc/settings")
-  );
+  const isLightShell = true;
 
   const loadSubscriptionState = async () => {
     try {
@@ -110,12 +113,17 @@ export default function VisitorComplianceLayout({
       ]);
       if (subRes.ok) {
         const subJson = await subRes.json();
-        const active = Boolean(
+        const cActive = Boolean(
           subJson?.subscribed && subJson?.complianceEntitlements?.tier !== "none"
         );
-        setComplianceSubActive(active);
+        const vActive = Boolean(
+          subJson?.subscribed && subJson?.visitorEntitlements?.tier !== "none"
+        );
+        setComplianceSubActive(cActive);
+        setVisitorSubActive(vActive);
       } else {
         setComplianceSubActive(false);
+        setVisitorSubActive(false);
       }
       if (propRes.ok) {
         const propJson = await propRes.json();
@@ -129,6 +137,7 @@ export default function VisitorComplianceLayout({
       }
     } catch {
       setComplianceSubActive(false);
+      setVisitorSubActive(false);
     }
   };
 
@@ -247,7 +256,7 @@ export default function VisitorComplianceLayout({
           href: "/vc/dashboard",
           icon: LayoutDashboard,
           badge: "Live",
-          badgeColor: "bg-emerald-500/20 text-emerald-400",
+          badgeColor: "bg-emerald-50 text-emerald-700 border border-emerald-200",
         },
       ],
     },
@@ -259,7 +268,7 @@ export default function VisitorComplianceLayout({
           href: "/vc/visitors/live",
           icon: Users,
           badge: liveKpis.insideCount > 0 ? `${liveKpis.insideCount} Inside` : undefined,
-          badgeColor: "bg-blue-500/20 text-blue-400",
+          badgeColor: "bg-teal-50 text-[#0D7B6C] border border-teal-200",
         },
         {
           name: "Pre-Register Visitor",
@@ -271,7 +280,7 @@ export default function VisitorComplianceLayout({
           href: "/vc/visitors/approvals",
           icon: CheckCircle,
           badge: liveKpis.pendingApprovals > 0 ? `${liveKpis.pendingApprovals} Pending` : undefined,
-          badgeColor: "bg-amber-500/20 text-amber-400",
+          badgeColor: "bg-amber-50 text-amber-700 border border-amber-200",
         },
         {
           name: "Reception Check-In",
@@ -294,6 +303,11 @@ export default function VisitorComplianceLayout({
           icon: History,
         },
         {
+          name: "Gate & Access Events",
+          href: "/vc/visitors/access-events",
+          icon: Activity,
+        },
+        {
           name: "Contractors & Vendors",
           href: "/vc/visitors/contractor",
           icon: HardHat,
@@ -308,7 +322,7 @@ export default function VisitorComplianceLayout({
           href: "/vc/visitors/emergency",
           icon: Flame,
           badge: "Live",
-          badgeColor: "bg-rose-500/20 text-rose-400",
+          badgeColor: "bg-rose-50 text-rose-700 border border-rose-200",
         },
         {
           name: "Security Watchlist",
@@ -404,33 +418,43 @@ export default function VisitorComplianceLayout({
       items: [
         {
           name: "Settings & Workflows",
-          href: "/vc/settings",
+          href: isVisitorPath
+            ? "/vc/settings?module=visitor"
+            : isCompliancePath
+              ? "/vc/settings?module=compliance"
+              : "/vc/settings",
           icon: Settings,
         },
         {
           name: "Plan & Billing",
-          href: "/vc/billing",
+          href: isVisitorPath
+            ? "/vc/billing?module=visitor"
+            : isCompliancePath
+              ? "/vc/billing?module=compliance"
+              : "/vc/billing",
           icon: CreditCard,
-          badge: complianceSubActive ? "Active" : "Subscribe",
-          badgeColor: complianceSubActive
-            ? isLightShell
-              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-              : "bg-emerald-500/20 text-emerald-400"
-            : isLightShell
-              ? "bg-amber-50 text-amber-700 border border-amber-200"
-              : "bg-amber-500/20 text-amber-300",
+          badge: (isVisitorPath ? visitorSubActive : isCompliancePath ? complianceSubActive : visitorSubActive && complianceSubActive)
+            ? "Active"
+            : "Subscribe",
+          badgeColor: (isVisitorPath ? visitorSubActive : isCompliancePath ? complianceSubActive : visitorSubActive && complianceSubActive)
+            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+            : "bg-amber-50 text-amber-700 border border-amber-200",
         },
       ],
     },
   ];
 
+  const isComplianceChecking = Boolean(
+    isCompliancePath && pathname !== "/vc/compliance" && complianceSubActive === null
+  );
   const isComplianceLockedRoute = Boolean(
     isCompliancePath && pathname !== "/vc/compliance" && complianceSubActive === false
   );
+  const isVisitorChecking = Boolean(isVisitorPath && visitorSubActive === null);
+  const isVisitorLockedRoute = Boolean(isVisitorPath && visitorSubActive === false);
 
   const filteredSections = navigationSections.filter((section) => {
     if (effectiveMode === "visitor") {
-      if (isVisitorPath && section.title === "Core Overview") return false;
       return section.title !== "Compliance & EHS";
     }
     if (effectiveMode === "compliance") {
@@ -443,13 +467,13 @@ export default function VisitorComplianceLayout({
   const brandHref = isCompliancePath
     ? "/vc/compliance"
     : isVisitorPath
-      ? "/vc/visitors"
+      ? "/vc/dashboard"
       : "/vc/dashboard";
   const brandProductLabel = isCompliancePath
     ? "STATUTORY COMPLIANCE"
     : isVisitorPath
       ? "VISITOR FLOW"
-      : "VISITOR & COMPLIANCE";
+      : "OPERATIONS PORTAL";
 
   return (
     <div
@@ -500,7 +524,7 @@ export default function VisitorComplianceLayout({
               />
               <span className="h-4 w-px bg-slate-200 hidden sm:block mx-0.5" />
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-[#0D7B6C] border border-teal-200">
-                Compliance
+                {isCompliancePath ? "Compliance" : isVisitorPath ? "Visitor Management" : "Operations Portal"}
               </span>
             </Link>
           ) : (
@@ -533,86 +557,31 @@ export default function VisitorComplianceLayout({
           )}
         </div>
 
-        {/* Center: Mode Switcher ONLY on unified /vc/dashboard */}
-        {!isCompliancePath && !isVisitorPath ? (
-          <div className={`hidden md:flex items-center p-1 rounded-xl border shadow-inner ${isLightShell ? "bg-slate-100 border-slate-200" : "bg-slate-950 border-slate-800"}`}>
-            <button
-              type="button"
-              onClick={() => setActiveMode("all")}
-              className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                activeMode === "all"
-                  ? isLightShell ? "bg-white text-slate-900 shadow-sm" : "bg-slate-800 text-white shadow-sm"
-                  : "text-slate-500 hover:text-slate-900"
-              }`}
-            >
-              All-In-One
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveMode("visitor")}
-              className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                activeMode === "visitor"
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                  : "text-slate-500 hover:text-slate-900"
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>Visitor Flow</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveMode("compliance")}
-              className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                activeMode === "compliance"
-                  ? "bg-[#0D7B6C] text-white shadow-md shadow-emerald-600/30"
-                  : "text-slate-500 hover:text-slate-900"
-              }`}
-            >
-              <FileCheck2 className="w-3.5 h-3.5" />
-              <span>Compliance Radar</span>
-            </button>
-          </div>
-        ) : !isLightShell ? (
-          <div className="hidden md:flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-bold bg-slate-900/90 border-slate-800 text-slate-200">
-            {isCompliancePath ? (
-              <>
-                <FileCheck2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Statutory Compliance Console</span>
-              </>
-            ) : (
-              <>
-                <Users className="w-3.5 h-3.5 text-blue-400" />
-                <span>Touchless Visitor Console</span>
-              </>
-            )}
-          </div>
-        ) : null}
-
-        {/* Live Telemetry Pill */}
-        {!isCompliancePath && (
-          <div className="hidden 2xl:flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span>Turnstiles Online</span>
-            <span className="text-slate-500 font-mono">| {currentTime}</span>
+        {/* Live Telemetry Pill (Visitor active only) */}
+        {isVisitorPath && visitorSubActive === true && (
+          <div className="hidden 2xl:flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[#0D7B6C] text-xs font-semibold">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span>Gate Desk Online</span>
+            <span className="text-slate-400 font-mono">| {currentTime}</span>
           </div>
         )}
 
         {/* Right Action Icons & Organization */}
         <div className="flex items-center gap-3">
           {/* Visitor-only quick action triggers */}
-          {!isCompliancePath && (
+          {isVisitorPath && visitorSubActive === true && (
             <>
               <Link
                 href="/vc/visitors/emergency"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/40 text-rose-300 text-xs font-bold transition-all shadow-sm shadow-rose-900/40"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold transition-all shadow-2xs"
               >
-                <Flame className="w-3.5 h-3.5 text-rose-400 animate-bounce" />
+                <Flame className="w-3.5 h-3.5 text-rose-600" />
                 <span className="hidden sm:inline">Emergency Roll Call</span>
               </Link>
 
               <Link
                 href="/vc/visitors/pre-register"
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-all shadow-sm shadow-blue-600/30"
+                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-bold transition-all shadow-2xs"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Pre-Register</span>
@@ -684,16 +653,36 @@ export default function VisitorComplianceLayout({
 
           {/* Plan Status Link */}
           <Link
-            href="/vc/billing"
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border transition-all text-xs ${
-              isLightShell
-                ? "bg-white border-slate-200 hover:border-[#0D7B6C] text-slate-700"
-                : "bg-slate-900 border-slate-800 hover:border-slate-700 text-slate-200"
-            }`}
+            href={
+              isVisitorPath
+                ? "/vc/billing?module=visitor"
+                : isCompliancePath
+                  ? "/vc/billing?module=compliance"
+                  : "/vc/billing"
+            }
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg border transition-all text-xs bg-white border-slate-200 hover:border-[#0D7B6C] text-slate-700"
           >
-            <span className={`w-2 h-2 rounded-full ${complianceSubActive ? "bg-emerald-500" : "bg-amber-500"}`} />
+            <span
+              className={`w-2 h-2 rounded-full ${
+                (isVisitorPath
+                  ? visitorSubActive
+                  : isCompliancePath
+                    ? complianceSubActive
+                    : visitorSubActive)
+                  ? "bg-emerald-500"
+                  : "bg-amber-500"
+              }`}
+            />
             <span className="font-semibold hidden md:inline">
-              {complianceSubActive ? "Active Plan" : "Activate Plan"}
+              {isVisitorPath
+                ? visitorSubActive
+                  ? "Visitor Plan Active"
+                  : "Visitor Plan Needed"
+                : isCompliancePath
+                  ? complianceSubActive
+                    ? "Active Plan"
+                    : "Activate Plan"
+                  : "Workspace Billing"}
             </span>
           </Link>
 
@@ -753,7 +742,13 @@ export default function VisitorComplianceLayout({
                     <span>Account &amp; Profile</span>
                   </Link>
                   <Link
-                    href="/vc/billing"
+                    href={
+                      isVisitorPath
+                        ? "/vc/billing?module=visitor"
+                        : isCompliancePath
+                          ? "/vc/billing?module=compliance"
+                          : "/vc/billing"
+                    }
                     onClick={() => setProfileMenuOpen(false)}
                     className={`flex items-center gap-2.5 px-4 py-2 font-semibold transition-colors ${
                       isLightShell ? "hover:bg-teal-50/70 hover:text-[#0D7B6C]" : "hover:bg-slate-800"
@@ -763,14 +758,20 @@ export default function VisitorComplianceLayout({
                     <span>Plan &amp; Billing</span>
                   </Link>
                   <Link
-                    href="/vc/settings"
+                    href={
+                      isVisitorPath
+                        ? "/vc/settings?module=visitor"
+                        : isCompliancePath
+                          ? "/vc/settings?module=compliance"
+                          : "/vc/settings"
+                    }
                     onClick={() => setProfileMenuOpen(false)}
                     className={`flex items-center gap-2.5 px-4 py-2 font-semibold transition-colors ${
                       isLightShell ? "hover:bg-teal-50/70 hover:text-[#0D7B6C]" : "hover:bg-slate-800"
                     }`}
                   >
                     <Settings className="w-4 h-4 text-[#0D7B6C]" />
-                    <span>Alerts &amp; Reminder Settings</span>
+                    <span>{isVisitorPath ? "Gate & Alert Settings" : "Alerts & Reminder Settings"}</span>
                   </Link>
                   <button
                     type="button"
@@ -834,10 +835,13 @@ export default function VisitorComplianceLayout({
                   const isActive = pathname === item.href;
                   const Icon = item.icon;
                   const isItemLocked = Boolean(
-                    isCompliancePath &&
+                    (isCompliancePath &&
                       complianceSubActive === false &&
                       section.title === "Compliance & EHS" &&
-                      item.href !== "/vc/compliance"
+                      item.href !== "/vc/compliance") ||
+                    (isVisitorPath &&
+                      visitorSubActive === false &&
+                      (section.title === "Core Overview" || section.title === "Visitor Management"))
                   );
                   return (
                     <Link
@@ -943,10 +947,13 @@ export default function VisitorComplianceLayout({
                     const isActive = pathname === item.href;
                     const Icon = item.icon;
                     const isItemLocked = Boolean(
-                      isCompliancePath &&
+                      (isCompliancePath &&
                         complianceSubActive === false &&
                         section.title === "Compliance & EHS" &&
-                        item.href !== "/vc/compliance"
+                        item.href !== "/vc/compliance") ||
+                      (isVisitorPath &&
+                        visitorSubActive === false &&
+                        (section.title === "Core Overview" || section.title === "Visitor Management"))
                     );
                     return (
                       <Link
@@ -981,7 +988,55 @@ export default function VisitorComplianceLayout({
 
         {/* Main Content Area */}
         <main className={`flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 lg:p-8 ${isLightShell ? "bg-[#F8FAFC] text-slate-900" : "bg-[#070A0F] text-slate-100"}`}>
-          {isComplianceLockedRoute ? (
+          {isVisitorChecking || isComplianceChecking ? (
+            <div className="max-w-xl mx-auto my-12 bg-white border border-slate-200 rounded-3xl p-8 shadow-xs text-center space-y-3">
+              <div className="w-8 h-8 rounded-full border-2 border-[#0D7B6C] border-t-transparent animate-spin mx-auto" />
+              <div className="text-sm font-bold text-slate-900">Verifying Active Subscription...</div>
+              <p className="text-xs text-slate-500">Checking your workspace entitlements before loading module data.</p>
+            </div>
+          ) : isVisitorLockedRoute ? (
+            <div className="max-w-2xl mx-auto my-8 space-y-6">
+              <div className="bg-white border border-slate-200 rounded-3xl p-8 shadow-sm text-center space-y-4">
+                <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+                  <Lock className="w-7 h-7" />
+                </div>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold uppercase tracking-wider">
+                  Visitor Subscription Required
+                </div>
+                <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                  Visitor Management Is Locked
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
+                  An active Visitor Flow subscription is required to access the Visitor Dashboard, Pre-Registration, Check-In Kiosk, Host Approvals, Badges, Watchlist, and Emergency Roll Call.
+                </p>
+                <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setVisitorGateOpen(true)}
+                    className="px-6 py-2.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
+                  >
+                    Activate Visitor Plan
+                  </button>
+                  <Link
+                    href="/operate/pricing?mode=standalone&module=visitor"
+                    className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-200 transition-colors"
+                  >
+                    View Visitor Pricing
+                  </Link>
+                </div>
+              </div>
+              <SubscriptionGateModal
+                isOpen={visitorGateOpen}
+                onClose={() => setVisitorGateOpen(false)}
+                onSuccess={() => {
+                  setVisitorGateOpen(false);
+                  loadSubscriptionState();
+                }}
+                productCode="VISITOR"
+                moduleName="Visitor Management Suite"
+              />
+            </div>
+          ) : isComplianceLockedRoute ? (
             <div className="max-w-3xl mx-auto my-6 space-y-6">
               <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-sm text-center space-y-3">
                 <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">

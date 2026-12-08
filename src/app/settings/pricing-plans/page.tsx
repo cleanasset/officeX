@@ -189,26 +189,26 @@ export default function PricingPlansPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8 font-sans">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 p-4 md:p-8 font-sans">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Header */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-emerald-400 uppercase">
+            <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-[#0D7B6C] uppercase">
               <Link href="/operations/seat-counts" className="hover:underline flex items-center gap-1">
                 <ArrowLeft className="w-3.5 h-3.5" /> Flex Inventory
               </Link>
               <span>•</span>
               <span>Pricing Packages</span>
               <span>•</span>
-              <span className="bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded border border-emerald-500/20">
+              <span className="bg-teal-50 text-[#0D7B6C] px-2 py-0.5 rounded border border-teal-200">
                 Flex &amp; Seats Add-on
               </span>
             </div>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white mt-1">
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 mt-1">
               Pricing Plans Master
             </h1>
-            <p className="text-sm text-slate-400 mt-0.5">
+            <p className="text-sm text-slate-600 mt-0.5">
               Reusable desk packages, bundled amenities, security deposit months, and chargeable overtime extras.
             </p>
           </div>
@@ -216,13 +216,13 @@ export default function PricingPlansPage() {
           <div className="flex items-center gap-2.5">
             <button
               onClick={() => fetchPlans()}
-              className="p-2.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-slate-300"
+              className="p-2.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-slate-600 cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-emerald-400" : ""}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-[#0D7B6C]" : ""}`} />
             </button>
             <button
               onClick={() => handleOpenModal()}
-              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-4 py-2.5 rounded-lg text-xs shadow-lg shadow-emerald-900/30 transition-all hover:scale-[1.02]"
+              className="flex items-center gap-2 bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-semibold px-4 py-2.5 rounded-lg text-xs shadow-xs transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Create Pricing Plan</span>
@@ -231,7 +231,7 @@ export default function PricingPlansPage() {
         </div>
 
         {notice && (
-          <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs flex items-center justify-between">
+          <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{notice}</span>
@@ -245,40 +245,40 @@ export default function PricingPlansPage() {
           {plans.map((p) => (
             <div
               key={p.id}
-              className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between hover:border-slate-700 transition-all hover:shadow-2xl hover:scale-[1.01]"
+              className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col justify-between hover:border-teal-300 transition-all hover:shadow-md"
             >
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-purple-500/10 text-purple-400 border border-purple-500/20">
+                  <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
                     {p.seat_type.replace("_", " ")}
                   </span>
                   <span
-                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                      p.is_active ? "text-emerald-400 bg-emerald-500/10" : "text-slate-500 bg-slate-800"
+                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                      p.is_active ? "text-emerald-700 bg-emerald-50 border-emerald-200" : "text-slate-500 bg-slate-100 border-slate-200"
                     }`}
                   >
                     {p.is_active ? "Active" : "Archived"}
                   </span>
                 </div>
 
-                <h3 className="text-lg font-bold text-white">{p.plan_name}</h3>
+                <h3 className="text-lg font-bold text-slate-900">{p.plan_name}</h3>
                 <div className="mt-3 flex items-baseline gap-1">
-                  <span className="text-2xl font-bold text-emerald-400 font-mono">
+                  <span className="text-2xl font-bold text-[#0D7B6C] font-mono">
                     ₹{Number(p.rate_per_month).toLocaleString("en-IN")}
                   </span>
-                  <span className="text-xs text-slate-400">/ seat / {p.rate_period || "month"}</span>
+                  <span className="text-xs text-slate-500">/ seat / {p.rate_period || "month"}</span>
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">
                   Deposit: {p.security_deposit_months} months security deposit
                 </div>
 
                 {/* Inclusions */}
-                <div className="mt-4 pt-4 border-t border-slate-800/80">
-                  <div className="text-xs font-semibold text-slate-300 mb-2">Included Amenities:</div>
+                <div className="mt-4 pt-4 border-t border-slate-100">
+                  <div className="text-xs font-semibold text-slate-700 mb-2">Included Amenities:</div>
                   <div className="space-y-1.5">
                     {(p.inclusions || []).map((inc) => (
-                      <div key={inc} className="flex items-center gap-2 text-xs text-slate-400">
-                        <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <div key={inc} className="flex items-center gap-2 text-xs text-slate-600">
+                        <Check className="w-3.5 h-3.5 text-[#0D7B6C] shrink-0" />
                         <span className="capitalize">{inc.replace(/_/g, " ")}</span>
                       </div>
                     ))}
@@ -287,13 +287,13 @@ export default function PricingPlansPage() {
 
                 {/* Chargeable Extras */}
                 {p.chargeable_extras && p.chargeable_extras.length > 0 && (
-                  <div className="mt-4 pt-4 border-t border-slate-800/80">
-                    <div className="text-xs font-semibold text-slate-300 mb-2">Chargeable Overages:</div>
+                  <div className="mt-4 pt-4 border-t border-slate-100">
+                    <div className="text-xs font-semibold text-slate-700 mb-2">Chargeable Overages:</div>
                     <div className="space-y-1">
                       {p.chargeable_extras.map((ex, i) => (
-                        <div key={i} className="flex items-center justify-between text-xs text-slate-400">
+                        <div key={i} className="flex items-center justify-between text-xs text-slate-600">
                           <span>{ex.item}</span>
-                          <span className="font-mono text-slate-300 font-medium">
+                          <span className="font-mono text-slate-900 font-medium">
                             ₹{ex.rate}/{ex.unit}
                           </span>
                         </div>
@@ -303,10 +303,10 @@ export default function PricingPlansPage() {
                 )}
               </div>
 
-              <div className="mt-6 pt-4 border-t border-slate-800 flex items-center justify-end">
+              <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-end">
                 <button
                   onClick={() => handleOpenModal(p)}
-                  className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors"
+                  className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Edit2 className="w-3.5 h-3.5" />
                   <span>Edit Plan</span>
@@ -319,38 +319,38 @@ export default function PricingPlansPage() {
 
       {/* Create / Edit Plan Modal (Screen S-15) */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-xl overflow-hidden shadow-2xl my-8">
-            <div className="p-5 border-b border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-xl overflow-hidden shadow-2xl my-8">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between">
               <div>
-                <h3 className="text-base font-bold text-white">
+                <h3 className="text-base font-bold text-slate-900">
                   {editingId ? "Edit Pricing Plan" : "Create Pricing Plan"}
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">Define seat rates, inclusions, and extras</p>
+                <p className="text-xs text-slate-500 mt-0.5">Define seat rates, inclusions, and extras</p>
               </div>
-              <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">✕</button>
+              <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-700">✕</button>
             </div>
 
             <form onSubmit={handleSavePlan} className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Plan Name *</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Plan Name *</label>
                 <input
                   type="text"
                   required
                   placeholder="e.g. Enterprise Dedicated Cabin Seat"
                   value={planName}
                   onChange={(e) => setPlanName(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#0D7B6C]"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Seat Type *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Seat Type *</label>
                   <select
                     value={seatType}
                     onChange={(e) => setSeatType(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#0D7B6C]"
                   >
                     <option value="dedicated_desk">dedicated_desk</option>
                     <option value="hot_desk">hot_desk</option>
@@ -361,25 +361,25 @@ export default function PricingPlansPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Rate per Seat (₹) *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Rate per Seat (₹) *</label>
                   <input
                     type="number"
                     required
                     placeholder="e.g. 15000"
                     value={rate}
                     onChange={(e) => setRate(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-500"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 font-mono focus:outline-none focus:border-[#0D7B6C]"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Billing Period</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Billing Period</label>
                   <select
                     value={ratePeriod}
                     onChange={(e) => setRatePeriod(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900"
                   >
                     <option value="month">month</option>
                     <option value="quarter">quarter</option>
@@ -388,34 +388,34 @@ export default function PricingPlansPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Security Deposit Months</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Security Deposit Months</label>
                   <input
                     type="number"
                     min="1"
                     max="12"
                     value={depositMonths}
                     onChange={(e) => setDepositMonths(parseInt(e.target.value, 10) || 2)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 font-mono"
                   />
                 </div>
               </div>
 
               {/* Inclusions */}
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-2">
+                <label className="block text-xs font-medium text-slate-700 mb-2">
                   Included Services & Amenities (Multi-select)
                 </label>
-                <div className="grid grid-cols-2 gap-2 bg-slate-950/60 p-3 rounded-xl border border-slate-800/80">
+                <div className="grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
                   {availableInclusions.map((item) => (
                     <label
                       key={item.key}
-                      className="flex items-center gap-2 cursor-pointer text-xs text-slate-300 hover:text-white"
+                      className="flex items-center gap-2 cursor-pointer text-xs text-slate-700 hover:text-slate-900"
                     >
                       <input
                         type="checkbox"
                         checked={inclusions.includes(item.key)}
                         onChange={() => handleToggleInclusion(item.key)}
-                        className="rounded bg-slate-900 border-slate-700 text-emerald-600 focus:ring-0"
+                        className="rounded border-slate-300 text-[#0D7B6C] focus:ring-0"
                       />
                       <span>{item.label}</span>
                     </label>
@@ -426,11 +426,11 @@ export default function PricingPlansPage() {
               {/* Chargeable Extras */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-medium text-slate-300">Chargeable Overages & Extras</label>
+                  <label className="text-xs font-medium text-slate-700">Chargeable Overages & Extras</label>
                   <button
                     type="button"
                     onClick={handleAddExtra}
-                    className="text-[11px] text-emerald-400 hover:text-emerald-300 flex items-center gap-1"
+                    className="text-[11px] text-[#0D7B6C] font-semibold hover:underline flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" /> Add Extra
                   </button>
@@ -444,26 +444,26 @@ export default function PricingPlansPage() {
                         placeholder="e.g. Meeting Room"
                         value={ex.item}
                         onChange={(e) => handleExtraChange(idx, "item", e.target.value)}
-                        className="flex-1 bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-200"
+                        className="flex-1 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-xs text-slate-900"
                       />
                       <input
                         type="number"
                         placeholder="Rate ₹"
                         value={ex.rate}
                         onChange={(e) => handleExtraChange(idx, "rate", Number(e.target.value))}
-                        className="w-24 bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-200 font-mono"
+                        className="w-24 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-xs text-slate-900 font-mono"
                       />
                       <input
                         type="text"
                         placeholder="Unit (hour/slot)"
                         value={ex.unit}
                         onChange={(e) => handleExtraChange(idx, "unit", e.target.value)}
-                        className="w-28 bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-200"
+                        className="w-28 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-xs text-slate-900"
                       />
                       <button
                         type="button"
                         onClick={() => handleRemoveExtra(idx)}
-                        className="p-1.5 text-slate-500 hover:text-rose-400"
+                        className="p-1.5 text-slate-400 hover:text-rose-600"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -472,13 +472,13 @@ export default function PricingPlansPage() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-800">
-                <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-300">
+              <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+                <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700">
                   <input
                     type="checkbox"
                     checked={isActive}
                     onChange={(e) => setIsActive(e.target.checked)}
-                    className="rounded bg-slate-950 border-slate-800 text-emerald-600 focus:ring-0"
+                    className="rounded border-slate-300 text-[#0D7B6C] focus:ring-0"
                   />
                   <span>Active Pricing Plan</span>
                 </label>
@@ -487,14 +487,14 @@ export default function PricingPlansPage() {
                   <button
                     type="button"
                     onClick={() => setModalOpen(false)}
-                    className="px-4 py-2 bg-slate-800 text-slate-300 rounded-lg text-xs"
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold"
+                    className="px-4 py-2 bg-[#0D7B6C] hover:bg-[#0A6357] text-white rounded-lg text-xs font-bold cursor-pointer"
                   >
                     {submitting ? "Saving..." : "Save Pricing Plan"}
                   </button>

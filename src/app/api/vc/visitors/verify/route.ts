@@ -13,6 +13,7 @@ import {
   evaluateVisitorClearance,
   findActiveWatchlistMatch,
   getOrgVcSettings,
+  requireVisitorSubscription,
   resolveVisitorOrgId,
 } from "@/lib/vc-visitor-helpers";
 import { eq, and, or, ilike, desc } from "drizzle-orm";
@@ -34,6 +35,8 @@ export async function GET(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
 
     if (!token && !query) {
       return NextResponse.json(
@@ -51,9 +54,20 @@ export async function GET(req: NextRequest) {
       email: vcVisitors.email,
       visitorType: vcVisitors.visitorType,
       photoUrl: vcVisitors.photoUrl,
+      consentFlag: vcVisitors.consentFlag,
+      consentCapturedAt: vcVisitors.consentCapturedAt,
+      identityType: vcVisitors.identityType,
+      identityRefToken: vcVisitors.identityRefToken,
+      propertyId: vcVisits.propertyId,
       propertyName: vcVisits.propertyName,
       floor: vcVisits.floor,
       zoneId: vcVisits.zoneId,
+      vendorName: vcVisits.vendorName,
+      workOrderRef: vcVisits.workOrderRef,
+      permitRef: vcVisits.permitRef,
+      permitValidTo: vcVisits.permitValidTo,
+      hostActionStatus: vcVisits.hostActionStatus,
+      hostActionNote: vcVisits.hostActionNote,
       hostUserId: vcVisits.hostUserId,
       hostEmail: vcVisits.hostEmail,
       hostName: vcVisits.hostName,
@@ -98,6 +112,8 @@ export async function GET(req: NextRequest) {
         .limit(1);
     } else {
       const q = query!.trim();
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const isUuidQuery = uuidRegex.test(q);
       records = await db
         .select(selectShape)
         .from(vcVisits)
@@ -107,6 +123,7 @@ export async function GET(req: NextRequest) {
           and(
             eq(vcVisits.orgId, orgId),
             or(
+              isUuidQuery ? eq(vcVisits.id, q) : undefined,
               eq(vcAccessPasses.qrToken, q),
               eq(vcAccessPasses.passNumber, q.toUpperCase()),
               eq(vcVisitors.mobile, q),
@@ -144,7 +161,11 @@ export async function GET(req: NextRequest) {
     let contractorPermit: { allowed: boolean; permitNumber: string | null; reason?: string } | null =
       null;
     if (visit.visitorType === "contractor" || visit.visitorType === "vendor") {
-      contractorPermit = await checkContractorPermitScoped(orgId, visit.name, visit.company);
+      contractorPermit = await checkContractorPermitScoped(orgId, visit.name, visit.company, {
+        permitRef: visit.permitRef,
+        permitValidTo: visit.permitValidTo,
+        workOrderRef: visit.workOrderRef,
+      });
     }
 
     // 3. Vehicle lookup
@@ -166,7 +187,9 @@ export async function GET(req: NextRequest) {
       watchlistReason: watchlistMatch?.reason || null,
       contractorPermit,
       earlyArrivalMinutes: settings.approvalRules.early_arrival_minutes,
+      earlyArrivalMode: settings.approvalRules.early_arrival_mode,
       lateArrivalMinutes: settings.approvalRules.late_arrival_minutes,
+      enforceLateArrival: settings.approvalRules.enforce_late_arrival,
     });
 
     return NextResponse.json({

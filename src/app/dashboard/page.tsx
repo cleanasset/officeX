@@ -513,29 +513,29 @@ function WorkspaceHubContent() {
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-8 sm:py-12">
         {/* Super Admin Notice Banner */}
         {(isSuperAdmin || userEmail === "admin@gmail.com") && (
-          <div className="mb-8 p-5 rounded-3xl bg-slate-900 border border-slate-800 text-white shadow-2xl flex flex-col md:flex-row items-center justify-between gap-4 animate-fadeIn">
+          <div className="mb-8 p-5 rounded-3xl bg-white border border-teal-200 text-slate-900 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4 animate-fadeIn">
             <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-2xl bg-teal-500/20 text-teal-300 border border-teal-500/30 flex items-center justify-center font-bold shrink-0">
-                <ShieldCheck size={22} className="text-teal-400" />
+              <div className="w-11 h-11 rounded-2xl bg-teal-50 text-[#0D7B6C] border border-teal-200 flex items-center justify-center font-bold shrink-0">
+                <ShieldCheck size={22} className="text-[#0D7B6C]" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-teal-300 px-2 py-0.5 rounded-full bg-teal-950/80 border border-teal-700/50">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-[#0D7B6C] px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200">
                     SUPER ADMIN ACCESS
                   </span>
-                  <span className="text-xs font-mono text-slate-400">admin@gmail.com</span>
+                  <span className="text-xs font-mono text-slate-500">admin@gmail.com</span>
                 </div>
-                <h3 className="text-base font-black text-white mt-1">
+                <h3 className="text-base font-black text-slate-900 mt-1">
                   Master Platform Governance &amp; Controls
                 </h3>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-600">
                   You are signed in as Super Administrator. You have system-wide authority to manage all database tables, marketplace pricing, users, and portfolios directly.
                 </p>
               </div>
             </div>
             <Link
               href="/admin"
-              className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-teal-600 text-white font-bold text-xs flex items-center gap-2 shrink-0 transition shadow-md"
+              className="px-5 py-2.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold text-xs flex items-center gap-2 shrink-0 transition shadow-sm"
             >
               <span>Go to Super Admin Panel</span>
               <ArrowRight size={14} />
@@ -545,27 +545,27 @@ function WorkspaceHubContent() {
 
         {/* Corporate Tenant Dashboard Access (Strictly visible ONLY when user holds an active tenant invite) */}
         {tenantAccess?.is_tenant && (
-          <div className="mb-8 p-5 rounded-3xl bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-900 border border-indigo-700/60 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4 animate-fadeIn">
+          <div className="mb-8 p-5 rounded-3xl bg-indigo-50/70 border border-indigo-200 text-slate-900 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4 animate-fadeIn">
             <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-2xl bg-indigo-500/25 text-indigo-300 border border-indigo-400/30 flex items-center justify-center shrink-0">
+              <div className="w-11 h-11 rounded-2xl bg-white text-indigo-700 border border-indigo-200 flex items-center justify-center shrink-0">
                 <Users size={22} />
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-indigo-200 px-2.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 px-2.5 py-0.5 rounded-full bg-white border border-indigo-200">
                     Active Tenant Portal
                   </span>
                   {tenantAccess.occupants?.[0]?.property_name && (
-                    <span className="text-xs font-bold text-indigo-200">
+                    <span className="text-xs font-bold text-indigo-700">
                       {tenantAccess.occupants[0].property_name}
                       {tenantAccess.occupants[0].unit_name ? ` · ${tenantAccess.occupants[0].unit_name}` : ""}
                     </span>
                   )}
                 </div>
-                <h3 className="text-base font-black text-white mt-1">
+                <h3 className="text-base font-black text-slate-900 mt-1">
                   Tenant Self-Service Lease Portal ({tenantAccess.occupants?.[0]?.occupant_name || "Active Lease"})
                 </h3>
-                <p className="text-xs text-slate-300">
+                <p className="text-xs text-slate-600">
                   Access your rent invoices, receipts, active lease contract, or raise support disputes. You can also explore FM Marketplace, Office Marketplace, or SaaS tools below for your own properties.
                 </p>
               </div>

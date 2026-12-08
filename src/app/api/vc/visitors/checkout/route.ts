@@ -12,7 +12,9 @@ import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   canAccessVisitForRole,
   canRoleWriteVisitors,
+  dispatchSignedVcWebhook,
   recordVcAuditLog,
+  requireVisitorSubscription,
   resolveVisitorOrgId,
 } from "@/lib/vc-visitor-helpers";
 import { and, desc, eq, isNull, or } from "drizzle-orm";
@@ -46,6 +48,8 @@ export async function POST(req: NextRequest) {
     } = body;
 
     const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
     const lookupQuery = String(passNumber || qrToken || query || "").trim();
 
     if (!visitId && !lookupQuery) {
@@ -169,13 +173,29 @@ export async function POST(req: NextRequest) {
       result: "granted",
     });
 
-    // 5. Audit Log (BR-V05 / V-021)
+    // 5. Audit Log (BR-V05 / V-021) + Signed Webhook (Sec 12)
     await recordVcAuditLog({
       orgId: targetVisit.orgId,
       actorEmail: auth.userEmail,
       action: `Checked out visit ${pass[0]?.passNumber || targetVisit.id} | BadgeReturned: ${Boolean(badgeReturned)} | Notes: ${checkoutNotes || "Normal exit"}`,
+      entityType: "visit",
+      entityId: targetVisit.id,
       severity: isManualOverride ? "warning" : "info",
       humanOverrideAction: isManualOverride ? `Manual checkout override: ${checkoutNotes}` : null,
+    });
+
+    void dispatchSignedVcWebhook({
+      orgId: targetVisit.orgId,
+      eventType: "visitor.checked_out",
+      payload: {
+        visitId: targetVisit.id,
+        passNumber: pass[0]?.passNumber || null,
+        propertyId: targetVisit.propertyId || "",
+        propertyName: targetVisit.propertyName || "OfficeX Facility",
+        checkoutAt: now.toISOString(),
+        badgeReturned: Boolean(badgeReturned),
+        isManualOverride: Boolean(isManualOverride),
+      },
     });
 
     return NextResponse.json({

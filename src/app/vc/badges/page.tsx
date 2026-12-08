@@ -20,13 +20,40 @@ function BadgePassContent() {
   const [badgeType, setBadgeType] = useState<"standard" | "vip" | "contractor">("standard");
   const [visitorName, setVisitorName] = useState(paramName || "Visitor Guest");
   const [company, setCompany] = useState("Guest Organization");
+  const [propertyName, setPropertyName] = useState("OfficeX Facility");
   const [hostName, setHostName] = useState("Host Contact");
   const [zone, setZone] = useState("Main Lobby");
+  const [photoUrl, setPhotoUrl] = useState("");
   const [passNumber, setPassNumber] = useState(paramPass || "PASS-PREVIEW");
   const [qrToken, setQrToken] = useState(paramPass || "PASS-PREVIEW");
   const [validWindow, setValidWindow] = useState("TODAY ONLY");
   const [lookupInput, setLookupInput] = useState(paramPass);
   const [loading, setLoading] = useState(false);
+  const [badgeCfg, setBadgeCfg] = useState({
+    company_label: "OFFICEX",
+    show_qr: true,
+    show_photo: true,
+    show_zone: true,
+    show_building: true,
+  });
+
+  useEffect(() => {
+    fetch("/api/vc/settings", { headers: getClientAuthHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (json?.success && json.data?.badgeTemplate) {
+          const bt = json.data.badgeTemplate;
+          setBadgeCfg({
+            company_label: bt.company_label || "OFFICEX",
+            show_qr: bt.show_qr !== false,
+            show_photo: bt.show_photo !== false,
+            show_zone: bt.show_zone !== false,
+            show_building: bt.show_building !== false,
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const loadPassDetails = async (q: string) => {
     if (!q.trim()) return;
@@ -42,8 +69,10 @@ function BadgePassContent() {
         const d = json.data;
         setVisitorName(d.name || "Visitor");
         setCompany(d.company || "Individual");
+        setPropertyName(d.propertyName || "OfficeX Facility");
         setHostName(d.hostName || "Host Desk");
         setZone(d.floor || d.zoneId || "Main Lobby");
+        setPhotoUrl(d.photoUrl || "");
         setPassNumber(d.passNumber || q.trim());
         setQrToken(d.qrToken || d.passNumber || q.trim());
         if (d.visitorType === "vip") setBadgeType("vip");
@@ -79,15 +108,15 @@ function BadgePassContent() {
   return (
     <div className="max-w-3xl mx-auto space-y-6 animate-fadeIn">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-800 print:hidden">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-200 print:hidden">
         <div>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Link href="/vc/dashboard" className="hover:text-blue-400">Dashboard</Link>
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <Link href="/vc/dashboard" className="hover:text-[#0D7B6C]">Dashboard</Link>
             <span>/</span>
-            <span className="text-blue-400 font-bold">Badge Designer &amp; Issuance</span>
+            <span className="text-[#0D7B6C] font-bold">Badge Designer &amp; Issuance</span>
           </div>
-          <h1 className="text-2xl font-black text-white mt-1">Commercial Visitor Pass Badge</h1>
-          <p className="text-xs text-slate-400">
+          <h1 className="text-2xl font-black text-slate-900 mt-1">Commercial Visitor Pass Badge</h1>
+          <p className="text-xs text-slate-500">
             Load any issued Pass # or mobile number to render a scannable thermal badge.
           </p>
         </div>
@@ -105,7 +134,7 @@ function BadgePassContent() {
           <button
             type="button"
             onClick={handlePrint}
-            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-blue-600/30"
+            className="px-4 py-2 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-xs"
           >
             <Printer className="w-4 h-4" />
             <span>Print Pass</span>
@@ -119,7 +148,7 @@ function BadgePassContent() {
           e.preventDefault();
           loadPassDetails(lookupInput);
         }}
-        className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs print:hidden"
+        className="p-4 rounded-2xl bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs print:hidden"
       >
         <div className="flex items-center gap-2 flex-1 min-w-[220px]">
           <input
@@ -127,12 +156,12 @@ function BadgePassContent() {
             value={lookupInput}
             onChange={(e) => setLookupInput(e.target.value)}
             placeholder="Lookup Pass # or Mobile (e.g. PASS-123456)"
-            className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono"
+            className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-mono"
           />
           <button
             type="submit"
             disabled={loading}
-            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-1.5"
+            className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold flex items-center gap-1.5"
           >
             {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
             <span>Load Pass</span>
@@ -146,7 +175,7 @@ function BadgePassContent() {
               type="button"
               onClick={() => setBadgeType(t)}
               className={`px-3 py-1.5 rounded-lg font-semibold uppercase ${
-                badgeType === t ? "bg-blue-600 text-white" : "bg-slate-950 text-slate-400 hover:text-white"
+                badgeType === t ? "bg-[#0D7B6C] text-white" : "bg-slate-50 text-slate-500 hover:text-slate-900"
               }`}
             >
               {t}
@@ -158,63 +187,79 @@ function BadgePassContent() {
       {/* Pass Canvas Preview */}
       <div className="flex justify-center py-6">
         <div
-          className={`w-80 rounded-3xl p-6 border shadow-2xl space-y-4 text-center transition-all ${
+          className={`w-80 rounded-3xl p-6 border shadow-xl space-y-4 text-center transition-all ${
             badgeType === "vip"
-              ? "bg-gradient-to-b from-purple-950 via-slate-950 to-slate-950 border-purple-500/50"
+              ? "bg-gradient-to-b from-purple-50 via-white to-purple-50/40 border-purple-300"
               : badgeType === "contractor"
-              ? "bg-gradient-to-b from-amber-950 via-slate-950 to-slate-950 border-amber-500/50"
-              : "bg-gradient-to-b from-slate-900 via-slate-950 to-slate-950 border-slate-700"
+              ? "bg-gradient-to-b from-amber-50 via-white to-amber-50/40 border-amber-300"
+              : "bg-gradient-to-b from-white via-slate-50 to-teal-50/40 border-slate-300"
           }`}
         >
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-200">
             <div className="text-left">
-              <div className="text-xs font-black tracking-tight text-white">OFFICEX</div>
-              <div className="text-[9px] text-slate-400">VISITOR ACCESS PASS</div>
+              <div className="text-xs font-black tracking-tight text-slate-900">{badgeCfg.company_label}</div>
+              <div className="text-[9px] text-slate-500">VISITOR ACCESS PASS</div>
             </div>
             <span
               className={`text-[9px] font-black uppercase px-2 py-0.5 rounded tracking-wider ${
                 badgeType === "vip"
-                  ? "bg-purple-500/20 text-purple-300 border border-purple-500/40"
+                  ? "bg-purple-100 text-purple-800 border border-purple-200"
                   : badgeType === "contractor"
-                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                  : "bg-blue-500/20 text-blue-400 border border-blue-500/40"
+                  ? "bg-amber-100 text-amber-800 border border-amber-200"
+                  : "bg-teal-50 text-[#0D7B6C] border border-teal-200"
               }`}
             >
               {badgeType.toUpperCase()} PASS
             </span>
           </div>
 
-          <div className="flex justify-center py-2">
-            <div className="w-36 h-36 bg-white p-2.5 rounded-2xl flex items-center justify-center shadow-lg">
-              {qrToken ? (
-                <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(qrToken)}`}
-                  alt="Visitor QR Pass"
-                  className="w-full h-full object-contain"
-                />
-              ) : (
-                <QrCode className="w-full h-full text-slate-950" />
-              )}
+          {badgeCfg.show_photo && photoUrl && (
+            <div className="flex justify-center">
+              <img src={photoUrl} alt={visitorName} className="w-16 h-16 rounded-2xl object-cover border border-slate-300 shadow-xs" />
             </div>
-          </div>
+          )}
+
+          {badgeCfg.show_qr && (
+            <div className="flex justify-center py-1">
+              <div className="w-36 h-36 bg-white p-2.5 rounded-2xl flex items-center justify-center border border-slate-200 shadow-sm">
+                {qrToken ? (
+                  <img
+                    src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(qrToken)}`}
+                    alt="Visitor QR Pass"
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <QrCode className="w-full h-full text-slate-950" />
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-1">
-            <div className="text-lg font-black text-white">{visitorName}</div>
-            <div className="text-xs text-slate-400">{company}</div>
+            <div className="text-lg font-black text-slate-900">{visitorName}</div>
+            <div className="text-xs text-slate-500">{company}</div>
           </div>
 
-          <div className="bg-slate-900/90 p-3 rounded-xl border border-slate-800 text-[11px] text-left space-y-1">
-            <div className="flex justify-between">
+          <div className="bg-white p-3 rounded-xl border border-slate-200 text-[11px] text-left space-y-1">
+            {badgeCfg.show_building && (
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Building:</span>
+                <span className="font-semibold text-slate-800 truncate max-w-[160px]">{propertyName}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-2">
               <span className="text-slate-500">Host:</span>
-              <span className="font-semibold text-slate-200">{hostName}</span>
+              <span className="font-semibold text-slate-800 truncate max-w-[160px]">{hostName}</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Access Zone:</span>
-              <span className="font-semibold text-blue-400">{zone}</span>
-            </div>
-            <div className="flex justify-between">
+            {badgeCfg.show_zone && (
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Access Zone:</span>
+                <span className="font-semibold text-[#0D7B6C] truncate max-w-[160px]">{zone}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-2">
               <span className="text-slate-500">Validity:</span>
-              <span className="font-mono text-emerald-400 font-bold">{validWindow}</span>
+              <span className="font-mono text-[#0D7B6C] font-bold">{validWindow}</span>
             </div>
           </div>
 
@@ -229,7 +274,7 @@ function BadgePassContent() {
 
 export default function BadgePassPage() {
   return (
-    <Suspense fallback={<div className="p-8 text-center text-slate-400 text-xs">Loading badge renderer...</div>}>
+    <Suspense fallback={<div className="p-8 text-center text-slate-500 text-xs">Loading badge renderer...</div>}>
       <BadgePassContent />
     </Suspense>
   );

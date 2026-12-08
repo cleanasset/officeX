@@ -41,84 +41,84 @@ export default function ManagePage() {
         accentColor="#0F8B7D"
         bgImage="/images/work_manage_governance.jpg"
         customVisual={
-          <div className="bg-[#0a1829]/90 backdrop-blur-xl rounded-3xl border border-slate-700/80 shadow-2xl p-5 overflow-hidden relative text-white">
-            <div className="flex items-center justify-between border-b border-slate-700/80 pb-3 mb-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-lg p-5 overflow-hidden relative text-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4">
               <div className="flex items-center gap-2">
                 <div className="w-3 h-3 rounded-full bg-red-400" />
                 <div className="w-3 h-3 rounded-full bg-amber-400" />
                 <div className="w-3 h-3 rounded-full bg-emerald-400" />
-                <span className="text-[11px] font-mono text-slate-400 ml-2 font-semibold">
+                <span className="text-[11px] font-mono text-slate-500 ml-2 font-semibold">
                   app.officex.in/manage
                 </span>
               </div>
-              <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/40">
+              <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-teal-50 text-[#0D7B6C] border border-teal-200">
                 ● RENT ROLL &amp; COMPLIANCE
               </span>
             </div>
 
             {/* Live Rent Roll Ledger Card */}
-            <div className="rounded-2xl border border-slate-700/70 bg-slate-900/80 p-4 mb-4">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 mb-4">
               <div className="flex items-center justify-between mb-3">
                 <div>
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
                     MONTHLY COLLECTION RECOVERY
                   </span>
                   <div className="flex items-baseline gap-2 mt-0.5">
-                    <span className="text-xl font-black text-white">₹4.82 Cr</span>
-                    <span className="text-xs font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                    <span className="text-xl font-black text-slate-900">₹4.82 Cr</span>
+                    <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
                       99.4% On-Time
                     </span>
                   </div>
                 </div>
                 <div className="text-right">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase block">ACTIVE LEASES</span>
-                  <span className="text-sm font-black text-white">48 Units</span>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">ACTIVE LEASES</span>
+                  <span className="text-sm font-black text-slate-900">48 Units</span>
                 </div>
               </div>
 
               {/* Tenant Ledger Rows */}
               <div className="space-y-2">
-                <div className="bg-[#071324] rounded-xl p-2.5 border border-slate-800 flex items-center justify-between text-xs shadow-2xs">
+                <div className="bg-white rounded-xl p-2.5 border border-slate-200 flex items-center justify-between text-xs shadow-2xs">
                   <div>
-                    <span className="font-extrabold text-white block">Google Enterprise Services</span>
-                    <span className="text-[10px] text-slate-400 font-medium">Floor 8 · Entire Plate · 32k SqFt</span>
+                    <span className="font-extrabold text-slate-900 block">Google Enterprise Services</span>
+                    <span className="text-[10px] text-slate-500 font-medium">Floor 8 · Entire Plate · 32k SqFt</span>
                   </div>
                   <div className="text-right">
-                    <span className="font-mono font-bold text-white block">₹84,77,120</span>
-                    <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded">Cleared RTGS</span>
+                    <span className="font-mono font-bold text-slate-900 block">₹84,77,120</span>
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">Cleared RTGS</span>
                   </div>
                 </div>
 
-                <div className="bg-[#071324] rounded-xl p-2.5 border border-slate-800 flex items-center justify-between text-xs shadow-2xs">
+                <div className="bg-white rounded-xl p-2.5 border border-slate-200 flex items-center justify-between text-xs shadow-2xs">
                   <div>
-                    <span className="font-extrabold text-white block">Tata Digital Limited</span>
-                    <span className="text-[10px] text-slate-400 font-medium">Floor 5 · East Wing · 24k SqFt</span>
+                    <span className="font-extrabold text-slate-900 block">Tata Digital Limited</span>
+                    <span className="text-[10px] text-slate-500 font-medium">Floor 5 · East Wing · 24k SqFt</span>
                   </div>
                   <div className="text-right">
-                    <span className="font-mono font-bold text-white block">₹63,24,800</span>
-                    <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded">Auto-Reconciled</span>
+                    <span className="font-mono font-bold text-slate-900 block">₹63,24,800</span>
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">Auto-Reconciled</span>
                   </div>
                 </div>
               </div>
 
               {/* Statutory Compliance Strip */}
-              <div className="mt-3 pt-3 border-t border-slate-700/60 grid grid-cols-3 gap-2 text-center text-[10px]">
-                <div className="bg-[#071324] rounded-lg p-1.5 border border-slate-800 font-bold text-emerald-400">
+              <div className="mt-3 pt-3 border-t border-slate-200 grid grid-cols-3 gap-2 text-center text-[10px]">
+                <div className="bg-white rounded-lg p-1.5 border border-slate-200 font-bold text-emerald-700">
                   Fire NOC: 100% Valid
                 </div>
-                <div className="bg-[#071324] rounded-lg p-1.5 border border-slate-800 font-bold text-emerald-400">
+                <div className="bg-white rounded-lg p-1.5 border border-slate-200 font-bold text-emerald-700">
                   Lift License: Active
                 </div>
-                <div className="bg-[#071324] rounded-lg p-1.5 border border-slate-800 font-bold text-teal-300">
+                <div className="bg-white rounded-lg p-1.5 border border-slate-200 font-bold text-[#0D7B6C]">
                   CAM: GST Auto-Billed
                 </div>
               </div>
             </div>
 
             {/* Bottom Assurance */}
-            <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
-              <span className="font-semibold text-slate-300">Audit-Ready Statutory Vault</span>
-              <span className="text-emerald-400 font-extrabold">✓ Zero Revenue Leakage</span>
+            <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+              <span className="font-semibold text-slate-700">Audit-Ready Statutory Vault</span>
+              <span className="text-[#0D7B6C] font-extrabold">✓ Zero Revenue Leakage</span>
             </div>
           </div>
         }

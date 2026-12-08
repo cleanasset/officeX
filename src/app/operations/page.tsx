@@ -83,34 +83,21 @@ export default function OperationsPage() {
       )}
 
       {/* HERO SECTION */}
-      <section className="bg-[#071324] pt-20 pb-24 px-4 sm:px-6 relative overflow-hidden text-center border-b border-slate-800">
-        {/* Commercial Operations Background Banner */}
-        <div className="absolute inset-0 z-0 pointer-events-none">
-          <Image
-            src="/images/work_operate_cafm.jpg"
-            alt="Commercial Operations and CAFM Maintenance at Work"
-            fill
-            priority
-            unoptimized
-            className="object-cover object-center opacity-80"
-            sizes="100vw"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#071324]/90 via-[#071324]/75 to-[#071324]" />
-        </div>
+      <section className="bg-gradient-to-b from-white to-[#F8FAFC] pt-20 pb-24 px-4 sm:px-6 relative overflow-hidden text-center border-b border-slate-200">
         <div className="relative z-10 max-w-4xl mx-auto flex flex-col items-center">
-          <span className="px-3.5 py-1 rounded-full border border-teal-500/30 bg-teal-500/10 text-teal-300 text-[10px] sm:text-xs font-black uppercase tracking-widest mb-6 flex items-center gap-1.5 backdrop-blur-sm">
+          <span className="px-3.5 py-1 rounded-full border border-teal-200 bg-teal-50 text-[#0D7B6C] text-[10px] sm:text-xs font-black uppercase tracking-widest mb-6 flex items-center gap-1.5">
             <Database size={14} /> Full Stack Operations
           </span>
-          <h1 className="text-4xl sm:text-5xl md:text-6xl font-black text-white tracking-tight leading-[1.1] mb-6">
+          <h1 className="text-4xl sm:text-5xl md:text-6xl font-black text-slate-900 tracking-tight leading-[1.1] mb-6">
             The Operating System for<br className="hidden sm:block" /> Commercial Real Estate.
           </h1>
-          <p className="text-sm sm:text-base text-slate-300 font-medium max-w-2xl mb-10 leading-relaxed">
+          <p className="text-sm sm:text-base text-slate-600 font-medium max-w-2xl mb-10 leading-relaxed">
             Unify your lease administration, tenant management, facility operations, and financial performance into a single, high-velocity SaaS dashboard.
           </p>
           <div className="flex flex-col sm:flex-row items-center gap-4 w-full sm:w-auto">
             <button
               onClick={() => router.push('/dashboard')}
-              className="w-full sm:w-auto px-8 py-4 bg-[#0F8B7D] hover:bg-[#0c7368] text-white font-black text-sm rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full sm:w-auto px-8 py-4 bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-black text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               Access Dashboard <ArrowRight size={16} />
             </button>

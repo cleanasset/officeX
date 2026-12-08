@@ -3,7 +3,10 @@ import { validateCsrf } from "@/lib/csrf";
 import { extractVerifiedSession } from "@/lib/auth-server";
 import { validateAdminCouponForUser } from "@/lib/subscription-billing";
 
-import { COMPLIANCE_PRICE_PER_PROPERTY_INR } from "@/lib/vc-entitlements";
+import {
+  COMPLIANCE_PRICE_PER_PROPERTY_INR,
+  VISITOR_PRICE_PER_BUILDING_INR,
+} from "@/lib/vc-entitlements";
 
 export async function POST(req: NextRequest) {
   try {
@@ -19,7 +22,11 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const code = String(body.code || "").trim();
     const propertyCount = Math.max(1, Math.floor(Number(body.propertyCount) || 1));
-    const unitPrice = COMPLIANCE_PRICE_PER_PROPERTY_INR; // ₹1,500 INR fixed per property / month
+    const productCode = String(body.productCode || "COMPLIANCE").toUpperCase();
+    const unitPrice =
+      productCode === "VISITOR"
+        ? VISITOR_PRICE_PER_BUILDING_INR
+        : COMPLIANCE_PRICE_PER_PROPERTY_INR;
     const basePrice = unitPrice * propertyCount;
 
     if (!code) {

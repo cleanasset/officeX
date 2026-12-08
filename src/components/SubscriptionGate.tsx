@@ -575,10 +575,10 @@ export default function SubscriptionGate({
 
   if (isChecking) {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-6 text-white font-sans">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6 text-slate-900 font-sans">
         <div className="flex flex-col items-center gap-3 animate-pulse">
-          <div className="w-8 h-8 border-3 border-teal-400 border-t-transparent rounded-full animate-spin" />
-          <p className="text-xs font-bold text-slate-400">Verifying workspace permissions &amp; subscription...</p>
+          <div className="w-8 h-8 border-3 border-[#0D7B6C] border-t-transparent rounded-full animate-spin" />
+          <p className="text-xs font-bold text-slate-500">Verifying workspace permissions &amp; subscription...</p>
         </div>
       </div>
     );
@@ -595,7 +595,7 @@ export default function SubscriptionGate({
       gateRoleKey === "owner" ? (fallbackLandingPage || "/dashboard/owner") : getRoleHomeDashboard(gateRoleKey);
 
     return (
-      <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6 font-sans">
         {/* Payment Toast */}
         {paymentToast && (
           <div className="fixed top-6 right-6 z-[9999] bg-white border border-slate-200 shadow-2xl rounded-2xl p-4 max-w-sm animate-in slide-in-from-right">
@@ -1281,18 +1281,18 @@ export default function SubscriptionGate({
     const activePersona = S01_DECISION_ROLES.find((r) => r.key === selectedPersonaKey) || S01_DECISION_ROLES[0];
 
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex flex-col font-sans p-4 sm:p-6 justify-center items-center">
+      <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col font-sans p-4 sm:p-6 justify-center items-center">
         <div className="max-w-4xl w-full my-auto py-6">
           {/* Header */}
           <div className="text-center max-w-2xl mx-auto mb-6 sm:mb-8">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-500/10 border border-teal-500/20 text-teal-300 text-xs font-bold uppercase tracking-wider mb-2.5">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-[#0D7B6C] text-xs font-bold uppercase tracking-wider mb-2.5">
               <Sparkles size={13} />
               <span>Workspace &amp; Role Setup</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
               Who is managing this commercial portfolio?
             </h1>
-            <p className="mt-2 text-xs sm:text-sm text-slate-400 leading-relaxed">
+            <p className="mt-2 text-xs sm:text-sm text-slate-600 leading-relaxed">
               Per Section 2.1 Customer Segments &amp; Section 5.14 Access Control, you cannot enter a generic dashboard before deciding your operational responsibility. Please select your role below:
             </p>
           </div>
@@ -1309,8 +1309,8 @@ export default function SubscriptionGate({
                   onClick={() => setSelectedPersonaKey(persona.key)}
                   className={`p-4 rounded-2xl border cursor-pointer transition-all flex flex-col justify-between text-left relative ${
                     isSelected
-                      ? "bg-slate-900 border-[#0F8B7D] ring-2 ring-[#0F8B7D]/30 shadow-lg shadow-[#0F8B7D]/10"
-                      : "bg-slate-900/60 border-slate-800 hover:border-slate-700 hover:bg-slate-900"
+                      ? "bg-white border-[#0D7B6C] ring-2 ring-[#0D7B6C]/25 shadow-md"
+                      : "bg-white border-slate-200 hover:border-slate-300 shadow-2xs"
                   }`}
                 >
                   <div>
@@ -1318,49 +1318,49 @@ export default function SubscriptionGate({
                       <div className="flex items-center gap-2.5">
                         <div
                           className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                            isSelected ? "bg-[#0F8B7D] text-white" : "bg-slate-800 text-slate-300"
+                            isSelected ? "bg-[#0D7B6C] text-white" : "bg-slate-100 text-slate-600"
                           }`}
                         >
                           <IconComp size={18} />
                         </div>
                         <div>
-                          <span className="text-[10px] font-bold text-teal-400 block uppercase tracking-wider">
+                          <span className="text-[10px] font-bold text-[#0D7B6C] block uppercase tracking-wider">
                             {persona.segmentCode}
                           </span>
-                          <h3 className="text-xs sm:text-sm font-bold text-white leading-tight">
+                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 leading-tight">
                             {persona.title}
                           </h3>
                         </div>
                       </div>
                       <div
                         className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
-                          isSelected ? "bg-[#0F8B7D] border-[#0F8B7D] text-white" : "border-slate-700"
+                          isSelected ? "bg-[#0D7B6C] border-[#0D7B6C] text-white" : "border-slate-300 bg-white"
                         }`}
                       >
                         {isSelected && <Check size={12} strokeWidth={3} />}
                       </div>
                     </div>
 
-                    <p className="text-[11px] text-slate-400 mb-3 leading-relaxed">
+                    <p className="text-[11px] text-slate-600 mb-3 leading-relaxed">
                       {persona.description}
                     </p>
 
-                    <div className="space-y-1 pt-2 border-t border-slate-800">
-                      <span className="text-[9px] font-bold uppercase text-slate-500 tracking-wider block">
+                    <div className="space-y-1 pt-2 border-t border-slate-100">
+                      <span className="text-[9px] font-bold uppercase text-slate-400 tracking-wider block">
                         Included in this Role Dashboard:
                       </span>
                       {persona.whatYouSee.slice(0, 2).map((feature, idx) => (
-                        <div key={idx} className="flex items-center gap-1.5 text-[11px] text-slate-300">
-                          <div className="w-1 h-1 rounded-full bg-teal-400 shrink-0" />
+                        <div key={idx} className="flex items-center gap-1.5 text-[11px] text-slate-700">
+                          <div className="w-1 h-1 rounded-full bg-[#0D7B6C] shrink-0" />
                           <span className="truncate">{feature}</span>
                         </div>
                       ))}
                     </div>
                   </div>
 
-                  <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-500">
-                    <span>Landing: <strong className="text-teal-400 font-mono">{persona.targetDashboard}</strong></span>
-                    <span className="text-slate-400">{persona.roleLabel}</span>
+                  <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-500">
+                    <span>Landing: <strong className="text-[#0D7B6C] font-mono">{persona.targetDashboard}</strong></span>
+                    <span className="text-slate-500">{persona.roleLabel}</span>
                   </div>
                 </div>
               );
@@ -1368,15 +1368,13 @@ export default function SubscriptionGate({
           </div>
 
           {/* Confirm Button */}
-
-          {/* Confirm Button */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-            <p className="text-xs text-slate-400 text-center sm:text-left">
+            <p className="text-xs text-slate-600 text-center sm:text-left">
               After entering, you can access the Central Register, Billing, and Operations from your dashboard anytime.
             </p>
             <button
               onClick={() => handleConfirmRoleDecision(activePersona)}
-              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-bold shadow-md shadow-[#0F8B7D]/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-bold shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <span>Launch {activePersona.title} Dashboard</span>
               <ArrowRight size={14} />

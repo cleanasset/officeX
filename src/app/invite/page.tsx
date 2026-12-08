@@ -621,7 +621,7 @@ function InviteContent() {
   // 1. Subscription Verification Loading State
   if (ownerSubscribed === null) {
     return (
-      <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
         <div className="bg-white rounded-3xl p-8 max-w-md w-full text-center space-y-4 shadow-2xl border border-slate-200">
           <Loader2 className="w-9 h-9 animate-spin text-[#0F8B7D] mx-auto" />
           <h3 className="text-sm font-black text-slate-900">Verifying Subscription &amp; Credentials...</h3>
@@ -634,7 +634,7 @@ function InviteContent() {
   // 0. Invalid or tampered opaque token state
   if (tokenError) {
     return (
-      <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans text-slate-900">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6 font-sans text-slate-900">
         <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-rose-200 p-7 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
             <Lock size={26} />
@@ -655,7 +655,7 @@ function InviteContent() {
   // 2. Subscription Inactive: Neither third-party manager/company nor tenant links can open without subscription
   if (ownerSubscribed === false) {
     return (
-      <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans text-slate-900">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6 font-sans text-slate-900">
         <div className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-amber-300 relative overflow-hidden animate-in fade-in zoom-in-95 duration-200">
           {/* Top Warning Ribbon */}
           <div className="h-2 bg-gradient-to-r from-amber-500 via-rose-500 to-amber-600" />
@@ -748,7 +748,7 @@ function InviteContent() {
   }
 
   return (
-    <div className="min-h-screen bg-[#071324] flex items-center justify-center p-4 sm:p-6 font-sans text-slate-900">
+    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6 font-sans text-slate-900">
       <div className="w-full max-w-xl bg-white rounded-3xl shadow-2xl border border-slate-200 relative overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         {/* Top Gradient Ribbon */}
         <div className="h-2 bg-gradient-to-r from-[#0F8B7D] via-teal-400 to-[#071324]" />
@@ -1168,8 +1168,8 @@ export default function InvitePage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#071324] flex items-center justify-center text-white">
-          <Loader2 className="w-8 h-8 animate-spin text-[#0F8B7D]" />
+        <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center text-slate-800">
+          <Loader2 className="w-8 h-8 animate-spin text-[#0D7B6C]" />
         </div>
       }
     >

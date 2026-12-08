@@ -8,6 +8,8 @@ export type SpecRoleKey =
   | "finance_manager"
   | "approver"
   | "facility_manager"
+  | "security_manager"
+  | "receptionist"
   | "leasing_manager"
   | "asset_manager"
   | "occupant"
@@ -99,6 +101,19 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     "manage_cam_pools",
     "submit_service_dispute",
     "view_technical_compliance",
+  ],
+  security_manager: [
+    "manage_visitors",
+    "approve_visitors",
+    "manage_watchlist",
+    "manage_emergency",
+    "export_visitor_reports",
+  ],
+  receptionist: [
+    "create_visitors",
+    "checkin_checkout_visitors",
+    "view_watchlist",
+    "issue_badges",
   ],
   occupant: [
     "view_own_invoices",
@@ -196,6 +211,23 @@ export function normalizeRoleKey(rawRole?: string | null): SpecRoleKey {
     return "leasing_manager";
   }
   if (norm === "auditor" || norm.includes("auditor")) return "auditor";
+  if (
+    norm === "security_manager" ||
+    norm === "security" ||
+    norm === "cso" ||
+    norm.includes("security")
+  ) {
+    return "security_manager";
+  }
+  if (
+    norm === "receptionist" ||
+    norm === "front_desk" ||
+    norm === "concierge" ||
+    norm === "guard" ||
+    norm.includes("reception")
+  ) {
+    return "receptionist";
+  }
   if (norm.includes("compliance") || norm === "ehs_manager" || norm === "ehs") return "facility_manager";
   if (norm === "vendor" || norm === "vendor_admin" || norm.includes("vendor")) return "vendor";
   if (norm === "tenant" || norm === "occupant" || norm === "tenant_admin" || norm.includes("tenant")) {
@@ -214,6 +246,9 @@ export function getRoleHomeDashboard(rawRole?: string | null): string {
       return "/dashboard/pm";
     case "facility_manager":
       return "/dashboard/fm";
+    case "security_manager":
+    case "receptionist":
+      return "/vc/dashboard";
     case "finance_manager":
     case "finance":
       return "/dashboard/finance";
@@ -240,6 +275,8 @@ export function isRestrictedDelegatedRole(rawRole?: string | null): boolean {
   return [
     "property_manager",
     "facility_manager",
+    "security_manager",
+    "receptionist",
     "finance_manager",
     "finance",
     "leasing_manager",
@@ -418,6 +455,35 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
       "/stacking",
       "/spaces",
       "/spaces/*",
+    ]);
+  }
+
+  if (key === "security_manager") {
+    return matchesPrefix(clean, [
+      "/vc/dashboard",
+      "/vc/visitors",
+      "/vc/visitors/*",
+      "/vc/badges",
+      "/vc/settings",
+      "/operate/visitors",
+    ]);
+  }
+
+  if (key === "receptionist") {
+    return matchesPrefix(clean, [
+      "/vc/dashboard",
+      "/vc/visitors",
+      "/vc/visitors/check-in",
+      "/vc/visitors/walk-in",
+      "/vc/visitors/checkout",
+      "/vc/visitors/pre-register",
+      "/vc/visitors/live",
+      "/vc/visitors/contractor",
+      "/vc/visitors/delivery",
+      "/vc/visitors/emergency",
+      "/vc/visitors/watchlist",
+      "/vc/badges",
+      "/operate/visitors",
     ]);
   }
 

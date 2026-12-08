@@ -7,6 +7,7 @@ import {
   canAccessVisitForRole,
   canRoleWriteVisitors,
   recordVcAuditLog,
+  requireVisitorSubscription,
   resolveVisitorOrgId,
 } from "@/lib/vc-visitor-helpers";
 import { and, eq } from "drizzle-orm";
@@ -42,6 +43,8 @@ export async function POST(req: NextRequest) {
     }
 
     const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
     const rows = await db
       .select()
       .from(vcVisits)

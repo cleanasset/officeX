@@ -32,6 +32,8 @@ export const vcVisitors = pgTable(
     identityType: varchar("identity_type", { length: 50 }), // aadhaar, driving_licence, passport, voter_id, employee_id, other
     identityRefToken: varchar("identity_ref_token", { length: 100 }),
     consentFlag: boolean("consent_flag").default(true),
+    consentCapturedAt: timestamp("consent_captured_at", { withTimezone: true }),
+    documentUrls: jsonb("document_urls").default([]),
     status: varchar("status", { length: 50 }).default("active").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -72,6 +74,18 @@ export const vcVisits = pgTable(
     specialInstructions: text("special_instructions"),
     checkinMethod: varchar("checkin_method", { length: 50 }), // kiosk, reception, qr_scan, guard
     checkoutNotes: text("checkout_notes"),
+    seriesId: varchar("series_id", { length: 100 }),
+    recurrenceRule: varchar("recurrence_rule", { length: 50 }),
+    vendorName: varchar("vendor_name", { length: 255 }),
+    contractRef: varchar("contract_ref", { length: 120 }),
+    workOrderRef: varchar("work_order_ref", { length: 120 }),
+    permitRef: varchar("permit_ref", { length: 120 }),
+    supervisorName: varchar("supervisor_name", { length: 255 }),
+    permitValidTo: timestamp("permit_valid_to", { withTimezone: true }),
+    hostActionStatus: varchar("host_action_status", { length: 50 }),
+    hostActionNote: text("host_action_note"),
+    delegatedToEmail: varchar("delegated_to_email", { length: 255 }),
+    delegatedToName: varchar("delegated_to_name", { length: 255 }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -473,34 +487,51 @@ export const vcSettings = pgTable(
       "Interview Candidate",
       "Contractor",
       "Vendor",
+      "Service Provider",
+      "Recurring Visitor",
       "Delivery Partner",
       "VIP",
       "Emergency"
     ]),
     accessZones: jsonb("access_zones").default([
-      "Tower Lobby",
-      "Floor 1 to 5",
-      "Server Room",
-      "Cafeteria",
+      "Main Lobby",
+      "Executive Floors",
+      "Meeting Suites",
+      "Service Core",
       "Basement Parking",
-      "Terrace"
+      "All Commercial Floors"
     ]),
     approvalRules: jsonb("approval_rules").default({
       require_host_approval: true,
+      require_host_approval_walkin: true,
+      require_host_approval_prereg: false,
       auto_approve_vip: true,
+      enforce_late_arrival: false,
       max_visit_hours: 8
     }),
+    requiredFields: jsonb("required_fields").default({
+      photo_required: false,
+      id_required: false,
+      consent_required: true
+    }),
     badgeTemplate: jsonb("badge_template").default({
-      theme: "dark",
+      theme: "light",
       show_qr: true,
       show_photo: true,
-      show_zone: true
+      show_zone: true,
+      show_building: true
     }),
     notificationChannels: jsonb("notification_channels").default({
       email: true,
-      sms: true,
-      whatsapp: false
+      sms: false,
+      whatsapp: true
     }),
+    notificationTemplates: jsonb("notification_templates").default({
+      visitor_invite: "You are invited to {{building}} to meet {{host}}. Pass #: {{passNumber}}",
+      visitor_arrived: "{{visitor}} ({{company}}) has checked in at {{accessPoint}} to meet you.",
+      visitor_overstay: "ALERT: {{visitor}} ({{passNumber}}) exceeded pass validity at {{building}}."
+    }),
+    retentionDays: integer("retention_days").default(365),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

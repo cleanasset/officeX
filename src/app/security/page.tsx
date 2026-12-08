@@ -70,33 +70,20 @@ export default function SecurityPage() {
       </header>
 
       {/* Hero Header */}
-      <div className="relative overflow-hidden bg-[#071324] text-white py-14 px-4 md:px-8 border-b border-slate-800">
-        <div className="absolute inset-0 z-0 pointer-events-none">
-          <Image
-            src="/images/officex_digital_platform_v2.jpg"
-            alt="Security & Infrastructure Architecture Banner"
-            fill
-            priority
-            unoptimized
-            className="object-cover object-right opacity-70"
-            sizes="100vw"
-          />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#071324] via-[#071324]/90 md:via-[#071324]/75 to-transparent" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#071324] via-transparent to-[#071324]/50" />
-        </div>
+      <div className="relative overflow-hidden bg-white text-slate-900 py-14 px-4 md:px-8 border-b border-slate-200">
         <div className="relative z-10 max-w-7xl mx-auto">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-500/10 border border-teal-500/30 text-teal-300 text-xs font-bold mb-4 backdrop-blur-sm">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-[#0D7B6C] text-xs font-bold mb-4">
             <ShieldCheck size={14} />
             <span>DPDP Act 2023 &amp; Enterprise Cloud Architecture</span>
           </div>
-          <h1 className="text-3xl md:text-5xl font-black tracking-tight">Security &amp; Infrastructure Architecture</h1>
-          <p className="text-slate-300 text-xs md:text-sm max-w-2xl mt-3 font-medium leading-relaxed">
+          <h1 className="text-3xl md:text-5xl font-black tracking-tight text-slate-900">Security &amp; Infrastructure Architecture</h1>
+          <p className="text-slate-600 text-xs md:text-sm max-w-2xl mt-3 font-medium leading-relaxed">
             Discover how OfficeX protects institutional property portfolios, lease financial records, and operational telemetry with enterprise security controls.
           </p>
 
-          <div className="flex flex-wrap items-center gap-6 mt-6 text-xs text-slate-300 font-semibold border-t border-white/10 pt-4">
-            <span className="flex items-center gap-1 text-teal-300 font-bold">
-              <span className="w-2 h-2 rounded-full bg-teal-400 animate-pulse"></span> System Status: 99.8% Uptime
+          <div className="flex flex-wrap items-center gap-6 mt-6 text-xs text-slate-600 font-semibold border-t border-slate-200 pt-4">
+            <span className="flex items-center gap-1 text-[#0D7B6C] font-bold">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> System Status: 99.8% Uptime
             </span>
             <span>•</span>
             <span>PCI-DSS Level 1 Payment Processing</span>

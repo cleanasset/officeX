@@ -14,10 +14,13 @@ import { property } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   canAccessVisitForRole,
+  computeVisitorAnalytics,
+  emitOverstayAlertsIfNeeded,
   getOrgVcSettings,
   resolveVisitorOrgId,
 } from "@/lib/vc-visitor-helpers";
 import { computeWeightedComplianceSummary } from "@/lib/cm-compliance-helpers";
+import { getVisitorEntitlements, getComplianceEntitlements } from "@/lib/vc-entitlements";
 import { eq, and, desc, inArray, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +36,9 @@ export async function GET(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
+    const propertyId = searchParams.get("propertyId");
+    const dateFrom = searchParams.get("dateFrom");
+    const dateTo = searchParams.get("dateTo");
 
     const settings = await getOrgVcSettings(orgId);
     const overstayGraceMs = (settings.approvalRules.overstay_grace_minutes ?? 15) * 60 * 1000;
@@ -67,6 +73,7 @@ export async function GET(req: NextRequest) {
         mobile: vcVisitors.mobile,
         visitorType: vcVisitors.visitorType,
         photoUrl: vcVisitors.photoUrl,
+        propertyId: vcVisits.propertyId,
         propertyName: vcVisits.propertyName,
         floor: vcVisits.floor,
         zoneId: vcVisits.zoneId,
@@ -93,8 +100,23 @@ export async function GET(req: NextRequest) {
       .limit(100);
 
     const nowMs = Date.now();
+    const dateFromMs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
+    const dateToMs = dateTo ? new Date(`${dateTo}T23:59:59`).getTime() : null;
+
     const visits = rawVisits
       .filter((v) => canAccessVisitForRole(auth, v))
+      .filter((v) => {
+        if (propertyId && propertyId !== "ALL") {
+          if (v.propertyId && v.propertyId !== propertyId) return false;
+          if (!v.propertyId) return false;
+        }
+        if (dateFromMs || dateToMs) {
+          const vs = v.visitStart ? new Date(v.visitStart).getTime() : 0;
+          if (dateFromMs && vs < dateFromMs) return false;
+          if (dateToMs && vs > dateToMs) return false;
+        }
+        return true;
+      })
       .map((v) => {
         const isOverstay =
           (v.status === "checked_in" || v.status === "overstay") &&
@@ -107,6 +129,21 @@ export async function GET(req: NextRequest) {
           isOverstay,
         };
       });
+
+    void emitOverstayAlertsIfNeeded(
+      orgId,
+      visits
+        .filter((v) => v.isOverstay)
+        .map((v) => ({
+          visitId: v.id,
+          name: v.visitorName || "Visitor",
+          passNumber: v.passNumber,
+          propertyName: v.propertyName,
+          hostName: v.hostName,
+        }))
+    );
+
+    const analytics = computeVisitorAnalytics(visits, nowMs);
 
     // Compute real Visitor KPIs
     const totalExpected = visits.length;
@@ -192,6 +229,7 @@ export async function GET(req: NextRequest) {
           deniedCount,
           emergencyActive: Boolean(settings.badgeTemplate.emergency_active),
         },
+        visitorAnalytics: analytics,
         recentVisits: visits.slice(0, 20),
         complianceStats: {
           score: complianceScore,
@@ -210,6 +248,10 @@ export async function GET(req: NextRequest) {
         recentCapas: capas,
         recentPermits: permits,
         subscription,
+        entitlements: {
+          visitor: getVisitorEntitlements(subscription?.planName),
+          compliance: getComplianceEntitlements(subscription?.planName),
+        },
       },
     });
   } catch (err: any) {

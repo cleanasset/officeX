@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   ShieldCheck,
@@ -15,7 +16,11 @@ import {
   Send,
 } from "lucide-react";
 
-export default function VisitorComplianceSettingsPage() {
+function SettingsPageContent() {
+  const searchParams = useSearchParams();
+  const moduleParam = (searchParams.get("module") || "").toLowerCase();
+  const isVisitorSettings = moduleParam === "visitor" || moduleParam === "visitors";
+  const isComplianceSettings = moduleParam === "compliance";
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [requireWalkinApproval, setRequireWalkinApproval] = useState(true);
@@ -24,8 +29,34 @@ export default function VisitorComplianceSettingsPage() {
   const [blockDuplicates, setBlockDuplicates] = useState(false);
   const [maxVisitHours, setMaxVisitHours] = useState(8);
   const [earlyGraceMins, setEarlyGraceMins] = useState(30);
+  const [lateGraceMins, setLateGraceMins] = useState(60);
+  const [enforceLateArrival, setEnforceLateArrival] = useState(false);
+  const [earlyArrivalMode, setEarlyArrivalMode] = useState<"block" | "route_approval">("block");
+  const [watchlistPolicy, setWatchlistPolicy] = useState<"enhanced_approval" | "block">("enhanced_approval");
+  const [approvalSlaMins, setApprovalSlaMins] = useState(30);
+  const [quietHoursEnabled, setQuietHoursEnabled] = useState(false);
+  const [quietHoursStart, setQuietHoursStart] = useState("22:00");
+  const [quietHoursEnd, setQuietHoursEnd] = useState("07:00");
+  const [snoozeMinutes, setSnoozeMinutes] = useState(30);
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
   const [overstayGraceMins, setOverstayGraceMins] = useState(15);
+  const [visitorTypesText, setVisitorTypesText] = useState("Guest, Client, Interview Candidate, Contractor, Vendor, Service Provider, Recurring Visitor, Delivery Partner, VIP, Emergency");
   const [accessZonesText, setAccessZonesText] = useState("Main Lobby, Executive Floors, Meeting Suites, Service Core");
+  const [photoRequired, setPhotoRequired] = useState(false);
+  const [idRequired, setIdRequired] = useState(false);
+  const [consentRequired, setConsentRequired] = useState(true);
+  const [badgeCompanyLabel, setBadgeCompanyLabel] = useState("OFFICEX");
+  const [badgeShowQr, setBadgeShowQr] = useState(true);
+  const [badgeShowPhoto, setBadgeShowPhoto] = useState(true);
+  const [badgeShowZone, setBadgeShowZone] = useState(true);
+  const [badgeShowBuilding, setBadgeShowBuilding] = useState(true);
+  const [tplInvite, setTplInvite] = useState("You are invited to {{building}} to meet {{host}}. Pass #: {{passNumber}}");
+  const [tplArrived, setTplArrived] = useState("{{visitor}} ({{company}}) checked in at {{accessPoint}}.");
+  const [tplOverstay, setTplOverstay] = useState("ALERT: {{visitor}} ({{passNumber}}) exceeded pass validity at {{building}}.");
+  const [retentionDays, setRetentionDays] = useState(365);
+  const [retentionLoading, setRetentionLoading] = useState(false);
+  const [retentionFeedback, setRetentionFeedback] = useState("");
   const [emailAlerts, setEmailAlerts] = useState(true);
   const [smsAlerts, setSmsAlerts] = useState(false);
   const [whatsappAlerts, setWhatsappAlerts] = useState(true);
@@ -47,7 +78,7 @@ export default function VisitorComplianceSettingsPage() {
         const headers = getClientAuthHeaders();
         const [res, remRes] = await Promise.all([
           fetch("/api/vc/settings", { headers }),
-          fetch("/api/cm/reminders", { headers }),
+          isVisitorSettings ? Promise.resolve(null) : fetch("/api/cm/reminders", { headers }),
         ]);
         const json = await res.json();
         if (json.success && json.data) {
@@ -58,20 +89,49 @@ export default function VisitorComplianceSettingsPage() {
           setBlockDuplicates(Boolean(rules.block_duplicate_visits ?? false));
           setMaxVisitHours(Number(rules.max_visit_hours ?? 8));
           setEarlyGraceMins(Number(rules.early_arrival_minutes ?? 30));
+          setLateGraceMins(Number(rules.late_arrival_minutes ?? 60));
+          setEnforceLateArrival(Boolean(rules.enforce_late_arrival ?? false));
+          setEarlyArrivalMode(rules.early_arrival_mode === "route_approval" ? "route_approval" : "block");
+          setWatchlistPolicy(rules.watchlist_policy === "block" ? "block" : "enhanced_approval");
+          setApprovalSlaMins(Number(rules.approval_sla_minutes ?? 30));
+          setQuietHoursEnabled(Boolean(rules.quiet_hours_enabled ?? false));
+          if (rules.quiet_hours_start) setQuietHoursStart(String(rules.quiet_hours_start));
+          if (rules.quiet_hours_end) setQuietHoursEnd(String(rules.quiet_hours_end));
+          setSnoozeMinutes(Number(rules.snooze_minutes ?? 30));
+          if (rules.webhook_url) setWebhookUrl(String(rules.webhook_url));
+          if (rules.webhook_secret) setWebhookSecret(String(rules.webhook_secret));
           setOverstayGraceMins(Number(rules.overstay_grace_minutes ?? 15));
           setReminderLeadDays(Number(rules.compliance_reminder_days ?? 30));
           if (Array.isArray(rules.compliance_alert_emails)) {
             setAlertEmailsText(rules.compliance_alert_emails.join(", "));
           }
+          if (Array.isArray(json.data.visitorTypes)) {
+            setVisitorTypesText(json.data.visitorTypes.join(", "));
+          }
           if (Array.isArray(json.data.accessZones)) {
             setAccessZonesText(json.data.accessZones.join(", "));
           }
+          const rf = json.data.requiredFields || {};
+          setPhotoRequired(Boolean(rf.photo_required ?? false));
+          setIdRequired(Boolean(rf.id_required ?? false));
+          setConsentRequired(Boolean(rf.consent_required ?? true));
+          const bt = json.data.badgeTemplate || {};
+          setBadgeCompanyLabel(bt.company_label || "OFFICEX");
+          setBadgeShowQr(bt.show_qr !== false);
+          setBadgeShowPhoto(bt.show_photo !== false);
+          setBadgeShowZone(bt.show_zone !== false);
+          setBadgeShowBuilding(bt.show_building !== false);
+          const nt = json.data.notificationTemplates || {};
+          if (nt.visitor_invite) setTplInvite(nt.visitor_invite);
+          if (nt.visitor_arrived) setTplArrived(nt.visitor_arrived);
+          if (nt.visitor_overstay) setTplOverstay(nt.visitor_overstay);
+          if (json.data.retentionDays !== undefined) setRetentionDays(Number(json.data.retentionDays || 365));
           const ch = json.data.notificationChannels || {};
           setEmailAlerts(Boolean(ch.email ?? true));
           setSmsAlerts(Boolean(ch.sms ?? false));
           setWhatsappAlerts(Boolean(ch.whatsapp ?? true));
         }
-        if (remRes.ok) {
+        if (remRes && remRes.ok) {
           const remJson = await remRes.json();
           if (remJson.success && remJson.data) {
             setReminderPreview({
@@ -101,6 +161,10 @@ export default function VisitorComplianceSettingsPage() {
         .split(",")
         .map((z) => z.trim())
         .filter(Boolean);
+      const types = visitorTypesText
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
       const alertEmails = alertEmailsText
         .split(",")
         .map((e) => e.trim().toLowerCase())
@@ -110,6 +174,7 @@ export default function VisitorComplianceSettingsPage() {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
+          visitorTypes: types,
           accessZones: zones,
           approvalRules: {
             require_host_approval_walkin: requireWalkinApproval,
@@ -118,15 +183,45 @@ export default function VisitorComplianceSettingsPage() {
             block_duplicate_visits: blockDuplicates,
             max_visit_hours: maxVisitHours,
             early_arrival_minutes: earlyGraceMins,
+            late_arrival_minutes: lateGraceMins,
+            enforce_late_arrival: enforceLateArrival,
+            early_arrival_mode: earlyArrivalMode,
+            watchlist_policy: watchlistPolicy,
+            approval_sla_minutes: approvalSlaMins,
+            quiet_hours_enabled: quietHoursEnabled,
+            quiet_hours_start: quietHoursStart,
+            quiet_hours_end: quietHoursEnd,
+            snooze_minutes: snoozeMinutes,
+            webhook_url: webhookUrl.trim(),
+            webhook_secret: webhookSecret.trim(),
             overstay_grace_minutes: overstayGraceMins,
             compliance_reminder_days: reminderLeadDays,
             compliance_alert_emails: alertEmails,
+          },
+          requiredFields: {
+            photo_required: photoRequired,
+            id_required: idRequired,
+            consent_required: consentRequired,
+          },
+          badgeTemplate: {
+            theme: "light",
+            company_label: badgeCompanyLabel.trim() || "OFFICEX",
+            show_qr: badgeShowQr,
+            show_photo: badgeShowPhoto,
+            show_zone: badgeShowZone,
+            show_building: badgeShowBuilding,
           },
           notificationChannels: {
             email: emailAlerts,
             sms: smsAlerts,
             whatsapp: whatsappAlerts,
           },
+          notificationTemplates: {
+            visitor_invite: tplInvite,
+            visitor_arrived: tplArrived,
+            visitor_overstay: tplOverstay,
+          },
+          retentionDays,
         }),
       });
       const json = await res.json();
@@ -140,6 +235,37 @@ export default function VisitorComplianceSettingsPage() {
       setErrorMsg("Network error saving settings");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRetentionAction = async (dryRun: boolean) => {
+    if (!dryRun && !confirm(`Archive & anonymize closed visitor records older than ${retentionDays} days?`)) {
+      return;
+    }
+    setRetentionLoading(true);
+    setRetentionFeedback("");
+    setErrorMsg("");
+    try {
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const res = await fetch("/api/vc/settings/retention", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          orgId: org || undefined,
+          retentionDays,
+          dryRun,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setErrorMsg(json.message || "Failed to evaluate retention archival");
+        return;
+      }
+      setRetentionFeedback(json.message || `Evaluated ${json.eligibleCount ?? 0} record(s).`);
+    } catch {
+      setErrorMsg("Network error running retention policy");
+    } finally {
+      setRetentionLoading(false);
     }
   };
 
@@ -186,13 +312,23 @@ export default function VisitorComplianceSettingsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
         <div>
           <div className="flex items-center gap-2 text-xs text-slate-500">
-            <Link href="/vc/dashboard" className="hover:text-[#0D7B6C]">Dashboard</Link>
+            <Link href={isComplianceSettings ? "/vc/compliance" : "/vc/dashboard"} className="hover:text-[#0D7B6C]">
+              {isComplianceSettings ? "Compliance" : "Visitor Dashboard"}
+            </Link>
             <span>/</span>
-            <span className="text-slate-800 font-bold">System Configuration</span>
+            <span className="text-slate-800 font-bold">Settings</span>
           </div>
-          <h1 className="text-2xl font-black text-slate-900 mt-1">Facility Rules &amp; Policy Configuration</h1>
+          <h1 className="text-2xl font-black text-slate-900 mt-1">
+            {isComplianceSettings
+              ? "Compliance Alert & Reminder Settings"
+              : isVisitorSettings
+                ? "Visitor Gate Rules & Alerts"
+                : "Facility Rules & Policy Configuration"}
+          </h1>
           <p className="text-xs text-slate-500">
-            Configure gate approval workflows, grace windows, access zones, and alert channels.
+            {isComplianceSettings
+              ? "Configure statutory expiry reminder windows and EHS email recipients."
+              : "Configure gate approval workflows, grace windows, access zones, and visitor alert channels."}
           </p>
         </div>
 
@@ -200,7 +336,7 @@ export default function VisitorComplianceSettingsPage() {
           type="button"
           disabled={saving || loading}
           onClick={handleSave}
-          className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-blue-600/30 disabled:opacity-50"
+          className="px-5 py-2.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold text-xs flex items-center gap-2 shadow-sm disabled:opacity-50 cursor-pointer"
         >
           {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
           <span>{saving ? "Saving..." : "Save Changes"}</span>
@@ -221,7 +357,8 @@ export default function VisitorComplianceSettingsPage() {
         </div>
       ) : (
         <form onSubmit={handleSave} className="space-y-6">
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 space-y-4 shadow-xl">
+          {!isComplianceSettings && (
+          <div className="p-6 rounded-3xl bg-white border border-slate-200 space-y-4 shadow-sm">
             <div className="flex items-center gap-2 pb-2 border-b border-slate-200">
               <Sliders className="w-4 h-4 text-[#0D7B6C]" />
               <h3 className="text-sm font-extrabold text-slate-900">Turnstile &amp; Visitor Policies</h3>
@@ -280,7 +417,7 @@ export default function VisitorComplianceSettingsPage() {
                 />
               </label>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
                   <div className="font-bold text-slate-900 mb-1">Max Visit Duration (hrs)</div>
                   <input
@@ -304,6 +441,17 @@ export default function VisitorComplianceSettingsPage() {
                   />
                 </div>
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div className="font-bold text-slate-900 mb-1">Late Arrival Grace (min)</div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={lateGraceMins}
+                    onChange={(e) => setLateGraceMins(parseInt(e.target.value, 10) || 60)}
+                    className="w-full bg-white border border-slate-200 text-center py-1.5 rounded-lg text-slate-900 font-mono"
+                  />
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
                   <div className="font-bold text-slate-900 mb-1">Overstay Grace (min)</div>
                   <input
                     type="number"
@@ -316,19 +464,188 @@ export default function VisitorComplianceSettingsPage() {
                 </div>
               </div>
 
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-                <div className="font-bold text-slate-900 mb-1">Configured Access Zones (comma-separated)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <label className="font-bold text-slate-900 block mb-1">Early Arrival Policy (V-009)</label>
+                  <select
+                    value={earlyArrivalMode}
+                    onChange={(e) =>
+                      setEarlyArrivalMode(e.target.value === "route_approval" ? "route_approval" : "block")
+                    }
+                    className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900 font-semibold"
+                  >
+                    <option value="block">Strict Block Before Grace Window</option>
+                    <option value="route_approval">Route Early Arrival To Host Approval</option>
+                  </select>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <label className="font-bold text-slate-900 block mb-1">Watchlist Match Action (BR-V10)</label>
+                  <select
+                    value={watchlistPolicy}
+                    onChange={(e) =>
+                      setWatchlistPolicy(e.target.value === "block" ? "block" : "enhanced_approval")
+                    }
+                    className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900 font-semibold"
+                  >
+                    <option value="enhanced_approval">Hold &amp; Route For Enhanced Security Approval</option>
+                    <option value="block">Hard Block Registration &amp; Check-In Immediately</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
+                <div>
+                  <div className="font-bold text-slate-900">Enforce Late-Arrival Check-In Block (V-010)</div>
+                  <div className="text-slate-500 mt-0.5">Block check-in if visitor arrives after the configured late-arrival grace window.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={enforceLateArrival}
+                  onChange={(e) => setEnforceLateArrival(e.target.checked)}
+                  className="w-4 h-4 accent-[#0D7B6C] rounded"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div className="font-bold text-slate-900 mb-1">Configured Visitor Types (comma-separated)</div>
+                  <input
+                    type="text"
+                    value={visitorTypesText}
+                    onChange={(e) => setVisitorTypesText(e.target.value)}
+                    className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900"
+                  />
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div className="font-bold text-slate-900 mb-1">Configured Access Zones (comma-separated)</div>
+                  <input
+                    type="text"
+                    value={accessZonesText}
+                    onChange={(e) => setAccessZonesText(e.target.value)}
+                    className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Required Check-In Fields, Badge Template, Notification Templates & Retention (VC-15) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
+                  <span className="font-bold text-slate-900">Require Photo (V-013)</span>
+                  <input type="checkbox" checked={photoRequired} onChange={(e) => setPhotoRequired(e.target.checked)} className="w-4 h-4 accent-[#0D7B6C]" />
+                </label>
+                <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
+                  <span className="font-bold text-slate-900">Require ID Ref</span>
+                  <input type="checkbox" checked={idRequired} onChange={(e) => setIdRequired(e.target.checked)} className="w-4 h-4 accent-[#0D7B6C]" />
+                </label>
+                <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
+                  <span className="font-bold text-slate-900">Require Consent (V-014)</span>
+                  <input type="checkbox" checked={consentRequired} onChange={(e) => setConsentRequired(e.target.checked)} className="w-4 h-4 accent-[#0D7B6C]" />
+                </label>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="font-bold text-slate-900">Badge Template &amp; Retention Settings (VC-15)</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 block mb-1">Badge Header Label</label>
+                    <input
+                      type="text"
+                      value={badgeCompanyLabel}
+                      onChange={(e) => setBadgeCompanyLabel(e.target.value)}
+                      className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 block mb-1">Visitor Log Retention (Days)</label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={3650}
+                      value={retentionDays}
+                      onChange={(e) => setRetentionDays(parseInt(e.target.value, 10) || 365)}
+                      className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900 font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-4 pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={badgeShowQr} onChange={(e) => setBadgeShowQr(e.target.checked)} className="w-4 h-4 accent-[#0D7B6C]" />
+                    <span>Show QR</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={badgeShowPhoto} onChange={(e) => setBadgeShowPhoto(e.target.checked)} className="w-4 h-4 accent-[#0D7B6C]" />
+                    <span>Show Photo</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={badgeShowZone} onChange={(e) => setBadgeShowZone(e.target.checked)} className="w-4 h-4 accent-[#0D7B6C]" />
+                    <span>Show Zone</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={badgeShowBuilding} onChange={(e) => setBadgeShowBuilding(e.target.checked)} className="w-4 h-4 accent-[#0D7B6C]" />
+                    <span>Show Building</span>
+                  </label>
+                </div>
+                <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    Retention archival anonymizes notes on closed visits older than {retentionDays} days (preserves audit history).
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={retentionLoading}
+                      onClick={() => handleRetentionAction(true)}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {retentionLoading ? "Checking..." : "Preview Eligible"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={retentionLoading}
+                      onClick={() => handleRetentionAction(false)}
+                      className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      Run Retention Archival
+                    </button>
+                  </div>
+                </div>
+                {retentionFeedback && (
+                  <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 text-[#0D7B6C] text-xs font-semibold">
+                    {retentionFeedback}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="font-bold text-slate-900">Notification Templates (VC-15)</div>
                 <input
                   type="text"
-                  value={accessZonesText}
-                  onChange={(e) => setAccessZonesText(e.target.value)}
+                  value={tplInvite}
+                  onChange={(e) => setTplInvite(e.target.value)}
+                  placeholder="Visitor invite template"
+                  className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={tplArrived}
+                  onChange={(e) => setTplArrived(e.target.value)}
+                  placeholder="Host arrival notification template"
+                  className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={tplOverstay}
+                  onChange={(e) => setTplOverstay(e.target.value)}
+                  placeholder="Overstay escalation template"
                   className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900"
                 />
               </div>
             </div>
           </div>
+          )}
 
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 space-y-4 shadow-xl">
+          {!isVisitorSettings && (
+          <div className="p-6 rounded-3xl bg-white border border-slate-200 space-y-4 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
               <div className="flex items-center gap-2">
                 <Mail className="w-4 h-4 text-[#0D7B6C]" />
@@ -394,8 +711,9 @@ export default function VisitorComplianceSettingsPage() {
               </div>
             )}
           </div>
+          )}
 
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 space-y-4 shadow-xl">
+          <div className="p-6 rounded-3xl bg-white border border-slate-200 space-y-4 shadow-sm">
             <div className="flex items-center gap-2 pb-2 border-b border-slate-200">
               <Bell className="w-4 h-4 text-amber-700" />
               <h3 className="text-sm font-extrabold text-slate-900">Notification Channels</h3>
@@ -414,9 +732,99 @@ export default function VisitorComplianceSettingsPage() {
                 <input type="checkbox" checked={whatsappAlerts} onChange={(e) => setWhatsappAlerts(e.target.checked)} className="w-4 h-4 accent-blue-600" />
               </label>
             </div>
+
+            {!isComplianceSettings && (
+              <div className="pt-3 border-t border-slate-200 space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                    <label className="font-bold text-slate-900 block mb-1">Approval SLA Escalation (min)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={480}
+                      value={approvalSlaMins}
+                      onChange={(e) => setApprovalSlaMins(parseInt(e.target.value, 10) || 30)}
+                      className="w-full bg-white border border-slate-200 px-3 py-1.5 rounded-lg text-slate-900 font-mono"
+                    />
+                  </div>
+                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                    <label className="font-bold text-slate-900 block mb-1">Quiet Hours Window (Non-Urgent)</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={quietHoursEnabled}
+                        onChange={(e) => setQuietHoursEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-[#0D7B6C]"
+                      />
+                      <input
+                        type="time"
+                        value={quietHoursStart}
+                        onChange={(e) => setQuietHoursStart(e.target.value)}
+                        className="bg-white border border-slate-200 px-2 py-1 rounded text-slate-900 text-[11px]"
+                      />
+                      <span className="text-slate-400">–</span>
+                      <input
+                        type="time"
+                        value={quietHoursEnd}
+                        onChange={(e) => setQuietHoursEnd(e.target.value)}
+                        className="bg-white border border-slate-200 px-2 py-1 rounded text-slate-900 text-[11px]"
+                      />
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                    <label className="font-bold text-slate-900 block mb-1">Alert Snooze Window (min)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={240}
+                      value={snoozeMinutes}
+                      onChange={(e) => setSnoozeMinutes(parseInt(e.target.value, 10) || 30)}
+                      className="w-full bg-white border border-slate-200 px-3 py-1.5 rounded-lg text-slate-900 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <label className="font-bold text-slate-900 block mb-1">Signed Webhook Endpoint URL (Section 12)</label>
+                    <input
+                      type="url"
+                      value={webhookUrl}
+                      onChange={(e) => setWebhookUrl(e.target.value)}
+                      placeholder="https://your-system.com/webhooks/officex-visitors"
+                      className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-900 block mb-1">HMAC-SHA256 Signing Secret (X-OfficeX-Signature)</label>
+                    <input
+                      type="password"
+                      value={webhookSecret}
+                      onChange={(e) => setWebhookSecret(e.target.value)}
+                      placeholder="whsec_..."
+                      className="w-full bg-white border border-slate-200 px-3 py-2 rounded-lg text-slate-900 font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </form>
       )}
     </div>
+  );
+}
+
+export default function VisitorComplianceSettingsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="max-w-4xl mx-auto p-8 text-center text-slate-500 text-xs">
+          Loading Settings...
+        </div>
+      }
+    >
+      <SettingsPageContent />
+    </Suspense>
   );
 }

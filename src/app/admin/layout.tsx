@@ -52,9 +52,9 @@ function PortalLayoutContent({
 
   if (!isAuthorized) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white">
-        <div className="w-8 h-8 border-2 border-teal-400 border-t-transparent rounded-full animate-spin mb-4" />
-        <p className="text-xs font-mono text-slate-400 tracking-wider">Verifying Super Admin Authorization...</p>
+      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center text-slate-900">
+        <div className="w-8 h-8 border-2 border-[#0D7B6C] border-t-transparent rounded-full animate-spin mb-4" />
+        <p className="text-xs font-mono text-slate-500 tracking-wider">Verifying Super Admin Authorization...</p>
       </div>
     );
   }
@@ -87,7 +87,7 @@ export default function PortalLayout({
   children: React.ReactNode;
 }) {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-slate-900 flex items-center justify-center"><div className="w-6 h-6 border-2 border-teal-400 border-t-transparent rounded-full animate-spin" /></div>}>
+    <Suspense fallback={<div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center"><div className="w-6 h-6 border-2 border-[#0D7B6C] border-t-transparent rounded-full animate-spin" /></div>}>
       <PortalLayoutContent>{children}</PortalLayoutContent>
     </Suspense>
   );

@@ -8,7 +8,10 @@ import { validateCsrf } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import { incrementAdminCouponUsage, validateAdminCouponForUser } from "@/lib/subscription-billing";
-import { COMPLIANCE_PRICE_PER_PROPERTY_INR } from "@/lib/vc-entitlements";
+import {
+  COMPLIANCE_PRICE_PER_PROPERTY_INR,
+  VISITOR_PRICE_PER_BUILDING_INR,
+} from "@/lib/vc-entitlements";
 import { getOrgVcSettings, upsertOrgVcSettings } from "@/lib/vc-visitor-helpers";
 import { supabase } from "@/lib/supabase";
 
@@ -41,7 +44,11 @@ export async function POST(req: NextRequest) {
     }
 
     const cycle = billingCycle === "annual" ? "annual" : "monthly";
-    const unitPrice = COMPLIANCE_PRICE_PER_PROPERTY_INR; // Fixed ₹1,500 INR / property / month
+    const canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase();
+    const unitPrice =
+      canonicalProduct === "VISITOR"
+        ? VISITOR_PRICE_PER_BUILDING_INR
+        : COMPLIANCE_PRICE_PER_PROPERTY_INR;
     const basePrice = unitPrice * propertyCount;
 
     let discountPct = 0;

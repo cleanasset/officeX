@@ -108,9 +108,9 @@ export default function ResourcesPage() {
           </div>
 
           {/* Newsletter Box */}
-          <div className="mt-16 bg-[#071324] text-white rounded-3xl p-8 sm:p-12 text-center max-w-4xl mx-auto shadow-xl">
-            <h2 className="text-2xl font-black">Subscribe to the OfficeX CRE Briefing</h2>
-            <p className="text-xs sm:text-sm text-slate-400 mt-2 max-w-xl mx-auto font-medium">
+          <div className="mt-16 bg-white border border-slate-200 text-slate-900 rounded-3xl p-8 sm:p-12 text-center max-w-4xl mx-auto shadow-xs">
+            <h2 className="text-2xl font-black text-slate-900">Subscribe to the OfficeX CRE Briefing</h2>
+            <p className="text-xs sm:text-sm text-slate-600 mt-2 max-w-xl mx-auto font-medium">
               Join 12,000+ asset managers and facility directors receiving our fortnightly analysis of CRE benchmarks and statutory updates.
             </p>
             <form
@@ -124,11 +124,11 @@ export default function ResourcesPage() {
                 type="email"
                 required
                 placeholder="Enter work email"
-                className="w-full px-4 py-3 text-xs rounded-xl bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:border-[#0F8B7D]"
+                className="w-full px-4 py-3 text-xs rounded-xl bg-slate-50 border border-slate-300 text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#0D7B6C]"
               />
               <button
                 type="submit"
-                className="w-full sm:w-auto shrink-0 px-6 py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7368] text-white text-xs font-black transition-all cursor-pointer"
+                className="w-full sm:w-auto shrink-0 px-6 py-3 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-black transition-all cursor-pointer"
               >
                 Subscribe
               </button>

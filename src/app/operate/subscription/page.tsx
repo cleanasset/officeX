@@ -633,82 +633,82 @@ export default function SubscriptionAndQuotaPage() {
         </div>
 
         {/* Live Money Calculation & Breakdown Card ("Money Info") */}
-        <div className="p-6 rounded-3xl bg-slate-900 text-white shadow-xl space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+        <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 text-slate-900 shadow-xs space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-200">
             <div className="flex items-center gap-2">
-              <Receipt className="text-teal-400 w-5 h-5" />
-              <h3 className="text-sm font-black uppercase tracking-wider text-slate-200">
+              <Receipt className="text-[#0D7B6C] w-5 h-5" />
+              <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
                 Live Pricing &amp; Commercial Calculation
               </h3>
             </div>
-            <span className="text-[10px] font-mono text-teal-400 bg-teal-950/80 px-2 py-0.5 rounded border border-teal-800">
+            <span className="text-[10px] font-mono text-[#0D7B6C] bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
               SAC 997212 (Real Estate SaaS)
             </span>
           </div>
 
-          <div className="space-y-2.5 text-xs text-slate-300">
+          <div className="space-y-2.5 text-xs text-slate-600">
             <div className="flex items-center justify-between">
               <span>Licensed Managed Area:</span>
-              <span className="font-mono font-bold text-white text-sm">
+              <span className="font-mono font-bold text-slate-900 text-sm">
                 {effectiveSubscribeSqft.toLocaleString("en-IN")} sq.ft
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span>Single Fixed Rate:</span>
-              <span className="font-mono font-bold text-teal-300">
+              <span className="font-mono font-bold text-[#0D7B6C]">
                 ₹1.00 / sq.ft / month
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span>Monthly Base Fee:</span>
-              <span className="font-mono font-bold text-white">
+              <span className="font-mono font-bold text-slate-900">
                 ₹{baseMonthlyPrice.toLocaleString("en-IN")} / mo
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span>Duration Commitment:</span>
-              <span className="font-mono text-teal-300 font-bold">
+              <span className="font-mono text-[#0D7B6C] font-bold">
                 × {durationMonths === 12 ? "1 Year (365 Days)" : `${durationMonths} Month${durationMonths > 1 ? "s" : ""} (${durationMonths * 30} Days)`}
               </span>
             </div>
 
             {durationDiscountAmount > 0 && (
-              <div className="flex items-center justify-between text-emerald-400 font-bold">
+              <div className="flex items-center justify-between text-emerald-700 font-bold">
                 <span>Duration Discount ({durationDiscountPct}%):</span>
                 <span className="font-mono">-₹{durationDiscountAmount.toLocaleString("en-IN")}</span>
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-slate-400">
+            <div className="flex items-center justify-between pt-2 border-t border-slate-200 text-slate-600">
               <span>Net Taxable Amount:</span>
-              <span className="font-mono font-bold text-white">
+              <span className="font-mono font-bold text-slate-900">
                 ₹{netTaxable.toLocaleString("en-IN")}
               </span>
             </div>
 
-            <div className="flex items-center justify-between text-slate-400">
+            <div className="flex items-center justify-between text-slate-600">
               <span>Applicable GST (18%):</span>
-              <span className="font-mono font-bold text-white">
+              <span className="font-mono font-bold text-slate-900">
                 ₹{gstAmount.toLocaleString("en-IN")}
               </span>
             </div>
 
             {/* Final Total Amount Payable */}
-            <div className="flex items-baseline justify-between pt-3 border-t-2 border-slate-700 text-white">
+            <div className="flex items-baseline justify-between pt-3 border-t-2 border-slate-200 text-slate-900">
               <div>
                 <span className="text-sm font-black tracking-tight block">Total Amount Payable</span>
-                <span className="text-[10px] text-slate-400">Inclusive of all taxes &amp; updates</span>
+                <span className="text-[10px] text-slate-500">Inclusive of all taxes &amp; updates</span>
               </div>
               <div className="text-right">
                 {is100PercentDiscount ? (
                   <div className="flex items-baseline gap-2">
-                    <span className="text-sm line-through text-slate-500 font-mono">
+                    <span className="text-sm line-through text-slate-400 font-mono">
                       ₹{(netTaxable + gstAmount).toLocaleString("en-IN")}
                     </span>
-                    <span className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono">₹0 FREE</span>
+                    <span className="text-2xl sm:text-3xl font-black text-[#0D7B6C] font-mono">₹0 FREE</span>
                   </div>
                 ) : (
-                  <span className="text-2xl sm:text-3xl font-black text-teal-400 font-mono">
+                  <span className="text-2xl sm:text-3xl font-black text-[#0D7B6C] font-mono">
                     ₹{finalPayableRupees.toLocaleString("en-IN")}
                   </span>
                 )}
@@ -717,7 +717,7 @@ export default function SubscriptionAndQuotaPage() {
           </div>
 
           {/* Promo Code Form */}
-          <form onSubmit={handleApplyCoupon} className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <form onSubmit={handleApplyCoupon} className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <div className="relative flex-1">
               <input
                 type="text"
@@ -1093,33 +1093,33 @@ export default function SubscriptionAndQuotaPage() {
               </div>
 
               {/* LIVE MONEY INFO BREAKDOWN CARD */}
-              <div className="p-4 rounded-2xl bg-slate-900 text-white space-y-2.5 text-xs">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                  <span className="font-bold text-teal-400 uppercase tracking-wider text-[11px]">Money &amp; Fee Breakdown</span>
-                  <span className="font-mono text-[10px] text-slate-400">Fixed Rate</span>
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                  <span className="font-bold text-[#0D7B6C] uppercase tracking-wider text-[11px]">Money &amp; Fee Breakdown</span>
+                  <span className="font-mono text-[10px] text-slate-500">Fixed Rate</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span>Additional Sq.Ft:</span>
-                  <span className="font-mono font-bold text-white">+{modalAddSqft.toLocaleString("en-IN")} sq.ft</span>
+                  <span className="font-mono font-bold text-slate-900">+{modalAddSqft.toLocaleString("en-IN")} sq.ft</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span>Rate:</span>
-                  <span className="font-mono font-bold text-teal-300">₹1.00 / sq.ft</span>
+                  <span className="font-mono font-bold text-[#0D7B6C]">₹1.00 / sq.ft</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span>Expansion Cost:</span>
-                  <span className="font-mono font-bold text-white">₹{modalBaseCost.toLocaleString("en-IN")}</span>
+                  <span className="font-mono font-bold text-slate-900">₹{modalBaseCost.toLocaleString("en-IN")}</span>
                 </div>
-                <div className="flex items-center justify-between text-slate-400">
+                <div className="flex items-center justify-between text-slate-600">
                   <span>GST (18%):</span>
-                  <span className="font-mono font-bold text-white">₹{modalGst.toLocaleString("en-IN")}</span>
+                  <span className="font-mono font-bold text-slate-900">₹{modalGst.toLocaleString("en-IN")}</span>
                 </div>
-                <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-sm font-black">
+                <div className="flex items-center justify-between pt-2 border-t border-slate-200 text-sm font-black">
                   <span>Total Amount:</span>
                   {isModal100Free ? (
-                    <span className="font-mono text-emerald-400">₹0 FREE</span>
+                    <span className="font-mono text-[#0D7B6C]">₹0 FREE</span>
                   ) : (
-                    <span className="font-mono text-teal-300 text-base">₹{modalTotalPayable.toLocaleString("en-IN")}</span>
+                    <span className="font-mono text-[#0D7B6C] text-base">₹{modalTotalPayable.toLocaleString("en-IN")}</span>
                   )}
                 </div>
               </div>

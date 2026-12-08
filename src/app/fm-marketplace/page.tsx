@@ -2208,7 +2208,7 @@ function FMMarketplaceContent() {
 
 export default function FMMarketplacePage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-slate-900 flex items-center justify-center text-teal-400 font-bold">Loading FM Marketplace...</div>}>
+    <Suspense fallback={<div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center text-[#0D7B6C] font-bold">Loading FM Marketplace...</div>}>
       <FMMarketplaceContent />
     </Suspense>
   );

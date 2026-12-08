@@ -1,13 +1,16 @@
+import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { auditLogs, property } from "@/db/schema";
+import { alertNotifications, auditLogs, entitlements, property } from "@/db/schema";
 import {
   vcSettings,
+  vcSubscriptions,
   vcVehicles,
   vcVisitors,
   vcVisits,
   vcWatchlist,
   cmPermits,
 } from "@/db/visitor-compliance-schema";
+import { getVisitorEntitlements } from "@/lib/vc-entitlements";
 import type { RentRollAuthContext } from "@/lib/rent-roll/auth-context";
 import { and, desc, eq, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import crypto from "crypto";
@@ -17,6 +20,16 @@ export interface VcApprovalRulesConfig {
   require_host_approval_walkin: boolean;
   require_host_approval_prereg: boolean;
   auto_approve_vip: boolean;
+  enforce_late_arrival: boolean;
+  early_arrival_mode: "block" | "route_approval";
+  watchlist_policy: "enhanced_approval" | "block";
+  approval_sla_minutes: number;
+  quiet_hours_enabled: boolean;
+  quiet_hours_start: string;
+  quiet_hours_end: string;
+  snooze_minutes: number;
+  webhook_url: string;
+  webhook_secret: string;
   max_visit_hours: number;
   early_arrival_minutes: number;
   late_arrival_minutes: number;
@@ -29,6 +42,16 @@ export const DEFAULT_VC_APPROVAL_RULES: VcApprovalRulesConfig = {
   require_host_approval_walkin: true,
   require_host_approval_prereg: false,
   auto_approve_vip: true,
+  enforce_late_arrival: false,
+  early_arrival_mode: "block",
+  watchlist_policy: "enhanced_approval",
+  approval_sla_minutes: 30,
+  quiet_hours_enabled: false,
+  quiet_hours_start: "22:00",
+  quiet_hours_end: "07:00",
+  snooze_minutes: 30,
+  webhook_url: "",
+  webhook_secret: "",
   max_visit_hours: 8,
   early_arrival_minutes: 30,
   late_arrival_minutes: 60,
@@ -36,16 +59,30 @@ export const DEFAULT_VC_APPROVAL_RULES: VcApprovalRulesConfig = {
   block_duplicate_visits: false,
 };
 
+export interface VcRequiredFieldsConfig {
+  photo_required: boolean;
+  id_required: boolean;
+  consent_required: boolean;
+}
+
+export interface VcNotificationTemplatesConfig {
+  visitor_invite: string;
+  visitor_arrived: string;
+  visitor_overstay: string;
+}
+
 export interface VcSettingsResolved {
   orgId: string;
   visitorTypes: string[];
   accessZones: string[];
   approvalRules: VcApprovalRulesConfig;
+  requiredFields: VcRequiredFieldsConfig;
   badgeTemplate: {
     theme: string;
     show_qr: boolean;
     show_photo: boolean;
     show_zone: boolean;
+    show_building?: boolean;
     company_label?: string;
     emergency_active?: boolean;
     emergency_declared_at?: string | null;
@@ -55,6 +92,8 @@ export interface VcSettingsResolved {
     sms: boolean;
     whatsapp: boolean;
   };
+  notificationTemplates: VcNotificationTemplatesConfig;
+  retentionDays: number;
 }
 
 export function resolveVisitorOrgId(
@@ -72,11 +111,73 @@ export function isVisitorHostScopedRole(role: string): boolean {
 }
 
 export function canRoleWriteVisitors(role: string): boolean {
-  return role !== "auditor";
+  return ![
+    "auditor",
+    "finance",
+    "finance_manager",
+    "client_principal",
+    "leasing_manager",
+  ].includes(role);
 }
 
+export function canRoleApproveVisitors(role: string): boolean {
+  return [
+    "super_admin",
+    "org_admin",
+    "owner",
+    "client_principal",
+    "property_manager",
+    "facility_manager",
+    "security_manager",
+    "approver",
+    "admin_ops",
+    "tenant",
+    "occupant",
+  ].includes(role);
+}
+
+export function canRoleManageWatchlist(role: string): boolean {
+  return [
+    "super_admin",
+    "org_admin",
+    "owner",
+    "client_principal",
+    "property_manager",
+    "facility_manager",
+    "security_manager",
+    "admin_ops",
+  ].includes(role);
+}
+
+export function canRoleManageVisitorSettings(role: string): boolean {
+  return [
+    "super_admin",
+    "org_admin",
+    "owner",
+    "client_principal",
+    "property_manager",
+    "security_manager",
+    "admin_ops",
+  ].includes(role);
+}
+
+export function canRoleExportVisitorData(role: string): boolean {
+  return [
+    "super_admin",
+    "org_admin",
+    "owner",
+    "client_principal",
+    "property_manager",
+    "facility_manager",
+    "security_manager",
+    "auditor",
+    "admin_ops",
+  ].includes(role);
+}
+
+// Legacy alias kept for route compatibility; maps strictly to watchlist/emergency manager allowlist
 export function canRoleManageWatchlistOrSettings(role: string): boolean {
-  return !["occupant", "tenant", "auditor", "leasing_manager"].includes(role);
+  return canRoleManageWatchlist(role);
 }
 
 export function canAccessVisitForRole(
@@ -105,6 +206,8 @@ export async function getOrgVcSettings(orgId: string): Promise<VcSettingsResolve
       "Interview Candidate",
       "Contractor",
       "Vendor",
+      "Service Provider",
+      "Recurring Visitor",
       "Delivery Partner",
       "VIP",
       "Emergency",
@@ -118,11 +221,17 @@ export async function getOrgVcSettings(orgId: string): Promise<VcSettingsResolve
       "All Commercial Floors",
     ],
     approvalRules: { ...DEFAULT_VC_APPROVAL_RULES },
+    requiredFields: {
+      photo_required: false,
+      id_required: false,
+      consent_required: true,
+    },
     badgeTemplate: {
-      theme: "dark",
+      theme: "light",
       show_qr: true,
       show_photo: true,
       show_zone: true,
+      show_building: true,
       company_label: "OFFICEX FACILITY",
       emergency_active: false,
       emergency_declared_at: null,
@@ -132,6 +241,12 @@ export async function getOrgVcSettings(orgId: string): Promise<VcSettingsResolve
       sms: false,
       whatsapp: true,
     },
+    notificationTemplates: {
+      visitor_invite: "You are invited to {{building}} to meet {{host}}. Pass #: {{passNumber}}",
+      visitor_arrived: "{{visitor}} ({{company}}) has checked in at {{accessPoint}} to meet you.",
+      visitor_overstay: "ALERT: {{visitor}} ({{passNumber}}) exceeded pass validity at {{building}}.",
+    },
+    retentionDays: 365,
   };
 
   try {
@@ -156,14 +271,28 @@ export async function getOrgVcSettings(orgId: string): Promise<VcSettingsResolve
         ...DEFAULT_VC_APPROVAL_RULES,
         ...((row.approvalRules as Record<string, any>) || {}),
       },
+      requiredFields: {
+        ...defaults.requiredFields,
+        ...((row.requiredFields as Record<string, any>) || {}),
+      },
       badgeTemplate: {
         ...defaults.badgeTemplate,
         ...((row.badgeTemplate as Record<string, any>) || {}),
+        // Always normalize legacy dark default to clean OfficeX light badge unless explicitly customized otherwise
+        theme:
+          (row.badgeTemplate as Record<string, any>)?.theme === "dark"
+            ? "light"
+            : (row.badgeTemplate as Record<string, any>)?.theme || "light",
       },
       notificationChannels: {
         ...defaults.notificationChannels,
         ...((row.notificationChannels as Record<string, any>) || {}),
       },
+      notificationTemplates: {
+        ...defaults.notificationTemplates,
+        ...((row.notificationTemplates as Record<string, any>) || {}),
+      },
+      retentionDays: Number(row.retentionDays ?? defaults.retentionDays),
     };
   } catch {
     return defaults;
@@ -183,6 +312,10 @@ export async function upsertOrgVcSettings(
       ...current.approvalRules,
       ...(partial.approvalRules || {}),
     },
+    requiredFields: {
+      ...current.requiredFields,
+      ...(partial.requiredFields || {}),
+    },
     badgeTemplate: {
       ...current.badgeTemplate,
       ...(partial.badgeTemplate || {}),
@@ -191,6 +324,11 @@ export async function upsertOrgVcSettings(
       ...current.notificationChannels,
       ...(partial.notificationChannels || {}),
     },
+    notificationTemplates: {
+      ...current.notificationTemplates,
+      ...(partial.notificationTemplates || {}),
+    },
+    retentionDays: Number(partial.retentionDays ?? current.retentionDays),
   };
 
   const existing = await db
@@ -206,8 +344,11 @@ export async function upsertOrgVcSettings(
         visitorTypes: merged.visitorTypes,
         accessZones: merged.accessZones,
         approvalRules: merged.approvalRules,
+        requiredFields: merged.requiredFields,
         badgeTemplate: merged.badgeTemplate,
         notificationChannels: merged.notificationChannels,
+        notificationTemplates: merged.notificationTemplates,
+        retentionDays: merged.retentionDays,
         updatedAt: new Date(),
       })
       .where(eq(vcSettings.orgId, orgId));
@@ -217,8 +358,11 @@ export async function upsertOrgVcSettings(
       visitorTypes: merged.visitorTypes,
       accessZones: merged.accessZones,
       approvalRules: merged.approvalRules,
+      requiredFields: merged.requiredFields,
       badgeTemplate: merged.badgeTemplate,
       notificationChannels: merged.notificationChannels,
+      notificationTemplates: merged.notificationTemplates,
+      retentionDays: merged.retentionDays,
     });
   }
 
@@ -283,73 +427,92 @@ export async function findActiveWatchlistMatch(
 export async function checkContractorPermitScoped(
   orgId: string,
   visitorName: string,
-  company?: string | null
+  company?: string | null,
+  visitPermitMeta?: {
+    permitRef?: string | null;
+    permitValidTo?: Date | string | null;
+    workOrderRef?: string | null;
+  }
 ): Promise<{
   allowed: boolean;
   permitNumber: string | null;
   reason?: string;
 }> {
-  const orgPropIds = await getOrgPropertyIds(orgId);
-  if (orgPropIds.length === 0) {
-    return {
-      allowed: false,
-      permitNumber: null,
-      reason:
-        "GATE REFUSAL: Contractor entry denied. No active approved Work Permit (PTW) on file for your organization (Rule BR-C11).",
-    };
-  }
-
-  const companyOrName = (company || visitorName).trim();
-  const permits = await db
-    .select()
-    .from(cmPermits)
-    .where(
-      and(
-        inArray(cmPermits.propertyId, orgPropIds),
-        or(
-          ilike(cmPermits.contractorName, `%${companyOrName}%`),
-          ilike(cmPermits.contractorName, `%${visitorName.trim()}%`)
-        ),
-        or(eq(cmPermits.status, "approved"), eq(cmPermits.status, "active"))
-      )
-    )
-    .orderBy(desc(cmPermits.validTo))
-    .limit(1);
-
-  if (permits.length === 0) {
-    return {
-      allowed: false,
-      permitNumber: null,
-      reason:
-        "GATE REFUSAL: Contractor entry denied. No active approved Work Permit (PTW) on file for this technician (Rule BR-C11).",
-    };
-  }
-
   const now = new Date();
-  const permit = permits[0];
-  if (new Date(permit.validTo) < now) {
-    return {
-      allowed: false,
-      permitNumber: permit.permitNumber,
-      reason: `GATE REFUSAL: Contractor Work Permit ${permit.permitNumber} expired on ${new Date(
-        permit.validTo
-      ).toLocaleString("en-IN")}. Renewal required before entry (Rule BR-C11).`,
-    };
+  const orgPropIds = await getOrgPropertyIds(orgId);
+
+  if (orgPropIds.length > 0) {
+    const companyOrName = (company || visitorName).trim();
+    const permits = await db
+      .select()
+      .from(cmPermits)
+      .where(
+        and(
+          inArray(cmPermits.propertyId, orgPropIds),
+          or(
+            ilike(cmPermits.contractorName, `%${companyOrName}%`),
+            ilike(cmPermits.contractorName, `%${visitorName.trim()}%`)
+          ),
+          or(eq(cmPermits.status, "approved"), eq(cmPermits.status, "active"))
+        )
+      )
+      .orderBy(desc(cmPermits.validTo))
+      .limit(1);
+
+    if (permits.length > 0) {
+      const permit = permits[0];
+      if (new Date(permit.validTo) < now) {
+        return {
+          allowed: false,
+          permitNumber: permit.permitNumber,
+          reason: `GATE REFUSAL: Contractor Work Permit ${permit.permitNumber} expired on ${new Date(
+            permit.validTo
+          ).toLocaleString("en-IN")}. Renewal required before entry (Rule BR-C11).`,
+        };
+      }
+
+      if (new Date(permit.validFrom) > now) {
+        return {
+          allowed: false,
+          permitNumber: permit.permitNumber,
+          reason: `GATE REFUSAL: Contractor Work Permit ${permit.permitNumber} is not active until ${new Date(
+            permit.validFrom
+          ).toLocaleString("en-IN")} (Rule BR-C11).`,
+        };
+      }
+
+      return {
+        allowed: true,
+        permitNumber: permit.permitNumber,
+      };
+    }
   }
 
-  if (new Date(permit.validFrom) > now) {
+  // Fallback for standalone Visitor-only orgs or contractor visits carrying a direct Work Order / Permit Ref
+  if (visitPermitMeta?.permitRef || visitPermitMeta?.workOrderRef) {
+    if (visitPermitMeta.permitValidTo) {
+      const exp = new Date(visitPermitMeta.permitValidTo);
+      if (!Number.isNaN(exp.getTime()) && exp < now) {
+        return {
+          allowed: false,
+          permitNumber: visitPermitMeta.permitRef || visitPermitMeta.workOrderRef || null,
+          reason: `GATE REFUSAL: Contractor prerequisite (${visitPermitMeta.permitRef || visitPermitMeta.workOrderRef}) expired on ${exp.toLocaleString("en-IN")} (Rule BR-C11).`,
+        };
+      }
+    }
     return {
-      allowed: false,
-      permitNumber: permit.permitNumber,
-      reason: `GATE REFUSAL: Contractor Work Permit ${permit.permitNumber} is not active until ${new Date(
-        permit.validFrom
-      ).toLocaleString("en-IN")} (Rule BR-C11).`,
+      allowed: true,
+      permitNumber: visitPermitMeta.permitRef || visitPermitMeta.workOrderRef || null,
     };
   }
 
   return {
-    allowed: true,
-    permitNumber: permit.permitNumber,
+    allowed: false,
+    permitNumber: null,
+    reason:
+      orgPropIds.length === 0
+        ? "GATE REFUSAL: Contractor entry denied. No active approved Work Permit (PTW) or Work Order clearance on file (Rule BR-C11)."
+        : "GATE REFUSAL: Contractor entry denied. No active approved Work Permit (PTW) on file for this technician (Rule BR-C11).",
   };
 }
 
@@ -430,6 +593,7 @@ export type VisitorClearanceCode =
   | "APPROVAL_PENDING"
   | "CONTRACTOR_COMPLIANCE_BLOCKED"
   | "EARLY_ARRIVAL"
+  | "LATE_ARRIVAL"
   | "PASS_EXPIRED";
 
 export function evaluateVisitorClearance(params: {
@@ -443,7 +607,9 @@ export function evaluateVisitorClearance(params: {
   watchlistReason?: string | null;
   contractorPermit?: { allowed: boolean; reason?: string | null } | null;
   earlyArrivalMinutes?: number;
+  earlyArrivalMode?: "block" | "route_approval";
   lateArrivalMinutes?: number;
+  enforceLateArrival?: boolean;
   now?: Date;
 }): {
   canCheckIn: boolean;
@@ -547,6 +713,16 @@ export function evaluateVisitorClearance(params: {
   const toMs = params.validTo ? new Date(params.validTo).getTime() : null;
 
   if (fromMs !== null && nowMs < fromMs - earlyGraceMs) {
+    if (params.earlyArrivalMode === "route_approval") {
+      return {
+        canCheckIn: true,
+        clearance: "CLEARED",
+        reason: `Early arrival routed for reception/host verification (${params.earlyArrivalMinutes ?? 30}m rule, Rule V-009).`,
+        isEarly: true,
+        isLate: false,
+        isExpired: false,
+      };
+    }
     return {
       canCheckIn: false,
       clearance: "EARLY_ARRIVAL",
@@ -572,6 +748,17 @@ export function evaluateVisitorClearance(params: {
 
   const isLate = fromMs !== null && nowMs > fromMs + lateGraceMs;
 
+  if (params.enforceLateArrival && isLate) {
+    return {
+      canCheckIn: false,
+      clearance: "LATE_ARRIVAL",
+      reason: `Late arrival grace period (${params.lateArrivalMinutes ?? 60} min) exceeded. Re-approval or updated visit window required (Rule V-010).`,
+      isEarly: false,
+      isLate: true,
+      isExpired: false,
+    };
+  }
+
   return {
     canCheckIn: true,
     clearance: "CLEARED",
@@ -581,6 +768,67 @@ export function evaluateVisitorClearance(params: {
   };
 }
 
+export async function hasActiveVisitorSubscription(orgId: string): Promise<boolean> {
+  if (!orgId) return false;
+  try {
+    const now = new Date();
+    const subs = await db
+      .select({
+        planName: vcSubscriptions.planName,
+        endsAt: vcSubscriptions.endsAt,
+      })
+      .from(vcSubscriptions)
+      .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")));
+
+    for (const s of subs) {
+      if (s.endsAt && new Date(s.endsAt) < now) continue;
+      if (getVisitorEntitlements(s.planName).tier !== "none") return true;
+    }
+
+    const ents = await db
+      .select({
+        productCode: entitlements.productCode,
+        validUntil: entitlements.validUntil,
+      })
+      .from(entitlements)
+      .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active")));
+
+    for (const e of ents) {
+      if (e.validUntil && new Date(e.validUntil) < now) continue;
+      const code = String(e.productCode || "").toUpperCase();
+      if (["VISITOR", "VC", "CAFM"].includes(code)) return true;
+    }
+  } catch (err) {
+    console.warn("Visitor subscription check error:", err);
+  }
+  return false;
+}
+
+export async function requireVisitorSubscription(
+  orgId: string,
+  isSuperAdmin?: boolean
+): Promise<NextResponse | null> {
+  if (isSuperAdmin) return null;
+  if (!orgId) {
+    return NextResponse.json(
+      { success: false, code: "SUBSCRIPTION_REQUIRED", message: "Visitor Management subscription required." },
+      { status: 402 }
+    );
+  }
+  const active = await hasActiveVisitorSubscription(orgId);
+  if (!active) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "SUBSCRIPTION_REQUIRED",
+        message: "Active Visitor Management subscription required. Compliance-only plans do not include Visitor Flow.",
+      },
+      { status: 402 }
+    );
+  }
+  return null;
+}
+
 export async function recordVcAuditLog(params: {
   orgId: string;
   actorEmail?: string | null;
@@ -588,8 +836,24 @@ export async function recordVcAuditLog(params: {
   severity?: "info" | "warning" | "critical";
   ipAddress?: string | null;
   humanOverrideAction?: string | null;
+  entityType?: string;
+  entityId?: string | null;
+  before?: unknown;
+  after?: unknown;
+  reason?: string | null;
 }): Promise<void> {
   try {
+    const diffSummary =
+      params.before !== undefined || params.after !== undefined
+        ? JSON.stringify({
+            entityType: params.entityType || "visit",
+            entityId: params.entityId || null,
+            before: params.before ?? null,
+            after: params.after ?? null,
+            reason: params.reason ?? null,
+          })
+        : params.humanOverrideAction || null;
+
     await db.insert(auditLogs).values({
       actorId: null,
       traceId: `VC-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`,
@@ -598,9 +862,356 @@ export async function recordVcAuditLog(params: {
       ipAddress: params.ipAddress || null,
       severity: params.severity || "info",
       isAiPrediction: false,
-      humanOverrideAction: params.humanOverrideAction || null,
+      humanOverrideAction: diffSummary,
     });
   } catch (err) {
     console.warn("Visitor audit log write failed (non-fatal):", err);
   }
+}
+
+export async function recordVcNotification(params: {
+  orgId: string;
+  alertType: string;
+  title: string;
+  message: string;
+  entityType?: string;
+  entityId?: string | null;
+  severity?: "info" | "warning" | "critical";
+}): Promise<void> {
+  try {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const safeOrgId = uuidRegex.test(params.orgId) ? params.orgId : null;
+    const safeEntityId = params.entityId && uuidRegex.test(params.entityId) ? params.entityId : null;
+    const today = new Date().toISOString().split("T")[0];
+
+    await db.insert(alertNotifications).values({
+      orgId: safeOrgId,
+      alertType: params.alertType,
+      title: params.title,
+      message: params.message,
+      entityType: params.entityType || "visit",
+      entityId: safeEntityId,
+      severity: params.severity || "info",
+      isRead: false,
+      triggerDate: today,
+    });
+  } catch (err) {
+    console.warn("Visitor alert notification write failed (non-fatal):", err);
+  }
+}
+
+export async function emitOverstayAlertsIfNeeded(
+  orgId: string,
+  overstayVisits: Array<{ visitId: string; name: string; passNumber?: string | null; propertyName?: string | null; hostName?: string | null }>
+): Promise<void> {
+  if (overstayVisits.length === 0) return;
+  try {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const safeOrgId = uuidRegex.test(orgId) ? orgId : null;
+    const today = new Date().toISOString().split("T")[0];
+
+    const existingAlerts = safeOrgId
+      ? await db
+          .select({ entityId: alertNotifications.entityId })
+          .from(alertNotifications)
+          .where(
+            and(
+              eq(alertNotifications.orgId, safeOrgId),
+              eq(alertNotifications.alertType, "visitor_overstay"),
+              eq(alertNotifications.triggerDate, today)
+            )
+          )
+      : [];
+    const notifiedIds = new Set(existingAlerts.map((a) => String(a.entityId || "")));
+
+    for (const v of overstayVisits) {
+      if (notifiedIds.has(v.visitId)) continue;
+      await recordVcNotification({
+        orgId,
+        alertType: "visitor_overstay",
+        title: `Visitor Overstay Alert: ${v.name}`,
+        message: `${v.name} (${v.passNumber || v.visitId}) exceeded visit validity at ${v.propertyName || "Facility"}. Host: ${v.hostName || "Reception"}.`,
+        entityType: "visit",
+        entityId: v.visitId,
+        severity: "warning",
+      });
+    }
+  } catch (err) {
+    console.warn("Overstay alert dispatch warning:", err);
+  }
+}
+
+export interface VisitorAnalyticsSummary {
+  peakHours: Array<{ hour: string; count: number }>;
+  dailyVolume: Array<{ date: string; label: string; count: number }>;
+  avgDurationMinutes: number;
+  typeBreakdown: Array<{ label: string; count: number }>;
+  tenantBreakdown: Array<{ label: string; count: number }>;
+  hostBreakdown: Array<{ label: string; count: number }>;
+  propertyBreakdown: Array<{ propertyId: string; label: string; count: number }>;
+  denialRatePct: number;
+  noShowRatePct: number;
+  contractorCount: number;
+}
+
+export function renderVcTemplate(
+  template: string | undefined | null,
+  vars: Record<string, string | number | undefined | null>,
+  fallback: string
+): string {
+  const base = String(template || "").trim() || fallback;
+  return base.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key) => {
+    const val = vars[key];
+    return val !== undefined && val !== null && String(val).trim() !== "" ? String(val) : "";
+  });
+}
+
+export function isWithinQuietHours(rules: Partial<VcApprovalRulesConfig>, now = new Date()): boolean {
+  if (!rules.quiet_hours_enabled) return false;
+  const parseHHMM = (s?: string) => {
+    const [hh, mm] = String(s || "00:00").split(":").map((n) => parseInt(n, 10));
+    return (Number.isFinite(hh) ? hh : 0) * 60 + (Number.isFinite(mm) ? mm : 0);
+  };
+  const startMin = parseHHMM(rules.quiet_hours_start || "22:00");
+  const endMin = parseHHMM(rules.quiet_hours_end || "07:00");
+  const curMin = now.getHours() * 60 + now.getMinutes();
+  if (startMin <= endMin) {
+    return curMin >= startMin && curMin <= endMin;
+  }
+  return curMin >= startMin || curMin <= endMin;
+}
+
+export async function dispatchSignedVcWebhook(params: {
+  orgId: string;
+  eventType: "visitor.checked_in" | "visitor.checked_out" | "visitor.overstay" | "visitor.watchlist_hit";
+  payload: Record<string, any>;
+}): Promise<void> {
+  try {
+    const settings = await getOrgVcSettings(params.orgId);
+    const webhookUrl = String(settings.approvalRules.webhook_url || "").trim();
+    if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) return;
+
+    const correlationId = `OX-WH-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    const bodyStr = JSON.stringify({
+      event: params.eventType,
+      correlationId,
+      orgId: params.orgId,
+      timestamp: new Date().toISOString(),
+      data: params.payload,
+    });
+    const secret = String(settings.approvalRules.webhook_secret || "");
+    const signature = secret
+      ? crypto.createHmac("sha256", secret).update(bodyStr).digest("hex")
+      : "";
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const res = await fetch(webhookUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-OfficeX-Event": params.eventType,
+          "X-Correlation-Id": correlationId,
+          ...(signature ? { "X-OfficeX-Signature": `sha256=${signature}` } : {}),
+        },
+        body: bodyStr,
+        signal: ctrl.signal,
+      });
+      await recordVcAuditLog({
+        orgId: params.orgId,
+        action: `Webhook "${params.eventType}" dispatched (${res.status}) | Correlation: ${correlationId}`,
+        severity: res.ok ? "info" : "warning",
+      });
+    } catch (netErr: any) {
+      await recordVcAuditLog({
+        orgId: params.orgId,
+        action: `Webhook "${params.eventType}" delivery failed: ${netErr?.message || "timeout"} | Correlation: ${correlationId}`,
+        severity: "warning",
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    console.warn("Signed webhook dispatch notice:", err);
+  }
+}
+
+export async function syncApprovalSlaEscalations(
+  orgId: string,
+  pendingVisits: Array<{
+    visitId: string;
+    name: string;
+    hostName?: string | null;
+    propertyName?: string | null;
+    createdAt?: Date | string | null;
+  }>,
+  slaMinutes = 30
+): Promise<void> {
+  if (pendingVisits.length === 0 || slaMinutes <= 0) return;
+  try {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const safeOrgId = uuidRegex.test(orgId) ? orgId : null;
+    const today = new Date().toISOString().split("T")[0];
+    const cutoffMs = Date.now() - slaMinutes * 60 * 1000;
+
+    const overduePending = pendingVisits.filter((p) => {
+      if (!p.createdAt) return false;
+      const t = new Date(p.createdAt).getTime();
+      return !Number.isNaN(t) && t < cutoffMs;
+    });
+    if (overduePending.length === 0) return;
+
+    const existingAlerts = safeOrgId
+      ? await db
+          .select({ entityId: alertNotifications.entityId })
+          .from(alertNotifications)
+          .where(
+            and(
+              eq(alertNotifications.orgId, safeOrgId),
+              eq(alertNotifications.alertType, "visitor_approval_sla"),
+              eq(alertNotifications.triggerDate, today)
+            )
+          )
+      : [];
+    const alertedIds = new Set(existingAlerts.map((a) => String(a.entityId || "")));
+
+    for (const v of overduePending) {
+      if (alertedIds.has(v.visitId)) continue;
+      await recordVcNotification({
+        orgId,
+        alertType: "visitor_approval_sla",
+        title: `SLA Escalation: Approval Pending > ${slaMinutes}m (${v.name})`,
+        message: `Visitor ${v.name} waiting for approval at ${v.propertyName || "Facility"} (Host: ${v.hostName || "Host"}) past ${slaMinutes}m SLA.`,
+        entityType: "visit",
+        entityId: v.visitId,
+        severity: "warning",
+      });
+    }
+  } catch (err) {
+    console.warn("Approval SLA escalation check warning:", err);
+  }
+}
+
+export function computeVisitorAnalytics(
+  visits: Array<{
+    visitorType?: string | null;
+    propertyId?: string | null;
+    propertyName?: string | null;
+    tenantName?: string | null;
+    hostName?: string | null;
+    status?: string | null;
+    approvalStatus?: string | null;
+    visitStart?: Date | string | null;
+    visitEnd?: Date | string | null;
+    checkinAt?: Date | string | null;
+    checkoutAt?: Date | string | null;
+  }>,
+  nowMs = Date.now()
+): VisitorAnalyticsSummary {
+  const total = visits.length;
+  const hourMap = new Map<number, number>();
+  const dayMap = new Map<string, number>();
+  const typeMap = new Map<string, number>();
+  const tenantMap = new Map<string, number>();
+  const hostMap = new Map<string, number>();
+  const propMap = new Map<string, { propertyId: string; label: string; count: number }>();
+
+  let durationSumMin = 0;
+  let durationCount = 0;
+  let deniedCount = 0;
+  let noShowCount = 0;
+  let contractorCount = 0;
+
+  for (const v of visits) {
+    const vType = String(v.visitorType || "guest");
+    typeMap.set(vType, (typeMap.get(vType) || 0) + 1);
+    if (["contractor", "vendor", "service_provider"].includes(vType.toLowerCase())) {
+      contractorCount++;
+    }
+
+    const tName = (v.tenantName || "General Office").trim();
+    tenantMap.set(tName, (tenantMap.get(tName) || 0) + 1);
+
+    const hName = (v.hostName || "Reception Desk").trim();
+    hostMap.set(hName, (hostMap.get(hName) || 0) + 1);
+
+    const pId = v.propertyId || "";
+    const pName = (v.propertyName || "OfficeX Facility").trim();
+    const pKey = `${pId}::${pName}`;
+    const existingProp = propMap.get(pKey);
+    if (existingProp) existingProp.count += 1;
+    else propMap.set(pKey, { propertyId: pId, label: pName, count: 1 });
+
+    const ts = v.checkinAt || v.visitStart;
+    if (ts) {
+      const d = new Date(ts);
+      if (!Number.isNaN(d.getTime())) {
+        const hr = d.getHours();
+        hourMap.set(hr, (hourMap.get(hr) || 0) + 1);
+        const dayKey = d.toISOString().slice(0, 10);
+        dayMap.set(dayKey, (dayMap.get(dayKey) || 0) + 1);
+      }
+    }
+
+    if (v.checkinAt && v.checkoutAt) {
+      const ci = new Date(v.checkinAt).getTime();
+      const co = new Date(v.checkoutAt).getTime();
+      if (!Number.isNaN(ci) && !Number.isNaN(co) && co >= ci) {
+        durationSumMin += Math.round((co - ci) / 60000);
+        durationCount++;
+      }
+    }
+
+    if (v.status === "denied" || v.approvalStatus === "rejected") {
+      deniedCount++;
+    }
+    if (
+      v.status === "scheduled" &&
+      !v.checkinAt &&
+      v.visitEnd &&
+      nowMs > new Date(v.visitEnd).getTime()
+    ) {
+      noShowCount++;
+    }
+  }
+
+  const sortTop = (m: Map<string, number>, limit = 6) =>
+    Array.from(m.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, limit);
+
+  const peakHours = Array.from(hourMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([hr, count]) => ({
+      hour: `${String(hr).padStart(2, "0")}:00`,
+      count,
+    }));
+
+  const dailyVolume: Array<{ date: string; label: string; count: number }> = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const dt = new Date(nowMs - offset * 24 * 60 * 60 * 1000);
+    const dateKey = dt.toISOString().slice(0, 10);
+    const label = dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    dailyVolume.push({
+      date: dateKey,
+      label,
+      count: dayMap.get(dateKey) || 0,
+    });
+  }
+
+  return {
+    peakHours,
+    dailyVolume,
+    avgDurationMinutes: durationCount > 0 ? Math.round(durationSumMin / durationCount) : 0,
+    typeBreakdown: sortTop(typeMap, 10),
+    tenantBreakdown: sortTop(tenantMap, 6),
+    hostBreakdown: sortTop(hostMap, 6),
+    propertyBreakdown: Array.from(propMap.values()).sort((a, b) => b.count - a.count),
+    denialRatePct: total > 0 ? Math.round((deniedCount / total) * 100) : 0,
+    noShowRatePct: total > 0 ? Math.round((noShowCount / total) * 100) : 0,
+    contractorCount,
+  };
 }

@@ -15,6 +15,7 @@ import {
   findActiveWatchlistMatch,
   getOrgVcSettings,
   recordVcAuditLog,
+  requireVisitorSubscription,
   resolveVisitorOrgId,
 } from "@/lib/vc-visitor-helpers";
 import { and, desc, eq, or } from "drizzle-orm";
@@ -30,13 +31,23 @@ export async function GET(req: NextRequest) {
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
     const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
 
-    const events = await db
+    const propertyId = searchParams.get("propertyId");
+    const resultFilter = searchParams.get("result");
+
+    const rows = await db
       .select({
         id: vcAccessEvents.id,
         visitId: vcAccessEvents.visitId,
         visitorId: vcAccessEvents.visitorId,
         visitorName: vcVisitors.name,
+        company: vcVisitors.company,
+        visitorType: vcVisitors.visitorType,
+        propertyId: vcVisits.propertyId,
+        propertyName: vcVisits.propertyName,
+        floor: vcVisits.floor,
         passNumber: vcAccessPasses.passNumber,
         accessPoint: vcAccessEvents.accessPoint,
         direction: vcAccessEvents.direction,
@@ -50,7 +61,13 @@ export async function GET(req: NextRequest) {
       .leftJoin(vcAccessPasses, eq(vcAccessEvents.passId, vcAccessPasses.id))
       .where(eq(vcVisits.orgId, orgId))
       .orderBy(desc(vcAccessEvents.timestamp))
-      .limit(100);
+      .limit(150);
+
+    const events = rows.filter((e) => {
+      if (propertyId && propertyId !== "ALL" && e.propertyId !== propertyId) return false;
+      if (resultFilter && resultFilter !== "all" && e.result !== resultFilter) return false;
+      return true;
+    });
 
     return NextResponse.json({
       success: true,
@@ -99,6 +116,8 @@ export async function POST(req: NextRequest) {
     }
 
     const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
 
     const rows = await db
       .select({

@@ -45,68 +45,88 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    const now = new Date();
     const subs = await db
       .select()
       .from(vcSubscriptions)
       .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")))
-      .orderBy(desc(vcSubscriptions.createdAt))
-      .limit(1);
+      .orderBy(desc(vcSubscriptions.createdAt));
 
-    if (subs.length > 0) {
-      const sub = subs[0];
-      const isExpired = sub.endsAt ? new Date(sub.endsAt) < new Date() : false;
-
-      if (!isExpired) {
-        const visitorEntitlements = getVisitorEntitlements(sub.planName);
-        const complianceEntitlements = getComplianceEntitlements(sub.planName);
-        const settings = await getOrgVcSettings(orgId).catch(() => null);
-        const licensedPropertyCount = Number((settings?.approvalRules as any)?.licensed_property_count || 1);
-        const unlimitedTestCoupon = Boolean((settings?.approvalRules as any)?.unlimited_test_coupon || sub.couponCode === "OFFICEX001");
-
-        return NextResponse.json({
-          subscribed: true,
-          status: "active",
-          planName: sub.planName,
-          couponCode: sub.couponCode,
-          amount: sub.amount,
-          endsAt: sub.endsAt,
-          unitPriceInr: COMPLIANCE_PRICE_PER_PROPERTY_INR,
-          licensedPropertyCount,
-          unlimitedProperties: unlimitedTestCoupon || complianceEntitlements.tier === "cafm",
-          visitorEntitlements,
-          complianceEntitlements,
-        });
-      }
-    }
-
-    // Fallback: check general platform entitlements table (in case subscribed via /operate/pricing)
     const entRows = await db
       .select()
       .from(entitlements)
       .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active")))
-      .orderBy(desc(entitlements.updatedAt))
-      .limit(5);
+      .orderBy(desc(entitlements.updatedAt));
 
-    const activeVcEnt = entRows.find((e) =>
-      ["CAFM", "COMPLIANCE", "VISITOR"].includes(String(e.productCode || "").toUpperCase())
-    );
-    if (activeVcEnt) {
-      const code = String(activeVcEnt.productCode || "").toUpperCase();
-      const planStr = code === "CAFM" ? "cafm" : code === "COMPLIANCE" ? "compliance" : "visitor pro";
+    const activeSubs = subs.filter((s) => !s.endsAt || new Date(s.endsAt) >= now);
+    const activeEnts = entRows.filter((e) => !e.validUntil || new Date(e.validUntil) >= now);
+
+    const visitorRank: Record<string, number> = { none: 0, starter: 1, pro: 2, cafm: 3 };
+    const complianceRank: Record<string, number> = { none: 0, essential: 1, enterprise: 2, cafm: 3 };
+
+    let bestVisitor = getVisitorEntitlements("none");
+    let bestCompliance = getComplianceEntitlements("none");
+
+    for (const s of activeSubs) {
+      const vEnt = getVisitorEntitlements(s.planName);
+      if ((visitorRank[vEnt.tier] ?? 0) > (visitorRank[bestVisitor.tier] ?? 0)) {
+        bestVisitor = vEnt;
+      }
+      const cEnt = getComplianceEntitlements(s.planName);
+      if ((complianceRank[cEnt.tier] ?? 0) > (complianceRank[bestCompliance.tier] ?? 0)) {
+        bestCompliance = cEnt;
+      }
+    }
+
+    for (const e of activeEnts) {
+      const code = String(e.productCode || "").toUpperCase();
+      if (!["CAFM", "COMPLIANCE", "VISITOR", "VC"].includes(code)) continue;
+      const planStr =
+        code === "CAFM" ? "cafm" : code === "COMPLIANCE" ? "compliance" : code === "VC" ? "commercial pass" : "visitor pro";
+      const vEnt = getVisitorEntitlements(planStr);
+      if ((visitorRank[vEnt.tier] ?? 0) > (visitorRank[bestVisitor.tier] ?? 0)) {
+        bestVisitor = vEnt;
+      }
+      const cEnt = getComplianceEntitlements(planStr);
+      if ((complianceRank[cEnt.tier] ?? 0) > (complianceRank[bestCompliance.tier] ?? 0)) {
+        bestCompliance = cEnt;
+      }
+    }
+
+    const visitorSubscribed = bestVisitor.tier !== "none";
+    const complianceSubscribed = bestCompliance.tier !== "none";
+
+    if (visitorSubscribed || complianceSubscribed) {
+      const primarySub = activeSubs[0];
+      const settings = await getOrgVcSettings(orgId).catch(() => null);
+      const licensedPropertyCount = Number((settings?.approvalRules as any)?.licensed_property_count || 1);
+      const unlimitedTestCoupon = Boolean(
+        (settings?.approvalRules as any)?.unlimited_test_coupon ||
+          activeSubs.some((s) => s.couponCode === "OFFICEX001")
+      );
+
       return NextResponse.json({
         subscribed: true,
+        visitorSubscribed,
+        complianceSubscribed,
         status: "active",
-        planName: planStr,
+        planName: primarySub?.planName || bestCompliance.tierName || bestVisitor.tierName,
+        couponCode: primarySub?.couponCode || null,
+        amount: primarySub?.amount || "0.00",
+        endsAt: primarySub?.endsAt || null,
         unitPriceInr: COMPLIANCE_PRICE_PER_PROPERTY_INR,
-        licensedPropertyCount: 99,
-        unlimitedProperties: true,
-        visitorEntitlements: getVisitorEntitlements(planStr),
-        complianceEntitlements: getComplianceEntitlements(planStr),
+        licensedPropertyCount: activeSubs.length === 0 ? 99 : licensedPropertyCount,
+        unlimitedProperties:
+          unlimitedTestCoupon || bestCompliance.tier === "cafm" || activeSubs.length === 0,
+        visitorEntitlements: bestVisitor,
+        complianceEntitlements: bestCompliance,
       });
     }
 
     return NextResponse.json({
       subscribed: false,
+      visitorSubscribed: false,
+      complianceSubscribed: false,
       status: "inactive",
       visitorEntitlements: getVisitorEntitlements("none"),
       complianceEntitlements: getComplianceEntitlements("none"),

@@ -67,11 +67,7 @@ export default function AdminLoginPage() {
 
 
   return (
-    <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 relative overflow-hidden">
-      {/* Background Neon Grid Ambience */}
-      <div className="absolute inset-0 bg-[radial-gradient(#0F8B7D_1px,transparent_1px)] [background-size:24px_24px] opacity-15" />
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[300px] bg-teal-500/10 blur-[120px] pointer-events-none rounded-full" />
-
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-4 relative overflow-hidden">
       <div className="relative w-full max-w-md z-10">
         {/* Header Branding */}
         <div className="text-center mb-8 flex flex-col items-center">
@@ -90,37 +86,37 @@ export default function AdminLoginPage() {
               alt="OfficeX"
               width={135}
               height={32}
-              className="object-contain brightness-0 invert"
+              className="object-contain"
               style={{ width: "auto", height: "28px" }}
               priority
             />
           </Link>
 
-          <div className="inline-flex items-center gap-2.5 px-3 py-1 rounded-full bg-teal-950/80 border border-teal-700/40 text-teal-300 text-[11px] font-bold tracking-wider uppercase mb-4 shadow-inner">
-            <ShieldCheck size={14} className="text-teal-400" />
+          <div className="inline-flex items-center gap-2.5 px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-[#0D7B6C] text-[11px] font-bold tracking-wider uppercase mb-4">
+            <ShieldCheck size={14} className="text-[#0D7B6C]" />
             <span>Master Governance Console</span>
           </div>
 
-          <h1 className="text-2xl font-black text-white tracking-tight">
+          <h1 className="text-2xl font-black text-slate-900 tracking-tight">
             OfficeX Super Admin
           </h1>
-          <p className="text-xs text-slate-400 mt-1.5">
+          <p className="text-xs text-slate-600 mt-1.5">
             Full governance access to Marketplaces, SaaS Modules &amp; Accounts
           </p>
         </div>
 
         {/* Card */}
-        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-md">
+        <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-sm">
           {error && (
-            <div className="mb-5 p-3 rounded-xl bg-rose-950/50 border border-rose-800/80 text-rose-300 text-xs flex items-center gap-2 animate-shake">
-              <AlertCircle size={15} className="shrink-0 text-rose-400" />
+            <div className="mb-5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2 animate-shake">
+              <AlertCircle size={15} className="shrink-0 text-rose-600" />
               <span>{error}</span>
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1.5">
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
                 Admin Email Address
               </label>
               <div className="relative">
@@ -130,15 +126,15 @@ export default function AdminLoginPage() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="admin@gmail.com"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-medium text-xs focus:border-teal-400 outline-none transition placeholder:text-slate-600"
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-slate-900 font-medium text-xs focus:border-[#0D7B6C] outline-none transition placeholder:text-slate-400"
                 />
-                <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               </div>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-bold text-slate-300">
+                <label className="block text-xs font-bold text-slate-700">
                   Password
                 </label>
               </div>
@@ -149,13 +145,13 @@ export default function AdminLoginPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter admin password"
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-medium text-xs focus:border-teal-400 outline-none transition placeholder:text-slate-600"
+                  className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-slate-900 font-mono font-medium text-xs focus:border-[#0D7B6C] outline-none transition placeholder:text-slate-400"
                 />
-                <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 transition"
                 >
                   {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                 </button>

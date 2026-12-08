@@ -4,8 +4,10 @@ import { vcWatchlist } from "@/db/visitor-compliance-schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
-  canRoleManageWatchlistOrSettings,
+  canRoleApproveVisitors,
+  canRoleManageWatchlist,
   recordVcAuditLog,
+  requireVisitorSubscription,
   resolveVisitorOrgId,
 } from "@/lib/vc-visitor-helpers";
 import { eq, and, desc } from "drizzle-orm";
@@ -24,12 +26,23 @@ export async function GET(req: NextRequest) {
     }
     const { searchParams } = new URL(req.url);
     const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
 
     const list = await db
       .select()
       .from(vcWatchlist)
       .where(eq(vcWatchlist.orgId, orgId))
       .orderBy(desc(vcWatchlist.createdAt));
+
+    // Audit every watchlist view (PDF Section 13: "Watchlist access must be restricted and every view/change audited")
+    await recordVcAuditLog({
+      orgId,
+      actorEmail: auth.userEmail,
+      action: `Viewed restricted security watchlist (${list.length} records)`,
+      entityType: "watchlist",
+      severity: "info",
+    });
 
     return NextResponse.json({
       success: true,
@@ -55,7 +68,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!canRoleManageWatchlistOrSettings(auth.role)) {
+    if (!canRoleManageWatchlist(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -70,9 +83,12 @@ export async function POST(req: NextRequest) {
       severity = "high",
       activeFrom,
       activeTo,
+      requireManagerApproval = false,
       createdBy = auth.userEmail || "Security Manager",
     } = body;
     const orgId = resolveVisitorOrgId(auth, bodyOrgId);
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
 
     if (!name || !reason) {
       return NextResponse.json(
@@ -81,6 +97,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const initialApprovalStatus = requireManagerApproval ? "pending_approval" : "active";
     const inserted = await db
       .insert(vcWatchlist)
       .values({
@@ -94,14 +111,17 @@ export async function POST(req: NextRequest) {
         activeFrom: activeFrom ? new Date(activeFrom) : new Date(),
         activeTo: activeTo ? new Date(activeTo) : null,
         createdBy,
-        approvalStatus: "active",
+        approvalStatus: initialApprovalStatus,
       })
       .returning();
 
     await recordVcAuditLog({
       orgId,
       actorEmail: auth.userEmail,
-      action: `Added "${name}" (${mobile || identityReference || "no-id"}) to security watchlist | Severity: ${severity} | Reason: ${reason}`,
+      action: `Added "${name}" (${mobile || identityReference || "no-id"}) to security watchlist | Severity: ${severity} | Status: ${initialApprovalStatus} | Reason: ${reason}`,
+      entityType: "watchlist",
+      entityId: inserted[0].id,
+      after: inserted[0],
       severity: "warning",
     });
 
@@ -129,12 +149,15 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!canRoleManageWatchlistOrSettings(auth.role)) {
+    if (!canRoleManageWatchlist(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
+    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
 
     if (!id) {
       return NextResponse.json(
@@ -167,6 +190,83 @@ export async function DELETE(req: NextRequest) {
     console.error("Watchlist delete error:", err);
     return NextResponse.json(
       { success: false, message: err?.message || "Failed to remove from watchlist" },
+      { status: 500 }
+    );
+  }
+}
+
+// PATCH /api/vc/visitors/watchlist — Approve, suspend, or update watchlist validity (PDF Page 7 & VC-14)
+export async function PATCH(req: NextRequest) {
+  try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (!canRoleApproveVisitors(auth.role) && !canRoleManageWatchlist(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const body = await req.json();
+    const { id, approvalStatus, activeTo, reason } = body;
+    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
+
+    if (!id) {
+      return NextResponse.json({ success: false, message: "id is required" }, { status: 400 });
+    }
+
+    const existing = await db
+      .select()
+      .from(vcWatchlist)
+      .where(and(eq(vcWatchlist.id, id), auth.isSuperAdmin ? undefined : eq(vcWatchlist.orgId, orgId)))
+      .limit(1);
+
+    if (existing.length === 0) {
+      return NextResponse.json({ success: false, message: "Watchlist entry not found" }, { status: 404 });
+    }
+
+    const updates: Record<string, any> = {};
+    if (approvalStatus && ["active", "pending_approval", "suspended"].includes(approvalStatus)) {
+      updates.approvalStatus = approvalStatus;
+    }
+    if (activeTo !== undefined) {
+      updates.activeTo = activeTo ? new Date(activeTo) : null;
+    }
+    if (reason && String(reason).trim()) {
+      updates.reason = String(reason).trim();
+    }
+
+    const [updated] = await db
+      .update(vcWatchlist)
+      .set(updates)
+      .where(eq(vcWatchlist.id, existing[0].id))
+      .returning();
+
+    await recordVcAuditLog({
+      orgId: existing[0].orgId,
+      actorEmail: auth.userEmail,
+      action: `Updated watchlist entry "${existing[0].name}" -> status=${updated.approvalStatus}`,
+      entityType: "watchlist",
+      entityId: existing[0].id,
+      before: existing[0],
+      after: updated,
+      reason: reason || null,
+      severity: "warning",
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: `Watchlist entry updated (${updated.approvalStatus})`,
+      data: updated,
+    });
+  } catch (err: any) {
+    console.error("Watchlist PATCH error:", err);
+    return NextResponse.json(
+      { success: false, message: err?.message || "Failed to update watchlist" },
       { status: 500 }
     );
   }

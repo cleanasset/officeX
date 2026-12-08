@@ -184,47 +184,41 @@ export default function CareersPage() {
 
       <main className="flex-1">
         {/* SECTION 1: HERO BANNER */}
-        <section className="relative w-full pt-14 pb-18 md:pt-18 md:pb-22 px-4 sm:px-6 lg:px-8 bg-[#071324] text-white overflow-hidden">
-          {/* Subtle background glow */}
-          <div className="absolute inset-0 z-0 pointer-events-none">
-            <div className="absolute top-0 right-1/4 w-96 h-96 bg-teal-500/10 rounded-full blur-3xl" />
-            <div className="absolute bottom-0 left-1/4 w-96 h-96 bg-blue-500/10 rounded-full blur-3xl" />
-          </div>
-
+        <section className="relative w-full pt-14 pb-18 md:pt-18 md:pb-22 px-4 sm:px-6 lg:px-8 bg-gradient-to-b from-white to-[#F8FAFC] text-slate-900 border-b border-slate-200 overflow-hidden">
           <div className="relative z-10 max-w-5xl mx-auto text-center flex flex-col items-center">
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-500/15 border border-teal-500/30 text-teal-300 text-xs font-bold tracking-wide mb-5 backdrop-blur-xs">
-              <Sparkles size={14} className="text-teal-400" />
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-50 border border-teal-200 text-[#0D7B6C] text-xs font-bold tracking-wide mb-5">
+              <Sparkles size={14} className="text-[#0D7B6C]" />
               <span>WE&apos;RE EXPANDING ACROSS METROS</span>
             </div>
 
-            <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-black tracking-tight text-white leading-[1.15] mb-5">
+            <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-black tracking-tight text-slate-900 leading-[1.15] mb-5">
               Build the Operating System for <br className="hidden sm:inline" />
-              <span className="text-transparent bg-clip-text bg-gradient-to-r from-teal-300 via-teal-200 to-emerald-300">
+              <span className="text-[#0D7B6C]">
                 Modern Commercial Real Estate
               </span>
             </h1>
 
-            <p className="text-sm sm:text-base md:text-lg text-slate-300 font-normal leading-relaxed max-w-3xl mb-8">
+            <p className="text-sm sm:text-base md:text-lg text-slate-600 font-normal leading-relaxed max-w-3xl mb-8">
               Join our engineering, product, and operations leaders in Bengaluru, Mumbai, Gurugram, and Hyderabad as we transform how India&apos;s ₹8.5 Lakh Cr commercial workspaces are leased, operated, and maintained.
             </p>
 
             {/* Quick Metrics Bar */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 w-full max-w-3xl">
-              <div className="bg-slate-800/80 border border-slate-700/80 rounded-2xl p-3.5 sm:p-4 text-center backdrop-blur-xs">
-                <div className="text-xl sm:text-2xl font-black text-white">5 Metros</div>
-                <div className="text-[11px] sm:text-xs text-slate-400 font-semibold mt-0.5">Offices in Top Tech Hubs</div>
+              <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 text-center shadow-2xs">
+                <div className="text-xl sm:text-2xl font-black text-slate-900">5 Metros</div>
+                <div className="text-[11px] sm:text-xs text-slate-500 font-semibold mt-0.5">Offices in Top Tech Hubs</div>
               </div>
-              <div className="bg-slate-800/80 border border-slate-700/80 rounded-2xl p-3.5 sm:p-4 text-center backdrop-blur-xs">
-                <div className="text-xl sm:text-2xl font-black text-teal-400">100%</div>
-                <div className="text-[11px] sm:text-xs text-slate-400 font-semibold mt-0.5">Family Health Insurance</div>
+              <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 text-center shadow-2xs">
+                <div className="text-xl sm:text-2xl font-black text-[#0D7B6C]">100%</div>
+                <div className="text-[11px] sm:text-xs text-slate-500 font-semibold mt-0.5">Family Health Insurance</div>
               </div>
-              <div className="bg-slate-800/80 border border-slate-700/80 rounded-2xl p-3.5 sm:p-4 text-center backdrop-blur-xs">
-                <div className="text-xl sm:text-2xl font-black text-white">ESOPs</div>
-                <div className="text-[11px] sm:text-xs text-slate-400 font-semibold mt-0.5">Meaningful Team Ownership</div>
+              <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 text-center shadow-2xs">
+                <div className="text-xl sm:text-2xl font-black text-slate-900">ESOPs</div>
+                <div className="text-[11px] sm:text-xs text-slate-500 font-semibold mt-0.5">Meaningful Team Ownership</div>
               </div>
-              <div className="bg-slate-800/80 border border-slate-700/80 rounded-2xl p-3.5 sm:p-4 text-center backdrop-blur-xs">
-                <div className="text-xl sm:text-2xl font-black text-emerald-400">₹12.4 Cr+</div>
-                <div className="text-[11px] sm:text-xs text-slate-400 font-semibold mt-0.5">Live Monthly Rent Rolls</div>
+              <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 text-center shadow-2xs">
+                <div className="text-xl sm:text-2xl font-black text-[#0D7B6C]">₹12.4 Cr+</div>
+                <div className="text-[11px] sm:text-xs text-slate-500 font-semibold mt-0.5">Live Monthly Rent Rolls</div>
               </div>
             </div>
           </div>

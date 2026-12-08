@@ -21,7 +21,7 @@ interface VisitorManagementConsoleProps {
 
 export default function VisitorManagementConsole({
   portalRole = "tenant",
-  defaultProperty = "test building 1",
+  defaultProperty = "OfficeX Facility",
   initialTab,
 }: VisitorManagementConsoleProps) {
   const [currentRole, setCurrentRole] = useState<"tenant" | "security" | "fm" | "admin">(portalRole);
@@ -33,12 +33,12 @@ export default function VisitorManagementConsole({
   );
 
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
-  const [selectedProperty, setSelectedProperty] = useState(defaultProperty || "Main Office");
+  const [selectedProperty, setSelectedProperty] = useState(defaultProperty || "OfficeX Facility");
   const [searchTerm, setSearchTerm] = useState("");
   const [availableTenants, setAvailableTenants] = useState<{ id: string; name: string }[]>([]);
   
-  // Package Entitlements & Upgrade Modal State
-  const [entitlements, setEntitlements] = useState<VisitorEntitlements>(getVisitorEntitlements("starter"));
+  // Package Entitlements & Upgrade Modal State (defaults to none until verified from server)
+  const [entitlements, setEntitlements] = useState<VisitorEntitlements>(getVisitorEntitlements("none"));
   const [showUpgradeModal, setShowUpgradeModal] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1059,8 +1059,8 @@ export default function VisitorManagementConsole({
             </div>
 
             <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-              <span>Boon Edam &amp; Gunnebo Speed-Gate Relay</span>
-              <span className="font-bold text-emerald-600">Active (TCP/IP Port 8081)</span>
+              <span>Speed-Gate &amp; QR Access Control</span>
+              <span className="font-bold text-[#0D7B6C]">API Ready (/api/vc/access-events)</span>
             </div>
           </div>
 

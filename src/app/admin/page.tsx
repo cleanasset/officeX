@@ -7701,7 +7701,7 @@ function SuperAdminDashboardContent() {
 export default function SuperAdminDashboard() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-8 text-white text-xs font-bold animate-pulse">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-8 text-slate-700 text-xs font-bold animate-pulse">
         Initializing Sovereign Admin Console...
       </div>
     }>

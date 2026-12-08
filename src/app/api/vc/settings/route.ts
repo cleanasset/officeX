@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
-  canRoleManageWatchlistOrSettings,
+  canRoleManageVisitorSettings,
   getOrgVcSettings,
   recordVcAuditLog,
   resolveVisitorOrgId,
@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!canRoleManageWatchlistOrSettings(auth.role)) {
+    if (!canRoleManageVisitorSettings(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -58,18 +58,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
 
+    const previous = await getOrgVcSettings(orgId);
     const updated = await upsertOrgVcSettings(orgId, {
       visitorTypes: Array.isArray(body.visitorTypes) ? body.visitorTypes : undefined,
       accessZones: Array.isArray(body.accessZones) ? body.accessZones : undefined,
       approvalRules: body.approvalRules || undefined,
+      requiredFields: body.requiredFields || undefined,
       badgeTemplate: body.badgeTemplate || undefined,
       notificationChannels: body.notificationChannels || undefined,
+      notificationTemplates: body.notificationTemplates || undefined,
+      retentionDays: body.retentionDays !== undefined ? Number(body.retentionDays) : undefined,
     });
 
     await recordVcAuditLog({
       orgId,
       actorEmail: auth.userEmail,
       action: `Updated Visitor Configuration (VC-15): approvalRules=${JSON.stringify(updated.approvalRules)}`,
+      entityType: "settings",
+      before: previous,
+      after: updated,
       severity: "info",
     });
 

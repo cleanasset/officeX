@@ -26,45 +26,6 @@ import SubscriptionGateModal from "@/components/visitor/SubscriptionGateModal";
 import { getClientUserEmail, getClientAuthHeaders } from "@/lib/auth-storage";
 import { supabase } from "@/lib/supabase";
 
-const DEFAULT_VISITS = [
-  {
-    id: "vis-1",
-    visitorName: "Rajesh Sharma",
-    passId: "PASS-7701",
-    company: "Tata Consultancy",
-    hostName: "Vikram Malhotra (Floor 14)",
-    status: "checked_in",
-    zone: "Tower A · Optical Speed-Gate 2"
-  },
-  {
-    id: "vis-2",
-    visitorName: "Priya Nair",
-    passId: "PASS-7702",
-    company: "McKinsey & Co",
-    hostName: "Ananya Iyer (Floor 9)",
-    status: "checked_in",
-    zone: "Executive Lobby · Turnstile 1"
-  },
-  {
-    id: "vis-3",
-    visitorName: "Amit Patel",
-    passId: "PASS-7703",
-    company: "Schindler Technical",
-    hostName: "Sunil Verma (FM Head)",
-    status: "checked_in",
-    zone: "Service Core · Turnstile 4"
-  },
-  {
-    id: "vis-4",
-    visitorName: "Rohan Kapoor",
-    passId: "PASS-7704",
-    company: "Goldman Sachs",
-    hostName: "Kavita Rao (Floor 18)",
-    status: "overstay",
-    zone: "Tower B · Turnstile 3"
-  }
-];
-
 export default function VisitorsProductPage() {
   const router = useRouter();
   const [viewMode, setViewMode] = useState<"workspace" | "overview">("overview");
@@ -73,8 +34,8 @@ export default function VisitorsProductPage() {
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [subGateOpen, setSubGateOpen] = useState(false);
 
-  // Live telemetry for preview card with instant high-fidelity fallback
-  const [liveVisits, setLiveVisits] = useState<any[]>(DEFAULT_VISITS);
+  // Real live telemetry (empty when unauthenticated or zero active visits — zero dummy data)
+  const [liveVisits, setLiveVisits] = useState<any[]>([]);
   const [loadingVisits, setLoadingVisits] = useState(false);
 
   useEffect(() => {
@@ -112,8 +73,13 @@ export default function VisitorsProductPage() {
               (genData.modules?.visitors || genData.modules?.allInOne || genData.isAdmin)
             );
             setIsSubscribed(allowed);
-            if (typeof window !== "undefined" && allowed) {
-              localStorage.setItem("officex_vc_sub_active", "active");
+            if (typeof window !== "undefined") {
+              if (allowed) {
+                localStorage.setItem("officex_vc_sub_active", "active");
+              } else {
+                localStorage.removeItem("officex_vc_sub_active");
+                sessionStorage.removeItem("officex_vc_sub_active");
+              }
             }
             return;
           }
@@ -389,17 +355,24 @@ export default function VisitorsProductPage() {
                           </div>
                         ))
                       ) : (
-                        <div className="p-8 text-center text-slate-400">
-                          <RefreshCw size={24} className="animate-spin text-[#0D7B6C] mx-auto mb-2" />
-                          <p className="text-xs font-bold">Connecting to live campus speed-gates...</p>
+                        <div className="p-8 text-center text-slate-500 space-y-2">
+                          <Users size={24} className="text-[#0D7B6C] mx-auto opacity-60" />
+                          <p className="text-xs font-bold text-slate-700">
+                            {isSubscribed ? "No visitors currently checked in inside your buildings" : "Live Lobby Feed Connected"}
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            {isSubscribed
+                              ? "Open the Visitor Console to pre-register a guest or check in a walk-in."
+                              : "Activate Visitor Management to stream your real front-desk check-ins here."}
+                          </p>
                         </div>
                       )}
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-medium">
                       <span className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                        Turnstiles: 6 Speed-Gates Synchronized
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                        {liveVisits.length} Active Occupants Inside
                       </span>
                       <button
                         type="button"

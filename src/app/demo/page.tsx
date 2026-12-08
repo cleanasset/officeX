@@ -103,17 +103,17 @@ export default function DemoPage() {
               </div>
 
               {/* Social Proof */}
-              <div className="bg-[#071324] text-white rounded-2xl p-6 shadow-sm">
-                <p className="text-xs italic text-slate-300 leading-relaxed font-medium">
+              <div className="bg-white border border-slate-200 text-slate-900 rounded-2xl p-6 shadow-xs">
+                <p className="text-xs italic text-slate-600 leading-relaxed font-medium">
                   &ldquo;The OfficeX demo showed us how to eliminate 20+ disconnected spreadsheets and gain full visibility into our 450,000 sq.ft. commercial park within 10 days.&rdquo;
                 </p>
                 <div className="mt-4 flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-full bg-[#0F8B7D] text-white font-bold flex items-center justify-center text-xs">
+                  <div className="w-9 h-9 rounded-full bg-[#0D7B6C] text-white font-bold flex items-center justify-center text-xs">
                     AK
                   </div>
                   <div>
-                    <p className="text-xs font-bold">Anand Kulkarni</p>
-                    <p className="text-[10px] text-slate-400">Head of Operations, Prestige Meridian Hub</p>
+                    <p className="text-xs font-bold text-slate-900">Anand Kulkarni</p>
+                    <p className="text-[10px] text-slate-500">Head of Operations, Prestige Meridian Hub</p>
                   </div>
                 </div>
               </div>

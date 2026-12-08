@@ -157,21 +157,21 @@ export default function FAQDirectoryPage() {
           </div>
 
           {/* Need More Help */}
-          <div className="mt-16 bg-[#071324] text-white rounded-3xl p-8 sm:p-10 text-center shadow-xl">
-            <h3 className="text-xl font-black">Still Have Questions?</h3>
-            <p className="text-xs sm:text-sm text-slate-300 mt-2 max-w-md mx-auto">
+          <div className="mt-16 bg-white border border-slate-200 text-slate-900 rounded-3xl p-8 sm:p-10 text-center shadow-xs">
+            <h3 className="text-xl font-black text-slate-900">Still Have Questions?</h3>
+            <p className="text-xs sm:text-sm text-slate-600 mt-2 max-w-md mx-auto">
               Our CRE solutions engineering team is available for deep-dive consultations.
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <Link
                 href="/contact"
-                className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] text-white font-black text-xs hover:bg-[#0c7368] transition-all"
+                className="px-5 py-2.5 rounded-xl bg-[#0D7B6C] text-white font-black text-xs hover:bg-[#0A6357] transition-all"
               >
                 Contact Solutions Desk
               </Link>
               <Link
                 href="/signup"
-                className="px-5 py-2.5 rounded-xl border border-slate-700 text-white font-black text-xs hover:bg-slate-800 transition-all"
+                className="px-5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 font-black text-xs hover:bg-slate-100 transition-all"
               >
                 Start Free Trial
               </Link>

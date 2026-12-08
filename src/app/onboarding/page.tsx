@@ -145,7 +145,7 @@ function OnboardingContent() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-900 py-10 px-4 flex flex-col justify-center items-center">
+    <div className="min-h-screen bg-[#F8FAFC] py-10 px-4 flex flex-col justify-center items-center">
       <div className="w-full max-w-5xl">
         <RentRollOnboardingWizard
           onComplete={handleOnboardingComplete}
@@ -161,7 +161,7 @@ export default function OnboardingPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-slate-900 flex items-center justify-center font-bold text-slate-300">
+        <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center font-bold text-slate-600">
           Loading Commercial Onboarding Suite...
         </div>
       }

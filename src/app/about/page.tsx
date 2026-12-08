@@ -60,18 +60,18 @@ export default function AboutPage() {
           </div>
 
           {/* Scalezix Backing */}
-          <div className="bg-[#071324] text-white rounded-3xl p-8 sm:p-12 shadow-xl mb-16">
+          <div className="bg-white border border-slate-200 text-slate-900 rounded-3xl p-8 sm:p-12 shadow-xs mb-16">
             <div className="max-w-3xl">
-              <span className="text-xs font-black uppercase tracking-wider text-[#0F8B7D]">
+              <span className="text-xs font-black uppercase tracking-wider text-[#0D7B6C]">
                 CORPORATE STEWARDSHIP
               </span>
-              <h2 className="text-2xl sm:text-3xl font-black mt-2">
+              <h2 className="text-2xl sm:text-3xl font-black mt-2 text-slate-900">
                 Backed by Scalezix Ventures LLP
               </h2>
-              <p className="text-xs sm:text-sm text-slate-300 mt-4 leading-relaxed font-medium">
+              <p className="text-xs sm:text-sm text-slate-600 mt-4 leading-relaxed font-medium">
                 OfficeX is engineered by Scalezix Ventures LLP, combining seasoned commercial real estate operators, veteran facility directors, and enterprise software architects. Our team manages millions of square feet across Bengaluru, Mumbai, and Delhi NCR.
               </p>
-              <div className="mt-8 flex flex-wrap items-center gap-6 text-xs text-slate-400 font-semibold">
+              <div className="mt-8 flex flex-wrap items-center gap-6 text-xs text-slate-500 font-semibold">
                 <span>Offices in Bengaluru • Mumbai • Gurugram</span>
                 <span>•</span>
                 <span>Enterprise Ready</span>

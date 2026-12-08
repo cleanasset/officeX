@@ -101,6 +101,7 @@ export const VISITOR_TIERS: Record<VisitorTier, VisitorEntitlements> = {
 };
 
 export const COMPLIANCE_PRICE_PER_PROPERTY_INR = 1500;
+export const VISITOR_PRICE_PER_BUILDING_INR = 1499;
 export const VISITOR_PRICE_PER_PROPERTY_INR = 1500;
 
 export const COMPLIANCE_TIERS: Record<ComplianceTier, ComplianceEntitlements> = {

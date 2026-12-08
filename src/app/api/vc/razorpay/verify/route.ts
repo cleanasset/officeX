@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
+import { entitlements } from "@/db/schema";
 import { vcSubscriptions } from "@/db/visitor-compliance-schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { validateCsrf } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import { verifyRazorpayTransaction } from "@/lib/subscription-billing";
 import { getOrgVcSettings, upsertOrgVcSettings } from "@/lib/vc-visitor-helpers";
-import { COMPLIANCE_PRICE_PER_PROPERTY_INR } from "@/lib/vc-entitlements";
+import {
+  COMPLIANCE_PRICE_PER_PROPERTY_INR,
+  VISITOR_PRICE_PER_BUILDING_INR,
+} from "@/lib/vc-entitlements";
 
 export const dynamic = "force-dynamic";
 
@@ -28,11 +32,21 @@ export async function POST(req: NextRequest) {
       razorpay_signature,
       orgName = "Commercial Enterprise",
       planName = "Compliance Per-Property Pass",
+      productCode = "COMPLIANCE",
       billingCycle = "monthly",
       couponCode = "",
       propertyCount: rawPropertyCount = 1,
     } = body;
     const propertyCount = Math.max(1, Math.floor(Number(rawPropertyCount) || 1));
+    const canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase();
+    const effectivePlanName =
+      canonicalProduct === "VISITOR" && !String(planName).toLowerCase().includes("visitor")
+        ? "Visitor Flow & Speed-Gates"
+        : planName;
+    const unitPriceInr =
+      canonicalProduct === "VISITOR"
+        ? VISITOR_PRICE_PER_BUILDING_INR
+        : COMPLIANCE_PRICE_PER_PROPERTY_INR;
 
     const resolvedOrgId = auth.orgId || (auth.isSuperAdmin ? String(body.orgId || "platform") : "");
     if (!resolvedOrgId) {
@@ -75,7 +89,15 @@ export async function POST(req: NextRequest) {
       .values({
         orgId: resolvedOrgId,
         orgName: String(orgName || "Commercial Enterprise"),
-        planName: `${planName} (${propertyCount} ${propertyCount === 1 ? "Property" : "Properties"})`,
+        planName: `${effectivePlanName} (${propertyCount} ${
+          canonicalProduct === "VISITOR"
+            ? propertyCount === 1
+              ? "Building"
+              : "Buildings"
+            : propertyCount === 1
+              ? "Property"
+              : "Properties"
+        })`,
         billingCycle,
         amount: verify.amountInr.toFixed(2),
         currency: verify.currency || "INR",
@@ -89,13 +111,41 @@ export async function POST(req: NextRequest) {
       })
       .returning();
 
+    try {
+      const existingEnt = await db
+        .select({ id: entitlements.id })
+        .from(entitlements)
+        .where(and(eq(entitlements.orgId, resolvedOrgId), eq(entitlements.productCode, canonicalProduct)))
+        .limit(1);
+      if (existingEnt.length > 0) {
+        await db
+          .update(entitlements)
+          .set({
+            status: "active",
+            validUntil: endsAt,
+            edition: canonicalProduct === "VISITOR" ? "per_building" : "per_property",
+            updatedAt: new Date(),
+          })
+          .where(eq(entitlements.id, existingEnt[0].id));
+      } else {
+        await db.insert(entitlements).values({
+          orgId: resolvedOrgId,
+          productCode: canonicalProduct,
+          edition: canonicalProduct === "VISITOR" ? "per_building" : "per_property",
+          addons: [{ propertyCount, unitPrice: unitPriceInr }],
+          status: "active",
+          validUntil: endsAt,
+        });
+      }
+    } catch {}
+
     const curSettings = await getOrgVcSettings(resolvedOrgId);
     const prevLicensed = Number((curSettings.approvalRules as any)?.licensed_property_count || 0);
     await upsertOrgVcSettings(resolvedOrgId, {
       approvalRules: {
         ...curSettings.approvalRules,
         licensed_property_count: prevLicensed + propertyCount,
-        unit_price_inr: COMPLIANCE_PRICE_PER_PROPERTY_INR,
+        unit_price_inr: unitPriceInr,
       } as any,
     });
 
@@ -104,7 +154,7 @@ export async function POST(req: NextRequest) {
       propertyCount,
       message: `Payment successfully verified! License active for ${propertyCount} ${propertyCount === 1 ? "property" : "properties"}.`,
       subscription,
-      redirectUrl: "/vc/compliance",
+      redirectUrl: canonicalProduct === "VISITOR" ? "/vc/dashboard" : "/vc/compliance",
     });
     res.cookies.set("officex_vc_sub_active", "active", { path: "/", maxAge: 2592000, sameSite: "lax" });
     return res;

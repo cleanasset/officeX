@@ -14,10 +14,16 @@ import {
   canRoleWriteVisitors,
   checkContractorPermitScoped,
   checkVehicleConflict,
+  dispatchSignedVcWebhook,
   evaluateVisitorClearance,
   findActiveWatchlistMatch,
   getOrgVcSettings,
+  isWithinQuietHours,
   recordVcAuditLog,
+  recordVcNotification,
+  renderVcTemplate,
+  requireVisitorSubscription,
+  resolveVisitorOrgId,
 } from "@/lib/vc-visitor-helpers";
 import { sendVisitorNotificationEmail } from "@/lib/email-service";
 import { eq, and, or } from "drizzle-orm";
@@ -44,11 +50,17 @@ export async function POST(req: NextRequest) {
       passNumber,
       qrToken,
       photoUrl,
+      identityType,
+      identityRefToken,
       consentFlag = true,
       vehicleReg,
       checkinMethod = "reception",
       accessPoint = "Main Lobby Speed-Gate #1",
     } = body;
+
+    const callerOrgId = resolveVisitorOrgId(auth, body.orgId);
+    const subErr = await requireVisitorSubscription(callerOrgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
 
     if (!visitId && !passNumber && !qrToken) {
       return NextResponse.json(
@@ -127,10 +139,14 @@ export async function POST(req: NextRequest) {
     let contractorPermit: { allowed: boolean; permitNumber: string | null; reason?: string } | null =
       null;
     if (visitor.visitorType === "contractor" || visitor.visitorType === "vendor") {
-      contractorPermit = await checkContractorPermitScoped(orgId, visitor.name, visitor.company);
+      contractorPermit = await checkContractorPermitScoped(orgId, visitor.name, visitor.company, {
+        permitRef: visit.permitRef,
+        permitValidTo: visit.permitValidTo,
+        workOrderRef: visit.workOrderRef,
+      });
     }
 
-    // 3. Enforce All Check-In Rules (BR-V01, BR-V02, BR-V04, BR-V10, BR-C11)
+    // 3. Enforce All Check-In Rules (BR-V01, BR-V02, BR-V04, BR-V10, BR-C11, V-009, V-010)
     const clearance = evaluateVisitorClearance({
       visitStatus: visit.status,
       approvalStatus: visit.approvalStatus,
@@ -142,9 +158,58 @@ export async function POST(req: NextRequest) {
       watchlistReason: watchlistMatch?.reason || null,
       contractorPermit,
       earlyArrivalMinutes: settings.approvalRules.early_arrival_minutes,
+      earlyArrivalMode: settings.approvalRules.early_arrival_mode,
       lateArrivalMinutes: settings.approvalRules.late_arrival_minutes,
+      enforceLateArrival: settings.approvalRules.enforce_late_arrival,
       now,
     });
+
+    if (
+      clearance.isEarly &&
+      settings.approvalRules.early_arrival_mode === "route_approval" &&
+      visit.hostActionStatus !== "accepted"
+    ) {
+      await db
+        .update(vcVisits)
+        .set({
+          approvalStatus: "pending",
+          hostActionStatus: "early_arrival_pending",
+          hostActionNote: `Arrived before scheduled window (${settings.approvalRules.early_arrival_minutes}m grace). Routed for host early approval (V-009).`,
+          updatedAt: now,
+        })
+        .where(eq(vcVisits.id, visit.id));
+
+      await recordVcAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        action: `Early arrival routed to host approval for ${visitor.name} (${pass?.passNumber || visit.id}) (V-009)`,
+        entityType: "visit",
+        entityId: visit.id,
+        severity: "info",
+      });
+
+      await recordVcNotification({
+        orgId,
+        alertType: "visitor_early_arrival",
+        title: `Early Arrival Approval Needed: ${visitor.name}`,
+        message: `${visitor.name} arrived before scheduled window and awaits host early-entry approval.`,
+        entityType: "visit",
+        entityId: visit.id,
+        severity: "warning",
+      });
+
+      return NextResponse.json(
+        {
+          success: false,
+          routedForApproval: true,
+          clearance: "EARLY_ARRIVAL_APPROVAL_REQUIRED",
+          message:
+            clearance.reason ||
+            "Early arrival routed to host approval queue before check-in (V-009).",
+        },
+        { status: 202 }
+      );
+    }
 
     if (!clearance.canCheckIn) {
       // Log denied gate attempt into vc_access_events
@@ -181,6 +246,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (settings.requiredFields.photo_required && !photoUrl && !visitor.photoUrl) {
+      return NextResponse.json(
+        { success: false, message: "Visitor photo capture is mandatory per facility configuration (V-013)." },
+        { status: 400 }
+      );
+    }
+    if (settings.requiredFields.consent_required && consentFlag === false) {
+      return NextResponse.json(
+        { success: false, message: "Visitor privacy/NDA consent is mandatory before check-in (V-014)." },
+        { status: 400 }
+      );
+    }
+
     // 4. Vehicle uniqueness check (BR-V09)
     if (vehicleReg?.trim()) {
       const conflict = await checkVehicleConflict(orgId, vehicleReg, visit.id);
@@ -206,13 +284,21 @@ export async function POST(req: NextRequest) {
       })
       .where(eq(vcVisits.id, visit.id));
 
-    // 6. Update visitor photo/consent if provided
+    // 6. Update visitor photo/ID/consent timestamp if provided (V-013, V-014)
     if (visit.visitorId) {
+      const maskedId = identityRefToken
+        ? String(identityRefToken).startsWith("ID-MASKED-")
+          ? String(identityRefToken)
+          : `ID-MASKED-****-${String(identityRefToken).slice(-4)}`
+        : undefined;
       await db
         .update(vcVisitors)
         .set({
           ...(photoUrl ? { photoUrl } : {}),
+          ...(identityType ? { identityType } : {}),
+          ...(maskedId ? { identityRefToken: maskedId } : {}),
           consentFlag: Boolean(consentFlag),
+          ...(consentFlag ? { consentCapturedAt: now } : {}),
           updatedAt: now,
         })
         .where(eq(vcVisitors.id, visit.visitorId));
@@ -257,26 +343,66 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 9. Audit Log & Host Arrival Email (V-016)
+    // 9. Audit Log, In-App Host Notification & Arrival Email (V-016)
     await recordVcAuditLog({
       orgId,
       actorEmail: auth.userEmail,
       action: `Checked in visitor ${visitor.name} (${pass?.passNumber || visit.id}) at ${accessPoint} via ${checkinMethod}`,
+      entityType: "visit",
+      entityId: visit.id,
       severity: "info",
     });
 
-    if (visit.hostEmail && settings.notificationChannels.email) {
+    const renderedArrivalBody = renderVcTemplate(
+      settings.notificationTemplates.visitor_arrived,
+      {
+        visitor: visitor.name,
+        company: visitor.company || "Guest",
+        building: visit.propertyName || "OfficeX Facility",
+        host: visit.hostName || "Host",
+        accessPoint,
+        passNumber: pass?.passNumber || "",
+      },
+      `${visitor.name} (${visitor.company || "Guest"}) just checked in at ${accessPoint}.`
+    );
+
+    await recordVcNotification({
+      orgId,
+      alertType: "visitor_arriving",
+      title: `Visitor Checked In: ${visitor.name}`,
+      message: renderedArrivalBody,
+      entityType: "visit",
+      entityId: visit.id,
+      severity: "info",
+    });
+
+    if (visit.hostEmail && settings.notificationChannels.email && !isWithinQuietHours(settings.approvalRules)) {
       void sendVisitorNotificationEmail({
         to: visit.hostEmail,
         subject: `Visitor Arrived: ${visitor.name} checked in at ${accessPoint}`,
         headline: `Your Visitor Has Arrived`,
-        bodyText: `${visitor.name} (${visitor.company || "Guest"}) just checked in at ${accessPoint}.`,
+        bodyText: renderedArrivalBody,
         visitorName: visitor.name,
         passNumber: pass?.passNumber,
         hostName: visit.hostName || undefined,
         zone: `${visit.floor || "Lobby"} (${visit.zoneId || "General"})`,
       });
     }
+
+    void dispatchSignedVcWebhook({
+      orgId,
+      eventType: "visitor.checked_in",
+      payload: {
+        visitId: visit.id,
+        passNumber: pass?.passNumber || null,
+        visitorName: visitor.name,
+        propertyId: visit.propertyId || "",
+        propertyName: visit.propertyName || "OfficeX Facility",
+        floor: visit.floor,
+        accessPoint,
+        checkinAt: now.toISOString(),
+      },
+    });
 
     return NextResponse.json({
       success: true,

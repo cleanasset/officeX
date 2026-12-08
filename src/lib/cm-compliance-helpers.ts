@@ -14,6 +14,7 @@ import {
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { RentRollAuthContext } from "@/lib/rent-roll/auth-context";
 import { getOrgVcSettings } from "@/lib/vc-visitor-helpers";
+import { getComplianceEntitlements } from "@/lib/vc-entitlements";
 
 export const COMPLIANCE_WEIGHT_MAP: Record<string, number> = {
   critical: 4,
@@ -381,27 +382,28 @@ export async function getOrgLicenseCapacity(orgId: string): Promise<{
     .select()
     .from(vcSubscriptions)
     .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")))
-    .orderBy(desc(vcSubscriptions.createdAt))
-    .limit(1);
+    .orderBy(desc(vcSubscriptions.createdAt));
 
-  if (subs.length > 0) {
-    const sub = subs[0];
-    const isExpired = sub.endsAt ? new Date(sub.endsAt) < new Date() : false;
-    if (!isExpired) {
-      const settings = await getOrgVcSettings(orgId).catch(() => null);
-      const rules = (settings?.approvalRules as any) || {};
-      const unlimited =
-        Boolean(rules.unlimited_test_coupon) ||
-        sub.couponCode === "OFFICEX001" ||
-        String(sub.planName || "").toLowerCase().includes("cafm");
+  const now = new Date();
+  const activeComplianceSub = subs.find((s) => {
+    const isExpired = s.endsAt ? new Date(s.endsAt) < now : false;
+    return !isExpired && getComplianceEntitlements(s.planName).tier !== "none";
+  });
 
-      return {
-        isSubscribed: true,
-        licensedPropertyCount: Number(rules.licensed_property_count || 1),
-        unlimitedProperties: unlimited,
-        couponCode: sub.couponCode,
-      };
-    }
+  if (activeComplianceSub) {
+    const settings = await getOrgVcSettings(orgId).catch(() => null);
+    const rules = (settings?.approvalRules as any) || {};
+    const unlimited =
+      Boolean(rules.unlimited_test_coupon) ||
+      activeComplianceSub.couponCode === "OFFICEX001" ||
+      String(activeComplianceSub.planName || "").toLowerCase().includes("cafm");
+
+    return {
+      isSubscribed: true,
+      licensedPropertyCount: Number(rules.licensed_property_count || 1),
+      unlimitedProperties: unlimited,
+      couponCode: activeComplianceSub.couponCode,
+    };
   }
 
   // Fallback check on general platform entitlements table (CAFM or COMPLIANCE)
@@ -414,7 +416,7 @@ export async function getOrgLicenseCapacity(orgId: string): Promise<{
 
   const activeCmEnt = entRows.find((e) => {
     const code = String(e.productCode || "").toUpperCase();
-    const validDate = !e.validUntil || new Date(e.validUntil) >= new Date();
+    const validDate = !e.validUntil || new Date(e.validUntil) >= now;
     return validDate && (code === "CAFM" || code === "COMPLIANCE");
   });
 

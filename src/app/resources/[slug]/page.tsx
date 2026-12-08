@@ -272,15 +272,15 @@ export default function ResourceDetailPage() {
 
           {/* Key Metrics Callout Strip */}
           {article.metrics && (
-            <div className="mt-10 bg-[#071324] text-white rounded-3xl p-6 sm:p-8 border border-slate-800 shadow-xl">
-              <div className="text-xs font-bold text-teal-400 uppercase tracking-wider mb-4">
+            <div className="mt-10 bg-white text-slate-900 rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-xs">
+              <div className="text-xs font-bold text-[#0D7B6C] uppercase tracking-wider mb-4">
                 Verified Quantitative Outcomes
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-center">
                 {article.metrics.map((m, idx) => (
-                  <div key={idx} className="p-3 bg-slate-900/90 rounded-2xl border border-slate-800">
-                    <div className="text-xl sm:text-2xl font-black text-teal-400">{m.value}</div>
-                    <div className="text-[10px] text-slate-400 font-bold uppercase mt-1">{m.label}</div>
+                  <div key={idx} className="p-3 bg-slate-50 rounded-2xl border border-slate-200">
+                    <div className="text-xl sm:text-2xl font-black text-[#0D7B6C]">{m.value}</div>
+                    <div className="text-[10px] text-slate-500 font-bold uppercase mt-1">{m.label}</div>
                   </div>
                 ))}
               </div>

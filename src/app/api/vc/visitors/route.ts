@@ -11,14 +11,22 @@ import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   canAccessVisitForRole,
+  canRoleExportVisitorData,
   canRoleWriteVisitors,
   checkDuplicateVisit,
   checkVehicleConflict,
+  computeVisitorAnalytics,
+  emitOverstayAlertsIfNeeded,
   findActiveWatchlistMatch,
   getOrgVcSettings,
   isVisitorHostScopedRole,
+  isWithinQuietHours,
   recordVcAuditLog,
+  recordVcNotification,
+  renderVcTemplate,
+  requireVisitorSubscription,
   resolveVisitorOrgId,
+  syncApprovalSlaEscalations,
 } from "@/lib/vc-visitor-helpers";
 import { sendVisitorNotificationEmail } from "@/lib/email-service";
 import { eq, and, desc, inArray } from "drizzle-orm";
@@ -38,11 +46,34 @@ export async function GET(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
-
     const status = searchParams.get("status"); // scheduled, inside, checked_in, checked_out, overstay, pending_approval, denied, all
     const visitorType = searchParams.get("visitorType");
     const search = searchParams.get("search");
     const propertyId = searchParams.get("propertyId");
+    const floorFilter = searchParams.get("floor");
+    const dateFrom = searchParams.get("dateFrom");
+    const dateTo = searchParams.get("dateTo");
+    const exportFormat = searchParams.get("exportFormat");
+
+    if (exportFormat && !canRoleExportVisitorData(auth.role)) {
+      return NextResponse.json(
+        { error: "Forbidden: Role does not have permission to export visitor history." },
+        { status: 403 }
+      );
+    }
+
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
+
+    if (exportFormat) {
+      await recordVcAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        action: `Exported visitor history report (${String(exportFormat).toUpperCase()})`,
+        entityType: "visitor_report",
+        severity: "info",
+      });
+    }
 
     const settings = await getOrgVcSettings(orgId);
     const overstayGraceMs = (settings.approvalRules.overstay_grace_minutes ?? 15) * 60 * 1000;
@@ -60,6 +91,8 @@ export async function GET(req: NextRequest) {
         identityType: vcVisitors.identityType,
         identityRefToken: vcVisitors.identityRefToken,
         consentFlag: vcVisitors.consentFlag,
+        consentCapturedAt: vcVisitors.consentCapturedAt,
+        documentUrls: vcVisitors.documentUrls,
         propertyId: vcVisits.propertyId,
         propertyName: vcVisits.propertyName,
         buildingId: vcVisits.buildingId,
@@ -82,6 +115,18 @@ export async function GET(req: NextRequest) {
         checkoutNotes: vcVisits.checkoutNotes,
         riskLevel: vcVisits.riskLevel,
         specialInstructions: vcVisits.specialInstructions,
+        seriesId: vcVisits.seriesId,
+        recurrenceRule: vcVisits.recurrenceRule,
+        vendorName: vcVisits.vendorName,
+        contractRef: vcVisits.contractRef,
+        workOrderRef: vcVisits.workOrderRef,
+        permitRef: vcVisits.permitRef,
+        supervisorName: vcVisits.supervisorName,
+        permitValidTo: vcVisits.permitValidTo,
+        hostActionStatus: vcVisits.hostActionStatus,
+        hostActionNote: vcVisits.hostActionNote,
+        delegatedToEmail: vcVisits.delegatedToEmail,
+        delegatedToName: vcVisits.delegatedToName,
         passNumber: vcAccessPasses.passNumber,
         qrToken: vcAccessPasses.qrToken,
         passStatus: vcAccessPasses.status,
@@ -144,8 +189,25 @@ export async function GET(req: NextRequest) {
     }
 
     const nowMs = Date.now();
+    const dateFromMs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
+    const dateToMs = dateTo ? new Date(`${dateTo}T23:59:59`).getTime() : null;
+
     const scopedRecords = records
       .filter((r) => canAccessVisitForRole(auth, r))
+      .filter((r) => {
+        if (propertyId && propertyId !== "ALL") {
+          if (!r.propertyId || r.propertyId !== propertyId) return false;
+        }
+        if (floorFilter && floorFilter !== "all") {
+          if (!(r.floor || "").toLowerCase().includes(floorFilter.toLowerCase())) return false;
+        }
+        if (dateFromMs || dateToMs) {
+          const vs = r.visitStart ? new Date(r.visitStart).getTime() : 0;
+          if (dateFromMs && vs < dateFromMs) return false;
+          if (dateToMs && vs > dateToMs) return false;
+        }
+        return true;
+      })
       .map((r) => {
         const endMs = new Date(r.visitEnd).getTime();
         const isOverstay =
@@ -165,6 +227,19 @@ export async function GET(req: NextRequest) {
           deliveryStatus: deliv?.status || (r.visitorType === "delivery" ? "waiting_at_lobby" : null),
         };
       });
+
+    void emitOverstayAlertsIfNeeded(
+      orgId,
+      scopedRecords
+        .filter((r) => r.isOverstay)
+        .map((r) => ({
+          visitId: r.visitId,
+          name: r.name,
+          passNumber: r.passNumber,
+          propertyName: r.propertyName,
+          hostName: r.hostName,
+        }))
+    );
 
     // Summary KPIs for the org (before search/status filter)
     const summary = {
@@ -228,9 +303,26 @@ export async function GET(req: NextRequest) {
       return true;
     });
 
+    const analytics = computeVisitorAnalytics(filtered, nowMs);
+
+    void syncApprovalSlaEscalations(
+      orgId,
+      scopedRecords
+        .filter((r) => r.approvalStatus === "pending")
+        .map((r) => ({
+          visitId: r.visitId,
+          name: r.name,
+          hostName: r.hostName,
+          propertyName: r.propertyName,
+          createdAt: r.visitStart,
+        })),
+      settings.approvalRules.approval_sla_minutes || 30
+    );
+
     return NextResponse.json({
       success: true,
       summary,
+      analytics,
       data: filtered,
       count: filtered.length,
     });
@@ -289,11 +381,48 @@ export async function POST(req: NextRequest) {
       identityType,
       identityRefToken,
       consentFlag = true,
+      documentUrls = [],
+      strictValidation = false,
+      recurrenceRule = "none",
+      recurrenceUntil,
+      vendorName,
+      contractRef,
+      workOrderRef,
+      permitRef,
+      supervisorName,
+      permitValidTo,
     } = body;
 
     const orgId = resolveVisitorOrgId(auth, bodyOrgId);
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
+
+    const settings = await getOrgVcSettings(orgId);
+
+    if (strictValidation) {
+      const missingFields: string[] = [];
+      if (!name?.trim()) missingFields.push("name");
+      if (!mobile?.trim()) missingFields.push("mobile");
+      if (!hostName?.trim()) missingFields.push("hostName");
+      if (!visitStart) missingFields.push("visitStart");
+      if (!visitEnd) missingFields.push("visitEnd");
+      if (settings.requiredFields.consent_required && consentFlag === false) {
+        missingFields.push("consentFlag");
+      }
+      if (missingFields.length > 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: "MISSING_REQUIRED_FIELDS",
+            missingFields,
+            message: `Missing required fields: ${missingFields.join(", ")} (V-002)`,
+          },
+          { status: 400 }
+        );
+      }
     }
 
     if (!name?.trim() || !mobile?.trim()) {
@@ -303,7 +432,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const settings = await getOrgVcSettings(orgId);
     const defaultDurationHrs = settings.approvalRules.max_visit_hours || 4;
     const startDate = visitStart ? new Date(visitStart) : new Date();
     const endDate = visitEnd
@@ -325,6 +453,32 @@ export async function POST(req: NextRequest) {
       identityReference: identityRefToken,
     });
     const isWatchlisted = Boolean(watchlistMatch);
+    if (isWatchlisted && settings.approvalRules.watchlist_policy === "block") {
+      await recordVcAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        action: `WATCHLIST HARD BLOCK: Registration denied for ${name.trim()} (${mobile.trim()}) | Reason: ${watchlistMatch?.reason || "Restricted"}`,
+        entityType: "watchlist",
+        severity: "critical",
+      });
+      await recordVcNotification({
+        orgId,
+        alertType: "watchlist_match",
+        title: `CRITICAL: Watchlist Registration Blocked (${name.trim()})`,
+        message: `${name.trim()} matched active watchlist (${watchlistMatch?.reason || "Restricted"}) and was hard-blocked per policy.`,
+        entityType: "watchlist",
+        severity: "critical",
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          code: "WATCHLIST_BLOCKED",
+          message: `Registration blocked: identity matches active security watchlist (${watchlistMatch?.reason || "Restricted"}).`,
+        },
+        { status: 403 }
+      );
+    }
+
     const computedRisk = isWatchlisted
       ? "critical"
       : visitorType === "contractor" && riskLevel === "low"
@@ -368,6 +522,8 @@ export async function POST(req: NextRequest) {
       : undefined;
 
     // 5. Insert or update Visitor Profile
+    const nowTs = new Date();
+    const docList = Array.isArray(documentUrls) ? documentUrls.slice(0, 5) : [];
     const visitorRecord = await db
       .select()
       .from(vcVisitors)
@@ -388,7 +544,9 @@ export async function POST(req: NextRequest) {
           identityType: identityType || visitorRecord[0].identityType,
           identityRefToken: maskedIdentityRef || visitorRecord[0].identityRefToken,
           consentFlag: Boolean(consentFlag),
-          updatedAt: new Date(),
+          consentCapturedAt: consentFlag ? nowTs : visitorRecord[0].consentCapturedAt,
+          documentUrls: docList.length > 0 ? docList : visitorRecord[0].documentUrls,
+          updatedAt: nowTs,
         })
         .where(eq(vcVisitors.id, visitorId));
     } else {
@@ -405,22 +563,25 @@ export async function POST(req: NextRequest) {
           identityType,
           identityRefToken: maskedIdentityRef,
           consentFlag: Boolean(consentFlag),
+          consentCapturedAt: consentFlag ? nowTs : null,
+          documentUrls: docList,
           status: isWatchlisted ? "flagged" : "active",
         })
         .returning();
       visitorId = newVisitor[0].id;
     }
 
-    // 6. Generate Unique Pass Number & Token
-    const passNumber = `PASS-${Date.now().toString().slice(-6)}-${crypto
-      .randomBytes(2)
-      .toString("hex")
-      .toUpperCase()}`;
-    const qrToken = `OXPASS:${visitorId}:${passNumber}:${Date.now()}`;
-
-    // 7. Determine Approval Routing (BR-V02 / BR-V03 / VC-15)
+    // 7. Determine Approval Routing (BR-V02 / BR-V03 / V-019 / VC-15)
     let initialApproval = "auto_approved";
     if (isWatchlisted || requiresApproval) {
+      initialApproval = "pending";
+    } else if (
+      isWalkIn &&
+      (computedRisk === "high" ||
+        computedRisk === "critical" ||
+        visitorType === "contractor" ||
+        visitorType === "vendor")
+    ) {
       initialApproval = "pending";
     } else if (visitorType === "vip" && settings.approvalRules.auto_approve_vip) {
       initialApproval = "auto_approved";
@@ -435,82 +596,172 @@ export async function POST(req: NextRequest) {
     const resolvedHostEmail =
       hostEmail || (isVisitorHostScopedRole(auth.role) ? auth.userEmail : null);
 
-    const newVisit = await db
-      .insert(vcVisits)
-      .values({
-        visitorId,
-        orgId,
-        propertyId,
-        propertyName,
-        buildingId,
-        floor,
-        zoneId,
-        hostUserId: resolvedHostUserId,
-        hostName: hostName?.trim() || auth.userEmail || "Reception Desk",
-        hostEmail: resolvedHostEmail,
-        hostPhone: hostPhone || null,
-        tenantId: tenantId || (isVisitorHostScopedRole(auth.role) ? auth.userId : null),
-        tenantName: tenantName?.trim() || "General Office",
-        purpose: purpose?.trim() || "Business Meeting",
-        visitStart: startDate,
-        visitEnd: endDate,
-        approvalStatus: initialApproval,
-        status: "scheduled",
-        riskLevel: computedRisk,
-        specialInstructions,
-        checkinMethod: isWalkIn ? "kiosk" : "reception",
-      })
-      .returning();
+    // Build occurrence windows (single visit or recurring series V-024)
+    const durationMs = endDate.getTime() - startDate.getTime();
+    const normalizedRule = String(recurrenceRule || "none").toLowerCase();
+    const seriesId =
+      normalizedRule !== "none" ? `SER-${Date.now().toString().slice(-6)}` : null;
 
-    const visitId = newVisit[0].id;
+    const occurrenceWindows: Array<{ start: Date; end: Date }> = [{ start: startDate, end: endDate }];
+    if (seriesId && recurrenceUntil) {
+      const untilMs = new Date(`${String(recurrenceUntil).slice(0, 10)}T23:59:59`).getTime();
+      if (!Number.isNaN(untilMs) && untilMs > startDate.getTime()) {
+        let cursor = new Date(startDate.getTime());
+        while (occurrenceWindows.length < 14) {
+          cursor = new Date(cursor.getTime());
+          if (normalizedRule === "weekly") {
+            cursor.setDate(cursor.getDate() + 7);
+          } else {
+            cursor.setDate(cursor.getDate() + 1);
+          }
+          if (cursor.getTime() > untilMs) break;
+          if (normalizedRule === "weekdays") {
+            const dow = cursor.getDay();
+            if (dow === 0 || dow === 6) continue;
+          }
+          occurrenceWindows.push({
+            start: new Date(cursor.getTime()),
+            end: new Date(cursor.getTime() + durationMs),
+          });
+        }
+      }
+    }
 
-    // 8. Create Access Pass
-    await db.insert(vcAccessPasses).values({
-      visitId,
-      passNumber,
-      passType: "digital_qr",
-      qrToken,
-      validFrom: startDate,
-      validTo: endDate,
-      accessZones: [floor, zoneId, "Lobby"],
-      status: "active",
-    });
+    let primaryVisitId = "";
+    let primaryPassNumber = "";
+    let primaryQrToken = "";
+    const createdOccurrences: Array<{ visitId: string; passNumber: string; visitStart: Date; visitEnd: Date }> = [];
 
-    // 9. Optional Vehicle Registration
-    if (vehicleReg?.trim()) {
-      await db.insert(vcVehicles).values({
+    for (let idx = 0; idx < occurrenceWindows.length; idx++) {
+      const win = occurrenceWindows[idx];
+      const passNumber = `PASS-${Date.now().toString().slice(-6)}-${crypto
+        .randomBytes(2)
+        .toString("hex")
+        .toUpperCase()}`;
+      const qrToken = `OXPASS:${visitorId}:${passNumber}:${Date.now()}:${idx}`;
+
+      const newVisit = await db
+        .insert(vcVisits)
+        .values({
+          visitorId,
+          orgId,
+          propertyId,
+          propertyName,
+          buildingId,
+          floor,
+          zoneId,
+          hostUserId: resolvedHostUserId,
+          hostName: hostName?.trim() || auth.userEmail || "Reception Desk",
+          hostEmail: resolvedHostEmail,
+          hostPhone: hostPhone || null,
+          tenantId: tenantId || (isVisitorHostScopedRole(auth.role) ? auth.userId : null),
+          tenantName: tenantName?.trim() || "General Office",
+          purpose: purpose?.trim() || "Business Meeting",
+          visitStart: win.start,
+          visitEnd: win.end,
+          approvalStatus: initialApproval,
+          status: "scheduled",
+          riskLevel: computedRisk,
+          specialInstructions,
+          checkinMethod: isWalkIn ? "kiosk" : "reception",
+          seriesId,
+          recurrenceRule: normalizedRule !== "none" ? normalizedRule : null,
+          vendorName: vendorName ? String(vendorName).trim() : null,
+          contractRef: contractRef ? String(contractRef).trim() : null,
+          workOrderRef: workOrderRef ? String(workOrderRef).trim() : null,
+          permitRef: permitRef ? String(permitRef).trim() : null,
+          supervisorName: supervisorName ? String(supervisorName).trim() : null,
+          permitValidTo: permitValidTo ? new Date(permitValidTo) : null,
+        })
+        .returning();
+
+      const visitId = newVisit[0].id;
+
+      await db.insert(vcAccessPasses).values({
         visitId,
-        registrationNo: vehicleReg.trim().toUpperCase(),
-        type: "four_wheeler",
-        status: "expected",
+        passNumber,
+        passType: "digital_qr",
+        qrToken,
+        validFrom: win.start,
+        validTo: win.end,
+        accessZones: [floor, zoneId, "Lobby"],
+        status: "active",
+      });
+
+      if (idx === 0) {
+        primaryVisitId = visitId;
+        primaryPassNumber = passNumber;
+        primaryQrToken = qrToken;
+        if (vehicleReg?.trim()) {
+          await db.insert(vcVehicles).values({
+            visitId,
+            registrationNo: vehicleReg.trim().toUpperCase(),
+            type: "four_wheeler",
+            status: "expected",
+          });
+        }
+        if (visitorType === "delivery") {
+          await db.insert(vcAccessEvents).values({
+            visitId,
+            visitorId,
+            accessPoint: "Mailroom / Reception Desk",
+            direction: "in",
+            sourceSystem: "delivery_desk",
+            result: "waiting_at_lobby",
+          });
+        }
+      }
+
+      createdOccurrences.push({
+        visitId,
+        passNumber,
+        visitStart: win.start,
+        visitEnd: win.end,
       });
     }
 
-    // 10. Delivery initial event if delivery type
-    if (visitorType === "delivery") {
-      await db.insert(vcAccessEvents).values({
-        visitId,
-        visitorId,
-        accessPoint: "Mailroom / Reception Desk",
-        direction: "in",
-        sourceSystem: "delivery_desk",
-        result: "waiting_at_lobby",
-      });
-    }
+    const visitId = primaryVisitId;
+    const passNumber = primaryPassNumber;
+    const qrToken = primaryQrToken;
 
-    // 11. Audit Log (V-034)
+    // 11. Audit Log (V-034) + In-App Security/Approval Alerts (Sec 10)
     await recordVcAuditLog({
       orgId,
       actorEmail: auth.userEmail,
-      action: `${isWalkIn ? "Walk-In" : "Pre-Registered"} ${visitorType} visit ${passNumber} for ${name.trim()} (${mobile.trim()}) | Approval: ${initialApproval}${isWatchlisted ? " | WATCHLIST HIT" : ""}`,
+      action: `${isWalkIn ? "Walk-In" : "Pre-Registered"} ${visitorType} visit ${passNumber} for ${name.trim()} (${mobile.trim()}) | Property: ${propertyName} | Approval: ${initialApproval}${seriesId ? ` | Recurring Series (${createdOccurrences.length})` : ""}${isWatchlisted ? " | WATCHLIST HIT" : ""}`,
+      entityType: "visit",
+      entityId: visitId,
       severity: isWatchlisted ? "critical" : "info",
     });
 
-    // 12. Optional Host Approval Email Notification
+    if (isWatchlisted) {
+      await recordVcNotification({
+        orgId,
+        alertType: "watchlist_match",
+        title: `CRITICAL: Watchlist Match Registered (${name.trim()})`,
+        message: `${name.trim()} (${mobile.trim()}) matched security watchlist (${watchlistMatch?.reason || "Restricted"}). Blocked pending security review.`,
+        entityType: "visit",
+        entityId: visitId,
+        severity: "critical",
+      });
+    } else if (initialApproval === "pending") {
+      await recordVcNotification({
+        orgId,
+        alertType: "visitor_approval_pending",
+        title: `Visitor Approval Needed: ${name.trim()}`,
+        message: `${isWalkIn ? "Walk-in" : "Scheduled"} ${visitorType} for ${hostName?.trim() || "Host"} at ${propertyName} is waiting in Approval Queue.`,
+        entityType: "visit",
+        entityId: visitId,
+        severity: computedRisk === "high" || computedRisk === "critical" ? "warning" : "info",
+      });
+    }
+
+    // 12. Optional Host Approval / Pass Invitation Email Notification
     if (
       initialApproval === "pending" &&
       resolvedHostEmail &&
-      settings.notificationChannels.email
+      settings.notificationChannels.email &&
+      (isWatchlisted || !isWithinQuietHours(settings.approvalRules))
     ) {
       void sendVisitorNotificationEmail({
         to: resolvedHostEmail,
@@ -529,12 +780,41 @@ export async function POST(req: NextRequest) {
         zone: `${floor} (${zoneId})`,
         visitWindow: `${startDate.toLocaleString("en-IN")} – ${endDate.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`,
       });
+    } else if (
+      initialApproval === "auto_approved" &&
+      email?.trim() &&
+      settings.notificationChannels.email &&
+      !isWithinQuietHours(settings.approvalRules)
+    ) {
+      const inviteText = renderVcTemplate(
+        settings.notificationTemplates.visitor_invite,
+        {
+          visitor: name.trim(),
+          building: propertyName,
+          host: hostName?.trim() || "Host",
+          passNumber,
+        },
+        `You are invited to ${propertyName} to meet ${hostName?.trim() || "your host"}. Present pass ${passNumber} at reception.`
+      );
+      void sendVisitorNotificationEmail({
+        to: email.trim(),
+        subject: `Your Digital Visitor Pass: ${passNumber} (${propertyName})`,
+        headline: `You Are Invited to ${propertyName}`,
+        bodyText: inviteText,
+        visitorName: name.trim(),
+        passNumber,
+        hostName: hostName?.trim() || "Host",
+        zone: `${floor} (${zoneId})`,
+        visitWindow: `${startDate.toLocaleString("en-IN")} – ${endDate.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`,
+      });
     }
 
     return NextResponse.json({
       success: true,
       message: isWatchlisted
         ? "SECURITY ALERT: Visitor matches active watchlist and has been routed for mandatory security review."
+        : seriesId
+        ? `Recurring visit series issued (${createdOccurrences.length} visits created).`
         : isWalkIn
         ? "Walk-in visitor registered"
         : "Visitor pre-registered successfully",
@@ -546,6 +826,9 @@ export async function POST(req: NextRequest) {
         visitorId,
         passNumber,
         qrToken,
+        seriesId,
+        occurrenceCount: createdOccurrences.length,
+        occurrences: createdOccurrences,
         approvalStatus: initialApproval,
         status: "scheduled",
         riskLevel: computedRisk,
@@ -579,12 +862,22 @@ export async function PATCH(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { visitId, hostName, floor, zoneId, visitStart, visitEnd, deliveryStatus, reason } = body;
+    const { visitId, hostName, floor, zoneId, visitStart, visitEnd, deliveryStatus, action: patchAction, reason } = body;
     if (!visitId) {
       return NextResponse.json({ success: false, message: "visitId is required" }, { status: 400 });
     }
 
+    const isVisitDetailEdit = Boolean(hostName || floor || zoneId || visitStart || visitEnd || patchAction === "cancel" || patchAction === "cancel_series");
+    if (isVisitDetailEdit && !deliveryStatus && !String(reason || "").trim()) {
+      return NextResponse.json(
+        { success: false, message: "Change reason is required for visitor change audit (V-034)." },
+        { status: 400 }
+      );
+    }
+
     const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
+    if (subErr) return subErr;
     const existing = await db
       .select()
       .from(vcVisits)
@@ -610,6 +903,48 @@ export async function PATCH(req: NextRequest) {
         result: String(deliveryStatus),
       });
     }
+
+    if (patchAction === "cancel" || patchAction === "cancel_series") {
+      const targetWhere =
+        patchAction === "cancel_series" && visit.seriesId
+          ? and(eq(vcVisits.orgId, orgId), eq(vcVisits.seriesId, visit.seriesId), eq(vcVisits.status, "scheduled"))
+          : eq(vcVisits.id, visitId);
+      const cancelledRows = await db
+        .update(vcVisits)
+        .set({ status: "cancelled", updatedAt: new Date() })
+        .where(targetWhere)
+        .returning({ id: vcVisits.id });
+      const cancelledIds = cancelledRows.map((r) => r.id);
+      if (cancelledIds.length > 0) {
+        await db
+          .update(vcAccessPasses)
+          .set({ status: "revoked" })
+          .where(inArray(vcAccessPasses.visitId, cancelledIds));
+      }
+      await recordVcAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        action: `Cancelled ${cancelledIds.length} scheduled visit(s) (ref ${visitId}) | Reason: ${reason}`,
+        entityType: "visit",
+        entityId: visitId,
+        before: { status: visit.status, seriesId: visit.seriesId },
+        after: { status: "cancelled", count: cancelledIds.length },
+        reason: reason || null,
+        severity: "warning",
+      });
+      return NextResponse.json({
+        success: true,
+        message: `Cancelled ${cancelledIds.length} visit pass(es).`,
+      });
+    }
+
+    const beforeSnapshot = {
+      hostName: visit.hostName,
+      floor: visit.floor,
+      zoneId: visit.zoneId,
+      visitStart: visit.visitStart,
+      visitEnd: visit.visitEnd,
+    };
 
     const updates: Record<string, any> = { updatedAt: new Date() };
     const changes: string[] = [];
@@ -656,10 +991,23 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
+    const afterSnapshot = {
+      hostName: updates.hostName ?? visit.hostName,
+      floor: updates.floor ?? visit.floor,
+      zoneId: updates.zoneId ?? visit.zoneId,
+      visitStart: updates.visitStart ?? visit.visitStart,
+      visitEnd: updates.visitEnd ?? visit.visitEnd,
+    };
+
     await recordVcAuditLog({
       orgId,
       actorEmail: auth.userEmail,
       action: `Updated visit ${visitId}: ${changes.join(", ") || `deliveryStatus=${deliveryStatus}`} | Reason: ${reason || "Admin update"}`,
+      entityType: "visit",
+      entityId: visitId,
+      before: beforeSnapshot,
+      after: afterSnapshot,
+      reason: reason || null,
       severity: "info",
     });
 

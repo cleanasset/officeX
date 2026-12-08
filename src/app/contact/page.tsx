@@ -84,17 +84,17 @@ export default function ContactPage() {
               </div>
 
               {/* Trust Callout */}
-              <div className="bg-[#071324] text-white rounded-2xl p-6 shadow-sm">
-                <div className="flex items-center gap-2 text-[#0F8B7D] text-xs font-bold uppercase tracking-wider mb-2">
+              <div className="bg-white border border-slate-200 text-slate-900 rounded-2xl p-6 shadow-xs">
+                <div className="flex items-center gap-2 text-[#0D7B6C] text-xs font-bold uppercase tracking-wider mb-2">
                   <ShieldCheck size={16} />
                   <span>Institutional Assurance</span>
                 </div>
-                <h3 className="text-base font-black">Guaranteed SLA Response</h3>
-                <p className="text-xs text-slate-300 mt-2 leading-relaxed font-medium">
+                <h3 className="text-base font-black text-slate-900">Guaranteed SLA Response</h3>
+                <p className="text-xs text-slate-600 mt-2 leading-relaxed font-medium">
                   Every submission is logged directly in our enterprise CRM with assigned commercial specialists based on your metro market and asset class.
                 </p>
-                <div className="mt-4 flex items-center gap-2 text-[11px] text-slate-400 font-semibold">
-                  <CheckCircle size={14} className="text-[#0F8B7D]" />
+                <div className="mt-4 flex items-center gap-2 text-[11px] text-slate-500 font-semibold">
+                  <CheckCircle size={14} className="text-[#0D7B6C]" />
                   <span>NDAs signed prior to proprietary portfolio reviews</span>
                 </div>
               </div>

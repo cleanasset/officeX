@@ -155,43 +155,43 @@ export default function VendorPortalDashboard() {
       <ProfileCompletionMeter role="vendor" />
 
       {/* VENDOR WALLET & ESCROW PAYOUT SECTION (per UI/UX Review Finding 7.3) */}
-      <div className="bg-gradient-to-br from-[#071324] to-[#0A1829] rounded-2xl border border-slate-800 p-6 text-white shadow-xl">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-800">
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 text-slate-900 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-teal-500/20 border border-teal-500/40 flex items-center justify-center text-teal-300 shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-[#0D7B6C] shrink-0">
               <Wallet size={20} />
             </div>
             <div>
-              <span className="text-[10px] font-bold text-teal-300 uppercase tracking-wider block">Vendor Escrow Wallet</span>
-              <h3 className="text-lg font-black text-white">Guaranteed Payout Balance</h3>
+              <span className="text-[10px] font-bold text-[#0D7B6C] uppercase tracking-wider block">Vendor Escrow Wallet</span>
+              <h3 className="text-lg font-black text-slate-900">Guaranteed Payout Balance</h3>
             </div>
           </div>
-          <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/20 border border-emerald-500/40 px-3 py-1 rounded-full self-start sm:self-auto">
+          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full self-start sm:self-auto">
             ● 0-Day Dispute Escrow
           </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 my-5">
-          <div className="bg-slate-900/90 p-4 rounded-xl border border-slate-800">
-            <span className="text-[10px] text-slate-400 font-bold uppercase block">Withdrawable Balance</span>
-            <span className="text-2xl font-black text-emerald-400 mt-1 block">₹2,45,000</span>
-            <span className="text-[10px] text-slate-400 mt-0.5 block">Net of 8.5% OfficeX fee</span>
+          <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <span className="text-[10px] text-slate-500 font-bold uppercase block">Withdrawable Balance</span>
+            <span className="text-2xl font-black text-[#0D7B6C] mt-1 block">₹2,45,000</span>
+            <span className="text-[10px] text-slate-500 mt-0.5 block">Net of 8.5% OfficeX fee</span>
           </div>
-          <div className="bg-slate-900/90 p-4 rounded-xl border border-slate-800">
-            <span className="text-[10px] text-slate-400 font-bold uppercase block">Gross Billed (Active WOs)</span>
-            <span className="text-2xl font-black text-white mt-1 block">₹2,67,750</span>
-            <span className="text-[10px] text-slate-400 mt-0.5 block">4 Verified work orders</span>
+          <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <span className="text-[10px] text-slate-500 font-bold uppercase block">Gross Billed (Active WOs)</span>
+            <span className="text-2xl font-black text-slate-900 mt-1 block">₹2,67,750</span>
+            <span className="text-[10px] text-slate-500 mt-0.5 block">4 Verified work orders</span>
           </div>
-          <div className="bg-slate-900/90 p-4 rounded-xl border border-slate-800">
-            <span className="text-[10px] text-slate-400 font-bold uppercase block">OfficeX Platform Fee</span>
-            <span className="text-2xl font-black text-teal-300 mt-1 block">₹22,750</span>
-            <span className="text-[10px] text-slate-400 mt-0.5 block">8.5% Standard Commission</span>
+          <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <span className="text-[10px] text-slate-500 font-bold uppercase block">OfficeX Platform Fee</span>
+            <span className="text-2xl font-black text-[#0D7B6C] mt-1 block">₹22,750</span>
+            <span className="text-[10px] text-slate-500 mt-0.5 block">8.5% Standard Commission</span>
           </div>
-          <div className="bg-slate-900/90 p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
+          <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col justify-between">
             <div>
-              <span className="text-[10px] text-slate-400 font-bold uppercase block">Scheduled Auto-Transfer</span>
-              <span className="text-sm font-black text-white mt-1 block">Friday, 12:00 PM</span>
-              <span className="text-[10px] text-emerald-400 font-semibold block">HDFC Bank · A/c *8829</span>
+              <span className="text-[10px] text-slate-500 font-bold uppercase block">Scheduled Auto-Transfer</span>
+              <span className="text-sm font-black text-slate-900 mt-1 block">Friday, 12:00 PM</span>
+              <span className="text-[10px] text-emerald-700 font-semibold block">HDFC Bank · A/c *8829</span>
             </div>
             <button
               onClick={() => {
@@ -199,7 +199,7 @@ export default function VendorPortalDashboard() {
                 showToast("Instant T+1 settlement requested. Funds will be deposited within 24 hours.");
               }}
               disabled={earlyPayoutRequested}
-              className="mt-2 w-full py-1.5 rounded-lg bg-[#0F8B7D] hover:bg-[#0c7368] disabled:bg-slate-700 text-white font-bold text-[10px] transition-colors cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
+              className="mt-2 w-full py-1.5 rounded-lg bg-[#0D7B6C] hover:bg-[#0A6357] disabled:bg-slate-300 text-white font-bold text-[10px] transition-colors cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
             >
               <Zap size={11} /> {earlyPayoutRequested ? "Settlement Initiated" : "Request Instant T+1 Payout"}
             </button>

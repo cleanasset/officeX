@@ -31,16 +31,24 @@ import {
 import { ensureTenantOrgRecord, getDeterministicOrgId } from "../src/lib/rent-roll/ensure-org";
 import { signSessionToken } from "../src/lib/auth-server";
 import { getVisitorEntitlements, getComplianceEntitlements } from "../src/lib/vc-entitlements";
-import { POST as createVisitor, GET as getVisitors } from "../src/app/api/vc/visitors/route";
+import { GET as getVcDashboard } from "../src/app/api/vc/dashboard/route";
+import { GET as getVcCoreContext, POST as postVcCoreContext } from "../src/app/api/vc/core-context/route";
+import { POST as createVisitor, GET as getVisitors, PATCH as patchVisitor } from "../src/app/api/vc/visitors/route";
 import { GET as verifyVisitor } from "../src/app/api/vc/visitors/verify/route";
 import { POST as checkinVisitor } from "../src/app/api/vc/visitors/check-in/route";
 import { POST as checkoutVisitor } from "../src/app/api/vc/visitors/checkout/route";
 import { GET as getEmergency, POST as postEmergency } from "../src/app/api/vc/visitors/emergency/route";
-import { POST as addWatchlist, DELETE as deleteWatchlist } from "../src/app/api/vc/visitors/watchlist/route";
+import { GET as getWatchlist, POST as addWatchlist, PATCH as patchWatchlist, DELETE as deleteWatchlist } from "../src/app/api/vc/visitors/watchlist/route";
 import { POST as decideApproval } from "../src/app/api/vc/visitors/approvals/route";
 import { POST as extendVisit } from "../src/app/api/vc/visitors/extend/route";
 import { GET as getVcSettings, POST as saveVcSettings } from "../src/app/api/vc/settings/route";
 import { GET as getAccessEvents, POST as postAccessEvent } from "../src/app/api/vc/access-events/route";
+import { GET as getVisitAudit } from "../src/app/api/vc/visitors/audit/route";
+import { POST as runRetention } from "../src/app/api/vc/settings/retention/route";
+import { POST as v1CreateVisitor } from "../src/app/api/v1/visitors/route";
+import { POST as v1Approve } from "../src/app/api/v1/visits/[id]/approve/route";
+import { POST as v1Checkin } from "../src/app/api/v1/visits/[id]/checkin/route";
+import { POST as v1Checkout } from "../src/app/api/v1/visits/[id]/checkout/route";
 import { POST as validateVcCoupon } from "../src/app/api/vc/coupon/validate/route";
 import { POST as createVcOrder } from "../src/app/api/vc/razorpay/create-order/route";
 import { GET as getVcSubStatus } from "../src/app/api/vc/subscription/status/route";
@@ -121,6 +129,62 @@ async function runTests() {
   assert(unauthVcRes.status === 401, "SEC-VC-01: Unauthenticated GET /api/vc/visitors returns 401");
 
   try {
+
+  // -------------------------------------------------------------
+  // TEST 0B: Unsubscribed Visitor Lock Gate -> Activate Visitor-Only Plan
+  // -------------------------------------------------------------
+  console.log("\n--- Wave 0B: Unsubscribed Visitor Lock Gate & Visitor-Only Activation ---");
+  const unsubVcGetRes = await getVisitors(
+    mkReq(`http://localhost/api/vc/visitors?orgId=${encodeURIComponent(testOrgId)}`)
+  );
+  const unsubVcPostRes = await createVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        name: "Unsubscribed Gate Probe",
+        mobile: "+91 90000 00001",
+      }),
+    })
+  );
+  const unsubVcPostJson = await unsubVcPostRes.json();
+  assert(
+    unsubVcGetRes.status === 402 &&
+      unsubVcPostRes.status === 402 &&
+      unsubVcPostJson.code === "SUBSCRIPTION_REQUIRED",
+    "SEC-VC-GATE: Unsubscribed GET & POST /api/vc/visitors return HTTP 402 SUBSCRIPTION_REQUIRED",
+    { getStatus: unsubVcGetRes.status, postStatus: unsubVcPostRes.status, code: unsubVcPostJson.code }
+  );
+
+  // Activate ONLY Visitor Flow for testOrgId via OFFICEX001
+  const visitorOrderRes = await createVcOrder(
+    mkReq("http://localhost/api/vc/razorpay/create-order", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        planName: "Visitor Flow Per-Property Pass",
+        productCode: "VISITOR",
+        propertyCount: 1,
+        couponCode: "officex001",
+      }),
+    })
+  );
+  const visitorOrderJson = await visitorOrderRes.json();
+  const visitorStatusRes = await getVcSubStatus(
+    mkReq(`http://localhost/api/vc/subscription/status?orgId=${encodeURIComponent(testOrgId)}`)
+  );
+  const visitorStatusJson = await visitorStatusRes.json();
+  assert(
+    visitorOrderRes.status === 200 &&
+      visitorOrderJson.freeAccess === true &&
+      visitorStatusJson.subscribed === true &&
+      visitorStatusJson.visitorSubscribed === true &&
+      visitorStatusJson.visitorEntitlements?.tier !== "none" &&
+      visitorStatusJson.complianceSubscribed === false &&
+      visitorStatusJson.complianceEntitlements?.tier === "none",
+    "BILL-VISITOR-ONLY: Visitor Flow activation unlocks Visitor tier without leaking Compliance tier",
+    visitorStatusJson
+  );
 
   // -------------------------------------------------------------
   // TEST 1: Visitor Pre-Registration & Database Persistence (VC-02, V-001)
@@ -276,6 +340,64 @@ async function runTests() {
     "BILL-01: OFFICEX001 grants 100% off on 3 x ₹1,500 = ₹4,500"
   );
 
+  // Test Compliance-Only Isolation on a separate org (ensures Compliance-only user is 402-blocked on Visitor APIs)
+  const cmOnlyEmail = `cm-only-suite-${Date.now()}@example.com`;
+  const { orgId: cmOnlyOrgId } = await ensureTenantOrgRecord(
+    getDeterministicOrgId(cmOnlyEmail),
+    undefined,
+    cmOnlyEmail
+  );
+  const cmOnlyToken = signSessionToken({ email: cmOnlyEmail, roleKey: "owner", isSuperAdmin: false });
+  const cmOnlyCookie = `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(cmOnlyToken)}; officex_user_email=${encodeURIComponent(cmOnlyEmail)}; officex_role_key=owner`;
+  const mkCmOnlyReq = (url: string, init: RequestInit = {}) => {
+    const hdrs = new Headers(init.headers);
+    hdrs.set("cookie", cmOnlyCookie);
+    hdrs.set("origin", "http://localhost:3000");
+    if (init.body && !hdrs.has("content-type")) hdrs.set("content-type", "application/json");
+    return new BaseNextRequest(url, { ...(init as any), headers: hdrs });
+  };
+  try {
+    const cmOnlyOrderRes = await createVcOrder(
+      mkCmOnlyReq("http://localhost/api/vc/razorpay/create-order", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: cmOnlyOrgId,
+          planName: "Compliance Per-Property Pass",
+          productCode: "COMPLIANCE",
+          propertyCount: 3,
+          couponCode: "officex001",
+        }),
+      })
+    );
+    const cmOnlyOrderJson = await cmOnlyOrderRes.json();
+    const cmOnlyStatRes = await getVcSubStatus(
+      mkCmOnlyReq(`http://localhost/api/vc/subscription/status?orgId=${encodeURIComponent(cmOnlyOrgId)}`)
+    );
+    const cmOnlyStatJson = await cmOnlyStatRes.json();
+    const cmOnlyBlockedVisitorRes = await getVisitors(
+      mkCmOnlyReq(`http://localhost/api/vc/visitors?orgId=${encodeURIComponent(cmOnlyOrgId)}`)
+    );
+    assert(
+      cmOnlyOrderRes.status === 200 &&
+        cmOnlyOrderJson.freeAccess === true &&
+        cmOnlyStatJson.subscribed === true &&
+        cmOnlyStatJson.unlimitedProperties === true &&
+        cmOnlyStatJson.complianceSubscribed === true &&
+        cmOnlyStatJson.complianceEntitlements?.tier !== "none" &&
+        cmOnlyStatJson.visitorSubscribed === false &&
+        cmOnlyStatJson.visitorEntitlements?.tier === "none" &&
+        cmOnlyBlockedVisitorRes.status === 402,
+      "BILL-02: Compliance-only OFFICEX001 activation unlocks Compliance without leaking Visitor tier (Visitor API returns 402)",
+      { stat: cmOnlyStatJson, visitorGetStatus: cmOnlyBlockedVisitorRes.status }
+    );
+  } finally {
+    await db.delete(vcSubscriptions).where(eq(vcSubscriptions.orgId, cmOnlyOrgId)).catch(() => {});
+    await db.delete(entitlements).where(eq(entitlements.orgId, cmOnlyOrgId)).catch(() => {});
+    await db.delete(auditLogs).where(or(like(auditLogs.action, `%${cmOnlyOrgId}%`), like(auditLogs.action, `%[Org: ${cmOnlyOrgId}]%`))).catch(() => {});
+    await db.delete(organization).where(eq(organization.id, cmOnlyOrgId)).catch(() => {});
+  }
+
+  // Activate Compliance alongside Visitor on testOrgId using OFFICEX001 so Compliance tests 7-14 run with both active
   const bypassOrderRes = await createVcOrder(
     mkReq("http://localhost/api/vc/razorpay/create-order", {
       method: "POST",
@@ -297,8 +419,8 @@ async function runTests() {
       subStatJson.subscribed === true &&
       subStatJson.unlimitedProperties === true &&
       subStatJson.complianceEntitlements?.tier !== "none" &&
-      subStatJson.visitorEntitlements?.tier === "none",
-    "BILL-02: OFFICEX001 bypasses Razorpay, unlocks Compliance unlimited properties, without leaking Visitor tier"
+      subStatJson.visitorEntitlements?.tier !== "none",
+    "BILL-03: Multi-product org retains Visitor entitlement when activating Compliance independently"
   );
 
   // -------------------------------------------------------------
@@ -499,6 +621,20 @@ async function runTests() {
   };
 
   try {
+    // Activate Visitor Flow on otherOrgId so Wave 12 tests cross-org PTW isolation cleanly
+    await createVcOrder(
+      mkOtherReq("http://localhost/api/vc/razorpay/create-order", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: otherOrgId,
+          planName: "Visitor Flow Per-Property Pass",
+          productCode: "VISITOR",
+          propertyCount: 1,
+          couponCode: "officex001",
+        }),
+      })
+    );
+
     // Same contractorCompany as testOrgId's approved PTW must NOT authorize otherOrgId!
     const otherContRes = await createVisitor(
       mkOtherReq("http://localhost/api/vc/visitors", {
@@ -655,6 +791,8 @@ async function runTests() {
     await db.delete(vcVisits).where(eq(vcVisits.orgId, otherOrgId)).catch(() => {});
     await db.delete(vcVisitors).where(eq(vcVisitors.orgId, otherOrgId)).catch(() => {});
     await db.delete(vcSettings).where(eq(vcSettings.orgId, otherOrgId)).catch(() => {});
+    await db.delete(vcSubscriptions).where(eq(vcSubscriptions.orgId, otherOrgId)).catch(() => {});
+    await db.delete(entitlements).where(eq(entitlements.orgId, otherOrgId)).catch(() => {});
     await db.delete(auditLogs).where(like(auditLogs.action, `%${otherOrgId}%`)).catch(() => {});
     await db.delete(organization).where(eq(organization.id, otherOrgId)).catch(() => {});
   }
@@ -1117,6 +1255,414 @@ async function runTests() {
       editDocJson.data?.documentName === "Fire_NOC_Verified_Final.pdf" &&
       editDocJson.data?.expiryDate === editedExpiry,
     "CM-DOC-EDIT: Document viewer PATCH updates certificate title and expiry date cleanly"
+  );
+
+  // -------------------------------------------------------------
+  // TEST 15: Complete PDF Visitor Spec UAT Suite (V-002..V-034)
+  // -------------------------------------------------------------
+  console.log("\n--- Wave 15: PDF Visitor Spec UAT Cases (Core Context, Validation, Recurring, Permissions, Audit) ---");
+
+  // Shared Core Context GET & quick Add Building
+  const addBldgRes = await postVcCoreContext(
+    mkReq("http://localhost/api/vc/core-context", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, propertyName: "Visitor Core Tower B", city: "Pune" }),
+    })
+  );
+  const addBldgJson = await addBldgRes.json();
+  const coreCtxRes = await getVcCoreContext(
+    mkReq(`http://localhost/api/vc/core-context?orgId=${encodeURIComponent(testOrgId)}`)
+  );
+  const coreCtxJson = await coreCtxRes.json();
+  const coreHasBldg = (coreCtxJson.data?.properties || []).some((p: any) => p.id === addBldgJson.data?.id);
+  assert(
+    addBldgRes.status === 200 && coreCtxRes.status === 200 && coreHasBldg,
+    "VC-CORE: Shared Core context returns existing + Visitor-added properties cleanly"
+  );
+
+  // V-002: Strict mandatory field validation blocks missing host/date/time
+  const v002Res = await createVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, strictValidation: true, name: "Missing Host", mobile: "+91 90000 11111" }),
+    })
+  );
+  const v002Json = await v002Res.json();
+  assert(
+    v002Res.status === 400 && Array.isArray(v002Json.missingFields) && v002Json.missingFields.includes("hostName"),
+    "V-002: Missing host/date/time blocked with missingFields report"
+  );
+
+  // V-003: Invalid date range (end <= start) blocked
+  const nowStart = new Date();
+  const v003Res = await createVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        strictValidation: true,
+        name: "Bad Dates",
+        mobile: "+91 90000 11112",
+        hostName: "Priya Host",
+        visitStart: nowStart.toISOString(),
+        visitEnd: new Date(nowStart.getTime() - 60000).toISOString(),
+      }),
+    })
+  );
+  assert(v003Res.status === 400, "V-003: Visit end before start blocked");
+
+  // V-024: Recurring visitor series generation (daily) + V-014 consentCapturedAt
+  const recStart = new Date(Date.now() + 60 * 60 * 1000);
+  const recEnd = new Date(recStart.getTime() + 2 * 60 * 60 * 1000);
+  const recUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
+  const v024Res = await createVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        strictValidation: true,
+        name: "Recurring Auditor",
+        mobile: "+91 90000 22222",
+        visitorType: "recurring",
+        propertyId: addBldgJson.data?.id || "",
+        propertyName: addBldgJson.data?.propertyName || "Visitor Core Tower B",
+        hostName: "Neha Agarwal",
+        visitStart: recStart.toISOString(),
+        visitEnd: recEnd.toISOString(),
+        consentFlag: true,
+        recurrenceRule: "daily",
+        recurrenceUntil: recUntil,
+      }),
+    })
+  );
+  const v024Json = await v024Res.json();
+  assert(
+    v024Res.status === 200 && Boolean(v024Json.data?.seriesId) && (v024Json.data?.occurrenceCount || 0) >= 2,
+    "V-024 & V-014: Recurring visit series creates scheduled passes with consent timestamp"
+  );
+
+  // V-029: Duplicate overlapping visit warning/block when block_duplicate_visits enabled
+  await saveVcSettings(
+    mkReq("http://localhost/api/vc/settings", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        approvalRules: { block_duplicate_visits: true, enforce_late_arrival: true, late_arrival_minutes: 15 },
+      }),
+    })
+  );
+  const v029Res = await createVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        strictValidation: true,
+        name: "Recurring Auditor",
+        mobile: "+91 90000 22222",
+        hostName: "Neha Agarwal",
+        visitStart: recStart.toISOString(),
+        visitEnd: recEnd.toISOString(),
+      }),
+    })
+  );
+  const v029Json = await v029Res.json();
+  assert(v029Res.status === 409 && v029Json.code === "DUPLICATE_VISIT", "V-029: Overlapping duplicate visit blocked per configuration");
+
+  // V-019: High-risk walk-in requires approval
+  const v019Res = await createVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        name: "HighRisk WalkIn",
+        mobile: "+91 90000 33333",
+        visitorType: "guest",
+        riskLevel: "high",
+        isWalkIn: true,
+        hostName: "Security Chief",
+      }),
+    })
+  );
+  const v019Json = await v019Res.json();
+  assert(v019Res.status === 200 && v019Json.data?.approvalStatus === "pending", "V-019: High-risk walk-in routes to approval queue");
+
+  // V-006 & V-017: Mandatory rejection reason + security_assist notification
+  const v006EmptyRes = await decideApproval(
+    mkReq("http://localhost/api/vc/visitors/approvals", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, visitId: v019Json.data.visitId, decision: "rejected", requireRejectReason: true, reason: "" }),
+    })
+  );
+  const v006ValidRes = await decideApproval(
+    mkReq("http://localhost/api/vc/visitors/approvals", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, visitId: v019Json.data.visitId, decision: "rejected", requireRejectReason: true, reason: "Unscheduled visit declined by host" }),
+    })
+  );
+  assert(v006EmptyRes.status === 400 && v006ValidRes.status === 200, "V-006: Rejection enforces mandatory reason and revokes pass");
+
+  // V-010: Late arrival check-in blocked when enforce_late_arrival=true
+  const pastLateStart = new Date(Date.now() - 45 * 60 * 1000);
+  const futureLateEnd = new Date(Date.now() + 60 * 60 * 1000);
+  const lateReg = await (
+    await createVisitor(
+      mkReq("http://localhost/api/vc/visitors", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          name: "Late Arrival Guest",
+          mobile: "+91 90000 44444",
+          hostName: "Manager Host",
+          visitStart: pastLateStart.toISOString(),
+          visitEnd: futureLateEnd.toISOString(),
+        }),
+      })
+    )
+  ).json();
+  const v010Res = await checkinVisitor(
+    mkReq("http://localhost/api/vc/visitors/check-in", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, visitId: lateReg.data.visitId }),
+    })
+  );
+  const v010Json = await v010Res.json();
+  assert(v010Res.status === 403 && v010Json.clearance === "LATE_ARRIVAL", "V-010: Late arrival exceeding configured grace blocked at gate");
+
+  // V-025: Standalone contractor workOrderRef & permitRef pass check-in when valid
+  const standCont = await (
+    await createVisitor(
+      mkReq("http://localhost/api/vc/visitors", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          name: "Standalone Plumber",
+          company: "Apex Plumbing Co",
+          mobile: "+91 90000 55555",
+          visitorType: "contractor",
+          workOrderRef: "WO-2026-88",
+          permitRef: "CL-88",
+          permitValidTo: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
+        }),
+      })
+    )
+  ).json();
+  const standCheckin = await checkinVisitor(
+    mkReq("http://localhost/api/vc/visitors/check-in", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, visitId: standCont.data.visitId }),
+    })
+  );
+  assert(standCheckin.status === 200, "V-025: Contractor with Work Order & valid clearance clears gate");
+
+  // V-034: PATCH /api/vc/visitors enforces edit reason and logs before/after
+  const v034NoReason = await patchVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "PATCH",
+      body: JSON.stringify({ orgId: testOrgId, visitId: v024Json.data.visitId, hostName: "Updated Host", reason: "" }),
+    })
+  );
+  const v034WithReason = await patchVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "PATCH",
+      body: JSON.stringify({ orgId: testOrgId, visitId: v024Json.data.visitId, hostName: "Updated Host", reason: "Host reassigned during meeting" }),
+    })
+  );
+  assert(v034NoReason.status === 400 && v034WithReason.status === 200, "V-034: Visitor edit requires audit reason and logs before/after");
+
+  // V-033 & V-032: Receptionist denied watchlist edit & export permission
+  const recpEmail = `recp-${Date.now()}@example.com`;
+  const recpToken = signSessionToken({ email: recpEmail, roleKey: "receptionist", isSuperAdmin: false });
+  const recpCookie = `officex_auth=1; officex_session_active=1; officex_session_token=${encodeURIComponent(recpToken)}; officex_user_email=${encodeURIComponent(recpEmail)}; officex_role_key=receptionist`;
+  const mkRecpReq = (url: string, init: RequestInit = {}) => {
+    const hdrs = new Headers(init.headers);
+    hdrs.set("cookie", recpCookie);
+    hdrs.set("origin", "http://localhost:3000");
+    if (init.body && !hdrs.has("content-type")) hdrs.set("content-type", "application/json");
+    return new BaseNextRequest(url, { ...(init as any), headers: hdrs });
+  };
+  const v033WatchlistRes = await addWatchlist(
+    mkRecpReq("http://localhost/api/vc/visitors/watchlist", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, name: "Blocked By Recp", reason: "Test" }),
+    })
+  );
+  const v032ExportRes = await getVisitors(
+    mkRecpReq(`http://localhost/api/vc/visitors?orgId=${encodeURIComponent(testOrgId)}&exportFormat=csv`)
+  );
+  assert(
+    v033WatchlistRes.status === 403 && v032ExportRes.status === 403,
+    "V-033 & V-032: Receptionist denied watchlist modification and unauthorized bulk export"
+  );
+
+  // Dashboard analytics reconciliation check + dailyVolume 7-day trend
+  const vcDashRes = await getVcDashboard(
+    mkReq(`http://localhost/api/vc/dashboard?orgId=${encodeURIComponent(testOrgId)}`)
+  );
+  const vcDashJson = await vcDashRes.json();
+  assert(
+    vcDashRes.status === 200 &&
+      typeof vcDashJson.data?.visitorAnalytics?.denialRatePct === "number" &&
+      Array.isArray(vcDashJson.data?.visitorAnalytics?.dailyVolume) &&
+      vcDashJson.data.visitorAnalytics.dailyVolume.length === 7,
+    "VC-ANALYTICS: Dashboard returns Visitor Executive Analytics (peakHours, duration, splits, denial/no-show, 7-day dailyVolume)"
+  );
+
+  // V-034: /api/vc/visitors/audit returns structured before/after diff timeline
+  const auditRes = await getVisitAudit(
+    mkReq(`http://localhost/api/vc/visitors/audit?orgId=${encodeURIComponent(testOrgId)}&visitId=${encodeURIComponent(v024Json.data.visitId)}`)
+  );
+  const auditJson = await auditRes.json();
+  const hasDiff = Array.isArray(auditJson.data?.auditLogs) && auditJson.data.auditLogs.some((l: any) => Boolean(l.diff?.after));
+  assert(auditRes.status === 200 && hasDiff, "V-034: /api/vc/visitors/audit retrieves chronological before/after change diff");
+
+  // V-024 Cancel Series: Cancel all remaining scheduled passes in recurring series
+  const cancelSeriesRes = await patchVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "PATCH",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        visitId: v024Json.data.visitId,
+        action: "cancel_series",
+        reason: "Audit rescheduled to next month (V-024)",
+      }),
+    })
+  );
+  assert(cancelSeriesRes.status === 200, "V-024: Recurring visitor series cancellation revokes future scheduled passes");
+
+  // V-009 Early Arrival Route-To-Approval mode
+  await saveVcSettings(
+    mkReq("http://localhost/api/vc/settings", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        approvalRules: { early_arrival_mode: "route_approval", early_arrival_minutes: 15 },
+      }),
+    })
+  );
+  const earlyStart = new Date(Date.now() + 2 * 60 * 60 * 1000);
+  const earlyEnd = new Date(earlyStart.getTime() + 2 * 60 * 60 * 1000);
+  const earlyReg = await (
+    await createVisitor(
+      mkReq("http://localhost/api/vc/visitors", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          name: "Early Guest V009",
+          mobile: "+91 90000 66666",
+          hostName: "Priya Host",
+          visitStart: earlyStart.toISOString(),
+          visitEnd: earlyEnd.toISOString(),
+        }),
+      })
+    )
+  ).json();
+  const earlyRouteRes = await checkinVisitor(
+    mkReq("http://localhost/api/vc/visitors/check-in", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, visitId: earlyReg.data.visitId }),
+    })
+  );
+  const earlyRouteJson = await earlyRouteRes.json();
+  assert(
+    earlyRouteRes.status === 202 && earlyRouteJson.clearance === "EARLY_ARRIVAL_APPROVAL_REQUIRED",
+    "V-009: Early arrival in route_approval mode routes guest to Host Approval Queue"
+  );
+
+  // VC-14 Watchlist GET audit logging + PATCH governance + BR-V10 Hard Block
+  const wlCreateRes = await (
+    await addWatchlist(
+      mkReq("http://localhost/api/vc/visitors/watchlist", {
+        method: "POST",
+        body: JSON.stringify({
+          orgId: testOrgId,
+          name: "Hard Block Subject",
+          mobile: "+91 90000 77777",
+          reason: "Security restriction BR-V10",
+          riskLevel: "critical",
+        }),
+      })
+    )
+  ).json();
+  const wlListRes = await getWatchlist(
+    mkReq(`http://localhost/api/vc/visitors/watchlist?orgId=${encodeURIComponent(testOrgId)}`)
+  );
+  const wlPatchRes = await patchWatchlist(
+    mkReq("http://localhost/api/vc/visitors/watchlist", {
+      method: "PATCH",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        id: wlCreateRes.data.id,
+        approvalStatus: "approved",
+        reason: "Verified by Security Manager",
+      }),
+    })
+  );
+  await saveVcSettings(
+    mkReq("http://localhost/api/vc/settings", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        approvalRules: { watchlist_policy: "block" },
+      }),
+    })
+  );
+  const brV10BlockRes = await createVisitor(
+    mkReq("http://localhost/api/vc/visitors", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        name: "Hard Block Subject",
+        mobile: "+91 90000 77777",
+        hostName: "Priya Host",
+      }),
+    })
+  );
+  const brV10BlockJson = await brV10BlockRes.json();
+  assert(
+    wlListRes.status === 200 && wlPatchRes.status === 200 && brV10BlockRes.status === 403 && brV10BlockJson.code === "WATCHLIST_BLOCKED",
+    "VC-14 & BR-V10: Watchlist GET/PATCH governance works and hard-block policy denies registration"
+  );
+
+  // Section 13 Retention dry-run check
+  const retRes = await runRetention(
+    mkReq("http://localhost/api/vc/settings/retention", {
+      method: "POST",
+      body: JSON.stringify({ orgId: testOrgId, retentionDays: 365, dryRun: true }),
+    })
+  );
+  const retJson = await retRes.json();
+  assert(retRes.status === 200 && retJson.dryRun === true, "SEC-13: Data retention archival dry-run evaluates org closed visits");
+
+  // Section 12 External REST API /api/v1/visitors + /api/v1/visits/[id]/{approve,checkin,checkout}
+  const v1Reg = await v1CreateVisitor(
+    mkReq("http://localhost/api/v1/visitors", {
+      method: "POST",
+      body: JSON.stringify({
+        orgId: testOrgId,
+        name: "REST v1 Integrator",
+        mobile: "+91 90000 88888",
+        hostName: "API Host",
+        isWalkIn: true,
+      }),
+    })
+  );
+  const v1RegJson = await v1Reg.json();
+  const v1Id = v1RegJson.data.visitId;
+  const v1Appr = await v1Approve(
+    mkReq(`http://localhost/api/v1/visits/${v1Id}/approve`, { method: "POST", body: JSON.stringify({ orgId: testOrgId }) }),
+    { params: Promise.resolve({ id: v1Id }) }
+  );
+  const v1In = await v1Checkin(
+    mkReq(`http://localhost/api/v1/visits/${v1Id}/checkin`, { method: "POST", body: JSON.stringify({ orgId: testOrgId }) }),
+    { params: Promise.resolve({ id: v1Id }) }
+  );
+  const v1Out = await v1Checkout(
+    mkReq(`http://localhost/api/v1/visits/${v1Id}/checkout`, { method: "POST", body: JSON.stringify({ orgId: testOrgId }) }),
+    { params: Promise.resolve({ id: v1Id }) }
+  );
+  assert(
+    v1Reg.status === 200 && v1Appr.status === 200 && v1In.status === 200 && v1Out.status === 200,
+    "SEC-12 REST: /api/v1/visitors -> approve -> checkin -> checkout works end-to-end"
   );
   } finally {
     const visitRows = await db.select({ id: vcVisits.id }).from(vcVisits).where(eq(vcVisits.orgId, testOrgId)).catch(() => []);
