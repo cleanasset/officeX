@@ -590,24 +590,28 @@ export default function VisitorComplianceLayout({
 
         {/* Right Action Icons & Organization */}
         <div className="flex items-center gap-3">
-          {/* Visitor-only quick action triggers */}
+          {/* Visitor-only quick action triggers (hidden when already on that page or Command Center) */}
           {isVisitorPath && visitorSubActive === true && (
             <>
-              <Link
-                href="/vc/visitors/emergency"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold transition-all shadow-2xs"
-              >
-                <Flame className="w-3.5 h-3.5 text-rose-600" />
-                <span className="hidden sm:inline">Emergency Roll Call</span>
-              </Link>
+              {pathname !== "/vc/visitors/emergency" && pathname !== "/vc/dashboard" && (
+                <Link
+                  href="/vc/visitors/emergency"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold transition-all shadow-2xs"
+                >
+                  <Flame className="w-3.5 h-3.5 text-rose-600" />
+                  <span className="hidden sm:inline">Emergency Roll Call</span>
+                </Link>
+              )}
 
-              <Link
-                href="/vc/visitors/pre-register"
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-bold transition-all shadow-2xs"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>Pre-Register</span>
-              </Link>
+              {pathname !== "/vc/visitors/pre-register" && pathname !== "/vc/dashboard" && (
+                <Link
+                  href="/vc/visitors/pre-register"
+                  className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-bold transition-all shadow-2xs"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Pre-Register</span>
+                </Link>
+              )}
             </>
           )}
 
