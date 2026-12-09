@@ -746,7 +746,7 @@ export function applyAuthenticatedSessionCookies(
     });
     response.cookies.set('officex_role', 'super_admin', {
       path: '/',
-      httpOnly: false,
+      httpOnly: true,
       secure: isProd,
       sameSite: 'lax',
       maxAge,

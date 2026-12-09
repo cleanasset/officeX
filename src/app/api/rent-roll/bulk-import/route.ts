@@ -219,6 +219,7 @@ export async function POST(req: Request) {
         const propName = (row.propertyName || "Commercial Property").trim();
       if (!propName) continue;
 
+      const hasTenant = Boolean((row.tenantName || "").trim());
       const rowTenantName = (row.tenantName || row.propertyName || "Row").trim();
       // Pre-validate statutory IDs, contacts, pincode, dates & numbers before mutating DB records (RR-04 parity)
       if (row.landlordPan) {
@@ -242,67 +243,74 @@ export async function POST(req: Request) {
           continue;
         }
       }
-      if (row.tenantPan) {
-        const tpRes = validatePanFormat(String(row.tenantPan).trim().toUpperCase());
-        if (!tpRes.isValid) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tpRes.message || "Invalid PAN format."}`);
-          continue;
-        }
-      }
-      if (row.tenantCin) {
-        const tcRes = validateCinFormat(String(row.tenantCin).trim().toUpperCase());
-        if (!tcRes.isValid) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tcRes.message || "Invalid CIN format."}`);
-          continue;
-        }
-      }
-      if (row.tenantGstin) {
-        const tgRes = validateGstinFormat(String(row.tenantGstin).trim().toUpperCase(), row.tenantPan ? String(row.tenantPan).trim().toUpperCase() : undefined);
-        if (!tgRes.isValid) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tgRes.message || "Invalid GSTIN format."}`);
-          continue;
-        }
-      }
-      if (row.tenantPhone) {
-        const phRes = validatePhoneFormat(String(row.tenantPhone).trim());
-        if (!phRes.isValid) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: ${phRes.message || "Invalid phone number."}`);
-          continue;
-        }
-      }
       if (row.areaSqft !== undefined && (Number(row.areaSqft) <= 0 || Number(row.areaSqft) > 50000000)) {
         rowErrors.push(`Row for '${rowTenantName}' rejected: Area (${row.areaSqft} sqft) must be a positive number.`);
         continue;
       }
-      if (row.monthlyRent !== undefined && Number(row.monthlyRent) < 0) {
-        rowErrors.push(`Row for '${rowTenantName}' rejected: Monthly rent cannot be negative (${row.monthlyRent}).`);
-        continue;
-      }
-      if (row.securityDeposit !== undefined && Number(row.securityDeposit) < 0) {
-        rowErrors.push(`Row for '${rowTenantName}' rejected: Security deposit cannot be negative (${row.securityDeposit}).`);
-        continue;
-      }
-      if (row.escalationPct !== undefined && (Number(row.escalationPct) < 0 || Number(row.escalationPct) > 50)) {
-        rowErrors.push(`Row for '${rowTenantName}' rejected: Escalation rate (${row.escalationPct}%) must be between 0% and 50%.`);
-        continue;
-      }
-      if (row.tenantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.tenantEmail.trim())) {
-        rowErrors.push(`Row for '${rowTenantName}' rejected: Invalid tenant email '${row.tenantEmail}'.`);
-        continue;
-      }
-      const startRes = parseStrictDate(row.startDate, "start_date");
-      if (startRes.error || !startRes.date) {
-        rowErrors.push(`Row for '${rowTenantName}' rejected: ${startRes.error}`);
-        continue;
-      }
-      const endRes = parseStrictDate(row.endDate, "end_date");
-      if (endRes.error || !endRes.date) {
-        rowErrors.push(`Row for '${rowTenantName}' rejected: ${endRes.error}`);
-        continue;
-      }
-      if (endRes.date <= startRes.date) {
-        rowErrors.push(`Row for '${rowTenantName}' rejected: End date (${endRes.date}) must be strictly after start date (${startRes.date}).`);
-        continue;
+
+      let startDate = "";
+      let endDate = "";
+      if (hasTenant) {
+        if (row.tenantPan) {
+          const tpRes = validatePanFormat(String(row.tenantPan).trim().toUpperCase());
+          if (!tpRes.isValid) {
+            rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tpRes.message || "Invalid PAN format."}`);
+            continue;
+          }
+        }
+        if (row.tenantCin) {
+          const tcRes = validateCinFormat(String(row.tenantCin).trim().toUpperCase());
+          if (!tcRes.isValid) {
+            rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tcRes.message || "Invalid CIN format."}`);
+            continue;
+          }
+        }
+        if (row.tenantGstin) {
+          const tgRes = validateGstinFormat(String(row.tenantGstin).trim().toUpperCase(), row.tenantPan ? String(row.tenantPan).trim().toUpperCase() : undefined);
+          if (!tgRes.isValid) {
+            rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tgRes.message || "Invalid GSTIN format."}`);
+            continue;
+          }
+        }
+        if (row.tenantPhone) {
+          const phRes = validatePhoneFormat(String(row.tenantPhone).trim());
+          if (!phRes.isValid) {
+            rowErrors.push(`Row for '${rowTenantName}' rejected: ${phRes.message || "Invalid phone number."}`);
+            continue;
+          }
+        }
+        if (row.monthlyRent !== undefined && Number(row.monthlyRent) < 0) {
+          rowErrors.push(`Row for '${rowTenantName}' rejected: Monthly rent cannot be negative (${row.monthlyRent}).`);
+          continue;
+        }
+        if (row.securityDeposit !== undefined && Number(row.securityDeposit) < 0) {
+          rowErrors.push(`Row for '${rowTenantName}' rejected: Security deposit cannot be negative (${row.securityDeposit}).`);
+          continue;
+        }
+        if (row.escalationPct !== undefined && (Number(row.escalationPct) < 0 || Number(row.escalationPct) > 50)) {
+          rowErrors.push(`Row for '${rowTenantName}' rejected: Escalation rate (${row.escalationPct}%) must be between 0% and 50%.`);
+          continue;
+        }
+        if (row.tenantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.tenantEmail.trim())) {
+          rowErrors.push(`Row for '${rowTenantName}' rejected: Invalid tenant email '${row.tenantEmail}'.`);
+          continue;
+        }
+        const startRes = parseStrictDate(row.startDate, "start_date");
+        if (startRes.error || !startRes.date) {
+          rowErrors.push(`Row for '${rowTenantName}' rejected: ${startRes.error}`);
+          continue;
+        }
+        const endRes = parseStrictDate(row.endDate, "end_date");
+        if (endRes.error || !endRes.date) {
+          rowErrors.push(`Row for '${rowTenantName}' rejected: ${endRes.error}`);
+          continue;
+        }
+        if (endRes.date <= startRes.date) {
+          rowErrors.push(`Row for '${rowTenantName}' rejected: End date (${endRes.date}) must be strictly after start date (${startRes.date}).`);
+          continue;
+        }
+        startDate = startRes.date;
+        endDate = endRes.date;
       }
 
       const propKey = propName.toLowerCase();
@@ -437,9 +445,6 @@ export async function POST(req: Request) {
       // 4. Find or Create Tenant / Occupant
       const tenantName = (row.tenantName || "").trim();
       if (!tenantName) continue;
-
-      const startDate = startRes.date;
-      const endDate = endRes.date;
 
       const tenantKey = tenantName.toLowerCase();
       let occId = occupantCache.get(tenantKey);

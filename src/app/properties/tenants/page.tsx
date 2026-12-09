@@ -39,6 +39,7 @@ import PropertyHierarchyModal, {
 } from "@/components/rent-roll/PropertyHierarchyModal";
 import { useWizardDraftResume } from "@/lib/rent-roll/wizard-draft";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { copyAsyncTextToClipboard } from "@/lib/clipboard";
 
 function formatINR(val: number) {
   if (!val || val === 0) return "₹0.00";
@@ -241,12 +242,25 @@ export default function TenantDirectoryPage() {
       setSubscriptionGateModalOpen(true);
       return;
     }
+    const popup =
+      channel === "whatsapp" && typeof window !== "undefined"
+        ? window.open("about:blank", "_blank")
+        : null;
+    if (popup) popup.opener = null;
+
     const tok = await fetchOnDemandInviteToken(t?.id);
     const targetUrl =
       channel === "whatsapp" ? getTenantWhatsAppUrl(t, tok) : getTenantMailtoUrl(t, tok);
     if (typeof window !== "undefined") {
-      if (channel === "whatsapp") window.open(targetUrl, "_blank", "noopener,noreferrer");
-      else window.location.href = targetUrl;
+      if (channel === "whatsapp") {
+        if (popup && !popup.closed) {
+          popup.location.replace(targetUrl);
+        } else {
+          window.open(targetUrl, "_blank", "noopener,noreferrer");
+        }
+      } else {
+        window.location.href = targetUrl;
+      }
     }
   };
 
@@ -256,11 +270,11 @@ export default function TenantDirectoryPage() {
       setSubscriptionGateModalOpen(true);
       return;
     }
-    const tok = await fetchOnDemandInviteToken(t?.id);
-    const link = getTenantSharableLink(t, tok);
-    if (!link) return;
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(link);
+    const copied = await copyAsyncTextToClipboard(async () => {
+      const tok = await fetchOnDemandInviteToken(t?.id);
+      return getTenantSharableLink(t, tok) || null;
+    });
+    if (copied) {
       setCopiedTenantId(t.id);
       setCopySuccessToast(`✓ Sharable tenant portal link for ${t.tenant_name || t.occupant_name} copied!`);
       setTimeout(() => {

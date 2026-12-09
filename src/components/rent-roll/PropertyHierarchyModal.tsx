@@ -964,6 +964,11 @@ export default function PropertyHierarchyModal({
           resetPropertyForm();
           setLastSavedPropName("");
           setLastSavedOccupantName("");
+        } else if (initialPropertyId && contractForm.propertyId && initialPropertyId !== contractForm.propertyId) {
+          setTenantForm(createEmptyTenantForm());
+          setContractForm({ ...createEmptyContractForm(), propertyId: initialPropertyId });
+          setTenantsList([]);
+          setStepError(null);
         }
         setIsDraftRestored(false);
         loadHierarchyDropdowns({ skipPropFormHydration: isOpeningBlankPropertyTab });

@@ -76,5 +76,11 @@
     "expiresAt": 1796762032015,
     "attempts": 0,
     "createdAt": 1796761432015
+  },
+  "login:normal-owner-1796791816893@example.com": {
+    "code": "139171",
+    "expiresAt": 1796792431726,
+    "attempts": 0,
+    "createdAt": 1796791831726
   }
 }

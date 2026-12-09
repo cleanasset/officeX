@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import AgreementEditorModal from "@/components/rent-roll/AgreementEditorModal";
 import { getClientAuthHeaders, isClientSuperAdminSync } from "@/lib/auth-storage";
+import { copyAsyncTextToClipboard } from "@/lib/clipboard";
 
 interface ContractDetailDrawerProps {
   contractId: string | null;
@@ -143,10 +144,11 @@ export default function ContractDetailDrawer({
   };
 
   const handleCopyTenantPortalLink = async () => {
-    const tok = await ensureOnDemandInviteToken();
-    const link = getTenantSharableLink(tok);
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(link);
+    const copied = await copyAsyncTextToClipboard(async () => {
+      const tok = await ensureOnDemandInviteToken();
+      return getTenantSharableLink(tok);
+    });
+    if (copied) {
       setCopiedPortal(true);
       setTimeout(() => setCopiedPortal(false), 2500);
     }
@@ -154,11 +156,24 @@ export default function ContractDetailDrawer({
 
   const handleShareChannel = async (channel: "whatsapp" | "email", e: React.MouseEvent) => {
     e.preventDefault();
+    const popup =
+      channel === "whatsapp" && typeof window !== "undefined"
+        ? window.open("about:blank", "_blank")
+        : null;
+    if (popup) popup.opener = null;
+
     const tok = await ensureOnDemandInviteToken();
     const url = channel === "whatsapp" ? getTenantWhatsAppUrl(tok) : getTenantMailtoUrl(tok);
     if (typeof window !== "undefined") {
-      if (channel === "whatsapp") window.open(url, "_blank", "noopener,noreferrer");
-      else window.location.href = url;
+      if (channel === "whatsapp") {
+        if (popup && !popup.closed) {
+          popup.location.replace(url);
+        } else {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }
+      } else {
+        window.location.href = url;
+      }
     }
   };
 
@@ -187,6 +202,8 @@ export default function ContractDetailDrawer({
   });
 
   useEffect(() => {
+    setOnDemandInviteToken(null);
+    setCopiedPortal(false);
     if (contractId && isOpen) {
       fetchContractDetail(contractId);
     } else {
