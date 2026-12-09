@@ -126,14 +126,14 @@ export async function GET(req: NextRequest) {
       ? "tenant"
       : roleKeyForPgRole(effectiveDbRole);
 
-    const currentStoredRole = cookieHeader
-      .split(";")
-      .find((c) => c.trim().startsWith("officex_user_role="));
     const currentStoredRoleKey = cookieHeader
       .split(";")
       .find((c) => c.trim().startsWith("officex_role_key="))
       ?.split("=")[1]
       ?.trim();
+    const currentStoredRole = cookieHeader
+      .split(";")
+      .find((c) => c.trim().startsWith("officex_user_role="));
     const rawStoredRole = currentStoredRole
       ? decodeURIComponent(currentStoredRole.split("=")[1].trim())
       : "";
@@ -149,12 +149,13 @@ export async function GET(req: NextRequest) {
       role: resolvedRoleKey,
     });
 
+    // Derive active role strictly from server-signed session & DB truth (RR-23)
     const activeRoleLabel = tenantAccess.isPureTenant
       ? "Tenant Occupant"
       : isRestrictedPgUser
       ? formatRoleLabel(effectiveDbRole)
-      : rawStoredRole && !isStaleTenantCookie
-      ? rawStoredRole
+      : session.signed && session.roleKey === "super_admin" && MASTER_ADMIN_EMAILS.has(email)
+      ? "Super Administrator"
       : effectiveDbRole
       ? formatRoleLabel(effectiveDbRole)
       : "Property Owner & Asset Manager";

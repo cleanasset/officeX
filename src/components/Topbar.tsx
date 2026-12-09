@@ -121,11 +121,7 @@ export default function Topbar() {
     if (typeof window !== "undefined") {
       let storedName = localStorage.getItem("officex_user_name") || sessionStorage.getItem("officex_user_name");
       let storedEmail = localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email");
-      const storedRoleKey =
-        getAuthCookie("officex_role_key") ||
-        localStorage.getItem("officex_role_key") ||
-        sessionStorage.getItem("officex_role_key") ||
-        localStorage.getItem("officex_active_portal");
+      const storedRoleKey = localStorage.getItem("officex_active_portal");
 
       // Strictly purge any legacy synthetic subscriber or @officex.pro email
       if (storedEmail && (storedEmail.includes("officex.pro") || storedEmail.includes("subscriber@officex.in") || storedEmail.includes("google-subscriber") || !storedEmail.includes("@"))) {
@@ -186,10 +182,9 @@ export default function Topbar() {
             localStorage.setItem("officex_user_name", data.user.fullName);
           }
           if (data.user.dbRole) {
-            const serverRoleKey = normalizeRoleKey(data.user.dbRole);
+            const serverRoleKey = normalizeRoleKey(data.user.roleKey || data.user.dbRole);
             if (isRestrictedDelegatedRole(serverRoleKey) && serverRoleKey !== "tenant") {
               setCurrentRoleKey(serverRoleKey);
-              localStorage.setItem("officex_role_key", serverRoleKey);
             }
           }
         } else if (!data?.user) {

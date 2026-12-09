@@ -257,6 +257,7 @@ function VisitorComplianceDashboardContent() {
             onChange={(id) => setSelectedPropertyId(id)}
             onPropertyAdded={() => reloadCore()}
             allowAll
+            allowManage
             compact
           />
           <div className="flex items-center gap-1.5 text-[11px]">

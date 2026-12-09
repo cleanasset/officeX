@@ -166,6 +166,7 @@ export function VisitorPropertyPicker({
   onChange,
   onPropertyAdded,
   allowAll = false,
+  allowManage = false,
   allLabel = "All Buildings",
   compact = false,
 }: {
@@ -176,6 +177,7 @@ export function VisitorPropertyPicker({
   onChange: (propertyId: string, prop?: VisitorCoreProperty) => void;
   onPropertyAdded?: (created: VisitorCoreProperty) => void;
   allowAll?: boolean;
+  allowManage?: boolean;
   allLabel?: string;
   compact?: boolean;
 }) {
@@ -234,16 +236,17 @@ export function VisitorPropertyPicker({
       effectiveQuota.usedBuildings >= effectiveQuota.licensedBuildings
   );
 
-  // Prompt automatically on first load when existing Core buildings haven't been explicitly activated yet
+  // Prompt automatically on first load (on management dashboard) when existing Core buildings haven't been explicitly activated yet
   useEffect(() => {
     if (
+      allowManage &&
       effectiveQuota?.needsBuildingSelection &&
       effectivePortfolio.length > 0 &&
       !dismissedPrompt
     ) {
       setSelectModalOpen(true);
     }
-  }, [effectiveQuota?.needsBuildingSelection, effectivePortfolio.length, dismissedPrompt]);
+  }, [allowManage, effectiveQuota?.needsBuildingSelection, effectivePortfolio.length, dismissedPrompt]);
 
   const togglePropertySelection = (id: string) => {
     setSelectErr("");
@@ -375,7 +378,7 @@ export function VisitorPropertyPicker({
           </select>
         </div>
 
-        {effectivePortfolio.length > 0 && (
+        {allowManage && effectivePortfolio.length > 0 && (
           <button
             type="button"
             onClick={() => {
@@ -398,24 +401,26 @@ export function VisitorPropertyPicker({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => {
-            setErrMsg("");
-            setModalOpen(true);
-          }}
-          className={`inline-flex items-center gap-1 rounded-xl border ${
-            limitReached
-              ? "border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200"
-              : "border-teal-200 bg-teal-50 hover:bg-teal-100 text-[#0D7B6C]"
-          } font-bold ${
-            compact ? "px-2.5 py-1.5 text-[11px]" : "px-3 py-2 text-xs"
-          } transition-colors cursor-pointer`}
-          title={limitReached ? "Building limit reached — click for options" : "Add Building / Facility"}
-        >
-          {limitReached ? <Lock className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-          <span>Add Building</span>
-        </button>
+        {allowManage && (
+          <button
+            type="button"
+            onClick={() => {
+              setErrMsg("");
+              setModalOpen(true);
+            }}
+            className={`inline-flex items-center gap-1 rounded-xl border ${
+              limitReached
+                ? "border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200"
+                : "border-teal-200 bg-teal-50 hover:bg-teal-100 text-[#0D7B6C]"
+            } font-bold ${
+              compact ? "px-2.5 py-1.5 text-[11px]" : "px-3 py-2 text-xs"
+            } transition-colors cursor-pointer`}
+            title={limitReached ? "Building limit reached — click for options" : "Add Building / Facility"}
+          >
+            {limitReached ? <Lock className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>Add Building</span>
+          </button>
+        )}
       </div>
 
       {selectModalOpen && (

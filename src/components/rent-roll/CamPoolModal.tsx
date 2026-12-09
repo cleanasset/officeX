@@ -232,7 +232,7 @@ export default function CamPoolModal({ isOpen, onClose, onSuccess }: CamPoolModa
                         <tr key={idx} className="hover:bg-slate-50/70">
                           <td className="py-2 px-3 font-bold text-slate-900">{t.occupantName}</td>
                           <td className="py-2 px-3 text-slate-600">{t.spaceName}</td>
-                          <td className="py-2 px-3 text-right font-mono text-slate-700">{t.chargeableAreaSqft.toLocaleString()}</td>
+                          <td className="py-2 px-3 text-right font-mono text-slate-700">{t.chargeableAreaSqft.toLocaleString("en-IN")}</td>
                           <td className="py-2 px-3 text-right font-mono font-bold text-teal-700">{t.areaSharePercent}%</td>
                           <td className="py-2 px-3 text-right font-mono text-slate-600">₹{t.billedCamInr.toLocaleString("en-IN")}</td>
                           <td className="py-2 px-3 text-right font-mono text-slate-900 font-bold">₹{t.auditedCamShareInr.toLocaleString("en-IN")}</td>

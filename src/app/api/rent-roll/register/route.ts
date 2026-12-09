@@ -79,7 +79,24 @@ export async function GET(req: Request) {
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
 
-    const asOfDateStr = searchParams.get("as_of_date") || getTodayYmdIst();
+    const rawAsOfDate = searchParams.get("as_of_date");
+    if (rawAsOfDate !== null && rawAsOfDate.trim() !== "") {
+      const trimmedDate = rawAsOfDate.trim();
+      const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)
+        ? new Date(`${trimmedDate}T00:00:00Z`)
+        : null;
+      if (
+        !parsedDate ||
+        Number.isNaN(parsedDate.getTime()) ||
+        parsedDate.toISOString().slice(0, 10) !== trimmedDate
+      ) {
+        return NextResponse.json(
+          { error: "Invalid as_of_date parameter. Expected a valid YYYY-MM-DD calendar date." },
+          { status: 400 }
+        );
+      }
+    }
+    const asOfDateStr = rawAsOfDate?.trim() || getTodayYmdIst();
     const viewType = searchParams.get("view") || "current"; // current | contracted | forecast
     const propertyId = searchParams.get("property_id");
     const buildingId = searchParams.get("building_id");

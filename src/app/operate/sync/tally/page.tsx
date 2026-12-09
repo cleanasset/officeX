@@ -212,7 +212,7 @@ export default function TallySyncPage() {
                     </div>
                     <div className="flex items-center gap-3 text-xs">
                       <span className="text-slate-400 font-mono">{v.date}</span>
-                      <span className="font-bold text-slate-900 text-sm">₹{v.total_amount.toLocaleString()}</span>
+                      <span className="font-bold text-slate-900 text-sm">₹{v.total_amount.toLocaleString("en-IN")}</span>
                     </div>
                   </div>
 
@@ -232,10 +232,10 @@ export default function TallySyncPage() {
                           <tr key={eIdx}>
                             <td className="py-1.5 px-3 font-sans font-medium text-slate-800">{entry.ledger}</td>
                             <td className="py-1.5 px-3 text-right text-emerald-700 font-semibold">
-                              {entry.debit > 0 ? `₹${entry.debit.toLocaleString()}` : "—"}
+                              {entry.debit > 0 ? `₹${entry.debit.toLocaleString("en-IN")}` : "—"}
                             </td>
                             <td className="py-1.5 px-3 text-right text-slate-700">
-                              {entry.credit > 0 ? `₹${entry.credit.toLocaleString()}` : "—"}
+                              {entry.credit > 0 ? `₹${entry.credit.toLocaleString("en-IN")}` : "—"}
                             </td>
                           </tr>
                         ))}

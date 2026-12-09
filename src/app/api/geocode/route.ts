@@ -1,6 +1,14 @@
 import { NextResponse } from "next/server";
 import { parseLocationFromAddress } from "@/lib/india-locations";
 
+// Reject synthetic/malformed Indian PINs (e.g. 100011) returned by noisy OSM tags
+function sanitizeIndianPincode(pin?: string | null, country?: string | null): string {
+  const raw = String(pin || "").trim();
+  if (!raw) return "";
+  if (country && !/^(india|in)$/i.test(country.trim())) return raw;
+  return /^(1[1-9]|2[0-8]|3[0-46-9]|4\d|5[0-36-9]|6[0-47-9]|7\d|8[0-5])\d{4}$/.test(raw) ? raw : "";
+}
+
 // Clean administrative words from addresses for clean Google Maps-style output
 function cleanAddressSegment(str: string): string {
   if (!str) return "";
@@ -464,7 +472,7 @@ export async function GET(request: Request) {
         const city = cleanCityName(rawCity, p.state || "");
         const state = p.state || "";
         const country = p.country || "";
-        const pincode = p.postcode || "";
+        const pincode = sanitizeIndianPincode(p.postcode, country);
         const area = [cleanAddressSegment(p.locality), cleanAddressSegment(p.district)]
           .filter(Boolean)
           .filter(a => a !== city && a !== state && a !== country)
@@ -508,10 +516,10 @@ export async function GET(request: Request) {
         const city = cleanCityName(rawCity, addr.state || "");
         const state = addr.state || "";
         const country = addr.country || "";
-        let pincode = addr.postcode || "";
+        let pincode = sanitizeIndianPincode(addr.postcode, country);
         if (!pincode) {
           const pinMatch = (item.display_name || "").match(/\b([1-9][0-9]{5})\b/);
-          if (pinMatch) pincode = pinMatch[1];
+          if (pinMatch) pincode = sanitizeIndianPincode(pinMatch[1], country);
         }
         const area = [cleanAddressSegment(suburb), cleanAddressSegment(addr.city_district)]
           .filter(Boolean)
@@ -604,8 +612,12 @@ export async function GET(request: Request) {
       score += (bMatches / qTokens.length) * 40.0;
     }
 
-    // Exact or prefix match on building name
-    if (qTokens[0] && normBName.startsWith(qTokens[0])) {
+    // Exact or prefix match on building name / place name (prevents "Nehru Place" losing to "Motilal Nehru Place")
+    if (normBName === qLower || (item.displayName || "").toLowerCase().startsWith(`${qLower},`)) {
+      score += 45.0;
+    } else if (normBName.startsWith(qLower)) {
+      score += 25.0;
+    } else if (qTokens[0] && normBName.startsWith(qTokens[0])) {
       score += 15.0;
     }
 
@@ -672,7 +684,7 @@ export async function GET(request: Request) {
             });
             if (revRes.ok) {
               const revData = await revRes.json();
-              const pin = revData.address?.postcode;
+              const pin = sanitizeIndianPincode(revData.address?.postcode, revData.address?.country || "India");
               if (pin) {
                 item.pincode = pin;
                 if (!item.fullAddress.includes(pin)) {

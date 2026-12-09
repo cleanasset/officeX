@@ -925,7 +925,7 @@ export default function ContractWizardModal({
                   >
                     <option value="">-- Select Space --</option>
                     <option value="entire_property" className="font-bold text-teal-800 bg-teal-50">
-                      🏢 Entire Property / Whole Building ({totalPropertyArea.toLocaleString()} sq ft • Single-Tenant Anchor Lease)
+                      🏢 Entire Property / Whole Building ({totalPropertyArea.toLocaleString("en-IN")} sq ft • Single-Tenant Anchor Lease)
                     </option>
                     {spaces.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -935,7 +935,7 @@ export default function ContractWizardModal({
                   </select>
                   {form.space_id === "entire_property" && (
                     <p className="mt-1 text-[11px] text-teal-800 font-semibold bg-teal-50 px-2.5 py-1 rounded border border-teal-200">
-                      Single-tenant full building lease: All {totalPropertyArea.toLocaleString()} sq ft allocated to this contract.
+                      Single-tenant full building lease: All {totalPropertyArea.toLocaleString("en-IN")} sq ft allocated to this contract.
                     </p>
                   )}
                 </div>
@@ -1163,7 +1163,7 @@ export default function ContractWizardModal({
                       Step 3: Commercial Charges Schedule
                     </h4>
                     <p className="text-[11px] text-slate-500">
-                      Demised Area: <strong>{chargeableArea.toLocaleString()} sqft</strong>. Add multiple charge components.
+                      Demised Area: <strong>{chargeableArea.toLocaleString("en-IN")} sqft</strong>. Add multiple charge components.
                     </p>
                   </div>
                   <button
@@ -1282,7 +1282,7 @@ export default function ContractWizardModal({
                           Quantity Basis:{" "}
                           <strong className="text-slate-800">
                             {ch.calc_basis === "per_area"
-                              ? `${chargeableArea.toLocaleString()} sqft`
+                              ? `${chargeableArea.toLocaleString("en-IN")} sqft`
                               : ch.quantity_basis || "1 unit"}
                           </strong>
                         </span>
@@ -1637,7 +1637,7 @@ export default function ContractWizardModal({
                     {selectedSpace?.space_name || "Space Unit"}
                   </span>
                   <span className="font-mono text-teal-800 font-semibold">
-                    {chargeableArea.toLocaleString()} sqft
+                    {chargeableArea.toLocaleString("en-IN")} sqft
                   </span>
                 </div>
               </div>

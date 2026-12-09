@@ -609,7 +609,7 @@ export function parseCommercialLeaseText(rawText: string, fileName?: string): Ex
       if (num > 50 && num < 10000000) {
         areaSqft = Math.round(num);
         fieldCount++;
-        highlights.push(`Area: ${areaSqft.toLocaleString()} Sq.Ft`);
+        highlights.push(`Area: ${areaSqft.toLocaleString("en-IN")} Sq.Ft`);
         break;
       }
     }
@@ -697,7 +697,7 @@ export function parseCommercialLeaseText(rawText: string, fileName?: string): Ex
     if (num >= 500 && num <= 100000) {
       ratePerSeat = num;
       fieldCount++;
-      highlights.push(`Seat Rate: ₹${ratePerSeat.toLocaleString()}/seat/mo`);
+      highlights.push(`Seat Rate: ₹${ratePerSeat.toLocaleString("en-IN")}/seat/mo`);
     }
   }
 
@@ -748,7 +748,7 @@ export function parseCommercialLeaseText(rawText: string, fileName?: string): Ex
 
   if (monthlyRent > 0) {
     fieldCount++;
-    highlights.push(`Monthly Rent: ₹${monthlyRent.toLocaleString()}`);
+    highlights.push(`Monthly Rent: ₹${monthlyRent.toLocaleString("en-IN")}`);
   }
 
   // 10. COMMON AREA MAINTENANCE (CAM)
@@ -762,14 +762,14 @@ export function parseCommercialLeaseText(rawText: string, fileName?: string): Ex
     camType = "Per Sq.Ft";
     camMonthly = areaSqft > 0 ? Math.round(camRate * areaSqft) : 0;
     fieldCount++;
-    highlights.push(`CAM: ₹${camRate}/Sq.Ft/mo (₹${camMonthly.toLocaleString()})`);
+    highlights.push(`CAM: ₹${camRate}/Sq.Ft/mo (₹${camMonthly.toLocaleString("en-IN")})`);
   } else {
     const camMonthlyMatch = text.match(/(?:cam|maintenance|c\.a\.m\.)[^\n.]*?(?:rs\.?|inr|₹)\s*([0-9,]+)(?:\s*\/\-|\s*\-)?\s*(?:per\s*month|\/\s*month|p\.m\.)/i);
     if (camMonthlyMatch && camMonthlyMatch[1]) {
       camMonthly = Math.round(parseCleanNumber(camMonthlyMatch[1]));
       camType = "Fixed Monthly";
       fieldCount++;
-      highlights.push(`CAM: ₹${camMonthly.toLocaleString()}/mo`);
+      highlights.push(`CAM: ₹${camMonthly.toLocaleString("en-IN")}/mo`);
     } else if (text.match(/(?:cam|maintenance)\s*(?:is\s*)?included\s*(?:in\s*the\s*rent)?/i)) {
       camType = "Included";
       highlights.push(`CAM: Included in Rent`);
@@ -923,7 +923,7 @@ export function parseCommercialLeaseText(rawText: string, fileName?: string): Ex
 
   if (securityDeposit > 0) {
     fieldCount++;
-    highlights.push(`Security Deposit: ₹${securityDeposit.toLocaleString()} (${depositMonths || Math.round(securityDeposit / (monthlyRent || 1))} months)`);
+    highlights.push(`Security Deposit: ₹${securityDeposit.toLocaleString("en-IN")} (${depositMonths || Math.round(securityDeposit / (monthlyRent || 1))} months)`);
   }
 
   // 14. DATES (POSSESSION, COMMENCEMENT & EXPIRY)
@@ -1096,10 +1096,10 @@ export function parseCommercialLeaseText(rawText: string, fileName?: string): Ex
   const notes = [
     `Auto-extracted from uploaded agreement: ${fileName || "Lease Deed"}.`,
     `Billing model: ${billingModel} (${ratePerSqft > 0 ? `₹${ratePerSqft}/sqft` : ratePerSeat > 0 ? `₹${ratePerSeat}/seat` : `Fixed ₹${monthlyRent}`}).`,
-    camMonthly > 0 ? `CAM: ₹${camMonthly.toLocaleString()}/mo (${camType}).` : null,
+    camMonthly > 0 ? `CAM: ₹${camMonthly.toLocaleString("en-IN")}/mo (${camType}).` : null,
     (carParkingSlots && carParkingSlots > 0) ? `Parking: ${carParkingSlots} car slots.` : null,
     `Escalation: ${escalationPct}% ${escalationFrequency}.`,
-    `Security Deposit: ₹${securityDeposit.toLocaleString()} (${depositMonths} months).`,
+    `Security Deposit: ₹${securityDeposit.toLocaleString("en-IN")} (${depositMonths} months).`,
     fitoutDays > 0 ? `Rent-free fit-out: ${fitoutDays} days.` : null,
   ].filter(Boolean).join(" ");
 

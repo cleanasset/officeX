@@ -212,6 +212,118 @@ export function formatPhoneForWhatsApp(rawPhone?: string): string {
   return clean;
 }
 
+function formatInr(amount: number): string {
+  if (!Number.isFinite(amount)) return "0";
+  const rounded = Math.round(amount * 100) / 100;
+  if (Number.isInteger(rounded)) {
+    return rounded.toLocaleString("en-IN");
+  }
+  return rounded.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function createEmptyTenantForm() {
+  return {
+    companyType: "pvt_ltd" as "pvt_ltd" | "public_ltd" | "llp" | "partnership" | "sole_proprietorship" | "trust_society",
+    companyName: "",
+    tradeName: "",
+    industryType: "IT & Software",
+    cinNumber: "",
+    gst: "",
+    pan: "",
+    billingAddress: "",
+    city: "",
+    state: "",
+    pincode: "",
+    occupantName: "",
+    email: "",
+    phone: "",
+    altContactName: "",
+    altContactPhone: "",
+    signatoryName: "",
+    signatoryDesignation: "",
+  };
+}
+
+function createEmptyContractForm() {
+  return {
+    occupantId: "",
+    propertyId: "",
+    buildingId: "",
+    spaceId: "",
+    startDate: "",
+    endDate: "",
+    areaSqft: "",
+    billingModel: "Area-based",
+    ratePerSqft: "",
+    ratePerSeat: "",
+    seatCount: "",
+    bareShellRate: "",
+    fitoutRate: "",
+    monthlyRent: "",
+    camType: "Per Sq.Ft",
+    camRate: "",
+    camMonthly: "",
+    electricityBillingType: "sub_metered",
+    gridRatePerKwh: "11.00",
+    dgBackupRatePerKwh: "22.00",
+    freeUtilityDays: "",
+    fixedMonthlyUtility: "",
+    hvacOperatingHours: "8:00 AM - 8:00 PM (Included in CAM)",
+    hvacStartTime: "08:00",
+    hvacEndTime: "20:00",
+    hasOvertimeHvac: false,
+    overtimeHvacRatePerHour: "1500",
+    carParkingFreeSlots: "",
+    carParkingPaidSlots: "",
+    carParkingRate: "",
+    twoWheelerFreeSlots: "",
+    twoWheelerPaidSlots: "",
+    twoWheelerRate: "",
+    carParkingSlots: "",
+    twoWheelerSlots: "",
+    securityDeposit: "",
+    depositMonths: "6",
+    fitoutDays: "0",
+    camPayableDuringFitout: false,
+    lockInMonths: "12",
+    lockInCommencement: "handover" as "handover" | "rcd",
+    lockInEndDate: "",
+    lockInZeroExplicit: false,
+    noticeDays: "90",
+    escalationPct: "5",
+    escalationStartDate: "",
+    escalationAnchor: "start" as "start" | "rcd",
+    escalationFrequency: "Annual",
+    tdsEnabled: true,
+    tdsPreset: "rent_only_194i" as TdsPresetMode,
+    tdsRentPct: "10",
+    tdsCamPct: "0",
+    tdsParkingPct: "0",
+    tdsUtilityPct: "0",
+    billingEntity: "",
+    paymentTerms: "Due on 5th of month",
+    stampDutySharing: "50:50 Shared",
+    notes: "",
+  };
+}
+
+function recalculateAreaRent(
+  billingModel: string,
+  ratePerSqft: string,
+  nextAreaStr: string,
+  fallbackRent: string
+): string {
+  const areaNum = Number(nextAreaStr) || 0;
+  const rateNum = Number(ratePerSqft) || 0;
+  if (billingModel === "Area-based" && rateNum > 0 && areaNum > 0) {
+    return String(Math.round(rateNum * areaNum));
+  }
+  return fallbackRent;
+}
+
 export type HierarchyTab = "property" | "building" | "space" | "tenant" | "contract" | "delegation";
 
 interface PropertyHierarchyModalProps {
@@ -236,6 +348,7 @@ export default function PropertyHierarchyModal({
   const [activeTab, setActiveTabState] = useState<HierarchyTab>(initialTab);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [stepError, setStepError] = useState<{ tab: HierarchyTab; text: string } | null>(null);
   const [excelImporterOpen, setExcelImporterOpen] = useState(false);
   const [hasSavedOnboarding, setHasSavedOnboarding] = useState(false);
   const [isDraftRestored, setIsDraftRestored] = useState(false);
@@ -243,6 +356,9 @@ export default function PropertyHierarchyModal({
 
   const showToast = (text: string, type: "success" | "error" = "success") => {
     setFeedback({ type, text });
+    if (type === "success") {
+      setStepError(null);
+    }
     setTimeout(() => setFeedback(null), 4000);
   };
 
@@ -385,6 +501,11 @@ export default function PropertyHierarchyModal({
       gstin?: string;
       cin?: string;
       billingAddress?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+      signatoryName?: string;
+      signatoryDesignation?: string;
       industrySector?: string;
       email?: string;
       phone?: string;
@@ -401,14 +522,19 @@ export default function PropertyHierarchyModal({
   // Wrapper for setActiveTab to automatically clear temporary highlight on tab/stage change
   const setActiveTab = (tab: HierarchyTab) => {
     setChangedFieldKeys(new Set());
+    setStepError(null);
     if (tab === "contract") {
-      setContractForm((prev) => ({
-        ...prev,
-        fitoutDays: (prev.fitoutDays && prev.fitoutDays !== "0" && prev.fitoutDays !== "90")
-          ? prev.fitoutDays
-          : (propForm.defaultFitoutDays || "60"),
-        areaSqft: prev.areaSqft || propForm.areaSqft || "",
-      }));
+      setContractForm((prev) => {
+        const nextArea = prev.areaSqft || propForm.areaSqft || "";
+        return {
+          ...prev,
+          fitoutDays: (prev.fitoutDays && prev.fitoutDays !== "0" && prev.fitoutDays !== "90")
+            ? prev.fitoutDays
+            : (propForm.defaultFitoutDays || "60"),
+          areaSqft: nextArea,
+          monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextArea, prev.monthlyRent),
+        };
+      });
     }
     setActiveTabState(tab);
   };
@@ -682,6 +808,18 @@ export default function PropertyHierarchyModal({
       { id: "1", name: "Tower A", floorsCount: "5", areaSqft: "", gateOrAddress: "" },
       { id: "2", name: "Tower B", floorsCount: "5", areaSqft: "", gateOrAddress: "" },
     ]);
+    // RR-19 & RR-22: Reset downstream tenant, contract, and space selections so previous owner/property state never leaks
+    setTenantForm(createEmptyTenantForm());
+    setContractForm(createEmptyContractForm());
+    setTenantsList([]);
+    setSelectedTenantSuites([]);
+    setSelectedTenantFloor("");
+    setSelectedContractFloor("");
+    setSelectedTenantFloors([]);
+    setSelectedTenantBuilding("");
+    setLatestTenantInvite(null);
+    setLatestManagerInvite(null);
+    setStepError(null);
   };
 
   // Helper to optionally load details from onboarding if the user desires
@@ -1013,96 +1151,20 @@ export default function PropertyHierarchyModal({
       cabinsCount: "",
       meetingRoomsCount: "",
     });
-    setTenantForm({
-      companyType: "pvt_ltd",
-      companyName: "",
-      tradeName: "",
-      industryType: "IT & Software",
-      cinNumber: "",
-      gst: "",
-      pan: "",
-      billingAddress: "",
-      city: "",
-      state: "",
-      pincode: "",
-      occupantName: "",
-      email: "",
-      phone: "",
-      altContactName: "",
-      altContactPhone: "",
-      signatoryName: "",
-      signatoryDesignation: "",
-    });
-    setContractForm({
-      occupantId: "",
-      propertyId: "",
-      buildingId: "",
-      spaceId: "",
-      startDate: "",
-      endDate: "",
-      areaSqft: "",
-      billingModel: "Area-based",
-      ratePerSqft: "",
-      ratePerSeat: "",
-      seatCount: "",
-      bareShellRate: "",
-      fitoutRate: "",
-      monthlyRent: "",
-      camType: "Per Sq.Ft",
-      camRate: "",
-      camMonthly: "",
-      electricityBillingType: "sub_metered",
-      gridRatePerKwh: "11.00",
-      dgBackupRatePerKwh: "22.00",
-      freeUtilityDays: "",
-      fixedMonthlyUtility: "",
-      hvacOperatingHours: "8:00 AM - 8:00 PM (Included in CAM)",
-      hvacStartTime: "08:00",
-      hvacEndTime: "20:00",
-      hasOvertimeHvac: false,
-      overtimeHvacRatePerHour: "1500",
-      carParkingFreeSlots: "",
-      carParkingPaidSlots: "",
-      carParkingRate: "",
-      twoWheelerFreeSlots: "",
-      twoWheelerPaidSlots: "",
-      twoWheelerRate: "",
-      carParkingSlots: "",
-      twoWheelerSlots: "",
-      securityDeposit: "",
-      depositMonths: "6",
-      fitoutDays: "0",
-      camPayableDuringFitout: false,
-      lockInMonths: "12",
-      lockInCommencement: "handover" as "handover" | "rcd",
-      lockInEndDate: "",
-      lockInZeroExplicit: false,
-      noticeDays: "90",
-      escalationPct: "5",
-      escalationStartDate: "",
-      escalationAnchor: "start" as "start" | "rcd",
-      escalationFrequency: "Annual",
-      tdsEnabled: true,
-      tdsPreset: "rent_only_194i" as TdsPresetMode,
-      tdsRentPct: "10",
-      tdsCamPct: "0",
-      tdsParkingPct: "0",
-      tdsUtilityPct: "0",
-      billingEntity: "",
-      paymentTerms: "Due on 5th of month",
-      stampDutySharing: "50:50 Shared",
-      notes: "",
-    });
+    setTenantForm(createEmptyTenantForm());
+    setContractForm(createEmptyContractForm());
+    setTenantsList([]);
     setSelectedTenantSuites([]);
     setSelectedTenantFloor("");
     setSelectedContractFloor("");
     setSelectedTenantBuilding("");
     setActiveTabState("property");
     setIsDraftRestored(false);
+    setStepError(null);
     showToast("✓ Draft cleared. Starting fresh from Step 1.");
   };
 
-  const loadHierarchyDropdowns = async (opts?: { skipPropFormHydration?: boolean }) => {
+  const loadHierarchyDropdowns = async (opts?: { skipPropFormHydration?: boolean; propertyIdOverride?: string }) => {
     try {
       const authHeaders = getClientAuthHeaders();
 
@@ -1163,7 +1225,8 @@ export default function PropertyHierarchyModal({
       const skipPropHydration = Boolean(opts?.skipPropFormHydration);
       const targetPropId = skipPropHydration
         ? ""
-        : initialPropertyId ||
+        : opts?.propertyIdOverride ||
+          initialPropertyId ||
           matchedSpaceBldg?.propertyId ||
           propForm.existingPropId ||
           (pArr.length === 1 ? pArr[0].id : "");
@@ -1294,10 +1357,12 @@ export default function PropertyHierarchyModal({
       }
 
       if (matchedSpace) {
+        const nextAreaStr = String(matchedSpace.area || "");
         setContractForm((prev) => ({
           ...prev,
           spaceId: matchedSpace.id,
-          areaSqft: String(matchedSpace.area || ""),
+          areaSqft: nextAreaStr,
+          monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextAreaStr, prev.monthlyRent),
           buildingId: matchedSpace.buildingId || prev.buildingId,
         }));
         setSelectedTenantSuites([matchedSpace.id]);
@@ -1324,16 +1389,26 @@ export default function PropertyHierarchyModal({
         if (matchedSpace.buildingId) {
           setSelectedTenantBuilding(matchedSpace.buildingId);
         }
-      } else if (sArr.length > 0 && !contractForm.spaceId) {
-        setContractForm((prev) => ({
-          ...prev,
-          spaceId: sArr[0].id,
-          areaSqft: String(sArr[0].area || ""),
-        }));
+      } else if (sArr.length > 0 && !contractForm.spaceId && !skipPropHydration) {
+        const propScopedSpaces = targetPropId
+          ? sArr.filter((s) => bArr.find((b) => b.id === s.buildingId)?.propertyId === targetPropId)
+          : sArr;
+        if (propScopedSpaces.length > 0) {
+          const nextAreaStr = String(propScopedSpaces[0].area || "");
+          setContractForm((prev) => ({
+            ...prev,
+            spaceId: propScopedSpaces[0].id,
+            areaSqft: nextAreaStr,
+            monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextAreaStr, prev.monthlyRent),
+          }));
+        }
       }
 
-      // 4. Fetch tenants
-      const tRes = await fetch("/api/rent-roll/tenants", { headers: authHeaders });
+      // 4. Fetch tenants strictly scoped to targetPropId so another property/owner's tenants never leak into this wizard (RR-19)
+      const tenantQueryParam = targetPropId
+        ? `?property_id=${encodeURIComponent(targetPropId)}`
+        : "?property_id=none";
+      const tRes = await fetch(`/api/rent-roll/tenants${tenantQueryParam}`, { headers: authHeaders });
       if (tRes.ok) {
         const tData = await tRes.json();
         const tArr = (Array.isArray(tData.data) ? tData.data : []).map((t: any) => ({
@@ -1345,19 +1420,33 @@ export default function PropertyHierarchyModal({
           gstin: t.gstin || "",
           cin: t.cin_number || "",
           billingAddress: t.billing_address || t.address || "",
+          city: t.city || "",
+          state: t.state || "",
+          pincode: t.pincode || t.postal_code || "",
+          signatoryName: t.signatory_name || "",
+          signatoryDesignation: t.signatory_designation || "",
           industrySector: t.industry_sector || "IT & Software",
           email: t.email || "",
           phone: t.phone || "",
         }));
         setTenantsList(tArr);
-        if (tArr.length > 0) {
+        if (tArr.length > 0 && targetPropId) {
           const matchedInitTenant = initialOccupantId
             ? tArr.find((t: any) => t.id === initialOccupantId)
             : null;
-          setContractForm((prev) => ({
-            ...prev,
-            occupantId: matchedInitTenant ? matchedInitTenant.id : prev.occupantId || tArr[0].id,
-          }));
+          setContractForm((prev) => {
+            const keepExisting = prev.occupantId && tArr.some((t: any) => t.id === prev.occupantId);
+            return {
+              ...prev,
+              occupantId: matchedInitTenant
+                ? matchedInitTenant.id
+                : keepExisting
+                ? prev.occupantId
+                : tArr[0].id,
+            };
+          });
+        } else {
+          setContractForm((prev) => ({ ...prev, occupantId: "" }));
         }
       }
     } catch {
@@ -1530,7 +1619,7 @@ export default function PropertyHierarchyModal({
         areaSqft: String(idx === 0 ? perFloor + remainder : perFloor),
       }))
     );
-    showToast(`✓ Distributed ${totalArea.toLocaleString()} Sq.Ft equally across ${count} floors!`);
+    showToast(`✓ Distributed ${totalArea.toLocaleString("en-IN")} Sq.Ft equally across ${count} floors!`);
   };
 
   // Helper to handle change in number of towers for campus
@@ -1629,7 +1718,7 @@ export default function PropertyHierarchyModal({
         areaSqft: String(idx === 0 ? perTower + remainder : perTower),
       }))
     );
-    showToast(`✓ Distributed ${totalArea.toLocaleString()} Sq.Ft equally across ${count} towers!`);
+    showToast(`✓ Distributed ${totalArea.toLocaleString("en-IN")} Sq.Ft equally across ${count} towers!`);
   };
 
   // Handler for Step 6 Third-Party Delegation
@@ -1815,8 +1904,11 @@ export default function PropertyHierarchyModal({
   // ──── SUBMIT 1: PROPERTY MASTER ────
   const handleSaveProperty = async (e: React.FormEvent, isVacantOnly = false) => {
     e.preventDefault();
+    setStepError(null);
     if (!propForm.propertyName.trim()) {
-      showToast("Property Name is required", "error");
+      const msg = "Property Name is required";
+      setStepError({ tab: "property", text: msg });
+      showToast(msg, "error");
       return;
     }
 
@@ -1826,7 +1918,9 @@ export default function PropertyHierarchyModal({
 
     const enteredArea = Number(propForm.areaSqft) || 0;
     if (enteredArea <= 0) {
-      showToast("Please enter a valid Total Leasable Area for the property", "error");
+      const msg = "Please enter a valid Total Leasable Area for the property";
+      setStepError({ tab: "property", text: msg });
+      showToast(msg, "error");
       return;
     }
 
@@ -1844,10 +1938,9 @@ export default function PropertyHierarchyModal({
     if (propForm.leasingModel !== "single_tenant" && floorBreakdown.length > 0) {
       const sumFloorArea = floorBreakdown.reduce((sum, fl) => sum + (Number(fl.areaSqft) || 0), 0);
       if (sumFloorArea > enteredArea) {
-        showToast(
-          `Area mismatch: Sum of floor spaces (${sumFloorArea.toLocaleString()} Sq.Ft) exceeds Total Property Area (${enteredArea.toLocaleString()} Sq.Ft). Please adjust floor breakdown.`,
-          "error"
-        );
+        const msg = `Area mismatch: Sum of floor spaces (${sumFloorArea.toLocaleString("en-IN")} Sq.Ft) exceeds Total Property Area (${enteredArea.toLocaleString("en-IN")} Sq.Ft). Please adjust floor breakdown.`;
+        setStepError({ tab: "property", text: msg });
+        showToast(msg, "error");
         return;
       }
     }
@@ -1893,7 +1986,9 @@ export default function PropertyHierarchyModal({
           });
           const valData = await valRes.json();
           if (!valRes.ok || !valData.valid) {
-            showToast(valData.error || "Tax identifier validation failed", "error");
+            const msg = valData.error || "Tax identifier validation failed";
+            setStepError({ tab: "property", text: msg });
+            showToast(msg, "error");
             setLoading(false);
             return;
           }
@@ -1919,7 +2014,12 @@ export default function PropertyHierarchyModal({
           property_type: propForm.propertyType.toLowerCase().replace(/\s+/g, "_"),
           total_leasable_area_sqft: enteredArea,
           floors_count: Number(propForm.floorsCount) || 1,
-          buildings_count: Number(propForm.buildingsCount) || 1,
+          buildings_count: propForm.hasMultipleBuildings
+            ? Math.max(Number(propForm.buildingsCount) || 0, towersBreakdown.length || 2)
+            : Number(propForm.buildingsCount) || 1,
+          has_multiple_buildings: propForm.hasMultipleBuildings,
+          skip_auto_building: propForm.hasMultipleBuildings,
+          towers: propForm.hasMultipleBuildings ? towersBreakdown : undefined,
           primary_contact_name: propForm.contactName.trim(),
           primary_contact_phone: propForm.contactPhone.trim(),
           ownership_type: propForm.ownershipStructure,
@@ -1964,7 +2064,26 @@ export default function PropertyHierarchyModal({
               localStorage.setItem("officex_registered_property_ids", JSON.stringify(regIds));
             }
             setBldgForm((prev) => ({ ...prev, propertyId: effectivePropId }));
-            setContractForm((prev) => ({ ...prev, propertyId: effectivePropId, areaSqft: prev.areaSqft || propForm.areaSqft }));
+            setContractForm((prev) => {
+              const switchingProperty = prev.propertyId !== effectivePropId;
+              const base = switchingProperty ? createEmptyContractForm() : prev;
+              const nextAreaStr = switchingProperty ? propForm.areaSqft : (prev.areaSqft || propForm.areaSqft);
+              return {
+                ...base,
+                propertyId: effectivePropId,
+                areaSqft: nextAreaStr,
+                monthlyRent: recalculateAreaRent(base.billingModel, base.ratePerSqft, nextAreaStr, base.monthlyRent),
+              };
+            });
+            if (contractForm.propertyId !== effectivePropId) {
+              setTenantForm(createEmptyTenantForm());
+              setTenantsList([]);
+              setSelectedTenantSuites([]);
+              setSelectedTenantFloor("");
+              setSelectedContractFloor("");
+              setSelectedTenantFloors([]);
+              setSelectedTenantBuilding("");
+            }
             setDelegationForm((prev) => ({ ...prev, propertyId: effectivePropId, propertyName: propForm.propertyName.trim() }));
           }
 
@@ -2255,7 +2374,7 @@ export default function PropertyHierarchyModal({
             onClose();
             return;
           }
-          await loadHierarchyDropdowns();
+          await loadHierarchyDropdowns({ propertyIdOverride: effectivePropId });
           setActiveTab("tenant");
           return;
         }
@@ -2270,7 +2389,7 @@ export default function PropertyHierarchyModal({
           return;
         }
 
-        await loadHierarchyDropdowns();
+        await loadHierarchyDropdowns({ propertyIdOverride: effectivePropId });
         const skipSpace = Boolean(
           propForm.floorsCount === "0" &&
           !propForm.hasMultipleBuildings &&
@@ -2285,10 +2404,14 @@ export default function PropertyHierarchyModal({
         }
         onSuccess?.();
       } else {
-        showToast(data.message || data.error || "Failed to create property", "error");
+        const msg = data.message || data.error || "Failed to create property";
+        setStepError({ tab: "property", text: msg });
+        showToast(msg, "error");
       }
     } catch (err: any) {
-      showToast(err.message || "Network error", "error");
+      const msg = err.message || "Network error";
+      setStepError({ tab: "property", text: msg });
+      showToast(msg, "error");
     } finally {
       setLoading(false);
     }
@@ -2377,7 +2500,7 @@ export default function PropertyHierarchyModal({
       const remainingOnFloor = Math.max(0, targetFloorPlanned - alreadyAllocatedOnFloor);
       if (enteredArea > remainingOnFloor) {
         showToast(
-          `Cannot add unit: ${enteredArea.toLocaleString()} Sq.Ft exceeds remaining floor space (${remainingOnFloor.toLocaleString()} Sq.Ft available on this floor).`,
+          `Cannot add unit: ${enteredArea.toLocaleString("en-IN")} Sq.Ft exceeds remaining floor space (${remainingOnFloor.toLocaleString("en-IN")} Sq.Ft available on this floor).`,
           "error"
         );
         return;
@@ -2390,7 +2513,7 @@ export default function PropertyHierarchyModal({
       const remainingBuilding = Math.max(0, propTotalArea - alreadyAllocatedBuilding);
       if (enteredArea > remainingBuilding) {
         showToast(
-          `Cannot add unit: ${enteredArea.toLocaleString()} Sq.Ft exceeds remaining building area (${remainingBuilding.toLocaleString()} Sq.Ft available out of ${propTotalArea.toLocaleString()} Sq.Ft total).`,
+          `Cannot add unit: ${enteredArea.toLocaleString("en-IN")} Sq.Ft exceeds remaining building area (${remainingBuilding.toLocaleString("en-IN")} Sq.Ft available out of ${propTotalArea.toLocaleString("en-IN")} Sq.Ft total).`,
           "error"
         );
         return;
@@ -2808,17 +2931,24 @@ export default function PropertyHierarchyModal({
   // ──── SUBMIT 4: TENANT MASTER ────
   const handleSaveTenant = async (e: React.FormEvent) => {
     e.preventDefault();
+    setStepError(null);
     const effectiveContactName = (tenantForm.signatoryName || tenantForm.occupantName).trim();
     if (!effectiveContactName) {
-      showToast("Authorized Signatory / Primary Contact Name is required", "error");
+      const msg = "Authorized Signatory / Primary Contact Name is required";
+      setStepError({ tab: "tenant", text: msg });
+      showToast(msg, "error");
       return;
     }
     if (!tenantForm.email.trim()) {
-      showToast("Email is required", "error");
+      const msg = "Email is required";
+      setStepError({ tab: "tenant", text: msg });
+      showToast(msg, "error");
       return;
     }
     if (!tenantForm.phone.trim()) {
-      showToast("Phone is required", "error");
+      const msg = "Phone is required";
+      setStepError({ tab: "tenant", text: msg });
+      showToast(msg, "error");
       return;
     }
 
@@ -2841,7 +2971,9 @@ export default function PropertyHierarchyModal({
       }
     );
     if (identityCheck.hasConflict) {
-      showToast(identityCheck.message || "Tenant details cannot match property owner / SPV", "error");
+      const msg = identityCheck.message || "Tenant details cannot match property owner / SPV";
+      setStepError({ tab: "tenant", text: msg });
+      showToast(msg, "error");
       return;
     }
     setLoading(true);
@@ -2869,7 +3001,9 @@ export default function PropertyHierarchyModal({
           });
           const valData = await valRes.json();
           if (!valRes.ok || !valData.valid) {
-            showToast(valData.error || "Tenant validation failed", "error");
+            const msg = valData.error || "Tenant validation failed";
+            setStepError({ tab: "tenant", text: msg });
+            showToast(msg, "error");
             setLoading(false);
             return;
           }
@@ -2879,6 +3013,11 @@ export default function PropertyHierarchyModal({
       }
 
       const targetPropertyId = contractForm.propertyId || propForm.existingPropId || (propertiesList.length === 1 ? propertiesList[0]?.id : null);
+      const parsedTenantLoc = parseLocationFromAddress(tenantForm.billingAddress);
+      const resolvedTenantCity = tenantForm.city.trim() || parsedTenantLoc.city || "";
+      const resolvedTenantStateRaw = tenantForm.state.trim() || parsedTenantLoc.state || "";
+      const resolvedTenantState = matchCanonicalIndianState(resolvedTenantStateRaw) || resolvedTenantStateRaw;
+      const resolvedTenantPin = tenantForm.pincode.trim() || parsedTenantLoc.pincode || "";
 
       const res = await fetch("/api/rent-roll/tenants", {
         method: "POST",
@@ -2902,10 +3041,10 @@ export default function PropertyHierarchyModal({
           signatory_designation: tenantForm.signatoryDesignation.trim() || "Director / Authorized Signatory",
           billing_address: tenantForm.billingAddress.trim(),
           address: tenantForm.billingAddress.trim(),
-          city: tenantForm.city.trim(),
-          state: tenantForm.state.trim(),
-          pincode: tenantForm.pincode.trim(),
-          postal_code: tenantForm.pincode.trim(),
+          city: resolvedTenantCity,
+          state: resolvedTenantState,
+          pincode: resolvedTenantPin,
+          postal_code: resolvedTenantPin,
           industry_sector: tenantForm.industryType,
           industry: tenantForm.industryType,
           alt_contact_name: tenantForm.altContactName.trim(),
@@ -2918,9 +3057,9 @@ export default function PropertyHierarchyModal({
             signatory_designation: tenantForm.signatoryDesignation.trim() || "Director / Authorized Signatory",
             industry_type: tenantForm.industryType,
             cin_number: tenantForm.companyType === "sole_proprietorship" ? "" : tenantForm.cinNumber.trim().toUpperCase(),
-            city: tenantForm.city.trim(),
-            state: tenantForm.state.trim(),
-            pincode: tenantForm.pincode.trim(),
+            city: resolvedTenantCity,
+            state: resolvedTenantState,
+            pincode: resolvedTenantPin,
           }),
         }),
       });
@@ -2982,15 +3121,19 @@ export default function PropertyHierarchyModal({
               ? (Number(propForm.areaSqft) || spacesList.reduce((acc, s) => acc + (s.area || 0), 0))
               : 0;
 
-          setContractForm((prev) => ({
-            ...prev,
-            occupantId: data.data.id,
-            propertyId: propForm.existingPropId || prev.propertyId,
-            spaceId: selectedTenantSuites[0] || prev.spaceId,
-            areaSqft: effectiveArea > 0 ? String(effectiveArea) : (propForm.areaSqft || prev.areaSqft),
-            fitoutDays: propForm.defaultFitoutDays || prev.fitoutDays || "60",
-            billingEntity: propForm.spvName || billingEntities[0] || propForm.contactName || prev.billingEntity,
-          }));
+          setContractForm((prev) => {
+            const nextAreaStr = effectiveArea > 0 ? String(effectiveArea) : (propForm.areaSqft || prev.areaSqft);
+            return {
+              ...prev,
+              occupantId: data.data.id,
+              propertyId: propForm.existingPropId || prev.propertyId,
+              spaceId: selectedTenantSuites[0] || prev.spaceId,
+              areaSqft: nextAreaStr,
+              monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextAreaStr, prev.monthlyRent),
+              fitoutDays: propForm.defaultFitoutDays || prev.fitoutDays || "60",
+              billingEntity: propForm.spvName || billingEntities[0] || propForm.contactName || prev.billingEntity,
+            };
+          });
         }
 
         if (selectedTenantFloor) {
@@ -3023,10 +3166,14 @@ export default function PropertyHierarchyModal({
         setActiveTab("contract");
         onSuccess?.();
       } else {
-        showToast(data.message || data.error || "Failed to register tenant", "error");
+        const msg = data.message || data.error || "Failed to register tenant";
+        setStepError({ tab: "tenant", text: msg });
+        showToast(msg, "error");
       }
     } catch (err: any) {
-      showToast(err.message || "Network error", "error");
+      const msg = err.message || "Network error";
+      setStepError({ tab: "tenant", text: msg });
+      showToast(msg, "error");
     } finally {
       setLoading(false);
     }
@@ -3154,8 +3301,8 @@ export default function PropertyHierarchyModal({
             diffs.push({
               fieldKey: "areaSqft",
               label: "Demised / Leasable Area",
-              currentValue: curArea > 0 ? `${curArea.toLocaleString()} Sq.Ft` : "(Not entered)",
-              agreementValue: `${d.areaSqft.toLocaleString()} Sq.Ft`,
+              currentValue: curArea > 0 ? `${curArea.toLocaleString("en-IN")} Sq.Ft` : "(Not entered)",
+              agreementValue: `${d.areaSqft.toLocaleString("en-IN")} Sq.Ft`,
               hasVariance: !curArea || curArea !== d.areaSqft,
             });
           }
@@ -3166,8 +3313,8 @@ export default function PropertyHierarchyModal({
             diffs.push({
               fieldKey: "monthlyRent",
               label: "Monthly Base Rent",
-              currentValue: curRent > 0 ? `₹${curRent.toLocaleString()}` : "(Not entered)",
-              agreementValue: `₹${d.monthlyRent.toLocaleString()}`,
+              currentValue: curRent > 0 ? `₹${curRent.toLocaleString("en-IN")}` : "(Not entered)",
+              agreementValue: `₹${d.monthlyRent.toLocaleString("en-IN")}`,
               hasVariance: !curRent || curRent !== d.monthlyRent,
             });
           }
@@ -3178,8 +3325,8 @@ export default function PropertyHierarchyModal({
             diffs.push({
               fieldKey: "securityDeposit",
               label: "Security Deposit",
-              currentValue: curDep > 0 ? `₹${curDep.toLocaleString()}` : "(Not entered)",
-              agreementValue: `₹${d.securityDeposit.toLocaleString()} (${d.depositMonths || 3} months)`,
+              currentValue: curDep > 0 ? `₹${curDep.toLocaleString("en-IN")}` : "(Not entered)",
+              agreementValue: `₹${d.securityDeposit.toLocaleString("en-IN")} (${d.depositMonths || 3} months)`,
               hasVariance: !curDep || curDep !== d.securityDeposit,
             });
           }
@@ -3398,8 +3545,8 @@ export default function PropertyHierarchyModal({
           diffs.push({
             fieldKey: "areaSqft",
             label: "Leasable Area",
-            currentValue: curArea > 0 ? `${curArea.toLocaleString()} Sq.Ft` : "(Not entered)",
-            agreementValue: `${d.areaSqft.toLocaleString()} Sq.Ft`,
+            currentValue: curArea > 0 ? `${curArea.toLocaleString("en-IN")} Sq.Ft` : "(Not entered)",
+            agreementValue: `${d.areaSqft.toLocaleString("en-IN")} Sq.Ft`,
             hasVariance: hasVariance || (!curArea && d.areaSqft > 0),
           });
         }
@@ -3411,8 +3558,8 @@ export default function PropertyHierarchyModal({
           diffs.push({
             fieldKey: "monthlyRent",
             label: "Monthly Base Rent",
-            currentValue: curRent > 0 ? `₹${curRent.toLocaleString()}` : "(Not entered)",
-            agreementValue: `₹${d.monthlyRent.toLocaleString()}`,
+            currentValue: curRent > 0 ? `₹${curRent.toLocaleString("en-IN")}` : "(Not entered)",
+            agreementValue: `₹${d.monthlyRent.toLocaleString("en-IN")}`,
             hasVariance: hasVariance || (!curRent && d.monthlyRent > 0),
           });
         }
@@ -3437,8 +3584,8 @@ export default function PropertyHierarchyModal({
           diffs.push({
             fieldKey: "securityDeposit",
             label: "Security Deposit",
-            currentValue: curDep > 0 ? `₹${curDep.toLocaleString()}` : "(Not entered)",
-            agreementValue: `₹${d.securityDeposit.toLocaleString()}`,
+            currentValue: curDep > 0 ? `₹${curDep.toLocaleString("en-IN")}` : "(Not entered)",
+            agreementValue: `₹${d.securityDeposit.toLocaleString("en-IN")}`,
             hasVariance: hasVariance || (!curDep && d.securityDeposit > 0),
           });
         }
@@ -3810,7 +3957,7 @@ export default function PropertyHierarchyModal({
 
     if (maxAllowedArea > 0 && contractedArea > maxAllowedArea * 1.05) {
       showToast(
-        `Area error: Contracted area (${contractedArea.toLocaleString()} Sq.Ft) exceeds leasable capacity (${maxAllowedArea.toLocaleString()} Sq.Ft).`,
+        `Area error: Contracted area (${contractedArea.toLocaleString("en-IN")} Sq.Ft) exceeds leasable capacity (${maxAllowedArea.toLocaleString("en-IN")} Sq.Ft).`,
         "error"
       );
       return;
@@ -3878,7 +4025,7 @@ export default function PropertyHierarchyModal({
         contractForm.billingModel ? `Model: ${contractForm.billingModel}` : null,
         contractForm.ratePerSqft ? `Rate PSF: ₹${contractForm.ratePerSqft}/sqft` : null,
         contractForm.ratePerSeat ? `Rate Seat: ₹${contractForm.ratePerSeat}/seat (${contractForm.seatCount} seats)` : null,
-        contractForm.camType === "Included" ? "CAM: Included in Base Rent" : (camAmount > 0 ? `CAM: ₹${camAmount.toLocaleString()}/mo (${contractForm.camType})` : null),
+        contractForm.camType === "Included" ? "CAM: Included in Base Rent" : (camAmount > 0 ? `CAM: ₹${camAmount.toLocaleString("en-IN")}/mo (${contractForm.camType})` : null),
         contractForm.electricityBillingType === "sub_metered"
           ? `Electricity: Sub-Metered (Grid: ₹${contractForm.gridRatePerKwh}/unit, DG: ₹${contractForm.dgBackupRatePerKwh}/unit)`
           : contractForm.electricityBillingType === "fixed_monthly"
@@ -3886,7 +4033,7 @@ export default function PropertyHierarchyModal({
           : `Electricity: ${contractForm.electricityBillingType === "included_in_cam" ? "Included in CAM" : "Direct Discom"}`,
         contractForm.hvacOperatingHours ? `HVAC: ${contractForm.hvacOperatingHours}` : null,
         contractForm.overtimeHvacRatePerHour ? `Overtime HVAC: ₹${contractForm.overtimeHvacRatePerHour}/hr` : null,
-        parkingAmount > 0 ? `Parking: ₹${parkingAmount.toLocaleString()}/mo (${carFree + carPaid} Cars [${carFree} Free, ${carPaid} Paid], ${bikeFree + bikePaid} Bikes [${bikeFree} Free, ${bikePaid} Paid])` : null,
+        parkingAmount > 0 ? `Parking: ₹${parkingAmount.toLocaleString("en-IN")}/mo (${carFree + carPaid} Cars [${carFree} Free, ${carPaid} Paid], ${bikeFree + bikePaid} Bikes [${bikeFree} Free, ${bikePaid} Paid])` : null,
         contractForm.fitoutDays ? `Fit-out Period: ${contractForm.fitoutDays} days` : null,
         contractForm.stampDutySharing ? `Stamp Duty: ${contractForm.stampDutySharing}` : null,
       ]
@@ -4108,14 +4255,19 @@ export default function PropertyHierarchyModal({
     }
   };
 
-  // Space select auto-fills area
+  // Space select auto-fills area & recalculates monthly rent
   const handleSpaceSelect = (spaceId: string) => {
     const selected = spacesList.find((s) => s.id === spaceId);
-    setContractForm((prev) => ({
-      ...prev,
-      spaceId,
-      areaSqft: selected ? String(selected.area || "") : prev.areaSqft,
-    }));
+    setContractForm((prev) => {
+      const nextArea = selected ? String(selected.area || "") : prev.areaSqft;
+      return {
+        ...prev,
+        spaceId,
+        buildingId: selected?.buildingId || prev.buildingId,
+        areaSqft: nextArea,
+        monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextArea, prev.monthlyRent),
+      };
+    });
   };
 
   if (!isOpen) return null;
@@ -4852,7 +5004,7 @@ export default function PropertyHierarchyModal({
                               <span>•</span>
                               <span>Total Floors: <strong className="text-slate-900">{totalFloors} Floors</strong></span>
                               <span>•</span>
-                              <span>Allocated Area: <strong className="font-mono text-slate-900">{totalAllocated.toLocaleString()} Sq.Ft</strong></span>
+                              <span>Allocated Area: <strong className="font-mono text-slate-900">{totalAllocated.toLocaleString("en-IN")} Sq.Ft</strong></span>
                             </div>
                             {totalPropArea > 0 && (
                               <span
@@ -4867,8 +5019,8 @@ export default function PropertyHierarchyModal({
                                 {diff === 0
                                   ? "✓ Matches Total Property Leasable Area"
                                   : diff > 0
-                                  ? `${diff.toLocaleString()} Sq.Ft Unallocated`
-                                  : `Exceeds Property Area by ${Math.abs(diff).toLocaleString()} Sq.Ft`}
+                                  ? `${diff.toLocaleString("en-IN")} Sq.Ft Unallocated`
+                                  : `Exceeds Property Area by ${Math.abs(diff).toLocaleString("en-IN")} Sq.Ft`}
                               </span>
                             )}
                           </div>
@@ -5033,7 +5185,7 @@ export default function PropertyHierarchyModal({
                                 <span className="text-slate-600">
                                   Total Allocated:{" "}
                                   <span className="font-mono text-slate-900">
-                                    {totalAllocated.toLocaleString()} Sq.Ft
+                                    {totalAllocated.toLocaleString("en-IN")} Sq.Ft
                                   </span>
                                 </span>
                                 {totalPropArea > 0 && (
@@ -5049,8 +5201,8 @@ export default function PropertyHierarchyModal({
                                     {diff === 0
                                       ? "✓ Matches Total Leasable Area"
                                       : diff > 0
-                                      ? `${diff.toLocaleString()} Sq.Ft Unallocated`
-                                      : `Exceeds Total Property Area by ${Math.abs(diff).toLocaleString()} Sq.Ft`}
+                                      ? `${diff.toLocaleString("en-IN")} Sq.Ft Unallocated`
+                                      : `Exceeds Total Property Area by ${Math.abs(diff).toLocaleString("en-IN")} Sq.Ft`}
                                   </span>
                                 )}
                               </div>
@@ -5482,6 +5634,14 @@ export default function PropertyHierarchyModal({
                 </div>
               </div>
 
+              {/* Inline Step Error Alert (RR-04) */}
+              {stepError?.tab === "property" && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0 text-rose-600" />
+                  <span>{stepError.text}</span>
+                </div>
+              )}
+
               {/* Form Submission Button */}
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
                 {(() => {
@@ -5601,7 +5761,7 @@ export default function PropertyHierarchyModal({
                               <div>
                                 <h4 className="font-extrabold text-slate-900 text-xs">{bldg.name}</h4>
                                 <span className="text-[10px] font-bold text-slate-400 uppercase">
-                                  {bldg.floors || 1} Floors • {bldg.totalAreaSqft ? `${bldg.totalAreaSqft.toLocaleString()} Sq.Ft` : "Standard"}
+                                  {bldg.floors || 1} Floors • {bldg.totalAreaSqft ? `${bldg.totalAreaSqft.toLocaleString("en-IN")} Sq.Ft` : "Standard"}
                                 </span>
                               </div>
                             </div>
@@ -5816,11 +5976,11 @@ export default function PropertyHierarchyModal({
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-bold text-slate-800">
-                      Total: <strong className="font-mono text-teal-800">{buildingTotalArea.toLocaleString()} Sq.Ft</strong> ({allFloorNumbers.length} Floors)
+                      Total: <strong className="font-mono text-teal-800">{buildingTotalArea.toLocaleString("en-IN")} Sq.Ft</strong> ({allFloorNumbers.length} Floors)
                     </span>
                     <span className="text-slate-300">•</span>
                     <span className="text-xs text-slate-600">
-                      Demarcated: <strong className="font-mono text-slate-800">{allocatedUnitsArea.toLocaleString()} Sq.Ft</strong> ({pctBuildingAllocated}%)
+                      Demarcated: <strong className="font-mono text-slate-800">{allocatedUnitsArea.toLocaleString("en-IN")} Sq.Ft</strong> ({pctBuildingAllocated}%)
                     </span>
                     {hasAnyPlannedFitout && (
                       <>
@@ -5880,7 +6040,7 @@ export default function PropertyHierarchyModal({
                           <span>{flLabel}</span>
                           {flPlanned > 0 && (
                             <span className="text-[10px] font-mono opacity-70">
-                              ({flPlanned.toLocaleString()} Sq.Ft)
+                              ({flPlanned.toLocaleString("en-IN")} Sq.Ft)
                             </span>
                           )}
                           {unitsOnFloor.length > 0 && (
@@ -5904,7 +6064,7 @@ export default function PropertyHierarchyModal({
                           <div className="truncate">
                             <span className="font-bold text-xs text-slate-800 block truncate">{sp.name}</span>
                             <span className="text-[11px] text-slate-500 font-mono">
-                              {sp.area.toLocaleString()} Sq.Ft • {sp.unitType}
+                              {sp.area.toLocaleString("en-IN")} Sq.Ft • {sp.unitType}
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -5944,7 +6104,7 @@ export default function PropertyHierarchyModal({
                         </span>
                       </div>
                       <span className="text-[11px] text-slate-500 font-medium">
-                        Floor Capacity: {currentFloorAllocated.toLocaleString()} / {currentFloorPlanned.toLocaleString()} Sq.Ft ({effectiveRemaining.toLocaleString()} Sq.Ft Available)
+                        Floor Capacity: {currentFloorAllocated.toLocaleString("en-IN")} / {currentFloorPlanned.toLocaleString("en-IN")} Sq.Ft ({effectiveRemaining.toLocaleString("en-IN")} Sq.Ft Available)
                       </span>
                     </div>
 
@@ -5964,7 +6124,7 @@ export default function PropertyHierarchyModal({
                         >
                           {displayBuildings.map((b) => (
                             <option key={b.id} value={b.id}>
-                              {b.name} ({b.floors || 1} Floors{b.totalAreaSqft ? ` • ${b.totalAreaSqft.toLocaleString()} Sq.Ft` : ""})
+                              {b.name} ({b.floors || 1} Floors{b.totalAreaSqft ? ` • ${b.totalAreaSqft.toLocaleString("en-IN")} Sq.Ft` : ""})
                             </option>
                           ))}
                           {displayBuildings.length === 0 && <option value="">No buildings registered</option>}
@@ -6025,10 +6185,10 @@ export default function PropertyHierarchyModal({
                                 : "bg-teal-50 text-teal-700 border-teal-200"
                             }`}>
                               {floorRemainingAfterInput < 0
-                                ? `⛔ Exceeds by ${Math.abs(floorRemainingAfterInput).toLocaleString()} Sq.Ft`
+                                ? `⛔ Exceeds by ${Math.abs(floorRemainingAfterInput).toLocaleString("en-IN")} Sq.Ft`
                                 : inputArea > 0
-                                ? `${floorRemainingAfterInput.toLocaleString()} Sq.Ft left on floor`
-                                : `${effectiveRemaining.toLocaleString()} Sq.Ft floor capacity`}
+                                ? `${floorRemainingAfterInput.toLocaleString("en-IN")} Sq.Ft left on floor`
+                                : `${effectiveRemaining.toLocaleString("en-IN")} Sq.Ft floor capacity`}
                             </span>
                           )}
                         </div>
@@ -6047,15 +6207,15 @@ export default function PropertyHierarchyModal({
                         />
                         {floorRemainingAfterInput < 0 ? (
                           <span className="text-[11px] text-rose-600 font-bold block mt-1">
-                            ⛔ Unit size exceeds available floor space ({effectiveRemaining.toLocaleString()} Sq.Ft available).
+                            ⛔ Unit size exceeds available floor space ({effectiveRemaining.toLocaleString("en-IN")} Sq.Ft available).
                           </span>
                         ) : inputArea > 0 ? (
                           <span className="text-[11px] text-emerald-700 font-medium block mt-1 font-mono">
-                            ✓ {inputArea.toLocaleString()} Sq.Ft allocated • {floorRemainingAfterInput.toLocaleString()} Sq.Ft remaining on this floor
+                            ✓ {inputArea.toLocaleString("en-IN")} Sq.Ft allocated • {floorRemainingAfterInput.toLocaleString("en-IN")} Sq.Ft remaining on this floor
                           </span>
                         ) : (
                           <span className="text-[11px] text-slate-500 font-medium block mt-1">
-                            Floor capacity: <strong className="font-mono text-slate-800">{effectiveRemaining.toLocaleString()} Sq.Ft</strong> available
+                            Floor capacity: <strong className="font-mono text-slate-800">{effectiveRemaining.toLocaleString("en-IN")} Sq.Ft</strong> available
                           </span>
                         )}
                       </div>
@@ -6773,6 +6933,12 @@ export default function PropertyHierarchyModal({
                                 gst: t.gstin || prev.gst,
                                 cinNumber: t.cin || (t.companyType === "sole_proprietorship" ? "" : prev.cinNumber),
                                 billingAddress: t.billingAddress || prev.billingAddress,
+                                city: t.city || prev.city,
+                                state: t.state || prev.state,
+                                pincode: t.pincode || prev.pincode,
+                                signatoryName: t.signatoryName || prev.signatoryName,
+                                occupantName: t.signatoryName || prev.occupantName,
+                                signatoryDesignation: t.signatoryDesignation || prev.signatoryDesignation,
                                 industryType: t.industrySector || prev.industryType,
                                 email: t.email || prev.email,
                                 phone: t.phone || prev.phone,
@@ -7014,11 +7180,31 @@ export default function PropertyHierarchyModal({
                       </div>
                       <GoogleAddressAutocomplete
                         value={tenantForm.billingAddress}
-                        onChange={(val) => setTenantForm((prev) => ({ ...prev, billingAddress: val }))}
+                        onChange={(val) => {
+                          const parsed = parseLocationFromAddress(val);
+                          setTenantForm((prev) => ({
+                            ...prev,
+                            billingAddress: val,
+                            city: prev.city || parsed.city || "",
+                            state: prev.state || (parsed.state ? matchCanonicalIndianState(parsed.state) || parsed.state : ""),
+                            pincode: prev.pincode || parsed.pincode || "",
+                          }));
+                        }}
                         onAddressSelect={(res: AddressAutofillResult) => {
+                          const parsed = parseLocationFromAddress(res.fullAddress || res.streetAddress || "");
+                          const nextStateRaw = res.state || parsed.state || "";
+                          const nextState = matchCanonicalIndianState(nextStateRaw) || nextStateRaw;
+                          const nextCityRaw = res.city || parsed.city || "";
+                          const nextCity =
+                            nextCityRaw && nextState
+                              ? matchCanonicalIndianCity(nextState, nextCityRaw) || nextCityRaw
+                              : nextCityRaw;
                           setTenantForm((prev) => ({
                             ...prev,
                             billingAddress: res.fullAddress || res.streetAddress,
+                            city: nextCity || prev.city,
+                            state: nextState || prev.state,
+                            pincode: res.pincode || parsed.pincode || prev.pincode,
                           }));
                         }}
                         label=""
@@ -7026,6 +7212,50 @@ export default function PropertyHierarchyModal({
                         required={false}
                         hint="Official registered address where monthly rent invoices will be billed."
                       />
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5">
+                        <div>
+                          <label className="font-semibold text-slate-700 block mb-1">City</label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Bengaluru"
+                            value={tenantForm.city}
+                            onChange={(e) => setTenantForm((prev) => ({ ...prev, city: e.target.value }))}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 font-medium text-slate-900 focus:border-[#0F8B7D] outline-none bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-semibold text-slate-700 block mb-1">State</label>
+                          <select
+                            value={tenantForm.state}
+                            onChange={(e) => {
+                              const nextState = matchCanonicalIndianState(e.target.value) || e.target.value;
+                              setTenantForm((prev) => ({ ...prev, state: nextState }));
+                            }}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 font-medium text-slate-900 focus:border-[#0F8B7D] outline-none bg-white cursor-pointer"
+                          >
+                            <option value="">-- Select State --</option>
+                            {(tenantForm.state && !Object.keys(INDIAN_STATES_CITIES).includes(tenantForm.state)
+                              ? [tenantForm.state, ...Object.keys(INDIAN_STATES_CITIES)]
+                              : Object.keys(INDIAN_STATES_CITIES)
+                            ).map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="font-semibold text-slate-700 block mb-1">Postal Pincode</label>
+                          <input
+                            type="text"
+                            maxLength={10}
+                            placeholder="e.g. 560001"
+                            value={tenantForm.pincode}
+                            onChange={(e) => setTenantForm((prev) => ({ ...prev, pincode: e.target.value }))}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-slate-900 focus:border-[#0F8B7D] outline-none bg-white"
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -7289,7 +7519,7 @@ export default function PropertyHierarchyModal({
                           Warehouse Leased Space Allocation <span className="text-rose-500">*</span>
                         </label>
                         <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                          Total Facility: {Number(propForm.areaSqft || 0).toLocaleString()} Sq.Ft
+                          Total Facility: {Number(propForm.areaSqft || 0).toLocaleString("en-IN")} Sq.Ft
                         </span>
                       </div>
 
@@ -7312,7 +7542,7 @@ export default function PropertyHierarchyModal({
                             <span className="text-xs font-black">Entire Warehouse (100%)</span>
                           </div>
                           <span className="text-[11px] text-slate-500 font-normal block mt-1">
-                            Tenant occupies the full {Number(propForm.areaSqft || 0).toLocaleString()} Sq.Ft facility
+                            Tenant occupies the full {Number(propForm.areaSqft || 0).toLocaleString("en-IN")} Sq.Ft facility
                           </span>
                         </button>
 
@@ -7344,7 +7574,7 @@ export default function PropertyHierarchyModal({
                               Demised Leased Area (Sq.Ft) <span className="text-rose-500">*</span>
                             </label>
                             <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                              Max Limit: {Number(propForm.areaSqft || 0).toLocaleString()} Sq.Ft
+                              Max Limit: {Number(propForm.areaSqft || 0).toLocaleString("en-IN")} Sq.Ft
                             </span>
                           </div>
                           <input
@@ -7358,7 +7588,7 @@ export default function PropertyHierarchyModal({
                               const val = e.target.value;
                               const cap = Number(propForm.areaSqft) || 0;
                               if (cap > 0 && Number(val) > cap) {
-                                showToast(`Cannot exceed warehouse capacity of ${cap.toLocaleString()} Sq.Ft`, "error");
+                                showToast(`Cannot exceed warehouse capacity of ${cap.toLocaleString("en-IN")} Sq.Ft`, "error");
                                 return;
                               }
                               setContractForm({ ...contractForm, areaSqft: val });
@@ -7389,7 +7619,7 @@ export default function PropertyHierarchyModal({
                       >
                         {displayBuildings.map((b) => (
                           <option key={b.id} value={b.id}>
-                            {b.name} ({b.floors || 1}F • {Number(b.totalAreaSqft || propForm.areaSqft || 0).toLocaleString()} Sq.Ft)
+                            {b.name} ({b.floors || 1}F • {Number(b.totalAreaSqft || propForm.areaSqft || 0).toLocaleString("en-IN")} Sq.Ft)
                           </option>
                         ))}
                       </select>
@@ -7448,7 +7678,7 @@ export default function PropertyHierarchyModal({
                               -- Select Demised Floor {displayBuildings.length > 1 ? `in ${(buildingsList.find((b) => b.id === (selectedTenantBuilding || displayBuildings[0]?.id))?.name || "Tower")}` : ""} --
                             </option>
                             <option value="all">
-                              🏢 Entire Building / All Floors ({totalBuildingTenantArea.toLocaleString()} Sq.Ft Total)
+                              🏢 Entire Building / All Floors ({totalBuildingTenantArea.toLocaleString("en-IN")} Sq.Ft Total)
                             </option>
                             {buildingFloorNumbersForTenant.map((flNum) => {
                               const curBldgId = selectedTenantBuilding || displayBuildings[0]?.id;
@@ -7461,7 +7691,7 @@ export default function PropertyHierarchyModal({
                               const flLabel = flNum === 0 ? "Ground Floor" : formatFloorName(flNum);
                               return (
                                 <option key={flNum} value={String(flNum)}>
-                                  {displayBuildings.length > 1 && curBName ? `${curBName} • ` : ""}{flLabel} {flArea > 0 ? `(${flArea.toLocaleString()} Sq.Ft)` : ""}
+                                  {displayBuildings.length > 1 && curBName ? `${curBName} • ` : ""}{flLabel} {flArea > 0 ? `(${flArea.toLocaleString("en-IN")} Sq.Ft)` : ""}
                                 </option>
                               );
                             })}
@@ -7588,7 +7818,7 @@ export default function PropertyHierarchyModal({
                                 {isChecked ? "✓" : ""}
                               </div>
                               <span>{flLabel}</span>
-                              {flArea > 0 && <span className="text-[10px] font-mono opacity-80">({flArea.toLocaleString()} Sq.Ft)</span>}
+                              {flArea > 0 && <span className="text-[10px] font-mono opacity-80">({flArea.toLocaleString("en-IN")} Sq.Ft)</span>}
                             </button>
                           );
                         })}
@@ -7687,7 +7917,7 @@ export default function PropertyHierarchyModal({
                                     isSelected ? "text-white" : "text-slate-700"
                                   }`}
                                 >
-                                  {sp.area > 0 ? `${sp.area.toLocaleString()} Sq.Ft` : "Whole Floor"}
+                                  {sp.area > 0 ? `${sp.area.toLocaleString("en-IN")} Sq.Ft` : "Whole Floor"}
                                 </span>
                               </button>
                             );
@@ -7708,11 +7938,11 @@ export default function PropertyHierarchyModal({
                         </span>
                         <span className="font-black text-[#0F8B7D] font-mono text-sm">
                           {totalTenantSelectedArea > 0
-                            ? `${totalTenantSelectedArea.toLocaleString()} Sq.Ft`
+                            ? `${totalTenantSelectedArea.toLocaleString("en-IN")} Sq.Ft`
                             : selectedTenantFloor === "all"
-                            ? `${(Number(propForm.areaSqft) || spacesList.reduce((acc, s) => acc + (s.area || 0), 0)).toLocaleString()} Sq.Ft (Entire Building)`
+                            ? `${(Number(propForm.areaSqft) || spacesList.reduce((acc, s) => acc + (s.area || 0), 0)).toLocaleString("en-IN")} Sq.Ft (Entire Building)`
                             : (floorBreakdown.find((f) => String(f.floorNumber) === selectedTenantFloor)?.areaSqft
-                              ? `${Number(floorBreakdown.find((f) => String(f.floorNumber) === selectedTenantFloor)?.areaSqft).toLocaleString()} Sq.Ft`
+                              ? `${Number(floorBreakdown.find((f) => String(f.floorNumber) === selectedTenantFloor)?.areaSqft).toLocaleString("en-IN")} Sq.Ft`
                               : "Whole Floor")}
                         </span>
                       </div>
@@ -7722,6 +7952,14 @@ export default function PropertyHierarchyModal({
                   )}
                 </div>
               </div>
+
+              {/* Inline Step Error Alert (RR-04) */}
+              {stepError?.tab === "tenant" && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0 text-rose-600" />
+                  <span>{stepError.text}</span>
+                </div>
+              )}
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
                 <button
@@ -7980,7 +8218,7 @@ export default function PropertyHierarchyModal({
                         <span className="truncate">{activePropertyObj?.name || propForm.propertyName || "Commercial Property"}</span>
                         {propForm.areaSqft && (
                           <span className="text-[10px] text-slate-500 font-mono shrink-0 ml-1">
-                            {Number(propForm.areaSqft).toLocaleString()} Sq.Ft
+                            {Number(propForm.areaSqft).toLocaleString("en-IN")} Sq.Ft
                           </span>
                         )}
                       </div>
@@ -8002,7 +8240,7 @@ export default function PropertyHierarchyModal({
                       >
                         {displayBuildings.map((b) => (
                           <option key={b.id} value={b.id}>
-                            {b.name} ({b.floors || 1}F • {Number(b.totalAreaSqft || propForm.areaSqft || 0).toLocaleString()} Sq.Ft)
+                            {b.name} ({b.floors || 1}F • {Number(b.totalAreaSqft || propForm.areaSqft || 0).toLocaleString("en-IN")} Sq.Ft)
                           </option>
                         ))}
                         {displayBuildings.length === 0 && <option value="">No buildings created</option>}
@@ -8149,7 +8387,7 @@ export default function PropertyHierarchyModal({
                         <div className="mb-1.5 p-2 rounded-lg bg-teal-100/60 border border-teal-200 text-[11px] text-teal-950 flex items-center justify-between">
                           <span className="truncate">🏢 <strong>Leasing {selectedTenantSuites.length} Spaces:</strong> {spacesList.filter(s => selectedTenantSuites.includes(s.id)).map(s => s.name).join(", ")}</span>
                           <span className="font-mono font-bold text-teal-800 shrink-0 ml-1">
-                            {spacesList.filter(s => selectedTenantSuites.includes(s.id)).reduce((a, s) => a + (s.area || 0), 0).toLocaleString()} Sq.Ft
+                            {spacesList.filter(s => selectedTenantSuites.includes(s.id)).reduce((a, s) => a + (s.area || 0), 0).toLocaleString("en-IN")} Sq.Ft
                           </span>
                         </div>
                       )}
@@ -8194,7 +8432,7 @@ export default function PropertyHierarchyModal({
                                 const isOcc = s.occupancyStatus === "occupied";
                                 return (
                                   <option key={s.id} value={s.id} className={isOcc ? "text-amber-700 bg-amber-50/50" : ""}>
-                                    {displayBuildings.length > 1 && sBldg ? `[${sBldg.name}] ` : ""}{s.name} ({s.area > 0 ? `${s.area.toLocaleString()} Sq.Ft` : "Standard Area"}) • {isOcc ? "⚠️ Occupied" : "Vacant"}
+                                    {displayBuildings.length > 1 && sBldg ? `[${sBldg.name}] ` : ""}{s.name} ({s.area > 0 ? `${s.area.toLocaleString("en-IN")} Sq.Ft` : "Standard Area"}) • {isOcc ? "⚠️ Occupied" : "Vacant"}
                                   </option>
                                 );
                               })}
@@ -8224,7 +8462,7 @@ export default function PropertyHierarchyModal({
                   {isSingleLevelAssetType(propForm.propertyType) && (
                     <div className="p-2.5 rounded-xl bg-white border border-teal-200 flex items-center justify-between text-[11px] text-teal-900">
                       <span className="font-medium">
-                        🏢 <strong>Single-Level / Warehouse Asset:</strong> Demised premises automatically points to Ground Facility Bay ({Number(propForm.areaSqft || 0).toLocaleString()} Sq.Ft capacity).
+                        🏢 <strong>Single-Level / Warehouse Asset:</strong> Demised premises automatically points to Ground Facility Bay ({Number(propForm.areaSqft || 0).toLocaleString("en-IN")} Sq.Ft capacity).
                       </span>
                       <span className="font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded border border-teal-200 shrink-0 ml-2">
                         Full Facility
@@ -8331,7 +8569,7 @@ export default function PropertyHierarchyModal({
                           </label>
                           {(totalTenantSelectedArea > 0 || Number(propForm.areaSqft) > 0) && (
                             <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-1.5 py-0.2 rounded border border-teal-200">
-                              Cap: {(totalTenantSelectedArea || Number(propForm.areaSqft)).toLocaleString()} Sq.Ft
+                              Cap: {(totalTenantSelectedArea || Number(propForm.areaSqft)).toLocaleString("en-IN")} Sq.Ft
                             </span>
                           )}
                           {changedFieldKeys.has("areaSqft") && (
@@ -8352,7 +8590,7 @@ export default function PropertyHierarchyModal({
                             const area = e.target.value;
                             const maxArea = totalTenantSelectedArea || Number(propForm.areaSqft) || 0;
                             if (maxArea > 0 && Number(area) > maxArea) {
-                              showToast(`Area cannot exceed leasable cap of ${maxArea.toLocaleString()} Sq.Ft`, "error");
+                              showToast(`Area cannot exceed leasable cap of ${maxArea.toLocaleString("en-IN")} Sq.Ft`, "error");
                               return;
                             }
                             const rate = Number(contractForm.ratePerSqft) || 0;
@@ -8488,20 +8726,20 @@ export default function PropertyHierarchyModal({
                 {contractForm.billingModel === "Area-based" && contractForm.ratePerSqft && contractForm.areaSqft && (
                   <div className="p-2 rounded-xl bg-teal-50/70 border border-teal-200 text-[11px] font-medium text-teal-900 flex items-center justify-between">
                     <span>
-                      Formula: ₹{Number(contractForm.ratePerSqft).toLocaleString()} / sqft × {Number(contractForm.areaSqft).toLocaleString()} sqft =
+                      Formula: ₹{formatInr(Number(contractForm.ratePerSqft))} / sqft × {Number(contractForm.areaSqft).toLocaleString("en-IN")} sqft =
                     </span>
                     <span className="font-mono font-bold">
-                      ₹{Number(contractForm.monthlyRent).toLocaleString()} / month base rent
+                      ₹{formatInr(Number(contractForm.monthlyRent))} / month base rent
                     </span>
                   </div>
                 )}
                 {contractForm.billingModel === "Seat-based" && contractForm.ratePerSeat && contractForm.seatCount && (
                   <div className="p-2 rounded-xl bg-teal-50/70 border border-teal-200 text-[11px] font-medium text-teal-900 flex items-center justify-between">
                     <span>
-                      Formula: ₹{Number(contractForm.ratePerSeat).toLocaleString()} / seat × {Number(contractForm.seatCount)} seats =
+                      Formula: ₹{formatInr(Number(contractForm.ratePerSeat))} / seat × {Number(contractForm.seatCount).toLocaleString("en-IN")} seats =
                     </span>
                     <span className="font-mono font-bold">
-                      ₹{Number(contractForm.monthlyRent).toLocaleString()} / month base rent
+                      ₹{formatInr(Number(contractForm.monthlyRent))} / month base rent
                     </span>
                   </div>
                 )}
@@ -8606,7 +8844,7 @@ export default function PropertyHierarchyModal({
 
                   {contractForm.camType === "Per Sq.Ft" && contractForm.camRate && contractForm.areaSqft && (
                     <div className="text-[11px] text-teal-800 font-medium">
-                      CAM Total: ₹{Math.round(Number(contractForm.camRate) * Number(contractForm.areaSqft)).toLocaleString()} / month
+                      CAM Total: ₹{Math.round(Number(contractForm.camRate) * Number(contractForm.areaSqft)).toLocaleString("en-IN")} / month
                     </div>
                   )}
                 </div>
@@ -10034,7 +10272,7 @@ export default function PropertyHierarchyModal({
                               Base Rent: <strong>₹0 (Waived)</strong> • CAM:{" "}
                               <strong>
                                 {summary.camPayableDuringFitout
-                                  ? `₹${summary.fitoutPhase.monthlyCam.toLocaleString("en-IN")}/mo (+18% GST)`
+                                  ? `₹${formatInr(summary.fitoutPhase.monthlyCam)}/mo (+18% GST)`
                                   : "Waived (₹0)"}
                               </strong>
                               {summary.rcdDate && ` • Rent starts (RCD): ${formatDisplayDateInr(summary.rcdDate)}`}
@@ -10043,7 +10281,7 @@ export default function PropertyHierarchyModal({
                           <div className="text-right shrink-0">
                             <span className="text-[10px] text-slate-400 block">Fit-out Net Payable</span>
                             <span className="text-sm font-mono font-black text-teal-300">
-                              ₹{summary.fitoutPhase.monthlyNetReceivable.toLocaleString("en-IN")}/mo
+                              ₹{formatInr(summary.fitoutPhase.monthlyNetReceivable)}/mo
                             </span>
                           </div>
                         </div>
@@ -10052,55 +10290,55 @@ export default function PropertyHierarchyModal({
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                         <div className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700">
                           <span className="text-[10px] text-slate-400 font-semibold block">Monthly Base Rent</span>
-                          <span className="text-sm font-mono font-black text-white">₹{summary.steadyState.baseRent.toLocaleString("en-IN")}</span>
+                          <span className="text-sm font-mono font-black text-white">₹{formatInr(summary.steadyState.baseRent)}</span>
                         </div>
                         <div className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700">
                           <span className="text-[10px] text-slate-400 font-semibold block">
                             Monthly CAM {contractForm.camType === "Included" ? "(Included)" : ""}
                           </span>
-                          <span className="text-sm font-mono font-black text-white">₹{summary.steadyState.cam.toLocaleString("en-IN")}</span>
+                          <span className="text-sm font-mono font-black text-white">₹{formatInr(summary.steadyState.cam)}</span>
                         </div>
                         <div className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700">
                           <span className="text-[10px] text-slate-400 font-semibold block">Parking ({carPaidCount} Car, {bikePaidCount} Bike)</span>
-                          <span className="text-sm font-mono font-black text-white">₹{summary.steadyState.parking.toLocaleString("en-IN")}</span>
+                          <span className="text-sm font-mono font-black text-white">₹{formatInr(summary.steadyState.parking)}</span>
                         </div>
                         <div className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700">
                           <span className="text-[10px] text-slate-400 font-semibold block">Subtotal (Excl. GST)</span>
-                          <span className="text-sm font-mono font-black text-teal-300">₹{summary.steadyState.subtotalExclGst.toLocaleString("en-IN")}</span>
+                          <span className="text-sm font-mono font-black text-teal-300">₹{formatInr(summary.steadyState.subtotalExclGst)}</span>
                         </div>
                       </div>
 
                       <div className="pt-2 border-t border-slate-700/80 grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
                         <div>
                           <span className="text-[10px] text-slate-400 block">+ GST (18%)</span>
-                          <span className="text-xs font-mono font-bold text-amber-300">+₹{summary.steadyState.gstAmount.toLocaleString("en-IN")}</span>
+                          <span className="text-xs font-mono font-bold text-amber-300">+₹{formatInr(summary.steadyState.gstAmount)}</span>
                         </div>
                         <div>
                           <span className="text-[10px] text-slate-400 block">Gross Invoice Total</span>
-                          <span className="text-xs font-mono font-bold text-white">₹{summary.steadyState.grossInclGst.toLocaleString("en-IN")}</span>
+                          <span className="text-xs font-mono font-bold text-white">₹{formatInr(summary.steadyState.grossInclGst)}</span>
                         </div>
                         <div>
                           <span className="text-[10px] text-slate-400 block">- TDS Deducted</span>
                           <span className={`text-xs font-mono font-bold ${summary.steadyState.tdsTotal === 0 ? "text-emerald-300" : "text-rose-300"}`}>
-                            {summary.steadyState.tdsTotal === 0 ? "₹0 (Exempt)" : `-₹${summary.steadyState.tdsTotal.toLocaleString("en-IN")}`}
+                            {summary.steadyState.tdsTotal === 0 ? "₹0 (Exempt)" : `-₹${formatInr(summary.steadyState.tdsTotal)}`}
                           </span>
                           {summary.steadyState.tdsTotal > 0 && (
                             <span className="text-[9px] text-slate-400 block">
                               {[
-                                summary.steadyState.tdsRent > 0 ? `Rent ₹${summary.steadyState.tdsRent.toLocaleString("en-IN")}` : null,
-                                summary.steadyState.tdsCam > 0 ? `CAM ₹${summary.steadyState.tdsCam.toLocaleString("en-IN")}` : null,
-                                summary.steadyState.tdsParking > 0 ? `Park ₹${summary.steadyState.tdsParking.toLocaleString("en-IN")}` : null,
+                                summary.steadyState.tdsRent > 0 ? `Rent ₹${formatInr(summary.steadyState.tdsRent)}` : null,
+                                summary.steadyState.tdsCam > 0 ? `CAM ₹${formatInr(summary.steadyState.tdsCam)}` : null,
+                                summary.steadyState.tdsParking > 0 ? `Park ₹${formatInr(summary.steadyState.tdsParking)}` : null,
                               ].filter(Boolean).join(" + ")}
                             </span>
                           )}
                         </div>
                         <div>
                           <span className="text-[10px] text-teal-400 font-bold block">Net Monthly Receivable</span>
-                          <span className="text-sm font-mono font-black text-emerald-400">₹{summary.steadyState.netReceivable.toLocaleString("en-IN")}</span>
+                          <span className="text-sm font-mono font-black text-emerald-400">₹{formatInr(summary.steadyState.netReceivable)}</span>
                         </div>
                         <div>
                           <span className="text-[10px] text-slate-400 block">Security Deposit (IFRSD)</span>
-                          <span className="text-sm font-mono font-black text-white">₹{summary.securityDeposit.toLocaleString("en-IN")}</span>
+                          <span className="text-sm font-mono font-black text-white">₹{formatInr(summary.securityDeposit)}</span>
                         </div>
                       </div>
                     {contractForm.electricityBillingType === "sub_metered" && (
@@ -10120,7 +10358,7 @@ export default function PropertyHierarchyModal({
                           <Zap size={12} className="text-amber-400" />
                           <span>Fixed Monthly Utility</span>
                         </span>
-                        <span className="font-mono text-xs text-emerald-300">₹{fixedUtil.toLocaleString()}/mo</span>
+                        <span className="font-mono text-xs text-emerald-300">₹{formatInr(fixedUtil)}/mo</span>
                       </div>
                     )}
                   </div>
@@ -10788,6 +11026,14 @@ export default function PropertyHierarchyModal({
               </div>
 
               {/* Action Buttons */}
+              {/* Inline Step Error Alert (RR-04) */}
+              {stepError?.tab === "tenant" && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0 text-rose-600" />
+                  <span>{stepError.text}</span>
+                </div>
+              )}
+
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
                 <button
                   type="button"
@@ -10917,7 +11163,7 @@ export default function PropertyHierarchyModal({
                     <div className="bg-white p-2.5 rounded-xl border border-teal-200">
                       <span className="text-[10px] font-bold text-slate-500 block uppercase">Added Property Area</span>
                       <span className="text-sm font-black text-slate-900 font-mono">
-                        {effectivePortfolioSqft.toLocaleString()} Sq.Ft
+                        {effectivePortfolioSqft.toLocaleString("en-IN")} Sq.Ft
                       </span>
                     </div>
                     <div className="bg-white p-2.5 rounded-xl border border-teal-200">
@@ -10944,7 +11190,7 @@ export default function PropertyHierarchyModal({
                       </span>
                     </div>
                     <p className="text-[10px] text-slate-500 pt-0.5">
-                      Calculation: {effectivePortfolioSqft.toLocaleString()} Sq.Ft × ₹1.00/sq.ft × {subscribeBillingMonths} month{subscribeBillingMonths > 1 ? "s" : ""} {discountPct > 0 ? `(${discountPct}% discount applied)` : ""}
+                      Calculation: {effectivePortfolioSqft.toLocaleString("en-IN")} Sq.Ft × ₹1.00/sq.ft × {subscribeBillingMonths} month{subscribeBillingMonths > 1 ? "s" : ""} {discountPct > 0 ? `(${discountPct}% discount applied)` : ""}
                     </p>
                   </div>
                 </div>
@@ -10956,7 +11202,7 @@ export default function PropertyHierarchyModal({
                       Choose Subscription Capacity (Sq.Ft) *
                     </label>
                     <span className="text-[10px] font-bold text-teal-700">
-                      Min: {effectivePortfolioSqft.toLocaleString()} Sq.Ft
+                      Min: {effectivePortfolioSqft.toLocaleString("en-IN")} Sq.Ft
                     </span>
                   </div>
 
@@ -10972,7 +11218,7 @@ export default function PropertyHierarchyModal({
                           ? "border-rose-400 bg-rose-50 text-rose-900 focus:border-rose-600"
                           : "border-slate-300 focus:border-[#0F8B7D] text-slate-900"
                       }`}
-                      placeholder={`Min ${effectivePortfolioSqft.toLocaleString()}`}
+                      placeholder={`Min ${effectivePortfolioSqft.toLocaleString("en-IN")}`}
                     />
                     <span className="absolute right-3 top-2.5 font-bold text-slate-400 text-xs">
                       Sq.Ft
@@ -11108,7 +11354,7 @@ export default function PropertyHierarchyModal({
                         setIsOwnerSubscribed(true);
                         setSubscribedCapacity(currentChosenSqft);
                         setSubscriptionGateModalOpen(false);
-                        showToast(`✓ Subscribed successfully! Paid ₹${chosenCyclePayable.toLocaleString("en-IN")} (Min ₹${minCyclePayable.toLocaleString("en-IN")} on ${effectivePortfolioSqft.toLocaleString()} Sq.Ft). Pro features unlocked.`);
+                        showToast(`✓ Subscribed successfully! Paid ₹${chosenCyclePayable.toLocaleString("en-IN")} (Min ₹${minCyclePayable.toLocaleString("en-IN")} on ${effectivePortfolioSqft.toLocaleString("en-IN")} Sq.Ft). Pro features unlocked.`);
                       } catch {
                         showToast("Subscription activation encountered an issue", "error");
                       } finally {
@@ -11118,7 +11364,7 @@ export default function PropertyHierarchyModal({
                     className="w-full sm:flex-1 py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-black uppercase tracking-wider transition shadow cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
                   >
                     {subscribeLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={14} />}
-                    <span>Pay Minimum ₹{chosenCyclePayable.toLocaleString("en-IN")} ({currentChosenSqft.toLocaleString()} Sq.Ft) →</span>
+                    <span>Pay Minimum ₹{chosenCyclePayable.toLocaleString("en-IN")} ({currentChosenSqft.toLocaleString("en-IN")} Sq.Ft) →</span>
                   </button>
                 </div>
 

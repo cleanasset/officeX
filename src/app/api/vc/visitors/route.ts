@@ -586,7 +586,19 @@ export async function POST(req: NextRequest) {
       visitorId = newVisitor[0].id;
     }
 
+    const resolvedHostUserId =
+      hostUserId || (isVisitorHostScopedRole(auth.role) ? auth.userId : null);
+    const resolvedHostEmail =
+      hostEmail || (isVisitorHostScopedRole(auth.role) ? auth.userEmail : null);
+    const createdByHostSelf =
+      !isWalkIn &&
+      auth.role !== "receptionist" &&
+      auth.role !== "security_manager" &&
+      (!resolvedHostEmail ||
+        resolvedHostEmail.trim().toLowerCase() === String(auth.userEmail || "").trim().toLowerCase());
+
     // 7. Determine Approval Routing (BR-V02 / BR-V03 / V-019 / VC-15)
+    // Hosts/Owners inviting guests for themselves are auto-approved unless watchlisted or explicitly flagged.
     let initialApproval = "auto_approved";
     if (isWatchlisted || requiresApproval) {
       initialApproval = "pending";
@@ -602,14 +614,9 @@ export async function POST(req: NextRequest) {
       initialApproval = "auto_approved";
     } else if (isWalkIn && settings.approvalRules.require_host_approval_walkin) {
       initialApproval = "pending";
-    } else if (!isWalkIn && settings.approvalRules.require_host_approval_prereg) {
+    } else if (!isWalkIn && !createdByHostSelf && settings.approvalRules.require_host_approval_prereg) {
       initialApproval = "pending";
     }
-
-    const resolvedHostUserId =
-      hostUserId || (isVisitorHostScopedRole(auth.role) ? auth.userId : null);
-    const resolvedHostEmail =
-      hostEmail || (isVisitorHostScopedRole(auth.role) ? auth.userEmail : null);
 
     // Build occurrence windows (single visit or recurring series V-024)
     const durationMs = endDate.getTime() - startDate.getTime();
@@ -653,7 +660,7 @@ export async function POST(req: NextRequest) {
         .randomBytes(2)
         .toString("hex")
         .toUpperCase()}`;
-      const qrToken = `OXPASS:${visitorId}:${passNumber}:${Date.now()}:${idx}`;
+      const qrToken = `OXP-${crypto.randomBytes(18).toString("base64url")}`;
 
       const newVisit = await db
         .insert(vcVisits)

@@ -600,9 +600,7 @@ function SidebarInner() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const storedRoleRaw =
-      getAuthCookie("officex_role_key") ||
-      localStorage.getItem("officex_role_key") ||
-      sessionStorage.getItem("officex_role_key") ||
+      normalizedSelectedRole ||
       localStorage.getItem("officex_active_portal") ||
       "";
     const storedNormalized = normalizeRoleKey(storedRoleRaw);
@@ -611,32 +609,22 @@ function SidebarInner() {
     if (pathname.startsWith("/dashboard/pm")) {
       setSelectedRole("property_manager");
       localStorage.setItem("officex_active_portal", "property_manager");
-      localStorage.setItem("officex_role_key", "property_manager");
-      setAuthCookie("officex_role_key", "property_manager", 604800);
       setIsRoleResolved(true);
     } else if (pathname.startsWith("/dashboard/fm") || pathname.startsWith("/ops")) {
       setSelectedRole("facility_manager");
       localStorage.setItem("officex_active_portal", "facility_manager");
-      localStorage.setItem("officex_role_key", "facility_manager");
-      setAuthCookie("officex_role_key", "facility_manager", 604800);
       setIsRoleResolved(true);
     } else if (pathname.startsWith("/dashboard/leasing") && (!hasLockedDelegatedRole || storedNormalized === "leasing_manager")) {
       setSelectedRole("leasing_manager");
       localStorage.setItem("officex_active_portal", "leasing_manager");
-      localStorage.setItem("officex_role_key", "leasing_manager");
-      setAuthCookie("officex_role_key", "leasing_manager", 604800);
       setIsRoleResolved(true);
     } else if (pathname.startsWith("/dashboard/finance") && (!hasLockedDelegatedRole || storedNormalized === "finance_manager")) {
       setSelectedRole("finance_manager");
       localStorage.setItem("officex_active_portal", "finance_manager");
-      localStorage.setItem("officex_role_key", "finance_manager");
-      setAuthCookie("officex_role_key", "finance_manager", 604800);
       setIsRoleResolved(true);
     } else if (pathname.startsWith("/dashboard/owner") && !hasLockedDelegatedRole) {
       setSelectedRole("owner");
       localStorage.setItem("officex_active_portal", "owner");
-      localStorage.setItem("officex_role_key", "owner");
-      setAuthCookie("officex_role_key", "owner", 604800);
       setIsRoleResolved(true);
     } else if (hasLockedDelegatedRole) {
       setSelectedRole(storedNormalized);
@@ -676,11 +664,10 @@ function SidebarInner() {
             const serverRoleKey = normalizeRoleKey(rawDbRole);
             if (isRestrictedDelegatedRole(serverRoleKey) && serverRoleKey !== "tenant") {
               setSelectedRole(serverRoleKey);
-              localStorage.setItem("officex_role_key", serverRoleKey);
-              sessionStorage.setItem("officex_role_key", serverRoleKey);
               localStorage.setItem("officex_active_portal", serverRoleKey);
-              setAuthCookie("officex_role_key", serverRoleKey, 604800);
               window.dispatchEvent(new CustomEvent("officex-role-change", { detail: { roleKey: serverRoleKey } }));
+            } else if (serverRoleKey === "super_admin" && d?.user?.isAdmin) {
+              setIsSubscribed(true);
             }
           }
         })
@@ -690,29 +677,15 @@ function SidebarInner() {
       const storedEmail = localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email");
       if (storedEmail) setUserEmail(storedEmail);
 
-      const storedRoleKey =
-        getAuthCookie("officex_role_key") ||
-        localStorage.getItem("officex_role_key") ||
-        sessionStorage.getItem("officex_role_key");
-      const rawRole = (storedRoleKey === "properties" || !storedRoleKey) ? "owner" : normalizeRoleKey(storedRoleKey);
-      const normalizedRole =
-        rawRole === "tenant" && !pathname.startsWith("/portal") && !pathname.startsWith("/tenant")
+      const saved = localStorage.getItem("officex_active_portal");
+      const rawSaved = (saved === "properties" || !saved) ? "owner" : normalizeRoleKey(saved);
+      const normalizedSaved =
+        rawSaved === "tenant" && !pathname.startsWith("/portal") && !pathname.startsWith("/tenant")
           ? "owner"
-          : rawRole;
-      if (normalizedRole && (roleHomes[normalizedRole] || roleSpecificMenus[normalizedRole])) {
-        setSelectedRole(normalizedRole);
+          : rawSaved;
+      if (normalizedSaved && (roleHomes[normalizedSaved] || roleSpecificMenus[normalizedSaved])) {
+        setSelectedRole(normalizedSaved);
         setIsRoleResolved(true);
-      } else {
-        const saved = localStorage.getItem("officex_active_portal");
-        const rawSaved = (saved === "properties" || !saved) ? "owner" : normalizeRoleKey(saved);
-        const normalizedSaved =
-          rawSaved === "tenant" && !pathname.startsWith("/portal") && !pathname.startsWith("/tenant")
-            ? "owner"
-            : rawSaved;
-        if (normalizedSaved && (roleHomes[normalizedSaved] || roleSpecificMenus[normalizedSaved])) {
-          setSelectedRole(normalizedSaved);
-          setIsRoleResolved(true);
-        }
       }
 
       // Load dynamic org identity from onboarding
@@ -726,9 +699,7 @@ function SidebarInner() {
       const userEmail = (localStorage.getItem("officex_user_email") || "").toLowerCase().trim();
       const isAdmin =
         userEmail === "admin@gmail.com" ||
-        userEmail === "medistationlifecare@gmail.com" ||
-        localStorage.getItem("officex_admin") === "1" ||
-        localStorage.getItem("officex_role") === "super_admin";
+        userEmail === "medistationlifecare@gmail.com";
 
       if (isAdmin) {
         setIsSubscribed(true);
@@ -819,10 +790,7 @@ function SidebarInner() {
     setIsOpen(false);
     const storedRoleRaw =
       typeof window !== "undefined"
-        ? getAuthCookie("officex_role_key") ||
-          localStorage.getItem("officex_role_key") ||
-          sessionStorage.getItem("officex_role_key") ||
-          ""
+        ? localStorage.getItem("officex_active_portal") || ""
         : "";
     const lockedDelegated = Boolean(storedRoleRaw) && isRestrictedDelegatedRole(normalizeRoleKey(storedRoleRaw));
     if (matchedFromPath && (!lockedDelegated || matchedFromPath !== "owner")) {

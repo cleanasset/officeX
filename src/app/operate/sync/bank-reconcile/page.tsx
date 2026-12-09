@@ -187,7 +187,7 @@ export default function BankReconcilerPage() {
                         </td>
                         <td className="py-3 px-3 font-mono text-slate-700 font-bold">{t.utr_number}</td>
                         <td className="py-3 px-3 text-right font-bold text-emerald-700 text-sm">
-                          ₹{t.credit_amount.toLocaleString()}
+                          ₹{t.credit_amount.toLocaleString("en-IN")}
                         </td>
                         <td className="py-3 px-3 font-mono font-bold text-[#0D7B6C]">{t.matched_invoice}</td>
                         <td className="py-3 px-3 font-medium text-slate-800">{t.occupant_name}</td>

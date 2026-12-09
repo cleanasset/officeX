@@ -229,7 +229,7 @@ export default function HeadLeasesPage() {
               <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm">
                 <div className="text-[11px] font-semibold text-slate-500 uppercase">RevPAD (D-29)</div>
                 <div className="text-lg font-bold text-[#0D7B6C] mt-1">
-                  ₹{data.kpis.revpad_inr.toLocaleString()}
+                  ₹{data.kpis.revpad_inr.toLocaleString("en-IN")}
                 </div>
                 <div className="text-[10px] text-slate-400 mt-0.5">Per available seat</div>
               </div>
@@ -275,7 +275,7 @@ export default function HeadLeasesPage() {
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
                 <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
                   <span className="text-slate-500 block">Demised Floorplate:</span>
-                  <span className="font-bold text-slate-900 text-sm mt-0.5 block">{data.centre.head_lease_area_sqft.toLocaleString()} sq ft</span>
+                  <span className="font-bold text-slate-900 text-sm mt-0.5 block">{data.centre.head_lease_area_sqft.toLocaleString("en-IN")} sq ft</span>
                   <span className="text-[10px] text-slate-400">₹{data.centre.rent_rate_psf} rent + ₹{data.centre.cam_rate_psf} CAM psf</span>
                 </div>
 
@@ -330,7 +330,7 @@ export default function HeadLeasesPage() {
                           <td className="py-3 px-3 font-semibold text-slate-900">{p.obligation}</td>
                           <td className="py-3 px-3 text-slate-600">{p.payee}</td>
                           <td className="py-3 px-3 text-slate-600">{p.due_date}</td>
-                          <td className="py-3 px-3 text-right font-bold text-slate-900">₹{p.amount.toLocaleString()}</td>
+                          <td className="py-3 px-3 text-right font-bold text-slate-900">₹{p.amount.toLocaleString("en-IN")}</td>
                           <td className="py-3 px-3">
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
                               isPaid ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
@@ -388,24 +388,24 @@ export default function HeadLeasesPage() {
                 </div>
                 <div className="py-3 flex justify-between bg-slate-50/80 px-2 rounded font-bold">
                   <span className="text-slate-900">Total Member Revenue</span>
-                  <span className="text-slate-900">₹{data.kpis.total_member_revenue.toLocaleString()}</span>
+                  <span className="text-slate-900">₹{data.kpis.total_member_revenue.toLocaleString("en-IN")}</span>
                 </div>
                 <div className="py-2.5 flex justify-between text-red-600">
                   <span className="font-medium">Head-lease rent payable to master landlord</span>
-                  <span className="font-semibold">-₹{data.kpis.head_lease_rent.toLocaleString()}</span>
+                  <span className="font-semibold">-₹{data.kpis.head_lease_rent.toLocaleString("en-IN")}</span>
                 </div>
                 <div className="py-2.5 flex justify-between text-red-600">
                   <span className="font-medium">CAM payable to landlord (18,000 sq ft × ₹15)</span>
-                  <span className="font-semibold">-₹{data.kpis.cam_payable.toLocaleString()}</span>
+                  <span className="font-semibold">-₹{data.kpis.cam_payable.toLocaleString("en-IN")}</span>
                 </div>
                 <div className="py-2.5 flex justify-between text-red-600">
                   <span className="font-medium">Centre opex (staff, utilities, housekeeping, WiFi)</span>
-                  <span className="font-semibold">-₹{data.kpis.centre_opex.toLocaleString()}</span>
+                  <span className="font-semibold">-₹{data.kpis.centre_opex.toLocaleString("en-IN")}</span>
                 </div>
                 <div className="py-3.5 flex justify-between bg-emerald-50 px-3 rounded-lg border border-emerald-200 font-extrabold text-sm text-emerald-950">
                   <span>Centre Contribution</span>
                   <span className="text-[#0D7B6C]">
-                    ₹{data.kpis.centre_contribution.toLocaleString()} ({data.kpis.contribution_margin_pct}% margin)
+                    ₹{data.kpis.centre_contribution.toLocaleString("en-IN")} ({data.kpis.contribution_margin_pct}% margin)
                   </span>
                 </div>
               </div>
@@ -435,8 +435,8 @@ export default function HeadLeasesPage() {
                         <td className="py-2.5 px-3 text-slate-500 text-[11px]">{m.billing_basis}</td>
                         <td className="py-2.5 px-3 text-center font-medium">{m.contracted_seats ?? "—"}</td>
                         <td className="py-2.5 px-3 text-center font-bold text-slate-900">{m.occupied_seats}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-700">₹{m.rate_per_seat.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-[#0D7B6C]">₹{m.monthly_amount.toLocaleString()}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-700">₹{m.rate_per_seat.toLocaleString("en-IN")}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-[#0D7B6C]">₹{m.monthly_amount.toLocaleString("en-IN")}</td>
                       </tr>
                     ))}
                   </tbody>

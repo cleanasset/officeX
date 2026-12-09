@@ -1514,11 +1514,11 @@ export default function RentRollOnboardingWizard({
                       <span>
                         {numFloors === 1 ? (
                           <>
-                            Generates <strong>{totalUnits} leasable unit{totalUnits > 1 ? "s" : ""}</strong> on <strong>Ground Floor Only</strong> {avgSqft > 0 ? `(~${avgSqft.toLocaleString()} sq ft each)` : ""} ready for contract mapping.
+                            Generates <strong>{totalUnits} leasable unit{totalUnits > 1 ? "s" : ""}</strong> on <strong>Ground Floor Only</strong> {avgSqft > 0 ? `(~${avgSqft.toLocaleString("en-IN")} sq ft each)` : ""} ready for contract mapping.
                           </>
                         ) : (
                           <>
-                            Generates <strong>{totalUnits} leasable units</strong> across {numFloors} floors (<strong>Ground Floor + {numFloors - 1} Upper Floor{numFloors - 1 > 1 ? "s" : ""}</strong>) {avgSqft > 0 ? `(~${avgSqft.toLocaleString()} sq ft each)` : ""} ready for contract mapping.
+                            Generates <strong>{totalUnits} leasable units</strong> across {numFloors} floors (<strong>Ground Floor + {numFloors - 1} Upper Floor{numFloors - 1 > 1 ? "s" : ""}</strong>) {avgSqft > 0 ? `(~${avgSqft.toLocaleString("en-IN")} sq ft each)` : ""} ready for contract mapping.
                           </>
                         )}
                       </span>

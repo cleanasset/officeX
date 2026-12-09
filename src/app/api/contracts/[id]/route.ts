@@ -17,10 +17,6 @@ import {
 import { validateDepositBounds } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
-import {
-  createTenantInviteToken,
-  isOwnerSubscriptionActiveServer,
-} from "@/lib/rent-roll/invite-token";
 import { verifyApiAuth } from "@/lib/api-auth-guard";
 import { applyContractAmendmentWithRecalculation } from "@/lib/rent-roll/contract-recalculation";
 import { eq, and, sql, inArray } from "drizzle-orm";
@@ -221,17 +217,11 @@ export async function GET(
       primary_contact_phone: propMeta.contact_phone || null,
     } : null;
 
-    const ownerSubActive = auth.isSuperAdmin || (await isOwnerSubscriptionActiveServer(req));
-    const inviteToken = existing.occupant?.id
-      ? createTenantInviteToken(existing.occupant.id, ownerSubActive)
-      : null;
-
     return NextResponse.json({
       success: true,
       data: {
         ...existing.contract,
-        invite_token: inviteToken,
-        occupant: structuredOccupant ? { ...structuredOccupant, invite_token: inviteToken } : null,
+        occupant: structuredOccupant,
         space: existing.space,
         building: existing.building,
         property: structuredProperty,

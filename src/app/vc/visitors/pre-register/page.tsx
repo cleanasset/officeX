@@ -644,7 +644,7 @@ export default function VisitorPreRegistrationPage() {
                   onChange={(e) => setRequiresApproval(e.target.checked)}
                   className="w-4 h-4 accent-[#0D7B6C] rounded"
                 />
-                <span>Require Host Approval before check-in</span>
+                <span>Hold for Host Approval before check-in (for invites created on behalf of another host)</span>
               </label>
               <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                 <input
@@ -684,9 +684,9 @@ export default function VisitorPreRegistrationPage() {
           </div>
 
           <div className="space-y-1">
-            <h2 className="text-2xl font-black text-slate-900">Digital Pass Issued in Live Database!</h2>
+            <h2 className="text-2xl font-black text-slate-900">Digital Visitor Pass Issued</h2>
             <p className="text-xs text-slate-500">
-              Pass record saved. Pass reference ready for turnstile verification.
+              Pass saved and ready for reception or speed-gate verification.
             </p>
           </div>
 
@@ -783,7 +783,7 @@ export default function VisitorPreRegistrationPage() {
               href={`/vc/visitors/check-in?pass=${encodeURIComponent(createdPass.passNumber)}`}
               className="px-4 py-2 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-bold flex items-center gap-2 shadow-lg"
             >
-              <span>Test Guard Check-In Now</span>
+              <span>Check In At Reception</span>
               <ArrowRight className="w-4 h-4" />
             </Link>
 

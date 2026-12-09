@@ -57,11 +57,31 @@ export default function ContractDetailDrawer({
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedPortal, setCopiedPortal] = useState(false);
+  const [onDemandInviteToken, setOnDemandInviteToken] = useState<string | null>(null);
   const [agreementEditorOpen, setAgreementEditorOpen] = useState(false);
 
-  const getTenantSharableLink = () => {
+  const ensureOnDemandInviteToken = async (): Promise<string | null> => {
+    if (onDemandInviteToken) return onDemandInviteToken;
+    const occId = data?.occupant?.id || data?.occupant_id;
+    if (!occId) return null;
+    try {
+      const res = await fetch("/api/rent-roll/tenants/invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ tenant_id: occId }),
+      });
+      const json = await res.json();
+      if (res.ok && json.invite_token) {
+        setOnDemandInviteToken(json.invite_token);
+        return json.invite_token;
+      }
+    } catch {}
+    return null;
+  };
+
+  const getTenantSharableLink = (explicitToken?: string | null) => {
     const origin = typeof window !== "undefined" && window.location.origin ? window.location.origin : "";
-    const serverInviteToken = data?.invite_token || data?.occupant?.invite_token;
+    const serverInviteToken = explicitToken || onDemandInviteToken || data?.invite_token || data?.occupant?.invite_token;
     if (serverInviteToken) {
       return `${origin}/invite?token=${encodeURIComponent(serverInviteToken)}`;
     }
@@ -103,8 +123,8 @@ export default function ContractDetailDrawer({
     return clean;
   };
 
-  const getTenantWhatsAppUrl = () => {
-    const link = getTenantSharableLink();
+  const getTenantWhatsAppUrl = (explicitToken?: string | null) => {
+    const link = getTenantSharableLink(explicitToken);
     const name = data?.occupant?.occupant_name || data?.occupant?.trade_name || "Tenant";
     const prop = data?.property?.property_name || data?.property_name || (typeof window !== "undefined" ? localStorage.getItem("officex_active_property") || "" : "");
     const phone = formatPhoneForWhatsApp(data?.occupant?.phone || data?.occupant?.mobile);
@@ -112,8 +132,8 @@ export default function ContractDetailDrawer({
     return `https://api.whatsapp.com/send?${phone ? `phone=${phone}&` : ""}text=${encodeURIComponent(message)}`;
   };
 
-  const getTenantMailtoUrl = () => {
-    const link = getTenantSharableLink();
+  const getTenantMailtoUrl = (explicitToken?: string | null) => {
+    const link = getTenantSharableLink(explicitToken);
     const name = data?.occupant?.occupant_name || data?.occupant?.trade_name || "Tenant";
     const prop = data?.property?.property_name || data?.property_name || (typeof window !== "undefined" ? localStorage.getItem("officex_active_property") || "" : "");
     const email = data?.occupant?.billing_email || data?.occupant?.email || "";
@@ -122,12 +142,23 @@ export default function ContractDetailDrawer({
     return `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   };
 
-  const handleCopyTenantPortalLink = () => {
-    const link = getTenantSharableLink();
+  const handleCopyTenantPortalLink = async () => {
+    const tok = await ensureOnDemandInviteToken();
+    const link = getTenantSharableLink(tok);
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard.writeText(link);
       setCopiedPortal(true);
       setTimeout(() => setCopiedPortal(false), 2500);
+    }
+  };
+
+  const handleShareChannel = async (channel: "whatsapp" | "email", e: React.MouseEvent) => {
+    e.preventDefault();
+    const tok = await ensureOnDemandInviteToken();
+    const url = channel === "whatsapp" ? getTenantWhatsAppUrl(tok) : getTenantMailtoUrl(tok);
+    if (typeof window !== "undefined") {
+      if (channel === "whatsapp") window.open(url, "_blank", "noopener,noreferrer");
+      else window.location.href = url;
     }
   };
 
@@ -585,6 +616,7 @@ export default function ContractDetailDrawer({
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <a
                         href={getTenantWhatsAppUrl()}
+                        onClick={(e) => void handleShareChannel("whatsapp", e)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex-1 min-w-[90px] flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition cursor-pointer shadow-2xs"
@@ -595,6 +627,7 @@ export default function ContractDetailDrawer({
                       </a>
                       <a
                         href={getTenantMailtoUrl()}
+                        onClick={(e) => void handleShareChannel("email", e)}
                         className="flex-1 min-w-[90px] flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition cursor-pointer shadow-2xs"
                         title="Send portal invitation via Email"
                       >

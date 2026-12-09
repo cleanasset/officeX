@@ -156,7 +156,7 @@ export default function MeterReadingsModal({ isOpen, onClose, onSuccess }: Meter
           </div>
           <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs">
             <span className="text-[11px] text-slate-500 block">Total Consumption</span>
-            <span className="text-base font-black text-teal-700 mt-0.5 block">{totalKwh.toLocaleString()} kWh</span>
+            <span className="text-base font-black text-teal-700 mt-0.5 block">{totalKwh.toLocaleString("en-IN")} kWh</span>
           </div>
           <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs">
             <span className="text-[11px] text-slate-500 block">DISCOM Tariff Rate</span>
@@ -200,7 +200,7 @@ export default function MeterReadingsModal({ isOpen, onClose, onSuccess }: Meter
                       <td className="py-2 px-3 font-mono text-[11px] font-bold text-slate-900">{r.meterNumber}</td>
                       <td className="py-2 px-3 font-medium text-slate-800">{r.spaceName}</td>
                       <td className="py-2 px-3 font-medium text-slate-600 truncate max-w-[180px]">{r.occupantName}</td>
-                      <td className="py-2 px-3 text-right font-mono text-slate-500">{r.previousReading.toLocaleString()}</td>
+                      <td className="py-2 px-3 text-right font-mono text-slate-500">{r.previousReading.toLocaleString("en-IN")}</td>
                       <td className="py-2 px-3 text-right">
                         <input
                           type="number"
@@ -210,7 +210,7 @@ export default function MeterReadingsModal({ isOpen, onClose, onSuccess }: Meter
                         />
                       </td>
                       <td className="py-2 px-3 text-right font-mono font-bold text-teal-700">
-                        {r.consumptionKwh.toLocaleString()}
+                        {r.consumptionKwh.toLocaleString("en-IN")}
                       </td>
                       <td className="py-2 px-3 text-right font-mono text-slate-500">₹{r.tariffPerUnit.toFixed(2)}</td>
                       <td className="py-2 px-3 text-right font-mono font-black text-slate-900">

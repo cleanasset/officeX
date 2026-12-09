@@ -317,7 +317,7 @@ export default function RentRollProductPage() {
                       {visibleLeases.length} {visibleLeases.length === 1 ? "Tenant" : "Tenants"}
                     </span>
                     <span className="text-[10px] font-semibold text-slate-500">
-                      {totalArea.toLocaleString()} Sq.Ft.
+                      {totalArea.toLocaleString("en-IN")} Sq.Ft.
                     </span>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 col-span-2 sm:col-span-1">
@@ -335,7 +335,7 @@ export default function RentRollProductPage() {
                         <div>
                           <div className="font-extrabold text-slate-900 text-xs sm:text-sm">{row.occupant_name}</div>
                           <div className="text-[11px] text-slate-500 font-medium">
-                            {row.space_name} · <span className="text-slate-700 font-semibold">{row.area_sqft ? Number(row.area_sqft).toLocaleString() : 0} Sq.Ft.</span>
+                            {row.space_name} · <span className="text-slate-700 font-semibold">{row.area_sqft ? Number(row.area_sqft).toLocaleString("en-IN") : 0} Sq.Ft.</span>
                           </div>
                         </div>
                         <div className="flex sm:flex-col items-end justify-between sm:justify-center shrink-0">

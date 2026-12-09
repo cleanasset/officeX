@@ -140,12 +140,7 @@ export default function MobileBottomNav() {
 
   useEffect(() => {
     try {
-      const rawRole =
-        getAuthCookie("officex_role_key") ||
-        localStorage.getItem("officex_role_key") ||
-        sessionStorage.getItem("officex_role_key") ||
-        localStorage.getItem("officex_active_portal") ||
-        "";
+      const rawRole = localStorage.getItem("officex_active_portal") || "";
       const rk = rawRole ? normalizeRoleKey(rawRole) : "";
       if (rk && isRestrictedDelegatedRole(rk) && roleBottomTabs[rk]) {
         setLockedDelegatedRole(rk);
@@ -156,11 +151,8 @@ export default function MobileBottomNav() {
 
       if (matched) {
         setSelectedPortal(matched);
-      } else {
-        const saved = localStorage.getItem("officex_active_portal");
-        if (saved && roleBottomTabs[saved]) {
-          setSelectedPortal(saved);
-        }
+      } else if (rawRole && roleBottomTabs[rawRole]) {
+        setSelectedPortal(rawRole);
       }
     } catch {
       // ignore

@@ -225,24 +225,15 @@ export async function proxy(request: NextRequest) {
   }
 
   // 5. Read server auth cookies & verify signed session token
+  // Role is locked strictly to the server-signed HMAC token (RR-23) — never trust unsigned client cookies
   const rawSessionToken = request.cookies.get('officex_session_token')?.value;
   const verifiedToken = await verifySessionCookieInProxy(rawSessionToken);
   const isAuth = Boolean(verifiedToken);
 
-  const cookieRoleRaw =
-    request.cookies.get('officex_role_key')?.value ||
-    request.cookies.get('officex_user_role')?.value ||
-    '';
   const signedRoleKey = verifiedToken
     ? (verifiedToken.isSuperAdmin ? 'super_admin' : normalizeRoleKey(verifiedToken.roleKey))
     : null;
-  const requestedCookieRole = cookieRoleRaw ? normalizeRoleKey(cookieRoleRaw) : '';
-  const safeCookieRole = requestedCookieRole === 'super_admin' ? 'owner' : requestedCookieRole;
-  const activeRoleKey = signedRoleKey
-    ? (isRestrictedDelegatedRole(signedRoleKey) || verifiedToken?.isSuperAdmin
-        ? signedRoleKey
-        : (safeCookieRole || signedRoleKey))
-    : 'owner';
+  const activeRoleKey = signedRoleKey || 'owner';
 
   // 6. Admin pages: require auth + admin role
   if (pathname.startsWith('/admin') && pathname !== '/admin/login') {

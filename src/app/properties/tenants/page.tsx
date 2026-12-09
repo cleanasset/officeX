@@ -151,10 +151,31 @@ export default function TenantDirectoryPage() {
     return clean;
   };
 
-  const getTenantSharableLink = (t: any) => {
+  const [inviteTokenCache, setInviteTokenCache] = useState<Record<string, string>>({});
+
+  const fetchOnDemandInviteToken = async (tenantId: string): Promise<string | null> => {
+    if (!tenantId) return null;
+    if (inviteTokenCache[tenantId]) return inviteTokenCache[tenantId];
+    try {
+      const res = await fetch("/api/rent-roll/tenants/invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ tenant_id: tenantId }),
+      });
+      const json = await res.json();
+      if (res.ok && json.invite_token) {
+        setInviteTokenCache((prev) => ({ ...prev, [tenantId]: json.invite_token }));
+        return json.invite_token;
+      }
+    } catch {}
+    return null;
+  };
+
+  const getTenantSharableLink = (t: any, explicitToken?: string | null) => {
     const origin = typeof window !== "undefined" && window.location.origin ? window.location.origin : "";
-    if (t?.invite_token) {
-      return `${origin}/invite?token=${encodeURIComponent(t.invite_token)}`;
+    const cachedTok = explicitToken || t?.invite_token || (t?.id ? inviteTokenCache[t.id] : "");
+    if (cachedTok) {
+      return `${origin}/invite?token=${encodeURIComponent(cachedTok)}`;
     }
     const matchedProp = properties.find((p) => p.id === t?.property_id);
     const storedProp = typeof window !== "undefined" ? localStorage.getItem("officex_active_property") || localStorage.getItem("officex_company_name") || "" : "";
@@ -187,8 +208,8 @@ export default function TenantDirectoryPage() {
     return `${origin}/invite?${queryParts.join("&")}`;
   };
 
-  const getTenantWhatsAppUrl = (t: any) => {
-    const link = getTenantSharableLink(t);
+  const getTenantWhatsAppUrl = (t: any, explicitToken?: string | null) => {
+    const link = getTenantSharableLink(t, explicitToken);
     const name = t?.tenant_name || t?.occupant_name || "Tenant";
     const matchedProp = properties.find((p) => p.id === t?.property_id);
     const storedProp = typeof window !== "undefined" ? localStorage.getItem("officex_active_property") || localStorage.getItem("officex_company_name") || "" : "";
@@ -198,8 +219,8 @@ export default function TenantDirectoryPage() {
     return `https://api.whatsapp.com/send?${phone ? `phone=${phone}&` : ""}text=${encodeURIComponent(message)}`;
   };
 
-  const getTenantMailtoUrl = (t: any) => {
-    const link = getTenantSharableLink(t);
+  const getTenantMailtoUrl = (t: any, explicitToken?: string | null) => {
+    const link = getTenantSharableLink(t, explicitToken);
     const name = t?.tenant_name || t?.occupant_name || "Tenant";
     const matchedProp = properties.find((p) => p.id === t?.property_id);
     const storedProp = typeof window !== "undefined" ? localStorage.getItem("officex_active_property") || localStorage.getItem("officex_company_name") || "" : "";
@@ -209,13 +230,34 @@ export default function TenantDirectoryPage() {
     return `mailto:${t?.email || ""}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   };
 
-  const handleCopyTenantLink = (t: any, e?: React.MouseEvent) => {
+  const handleShareTenantAction = async (
+    t: any,
+    channel: "whatsapp" | "email",
+    e: React.MouseEvent
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isSubscribed) {
+      setSubscriptionGateModalOpen(true);
+      return;
+    }
+    const tok = await fetchOnDemandInviteToken(t?.id);
+    const targetUrl =
+      channel === "whatsapp" ? getTenantWhatsAppUrl(t, tok) : getTenantMailtoUrl(t, tok);
+    if (typeof window !== "undefined") {
+      if (channel === "whatsapp") window.open(targetUrl, "_blank", "noopener,noreferrer");
+      else window.location.href = targetUrl;
+    }
+  };
+
+  const handleCopyTenantLink = async (t: any, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     if (!isSubscribed) {
       setSubscriptionGateModalOpen(true);
       return;
     }
-    const link = getTenantSharableLink(t);
+    const tok = await fetchOnDemandInviteToken(t?.id);
+    const link = getTenantSharableLink(t, tok);
     if (!link) return;
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard.writeText(link);
@@ -580,6 +622,7 @@ export default function TenantDirectoryPage() {
                                 {/* WhatsApp Share Button */}
                                 <a
                                   href={getTenantWhatsAppUrl(t)}
+                                  onClick={(e) => void handleShareTenantAction(t, "whatsapp", e)}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer shadow-2xs whitespace-nowrap"
@@ -592,6 +635,7 @@ export default function TenantDirectoryPage() {
                                 {/* Email Share Button */}
                                 <a
                                   href={getTenantMailtoUrl(t)}
+                                  onClick={(e) => void handleShareTenantAction(t, "email", e)}
                                   className="px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer shadow-2xs whitespace-nowrap"
                                   title={`Send Tenant Portal invite email to ${t.email || t.tenant_name}`}
                                 >
@@ -739,6 +783,7 @@ export default function TenantDirectoryPage() {
                     <>
                       <a
                         href={getTenantWhatsAppUrl(selectedTenantDetails)}
+                        onClick={(e) => void handleShareTenantAction(selectedTenantDetails, "whatsapp", e)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
@@ -750,6 +795,7 @@ export default function TenantDirectoryPage() {
 
                       <a
                         href={getTenantMailtoUrl(selectedTenantDetails)}
+                        onClick={(e) => void handleShareTenantAction(selectedTenantDetails, "email", e)}
                         className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
                         title="Open email client with pre-filled invitation"
                       >

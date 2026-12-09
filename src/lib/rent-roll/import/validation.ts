@@ -78,7 +78,7 @@ export function validateImportRow(
     exceptions.push({
       field_name: "chargeable_area_sqft",
       flag_type: "warning",
-      flag_message: `Exceptionally large space area (${space.chargeable_area_sqft.toLocaleString()} sqft). Verify if this is an entire campus.`,
+      flag_message: `Exceptionally large space area (${space.chargeable_area_sqft.toLocaleString("en-IN")} sqft). Verify if this is an entire campus.`,
       expected_value: "< 100,000 sqft",
       actual_value: `${space.chargeable_area_sqft} sqft`,
     });

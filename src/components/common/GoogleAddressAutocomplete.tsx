@@ -150,6 +150,12 @@ export default function GoogleAddressAutocomplete({
     let resolvedCity = item.city || "";
     let resolvedState = item.state || "";
     let resolvedPin = item.pincode || "";
+    const isValidIndianPin = (pin?: string | null) =>
+      Boolean(pin && /^(1[1-9]|2[0-8]|3[0-46-9]|4\d|5[0-36-9]|6[0-47-9]|7\d|8[0-5])\d{4}$/.test(pin.trim()));
+
+    if (resolvedPin && !isValidIndianPin(resolvedPin) && (!item.country || /india/i.test(item.country))) {
+      resolvedPin = "";
+    }
 
     // 0. If item has a placeId (from Google Places API), fetch official coordinates & exact details
     if (item.placeId) {
@@ -163,7 +169,7 @@ export default function GoogleAddressAutocomplete({
             if (dr.longitude !== null && dr.longitude !== undefined) finalLng = dr.longitude;
             if (dr.city) resolvedCity = dr.city;
             if (dr.state) resolvedState = dr.state;
-            if (dr.pincode) resolvedPin = dr.pincode;
+            resolvedPin = dr.pincode && isValidIndianPin(dr.pincode) ? dr.pincode : "";
             if (dr.area && !item.area) item.area = dr.area;
             if (dr.fullAddress) {
               fAddress = dr.fullAddress;
@@ -176,7 +182,7 @@ export default function GoogleAddressAutocomplete({
       }
     }
 
-    // 1. If city or state is missing, query geocode endpoint
+    // 1. If city or state is missing, query geocode endpoint consistently for THIS place only
     if (!resolvedCity || !resolvedState) {
       if (finalLat && finalLng) {
         try {
@@ -187,7 +193,7 @@ export default function GoogleAddressAutocomplete({
             if (first) {
               if (!resolvedCity && first.city) resolvedCity = first.city;
               if (!resolvedState && first.state) resolvedState = first.state;
-              if (!resolvedPin && first.pincode) resolvedPin = first.pincode;
+              if (!resolvedPin && isValidIndianPin(first.pincode)) resolvedPin = first.pincode;
             }
           }
         } catch (_) {}
@@ -197,13 +203,17 @@ export default function GoogleAddressAutocomplete({
           const res = await fetch(`/api/geocode?q=${encodeURIComponent(queryTerm)}`);
           if (res.ok) {
             const d = await res.json();
-            const found = (d.results || []).find((r: any) => r.latitude && r.longitude) || d.results?.[0];
+            const normTarget = (item.buildingName || streetAddress || "").toLowerCase().trim();
+            const found = (d.results || []).find((r: any) => {
+              const rName = (r.buildingName || r.fullAddress || "").toLowerCase();
+              return normTarget && (rName.startsWith(normTarget) || rName.includes(normTarget));
+            });
             if (found) {
               if (finalLat === null) finalLat = found.latitude;
               if (finalLng === null) finalLng = found.longitude;
               if (!resolvedCity && found.city) resolvedCity = found.city;
               if (!resolvedState && found.state) resolvedState = found.state;
-              if (!resolvedPin && found.pincode) resolvedPin = found.pincode;
+              if (!resolvedPin && isValidIndianPin(found.pincode)) resolvedPin = found.pincode;
             }
           }
         } catch (_) {}
@@ -215,7 +225,8 @@ export default function GoogleAddressAutocomplete({
     const parsedLoc = parseLocationFromAddress(fullSearchStr);
     if (!resolvedCity && parsedLoc.city) resolvedCity = parsedLoc.city;
     if (!resolvedState && parsedLoc.state) resolvedState = parsedLoc.state;
-    if (!resolvedPin && parsedLoc.pincode) resolvedPin = parsedLoc.pincode;
+    if (!resolvedPin && isValidIndianPin(parsedLoc.pincode)) resolvedPin = parsedLoc.pincode || "";
+    if (resolvedPin && !isValidIndianPin(resolvedPin)) resolvedPin = "";
     const resolvedMicroMarket = item.area || parsedLoc.microMarket || bName || "";
 
     // 3. Canonically normalize State

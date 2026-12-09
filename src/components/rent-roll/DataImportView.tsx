@@ -865,8 +865,8 @@ export function DataImportView({ onClose }: { onClose?: () => void }) {
                           {r.occupant_action.toUpperCase()}
                         </span>
                       </td>
-                      <td className="py-2 px-3 text-slate-300">{r.area_sqft?.toLocaleString()}</td>
-                      <td className="py-2 px-3 font-mono text-emerald-400">₹{r.monthly_rent?.toLocaleString()}</td>
+                      <td className="py-2 px-3 text-slate-300">{r.area_sqft?.toLocaleString("en-IN")}</td>
+                      <td className="py-2 px-3 font-mono text-emerald-400">₹{r.monthly_rent?.toLocaleString("en-IN")}</td>
                     </tr>
                   ))}
                 </tbody>

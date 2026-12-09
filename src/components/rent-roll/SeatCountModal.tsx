@@ -208,7 +208,7 @@ export default function SeatCountModal({ isOpen, onClose, onSuccess }: SeatCount
                         />
                       </td>
                       <td className="py-2 px-3 text-right font-mono font-bold text-teal-700">{r.billableSeats}</td>
-                      <td className="py-2 px-3 text-right font-mono text-slate-600">₹{r.ratePerSeatMonthly.toLocaleString()}</td>
+                      <td className="py-2 px-3 text-right font-mono text-slate-600">₹{r.ratePerSeatMonthly.toLocaleString("en-IN")}</td>
                       <td className="py-2 px-3 text-right font-mono font-black text-slate-900">
                         ₹{r.monthlyBilledInr.toLocaleString("en-IN")}
                       </td>

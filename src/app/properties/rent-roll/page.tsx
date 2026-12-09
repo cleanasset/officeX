@@ -771,7 +771,7 @@ export default function RentRollRegisterPage() {
                   <Maximize2 className="w-4 h-4 text-slate-400" />
                 </div>
                 <p className="text-2xl font-black text-slate-900 mt-1 font-mono tracking-tight">
-                  {Number(registerData?.summary?.total_occupied_area_sqft || 0).toLocaleString()}{" "}
+                  {Number(registerData?.summary?.total_occupied_area_sqft || 0).toLocaleString("en-IN")}{" "}
                   <span className="text-xs font-normal text-slate-400">sqft</span>
                 </p>
                 <span className="text-[11px] text-teal-700 font-semibold block mt-1">
@@ -1152,7 +1152,7 @@ export default function RentRollRegisterPage() {
                             <div className="text-right">
                               <span className="text-[10px] text-slate-400 uppercase font-bold block">Area</span>
                               <span className="font-mono font-bold text-slate-700">
-                                {r.area_sqft ? Number(r.area_sqft).toLocaleString() : "—"} sqft
+                                {r.area_sqft ? Number(r.area_sqft).toLocaleString("en-IN") : "—"} sqft
                               </span>
                             </div>
                           </div>
@@ -1179,7 +1179,7 @@ export default function RentRollRegisterPage() {
                       </span>
                       <div className="flex items-center justify-between">
                         <span className="text-xs text-slate-300 font-medium">
-                          {visibleRows.reduce((sum: number, r: any) => sum + (r.area_sqft || 0), 0).toLocaleString()} sqft
+                          {visibleRows.reduce((sum: number, r: any) => sum + (r.area_sqft || 0), 0).toLocaleString("en-IN")} sqft
                         </span>
                         <span className="font-mono font-bold text-base text-white">
                           {isLeasing ? (
@@ -1379,7 +1379,7 @@ export default function RentRollRegisterPage() {
                               >
                                 <div className="flex items-center justify-end gap-6 font-mono text-xs pr-4 text-slate-700">
                                   <span>
-                                    Area: <strong className="text-slate-900">{propArea.toLocaleString()}</strong> sq ft
+                                    Area: <strong className="text-slate-900">{propArea.toLocaleString("en-IN")}</strong> sq ft
                                   </span>
                                   {!isLeasing && (
                                     <span>
@@ -1507,7 +1507,7 @@ export default function RentRollRegisterPage() {
                                   {/* 5. Area */}
                                   {visibleColumns.area && (
                                     <td className="p-3.5 text-right font-mono font-medium border-b border-r border-slate-200/80 min-w-[100px] tabular-nums">
-                                      {r.area_sqft ? Number(r.area_sqft).toLocaleString() : "—"}
+                                      {r.area_sqft ? Number(r.area_sqft).toLocaleString("en-IN") : "—"}
                                     </td>
                                   )}
 
@@ -1643,7 +1643,7 @@ export default function RentRollRegisterPage() {
                         <td className="p-4 text-right font-mono border-t-2 border-b border-r border-slate-200/80 min-w-[100px] tabular-nums">
                           {visibleRows
                             .reduce((sum: number, r: any) => sum + (r.area_sqft || 0), 0)
-                            .toLocaleString()}{" "}
+                            .toLocaleString("en-IN")}{" "}
                           sqft
                         </td>
                         {visibleColumns.rate && !isLeasing && <td className="p-4 border-t-2 border-b border-r border-slate-200/80 min-w-[110px]"></td>}
@@ -1708,7 +1708,7 @@ export default function RentRollRegisterPage() {
                   <div>
                     <span className="text-[10px] text-slate-400 font-bold uppercase block">Chargeable Area</span>
                     <span className="font-mono font-bold text-slate-800 text-sm">
-                      {selectedVacantSpace.area_sqft?.toLocaleString()} sqft
+                      {selectedVacantSpace.area_sqft?.toLocaleString("en-IN")} sqft
                     </span>
                   </div>
                   <div>
@@ -1720,7 +1720,7 @@ export default function RentRollRegisterPage() {
                   <div>
                     <span className="text-[10px] text-slate-400 font-bold uppercase block">Carpet Area</span>
                     <span className="font-mono font-bold text-slate-800">
-                      {selectedVacantSpace.carpet_area_sqft?.toLocaleString()} sqft
+                      {selectedVacantSpace.carpet_area_sqft?.toLocaleString("en-IN")} sqft
                     </span>
                   </div>
                   <div>

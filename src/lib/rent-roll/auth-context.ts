@@ -122,12 +122,6 @@ export function getAuthContext(req: Request | NextRequest): RentRollAuthContext 
 
   // 2. Role Resolution — unauthenticated callers fail closed to "occupant" with isAuthenticated=false
   let role: SpecRoleKey = "occupant";
-  const roleCookieRaw = cookieHeader
-    .split(";")
-    .find((c) => c.trim().startsWith("officex_role_key="))
-    ?.split("=")[1]
-    ?.trim();
-
   const isMasterAdmin = Boolean(
     authenticated &&
       userEmail &&
@@ -136,22 +130,9 @@ export function getAuthContext(req: Request | NextRequest): RentRollAuthContext 
   );
 
   if (authenticated && userEmail) {
+    // Role is locked to the server-signed session token (RR-23)
     const signedRoleKey = normalizeRoleKey(verified.roleKey || "owner");
-    if (isMasterAdmin) {
-      let decodedCookieRole: string | null = null;
-      if (roleCookieRaw) {
-        try {
-          decodedCookieRole = decodeURIComponent(roleCookieRaw);
-        } catch {
-          decodedCookieRole = roleCookieRaw;
-        }
-      }
-      role = normalizeRoleKey(decodedCookieRole || signedRoleKey);
-    } else if (isRestrictedDelegatedRole(signedRoleKey)) {
-      role = signedRoleKey;
-    } else {
-      role = signedRoleKey;
-    }
+    role = isMasterAdmin ? signedRoleKey : signedRoleKey;
   }
 
   // Client Account filter (only used to scope sub-accounts inside the caller's own authorized org)

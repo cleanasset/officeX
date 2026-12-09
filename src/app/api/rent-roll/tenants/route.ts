@@ -32,6 +32,9 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const query = searchParams.get("query");
     const propertyId = searchParams.get("property_id");
+    if (propertyId === "none") {
+      return NextResponse.json({ success: true, data: [] });
+    }
 
     const orgCondition = auth.isSuperAdmin
       ? sql`1=1`
@@ -250,8 +253,8 @@ export async function GET(req: Request) {
         }
       }
 
-      // If still unassigned but this org has registered properties, link to primary property
-      if (!associatedPropName && orgProperties.length > 0) {
+      // If still unassigned and NOT filtering for a specific property, link to primary property
+      if (!associatedPropName && (!propertyId || propertyId === "all") && orgProperties.length > 0) {
         associatedPropId = orgProperties[0].id;
         associatedPropName = orgProperties[0].name;
       }
@@ -378,7 +381,6 @@ export async function GET(req: Request) {
 
       const formattedTenant = {
         id: occ.id,
-        invite_token: createTenantInviteToken(occ.id, ownerSubActive),
         tenant_name: occMeta.legal_name || occ.occupant_name,
         trade_name: occMeta.trade_name || occ.occupant_name,
         occupant_code: occ.occupant_code,

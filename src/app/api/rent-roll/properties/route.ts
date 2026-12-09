@@ -589,6 +589,7 @@ export async function POST(req: Request) {
     const isCampusOrMulti = Boolean(
       body.has_multiple_buildings ||
       body.hasMultipleBuildings ||
+      (Number(body.buildings_count) || 1) > 1 ||
       (Array.isArray(body.towers) && body.towers.length > 0) ||
       (Array.isArray(body.towersBreakdown) && body.towersBreakdown.length > 0) ||
       body.skip_auto_building

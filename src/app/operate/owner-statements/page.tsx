@@ -354,7 +354,7 @@ export default function OwnerStatementsPage() {
                     <span className="font-semibold text-slate-800">1. Gross Rent & CAM Billed in Period</span>
                     <p className="text-xs text-slate-500">Total tax invoices issued across portfolio spaces</p>
                   </div>
-                  <span className="font-bold text-slate-900">₹{data.financials.gross_billed.toLocaleString()}</span>
+                  <span className="font-bold text-slate-900">₹{data.financials.gross_billed.toLocaleString("en-IN")}</span>
                 </div>
 
                 <div className="px-6 py-3.5 flex justify-between items-center hover:bg-slate-50">
@@ -362,7 +362,7 @@ export default function OwnerStatementsPage() {
                     <span className="font-semibold text-slate-800">2. Total Collections Received</span>
                     <p className="text-xs text-slate-500">Occupant settlements cleared in bank account</p>
                   </div>
-                  <span className="font-bold text-emerald-700">₹{data.financials.total_collected.toLocaleString()}</span>
+                  <span className="font-bold text-emerald-700">₹{data.financials.total_collected.toLocaleString("en-IN")}</span>
                 </div>
 
                 <div className="px-6 py-3.5 flex justify-between items-center hover:bg-slate-50">
@@ -370,7 +370,7 @@ export default function OwnerStatementsPage() {
                     <span className="font-semibold text-slate-800">3. Arrears Carried Forward</span>
                     <p className="text-xs text-slate-500">Uncollected dues carried into 30-day bucket</p>
                   </div>
-                  <span className="font-bold text-amber-700">₹{data.financials.arrears_carried_forward.toLocaleString()}</span>
+                  <span className="font-bold text-amber-700">₹{data.financials.arrears_carried_forward.toLocaleString("en-IN")}</span>
                 </div>
 
                 <div className="px-6 py-3.5 flex justify-between items-center hover:bg-slate-50 bg-red-50/20">
@@ -378,7 +378,7 @@ export default function OwnerStatementsPage() {
                     <span className="font-semibold text-slate-800">4. Operator Management Fee</span>
                     <p className="text-xs text-slate-500">4.00% applied on collections</p>
                   </div>
-                  <span className="font-bold text-red-600">-₹{data.financials.operator_management_fee.toLocaleString()}</span>
+                  <span className="font-bold text-red-600">-₹{data.financials.operator_management_fee.toLocaleString("en-IN")}</span>
                 </div>
 
                 <div className="px-6 py-3.5 flex justify-between items-center hover:bg-slate-50 bg-red-50/20">
@@ -386,7 +386,7 @@ export default function OwnerStatementsPage() {
                     <span className="font-semibold text-slate-800">5. GST on Management Fee @ 18%</span>
                     <p className="text-xs text-slate-500">Invoiced separately by operator billing entity</p>
                   </div>
-                  <span className="font-bold text-red-600">-₹{data.financials.gst_on_management_fee.toLocaleString()}</span>
+                  <span className="font-bold text-red-600">-₹{data.financials.gst_on_management_fee.toLocaleString("en-IN")}</span>
                 </div>
 
                 <div className="px-6 py-3.5 flex justify-between items-center hover:bg-slate-50 bg-red-50/20">
@@ -394,7 +394,7 @@ export default function OwnerStatementsPage() {
                     <span className="font-semibold text-slate-800">6. Reimbursable Direct Expenses Paid on Owner's Behalf</span>
                     <p className="text-xs text-slate-500">Approved contractor PPM, security guarding & facility upkeep</p>
                   </div>
-                  <span className="font-bold text-red-600">-₹{data.financials.reimbursable_expenses.toLocaleString()}</span>
+                  <span className="font-bold text-red-600">-₹{data.financials.reimbursable_expenses.toLocaleString("en-IN")}</span>
                 </div>
 
                 {/* Final Net Remittance Row */}
@@ -409,7 +409,7 @@ export default function OwnerStatementsPage() {
                   </div>
                   <div className="text-right">
                     <div className="text-2xl font-black text-[#0D7B6C]">
-                      ₹{data.financials.net_remittance_to_owner.toLocaleString()}
+                      ₹{data.financials.net_remittance_to_owner.toLocaleString("en-IN")}
                     </div>
                     <span className="text-xs font-bold text-emerald-800">
                       UTR: {data.remittance.utr_number || "Pending Execution (10-Oct)"}
@@ -443,9 +443,9 @@ export default function OwnerStatementsPage() {
                         <td className="py-2.5 px-3 text-slate-500">{inv.date}</td>
                         <td className="py-2.5 px-3 font-medium text-slate-800">{inv.occupant}</td>
                         <td className="py-2.5 px-3 text-slate-500">{inv.space}</td>
-                        <td className="py-2.5 px-3 text-right font-semibold text-slate-900">₹{inv.gross.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-semibold text-emerald-700">₹{inv.collected.toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-semibold text-amber-700">₹{inv.balance.toLocaleString()}</td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-slate-900">₹{inv.gross.toLocaleString("en-IN")}</td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-emerald-700">₹{inv.collected.toLocaleString("en-IN")}</td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-amber-700">₹{inv.balance.toLocaleString("en-IN")}</td>
                         <td className="py-2.5 px-3 text-center">
                           <span className={`px-2 py-0.5 font-bold rounded-md uppercase text-[10px] ${
                             inv.status === "paid" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"

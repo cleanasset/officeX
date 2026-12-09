@@ -709,9 +709,10 @@ export function applyAuthenticatedSessionCookies(
     maxAge,
   });
 
+  // Lock role and admin cookies to server (HttpOnly) so client scripts cannot read or tamper with them (RR-23)
   response.cookies.set('officex_user_role', opts.userRole, {
     path: '/',
-    httpOnly: false,
+    httpOnly: true,
     secure: isProd,
     sameSite: 'lax',
     maxAge,
@@ -719,7 +720,7 @@ export function applyAuthenticatedSessionCookies(
 
   response.cookies.set('officex_role_key', opts.roleKey, {
     path: '/',
-    httpOnly: false,
+    httpOnly: true,
     secure: isProd,
     sameSite: 'lax',
     maxAge,
@@ -738,7 +739,7 @@ export function applyAuthenticatedSessionCookies(
   if (opts.isSuperAdmin) {
     response.cookies.set('officex_admin', '1', {
       path: '/',
-      httpOnly: false,
+      httpOnly: true,
       secure: isProd,
       sameSite: 'lax',
       maxAge,

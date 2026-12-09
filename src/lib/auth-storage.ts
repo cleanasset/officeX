@@ -188,21 +188,7 @@ export function isClientSuperAdminSync(): boolean {
       .trim();
 
     if (SUPER_ADMIN_EMAILS.has(email)) return true;
-
-    const roleLocal = (localStorage.getItem("officex_role") || "").toLowerCase().trim();
-    const roleCookie = getAuthCookie("officex_role").toLowerCase().trim();
-    const roleKeyCookie = getAuthCookie("officex_role_key").toLowerCase().trim();
-    const adminFlag =
-      localStorage.getItem("officex_admin") === "1" ||
-      sessionStorage.getItem("officex_admin") === "1" ||
-      getAuthCookie("officex_admin") === "1";
-
-    return Boolean(
-      adminFlag ||
-        roleLocal === "super_admin" ||
-        roleCookie === "super_admin" ||
-        roleKeyCookie === "super_admin"
-    );
+    return false;
   } catch {
     return false;
   }

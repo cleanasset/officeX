@@ -271,6 +271,16 @@ export default function SignInForm({
           });
           if (oauthRes.ok) {
             oauthSessionData = await oauthRes.json();
+            // Clear browser-accessible Supabase JWT right after exchanging for HttpOnly server session (RR-23)
+            await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+            try {
+              for (const store of [window.localStorage, window.sessionStorage]) {
+                for (let i = store.length - 1; i >= 0; i--) {
+                  const k = store.key(i);
+                  if (k && k.startsWith("sb-")) store.removeItem(k);
+                }
+              }
+            } catch {}
           }
         } catch {}
       }
@@ -497,12 +507,7 @@ export default function SignInForm({
 
       if (isSuperAdmin) {
         if (typeof window !== "undefined") {
-          localStorage.setItem("officex_admin", "1");
-          localStorage.setItem("officex_role", "super_admin");
           localStorage.setItem("officex_user_email", normInput);
-          sessionStorage.setItem("officex_admin", "1");
-          document.cookie = "officex_admin=1; path=/; max-age=604800; SameSite=Lax";
-          document.cookie = "officex_role=super_admin; path=/; max-age=604800; SameSite=Lax";
         }
         setStep("signed_in_success");
         setTimeout(() => {
@@ -665,12 +670,7 @@ export default function SignInForm({
 
       if (isSuperAdmin) {
         if (typeof window !== "undefined") {
-          localStorage.setItem("officex_admin", "1");
-          localStorage.setItem("officex_role", "super_admin");
           localStorage.setItem("officex_user_email", normInput);
-          sessionStorage.setItem("officex_admin", "1");
-          document.cookie = "officex_admin=1; path=/; max-age=604800; SameSite=Lax";
-          document.cookie = "officex_role=super_admin; path=/; max-age=604800; SameSite=Lax";
         }
         setStep("signed_in_success");
         setTimeout(() => {
@@ -770,12 +770,7 @@ export default function SignInForm({
 
       if (isSuperAdmin) {
         if (typeof window !== "undefined") {
-          localStorage.setItem("officex_admin", "1");
-          localStorage.setItem("officex_role", "super_admin");
           localStorage.setItem("officex_user_email", normInput);
-          sessionStorage.setItem("officex_admin", "1");
-          document.cookie = "officex_admin=1; path=/; max-age=604800; SameSite=Lax";
-          document.cookie = "officex_role=super_admin; path=/; max-age=604800; SameSite=Lax";
         }
         setStep("signed_in_success");
         setTimeout(() => {
@@ -842,10 +837,13 @@ export default function SignInForm({
 
     if (typeof window !== "undefined") {
       sessionStorage.setItem("officex_session_active", "1");
-      sessionStorage.setItem("officex_user_role", roleName);
-
       localStorage.setItem("officex_session_active", "1");
-      localStorage.setItem("officex_user_role", roleName);
+
+      // Purge any legacy browser-readable role or admin keys (RR-23)
+      for (const staleKey of ["officex_user_role", "officex_role_key", "officex_role", "officex_admin"]) {
+        localStorage.removeItem(staleKey);
+        sessionStorage.removeItem(staleKey);
+      }
 
       // Clear any stale delegated/cross-org override from previous sessions
       localStorage.removeItem("officex_org_id");
@@ -882,12 +880,7 @@ export default function SignInForm({
         localStorage.setItem("officex_phone_verified", "1");
       }
 
-      // Preserve 7-day cross-subdomain cookies set by server login routes
       setAuthCookie("officex_session_active", "1", 86400 * 7);
-      setAuthCookie("officex_user_role", roleName, 86400 * 7);
-      setAuthCookie("officex_role_key", verifiedRoleKey, 86400 * 7);
-      localStorage.setItem("officex_role_key", verifiedRoleKey);
-      sessionStorage.setItem("officex_role_key", verifiedRoleKey);
     }
 
     const normalizedEmail = (userEmailOrPhone || "").trim().toLowerCase();
@@ -1028,12 +1021,6 @@ export default function SignInForm({
 
     if (typeof window !== "undefined") {
       if (isPureTenant || (hasTenantAccess && explicitRedirect.startsWith("/portal"))) {
-        localStorage.setItem("officex_role_key", "tenant");
-        sessionStorage.setItem("officex_role_key", "tenant");
-        localStorage.setItem("officex_user_role", "Tenant Occupant");
-        sessionStorage.setItem("officex_user_role", "Tenant Occupant");
-        document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
-        document.cookie = `officex_user_role=${encodeURIComponent("Tenant Occupant")}; path=/; max-age=604800; SameSite=Lax`;
         if (tenantAccess?.primaryOccupant?.id) {
           localStorage.setItem("officex_tenant_occupant_id", tenantAccess.primaryOccupant.id);
           sessionStorage.setItem("officex_tenant_occupant_id", tenantAccess.primaryOccupant.id);
@@ -1047,9 +1034,7 @@ export default function SignInForm({
         localStorage.setItem("officex_tenant_occupant_id", tenantAccess.primaryOccupant.id);
         sessionStorage.setItem("officex_tenant_occupant_id", tenantAccess.primaryOccupant.id);
         document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(tenantAccess.primaryOccupant.id)}; path=/; max-age=604800; SameSite=Lax`;
-        localStorage.setItem("officex_role_key", dualRoleKey);
         localStorage.setItem("officex_active_portal", dualRoleKey);
-        document.cookie = `officex_role_key=${dualRoleKey}; path=/; max-age=604800; SameSite=Lax`;
       } else {
         // Non-tenant users must never carry stale tenant context
         localStorage.removeItem("officex_tenant_occupant_id");
@@ -1059,11 +1044,8 @@ export default function SignInForm({
         const effectiveStoredRoleKey = isStrictSuperAdmin
           ? "super_admin"
           : (verifiedRoleKey === "tenant" ? "owner" : verifiedRoleKey);
-        localStorage.setItem("officex_role_key", effectiveStoredRoleKey);
-        sessionStorage.setItem("officex_role_key", effectiveStoredRoleKey);
         localStorage.setItem("officex_active_portal", effectiveStoredRoleKey);
         sessionStorage.setItem("officex_active_portal", effectiveStoredRoleKey);
-        document.cookie = `officex_role_key=${effectiveStoredRoleKey}; path=/; max-age=604800; SameSite=Lax`;
       }
     }
 
@@ -1085,11 +1067,6 @@ export default function SignInForm({
           window.location.href = defaultRoleHome;
         }, 300);
         return;
-      }
-      if (explicitRedirect.startsWith("/portal") && hasTenantAccess && typeof window !== "undefined") {
-        localStorage.setItem("officex_role_key", "tenant");
-        sessionStorage.setItem("officex_role_key", "tenant");
-        document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
       }
       const explicitPathOnly = explicitRedirect.split("?")[0];
       let explicitDest = (explicitRedirect.startsWith("/admin") && !isStrictSuperAdmin)
@@ -1159,15 +1136,17 @@ export default function SignInForm({
     return;
   };
 
-  const handleSelectRole = (r: SpecRoleItem) => {
-    if (typeof window !== "undefined") {
-      sessionStorage.setItem("officex_user_role", r.label);
-      sessionStorage.setItem("officex_role_key", r.key);
-      localStorage.setItem("officex_user_role", r.label);
-      localStorage.setItem("officex_role_key", r.key);
-      document.cookie = `officex_user_role=${encodeURIComponent(r.label)}; path=/; max-age=86400; SameSite=Lax`;
-      document.cookie = `officex_role_key=${encodeURIComponent(r.key)}; path=/; max-age=86400; SameSite=Lax`;
-    }
+  const handleSelectRole = async (r: SpecRoleItem) => {
+    try {
+      await fetch("/api/session/context", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace_url: r.dashboardUrl || "/dashboard/owner",
+          role: r.label,
+        }),
+      });
+    } catch {}
     setIsRoleModalOpen(false);
     setStep("signed_in_success");
     setTimeout(() => {
@@ -1229,7 +1208,6 @@ export default function SignInForm({
 
     if (typeof window !== "undefined") {
       localStorage.setItem("officex_active_org", orgName);
-      localStorage.setItem("officex_user_role", roleTitle);
       localStorage.setItem("officex_property_city", city);
       localStorage.setItem("officex_user_properties", "[]");
     }
@@ -1258,14 +1236,10 @@ export default function SignInForm({
       : "owner";
 
     if (typeof window !== "undefined") {
-      sessionStorage.setItem("officex_user_role", membership.role);
-      sessionStorage.setItem("officex_role_key", roleKeyToStore);
       sessionStorage.setItem("officex_dashboard", membership.workspaceUrl);
       sessionStorage.setItem("officex_active_portal", membership.workspaceUrl.replace("/", ""));
       sessionStorage.setItem("officex_active_org", membership.orgName);
 
-      localStorage.setItem("officex_user_role", membership.role);
-      localStorage.setItem("officex_role_key", roleKeyToStore);
       localStorage.setItem("officex_dashboard", membership.workspaceUrl);
       localStorage.setItem("officex_active_portal", membership.workspaceUrl.replace("/", ""));
       localStorage.setItem("officex_active_org", membership.orgName);
@@ -1286,8 +1260,6 @@ export default function SignInForm({
         localStorage.setItem("officex_default_workspace", membership.id);
       }
 
-      document.cookie = `officex_user_role=${encodeURIComponent(membership.role)}; path=/; max-age=604800; SameSite=Lax`;
-      document.cookie = `officex_role_key=${roleKeyToStore}; path=/; max-age=604800; SameSite=Lax`;
       document.cookie = `officex_dashboard=${encodeURIComponent(membership.workspaceUrl)}; path=/; max-age=604800; SameSite=Lax`;
     }
 

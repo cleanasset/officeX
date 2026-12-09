@@ -602,7 +602,7 @@ export async function GET(req: Request) {
           code: "AL-04",
           severity: "amber",
           title: unappliedEscalations.length > 0
-            ? `${unappliedEscalations.length} escalation(s) due and not applied — billing uses old rate`
+            ? `${unappliedEscalations.length} escalation(s) due on or before ${period} — billing will apply updated stepped rate and mark applied`
             : "All contractual escalations are up to date",
           action_link: "/escalations",
           action_label: "Open Escalations",
@@ -1020,11 +1020,21 @@ export async function POST(req: Request) {
       }
     }
     
-    // Dynamically derive next sequence from existing records
-    const [invCount] = await db
-      .select({ count: sql<number>`count(*)::int` })
+    // Dynamically derive next strictly monotonic sequence above any existing invoice number to prevent unique collisions
+    const existingNumsRows = await db
+      .select({ invoice_number: invoice.invoice_number })
       .from(invoice);
-    let invoiceSeq = (invCount?.count || 0) + 1001 + crypto.randomInt(1, 99);
+    let maxExistingSeq = 1000;
+    for (const r of existingNumsRows) {
+      const m = String(r.invoice_number || "").match(/(\d+)$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n > maxExistingSeq) {
+          maxExistingSeq = n;
+        }
+      }
+    }
+    let invoiceSeq = maxExistingSeq + 1 + crypto.randomInt(1, 20);
 
     // Helper: Map state name/code to 2-digit Indian GST State Code
     function resolveStateCode(input?: string | null): string {
@@ -1506,6 +1516,49 @@ export async function POST(req: Request) {
             }).catch((err) => console.warn("[Billing Email Dispatch Notice]:", err?.message));
           }
         }
+      }
+    }
+
+    // Mark due rent steps as "applied" once billing invoices are generated using the stepped rate (RR-02)
+    const billedContractIds = Array.from(
+      new Set(
+        generatedInvoices
+          .map((inv: any) => inv?.contract_id)
+          .filter((cid: unknown): cid is string => typeof cid === "string" && cid.length > 0)
+      )
+    );
+    if (billedContractIds.length > 0) {
+      try {
+        const billedCharges = await db
+          .select({ id: contractCharge.id })
+          .from(contractCharge)
+          .where(
+            and(
+              inArray(contractCharge.contract_id, billedContractIds),
+              sql`${contractCharge.deleted_at} IS NULL`
+            )
+          );
+        const billedChargeIds = billedCharges.map((ch) => ch.id);
+        if (billedChargeIds.length > 0) {
+          await db
+            .update(rentStep)
+            .set({
+              status: "applied",
+              applied_at: new Date(),
+              applied_by: auth.userId || null,
+              updated_at: new Date(),
+            })
+            .where(
+              and(
+                inArray(rentStep.contract_charge_id, billedChargeIds),
+                sql`${rentStep.deleted_at} IS NULL`,
+                ne(rentStep.status, "applied"),
+                sql`${rentStep.effective_date} <= ${pEnd}`
+              )
+            );
+        }
+      } catch (stepErr: any) {
+        console.warn("[Billing Rent Step Applied Notice]:", stepErr?.message);
       }
     }
 

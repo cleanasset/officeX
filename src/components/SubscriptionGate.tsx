@@ -271,8 +271,6 @@ export default function SubscriptionGate({
               const mgrName = urlParams.get("mgr");
               if (mgrName) {
                 localStorage.setItem("officex_user_name", mgrName);
-                localStorage.setItem("officex_user_role", "Property Manager / Centre Manager");
-                localStorage.setItem("officex_role_key", "property_manager");
               }
               setIsSubscribed(true);
               setIsLoggedIn(true);
@@ -317,23 +315,22 @@ export default function SubscriptionGate({
         getCookie("officex_user_name") ||
         "";
 
-      let role =
-        getCookie("officex_user_role") ||
-        (typeof window !== "undefined" ? localStorage.getItem("officex_user_role") || sessionStorage.getItem("officex_user_role") : "") ||
-        "Property Owner";
+      let role = "Property Owner";
 
-      // Also check active Supabase Auth session directly
+      // Resolve authoritative user email, name & role strictly from server session (RR-23)
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user?.email) {
-          email = session.user.email.toLowerCase().trim();
-          name = session.user.user_metadata?.full_name || session.user.email.split("@")[0] || name;
-          if (typeof window !== "undefined") {
-            localStorage.setItem("officex_user_email", email);
-            localStorage.setItem("officex_user_name", name);
+        const meRes = await fetch("/api/users/me");
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          if (meData?.user?.email) {
+            email = String(meData.user.email).toLowerCase().trim();
+            name = meData.user.fullName || name || email.split("@")[0];
+            role = meData.user.roleKey || meData.user.currentRole || role;
+            if (typeof window !== "undefined") {
+              localStorage.setItem("officex_user_email", email);
+              if (name) localStorage.setItem("officex_user_name", name);
+            }
           }
-          document.cookie = `officex_user_email=${encodeURIComponent(email)}; path=/; max-age=86400; SameSite=Lax`;
-          document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
         }
       } catch {
         // Non-blocking
@@ -359,11 +356,7 @@ export default function SubscriptionGate({
         email === "admin@gmail.com" ||
         email === "medistationlifecare@gmail.com" ||
         role === "super_admin" ||
-        role === "Super Administrator" ||
-        (typeof window !== "undefined" && (
-          localStorage.getItem("officex_admin") === "1" ||
-          localStorage.getItem("officex_role") === "super_admin"
-        ));
+        role === "Super Administrator";
 
       const locallySubscribed =
         (typeof window !== "undefined" && (
@@ -484,10 +477,8 @@ export default function SubscriptionGate({
       setPaymentToast(`Approved 100% discount applied for ${selectedPlan.name}. Routing to workspace...`);
       setTimeout(() => {
         const rk = normalizeRoleKey(
-          getAuthCookie("officex_role_key") ||
-            localStorage.getItem("officex_role_key") ||
-            sessionStorage.getItem("officex_role_key") ||
-            localStorage.getItem("officex_active_portal") ||
+          userRole ||
+            (typeof window !== "undefined" ? localStorage.getItem("officex_active_portal") : "") ||
             "owner"
         );
         const dest = isRestrictedDelegatedRole(rk) ? getRoleHomeDashboard(rk) : "/properties/rent-roll";
@@ -543,10 +534,8 @@ export default function SubscriptionGate({
           setPaymentToast(`Subscription to ${selectedPlan.name} activated! Routing to workspace...`);
           setTimeout(() => {
             const rk = normalizeRoleKey(
-              getAuthCookie("officex_role_key") ||
-                localStorage.getItem("officex_role_key") ||
-                sessionStorage.getItem("officex_role_key") ||
-                localStorage.getItem("officex_active_portal") ||
+              userRole ||
+                (typeof window !== "undefined" ? localStorage.getItem("officex_active_portal") : "") ||
                 "owner"
             );
             const dest = isRestrictedDelegatedRole(rk) ? getRoleHomeDashboard(rk) : "/properties/rent-roll";
@@ -587,8 +576,8 @@ export default function SubscriptionGate({
   // Paywall Modal if logged in but not subscribed
   if (!isSubscribed) {
     const rawGateRole =
-      (typeof window !== "undefined" && (getCookie("officex_role_key") || localStorage.getItem("officex_role_key") || localStorage.getItem("officex_active_portal"))) ||
       userRole ||
+      (typeof window !== "undefined" && localStorage.getItem("officex_active_portal")) ||
       "owner";
     const gateRoleKey = normalizeRoleKey(rawGateRole);
     const gateHomeHref =
@@ -1257,21 +1246,25 @@ export default function SubscriptionGate({
     }
   ];
 
-  const handleConfirmRoleDecision = (chosen: typeof S01_DECISION_ROLES[0]) => {
+  const handleConfirmRoleDecision = async (chosen: typeof S01_DECISION_ROLES[0]) => {
     if (typeof window !== "undefined") {
-      localStorage.setItem("officex_user_role", chosen.roleLabel);
-      localStorage.setItem("officex_role_key", chosen.key);
       localStorage.setItem("officex_org_type", chosen.orgType);
       localStorage.setItem("officex_workspace_initialized", "true");
-      sessionStorage.setItem("officex_user_role", chosen.roleLabel);
-      sessionStorage.setItem("officex_role_key", chosen.key);
+      localStorage.setItem("officex_active_portal", chosen.key);
       sessionStorage.setItem("officex_org_type", chosen.orgType);
       sessionStorage.setItem("officex_workspace_initialized", "true");
-      document.cookie = `officex_user_role=${encodeURIComponent(chosen.roleLabel)}; path=/; max-age=86400; SameSite=Lax`;
-      document.cookie = `officex_role_key=${encodeURIComponent(chosen.key)}; path=/; max-age=86400; SameSite=Lax`;
-      document.cookie = `officex_org_type=${encodeURIComponent(chosen.orgType)}; path=/; max-age=86400; SameSite=Lax`;
-      document.cookie = `officex_workspace_initialized=true; path=/; max-age=86400; SameSite=Lax`;
     }
+    try {
+      await fetch("/api/session/context", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace_url: chosen.targetDashboard,
+          role: chosen.roleLabel,
+        }),
+      });
+    } catch {}
+    setUserRole(chosen.key);
     setIsRoleDecided(true);
     router.push(chosen.targetDashboard);
   };
