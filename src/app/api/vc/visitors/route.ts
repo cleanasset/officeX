@@ -26,7 +26,7 @@ import {
   recordVcNotification,
   renderVcTemplate,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
   syncApprovalSlaEscalations,
 } from "@/lib/vc-visitor-helpers";
 import { sendVisitorNotificationEmail } from "@/lib/email-service";
@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
     }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
@@ -190,8 +190,8 @@ export async function GET(req: NextRequest) {
     }
 
     const nowMs = Date.now();
-    const dateFromMs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
-    const dateToMs = dateTo ? new Date(`${dateTo}T23:59:59`).getTime() : null;
+    const dateFromMs = dateFrom ? new Date(`${dateFrom}T00:00:00+05:30`).getTime() : null;
+    const dateToMs = dateTo ? new Date(`${dateTo}T23:59:59+05:30`).getTime() : null;
 
     const scopedRecords = records
       .filter((r) => canAccessVisitForRole(auth, r))
@@ -394,7 +394,7 @@ export async function POST(req: NextRequest) {
       permitValidTo,
     } = body;
 
-    const orgId = resolveVisitorOrgId(auth, bodyOrgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, bodyOrgId);
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
@@ -906,7 +906,7 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
     const existing = await db

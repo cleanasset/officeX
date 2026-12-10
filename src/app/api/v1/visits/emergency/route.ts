@@ -32,7 +32,9 @@ export async function GET(req: Request) {
         floor: v.floor || "G",
         zone: v.zone,
         checkinAt: v.checkinAt || v.visitStart,
-        status: v.evacuationStatus || "UNACCOUNTED"
+        visitEnd: v.visitEnd,
+        status: v.status || "checked_in",
+        evacuationStatus: v.evacuationStatus || "UNACCOUNTED"
       }))
     );
 

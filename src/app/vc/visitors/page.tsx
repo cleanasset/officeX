@@ -87,9 +87,33 @@ export default function VisitorMasterHistoryPage() {
       return;
     }
 
+    const escapeCsvCell = (val: unknown) => {
+      let s = String(val ?? "");
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+      }
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+
     const headers = ["PassNumber,VisitorName,Type,Company,Mobile,Building,HostName,OfficeDept,Floor,VisitStart,CheckIn,CheckOut,Status"];
     const rows = dataRows.map((v) =>
-      `"${v.passNumber || ""}","${v.name || ""}","${v.visitorType || ""}","${v.company || ""}","${v.mobile || ""}","${v.propertyName || ""}","${v.hostName || ""}","${v.tenantName || ""}","${v.floor || ""}","${v.visitStart || ""}","${v.checkinAt || ""}","${v.checkoutAt || ""}","${v.status || ""}"`
+      [
+        v.passNumber,
+        v.name,
+        v.visitorType,
+        v.company,
+        v.mobile,
+        v.propertyName,
+        v.hostName,
+        v.tenantName,
+        v.floor,
+        v.visitStart,
+        v.checkinAt,
+        v.checkoutAt,
+        v.status,
+      ]
+        .map(escapeCsvCell)
+        .join(",")
     );
 
     const blob = new Blob([headers.concat(rows).join("\n")], { type: "text/csv;charset=utf-8;" });

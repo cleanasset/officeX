@@ -38,9 +38,9 @@ export default function VisitorApprovalQueuePage() {
   const fetchApprovals = async () => {
     setLoading(true);
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
       const res = await fetch(
-        `/api/vc/visitors/approvals?orgId=${encodeURIComponent(org)}&scope=all_recent`,
+        `/api/vc/visitors/approvals?scope=all_recent${org ? `&orgId=${encodeURIComponent(org)}` : ""}`,
         { headers: getClientAuthHeaders() }
       );
       const json = await res.json();

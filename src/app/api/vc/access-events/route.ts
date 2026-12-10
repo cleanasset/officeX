@@ -14,9 +14,10 @@ import {
   evaluateVisitorClearance,
   findActiveWatchlistMatch,
   getOrgVcSettings,
+  normalizeVisitorQrToken,
   recordVcAuditLog,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
 } from "@/lib/vc-visitor-helpers";
 import { and, desc, eq, or } from "drizzle-orm";
 
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
     }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 
@@ -115,7 +116,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 
@@ -133,7 +134,7 @@ export async function POST(req: NextRequest) {
           eq(vcVisits.orgId, orgId),
           or(
             visitId ? eq(vcVisits.id, visitId) : undefined,
-            qrToken ? eq(vcAccessPasses.qrToken, String(qrToken).trim()) : undefined,
+            qrToken ? eq(vcAccessPasses.qrToken, normalizeVisitorQrToken(String(qrToken))) : undefined,
             passNumber ? eq(vcAccessPasses.passNumber, String(passNumber).trim().toUpperCase()) : undefined
           )
         )

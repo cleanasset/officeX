@@ -8,7 +8,7 @@ import {
   getOrgVcSettings,
   recordVcAuditLog,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
 } from "@/lib/vc-visitor-helpers";
 import { and, eq, inArray, lt } from "drizzle-orm";
 
@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 

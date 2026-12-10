@@ -15,7 +15,7 @@ import {
   recordVcAuditLog,
   recordVcNotification,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
   syncApprovalSlaEscalations,
 } from "@/lib/vc-visitor-helpers";
 import { sendVisitorNotificationEmail } from "@/lib/email-service";
@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
     }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 
@@ -172,7 +172,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
     const visit = await db

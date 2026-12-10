@@ -8,7 +8,7 @@ import {
   canRoleManageWatchlist,
   recordVcAuditLog,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
 } from "@/lib/vc-visitor-helpers";
 import { eq, and, desc } from "drizzle-orm";
 
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 
@@ -86,7 +86,7 @@ export async function POST(req: NextRequest) {
       requireManagerApproval = false,
       createdBy = auth.userEmail || "Security Manager",
     } = body;
-    const orgId = resolveVisitorOrgId(auth, bodyOrgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, bodyOrgId);
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 
@@ -155,7 +155,7 @@ export async function DELETE(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 
@@ -211,7 +211,7 @@ export async function PATCH(req: NextRequest) {
 
     const body = await req.json();
     const { id, approvalStatus, activeTo, reason } = body;
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 

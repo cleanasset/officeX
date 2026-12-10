@@ -17,7 +17,8 @@ import {
   computeVisitorAnalytics,
   emitOverstayAlertsIfNeeded,
   getOrgVcSettings,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
+  toIstDateKey,
 } from "@/lib/vc-visitor-helpers";
 import { computeWeightedComplianceSummary } from "@/lib/cm-compliance-helpers";
 import { getVisitorEntitlements, getComplianceEntitlements } from "@/lib/vc-entitlements";
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest) {
     }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
@@ -97,11 +98,11 @@ export async function GET(req: NextRequest) {
       .leftJoin(vcAccessPasses, eq(vcAccessPasses.visitId, vcVisits.id))
       .where(eq(vcVisits.orgId, orgId))
       .orderBy(desc(vcVisits.createdAt))
-      .limit(100);
+      .limit(1000);
 
     const nowMs = Date.now();
-    const dateFromMs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
-    const dateToMs = dateTo ? new Date(`${dateTo}T23:59:59`).getTime() : null;
+    const dateFromMs = dateFrom ? new Date(`${dateFrom}T00:00:00+05:30`).getTime() : null;
+    const dateToMs = dateTo ? new Date(`${dateTo}T23:59:59+05:30`).getTime() : null;
 
     const visits = rawVisits
       .filter((v) => canAccessVisitForRole(auth, v))
@@ -145,8 +146,16 @@ export async function GET(req: NextRequest) {
 
     const analytics = computeVisitorAnalytics(visits, nowMs);
 
-    // Compute real Visitor KPIs
-    const totalExpected = visits.length;
+    // Compute real Visitor KPIs (scoped to IST today unless user explicitly selects a dateFrom/dateTo range)
+    const todayIstKey = toIstDateKey(new Date(nowMs));
+    const totalExpected =
+      dateFromMs || dateToMs
+        ? visits.length
+        : visits.filter((v) => {
+            const vsKey = v.visitStart ? toIstDateKey(new Date(v.visitStart)) : "";
+            const ciKey = v.checkinAt ? toIstDateKey(new Date(v.checkinAt)) : "";
+            return vsKey === todayIstKey || ciKey === todayIstKey;
+          }).length;
     const checkedIn = visits.filter((v) => v.status === "checked_in" || v.status === "overstay").length;
     const insideNow = visits.filter(
       (v) => (v.status === "checked_in" || v.status === "overstay") && !v.checkoutAt

@@ -7,7 +7,7 @@ import {
   canAccessVisitForRole,
   canRoleExportVisitorData,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
 } from "@/lib/vc-visitor-helpers";
 import { and, desc, eq, like } from "drizzle-orm";
 
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     const visitId = searchParams.get("visitId");
 
     if (!orgId) {

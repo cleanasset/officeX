@@ -45,11 +45,16 @@ const VISITOR_TYPE_VALUE_MAP: Record<string, string> = {
 export default function VisitorPreRegistrationPage() {
   const { context: coreCtx, reload: reloadCore } = useVisitorCoreContext();
 
-  // Dynamic default dates
-  const today = new Date().toISOString().split("T")[0];
-  const nowHr = new Date().getHours();
-  const defaultHour = String(Math.min(22, nowHr + 1)).padStart(2, "0") + ":00";
-  const defaultEndHour = String(Math.min(23, nowHr + 3)).padStart(2, "0") + ":00";
+  // Dynamic default local dates/times (avoid UTC midnight drift)
+  const formatLocalDate = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const defaultStartDt = new Date(Date.now() + 60 * 60 * 1000);
+  defaultStartDt.setMinutes(0, 0, 0);
+  const defaultEndDt = new Date(defaultStartDt.getTime() + 2 * 60 * 60 * 1000);
+  const today = formatLocalDate(defaultStartDt);
+  const defaultHour = `${String(defaultStartDt.getHours()).padStart(2, "0")}:00`;
+  const defaultEndDate = formatLocalDate(defaultEndDt);
+  const defaultEndHour = `${String(defaultEndDt.getHours()).padStart(2, "0")}:00`;
 
   // Form state
   const [selectedPropertyId, setSelectedPropertyId] = useState("");
@@ -65,7 +70,7 @@ export default function VisitorPreRegistrationPage() {
   const [purpose, setPurpose] = useState("Business Meeting");
   const [visitDate, setVisitDate] = useState(today);
   const [visitTime, setVisitTime] = useState(defaultHour);
-  const [visitEndDate, setVisitEndDate] = useState(today);
+  const [visitEndDate, setVisitEndDate] = useState(defaultEndDate);
   const [visitEndTime, setVisitEndTime] = useState(defaultEndHour);
   const [vehicleNo, setVehicleNo] = useState("");
   const [zone, setZone] = useState("Main Lobby");
@@ -144,14 +149,14 @@ export default function VisitorPreRegistrationPage() {
         return;
       }
 
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
       const activeProp = coreCtx.properties.find((p) => p.id === selectedPropertyId);
 
       const res = await fetch("/api/vc/visitors", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          orgId: org,
+          orgId: org || undefined,
           strictValidation: true,
           name: visitorName,
           company,
@@ -704,7 +709,11 @@ export default function VisitorPreRegistrationPage() {
             <div className="flex justify-center py-2">
               <div className="w-36 h-36 bg-white p-2.5 rounded-2xl flex items-center justify-center border border-slate-200">
                 <QrCodeImage
-                  value={createdPass.qrToken || createdPass.passNumber}
+                  value={
+                    typeof window !== "undefined"
+                      ? `${window.location.origin}/pass/${encodeURIComponent(createdPass.qrToken || createdPass.passNumber)}`
+                      : createdPass.qrToken || createdPass.passNumber
+                  }
                   size={180}
                   alt="Visitor QR Pass"
                 />
@@ -734,7 +743,9 @@ export default function VisitorPreRegistrationPage() {
               type="button"
               onClick={() =>
                 void downloadQrPng(
-                  createdPass.qrToken || createdPass.passNumber,
+                  typeof window !== "undefined"
+                    ? `${window.location.origin}/pass/${encodeURIComponent(createdPass.qrToken || createdPass.passNumber)}`
+                    : createdPass.qrToken || createdPass.passNumber,
                   `officex-pass-${createdPass.passNumber}.png`
                 )
               }

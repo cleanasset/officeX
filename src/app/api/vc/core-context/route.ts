@@ -6,7 +6,9 @@ import {
   occupant,
   organizationMemberships,
   organizations,
+  properties as propertiesTable,
   property,
+  rfqs,
   space,
   users,
   vendorProfiles,
@@ -21,10 +23,10 @@ import {
   getVisitorBuildingCapacity,
   recordVcAuditLog,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
   upsertOrgVcSettings,
 } from "@/lib/vc-visitor-helpers";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +38,7 @@ export async function GET(req: NextRequest) {
     }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
@@ -134,16 +136,7 @@ export async function GET(req: NextRequest) {
     let coreWorkOrders: Array<{ id: string; label: string; status: string }> = [];
 
     try {
-      const [vpRows, contractRows, woRows] = await Promise.all([
-        db
-          .select({
-            id: vendorProfiles.id,
-            orgName: organizations.name,
-            vendorCategory: vendorProfiles.vendorCategory,
-          })
-          .from(vendorProfiles)
-          .innerJoin(organizations, eq(vendorProfiles.organizationId, organizations.id))
-          .limit(50),
+      const [contractRows, woRows] = await Promise.all([
         db
           .select({
             id: contract.id,
@@ -157,11 +150,39 @@ export async function GET(req: NextRequest) {
           .select({
             id: workOrders.id,
             status: workOrders.status,
+            vendorId: workOrders.vendorId,
             createdAt: workOrders.createdAt,
           })
           .from(workOrders)
+          .innerJoin(rfqs, eq(workOrders.rfqId, rfqs.id))
+          .innerJoin(propertiesTable, eq(rfqs.propertyId, propertiesTable.id))
+          .where(eq(propertiesTable.orgId, orgId))
           .limit(50),
       ]);
+
+      const scopedVendorUserIds = Array.from(
+        new Set(woRows.map((w) => w.vendorId).filter((id): id is string => Boolean(id)))
+      );
+      let vendorOrgIds: string[] = [orgId];
+      if (scopedVendorUserIds.length > 0) {
+        const memOrgs = await db
+          .select({ organizationId: organizationMemberships.organizationId })
+          .from(organizationMemberships)
+          .where(inArray(organizationMemberships.userId, scopedVendorUserIds));
+        vendorOrgIds = Array.from(new Set([orgId, ...memOrgs.map((m) => m.organizationId)]));
+      }
+
+      const vpRows = await db
+        .select({
+          id: vendorProfiles.id,
+          orgName: organizations.name,
+          vendorCategory: vendorProfiles.vendorCategory,
+        })
+        .from(vendorProfiles)
+        .innerJoin(organizations, eq(vendorProfiles.organizationId, organizations.id))
+        .where(inArray(vendorProfiles.organizationId, vendorOrgIds))
+        .limit(50);
+
       coreVendors = vpRows.map((v) => ({
         id: v.id,
         name: v.orgName,
@@ -267,7 +288,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
@@ -397,7 +418,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     const body = await req.json();
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { alertNotifications, auditLogs, entitlements, property } from "@/db/schema";
+import { alertNotifications, auditLogs, entitlements, organizationMemberships, property, users } from "@/db/schema";
 import {
   vcSettings,
   vcSubscriptions,
@@ -99,13 +99,144 @@ export interface VcSettingsResolved {
   retentionDays: number;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+export function toIstDateKey(d: Date): string {
+  return new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+export function getIstHourMinute(d: Date): { hour: number; minute: number } {
+  const ist = new Date(d.getTime() + IST_OFFSET_MS);
+  return { hour: ist.getUTCHours(), minute: ist.getUTCMinutes() };
+}
+
+/**
+ * Extracts raw cryptographic OXP-... / passNumber from either a raw token or a full /pass/<token> URL.
+ */
+export function normalizeVisitorQrToken(raw?: string | null): string {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  const passMarker = /\/pass\/([^/?#]+)/i;
+  const match = trimmed.match(passMarker);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Rejects localhost, private RFC1918, loopback, and cloud metadata endpoints to prevent SSRF.
+ */
+export function isSafeWebhookUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (!["http:", "https:"].includes(parsed.protocol)) return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+      return false;
+    }
+    if (
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host.startsWith("fe80:") ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("::ffff:127.") ||
+      host.startsWith("::ffff:10.") ||
+      host.startsWith("::ffff:169.254.") ||
+      host.startsWith("::ffff:192.168.")
+    ) {
+      return false;
+    }
+    const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4Match) {
+      const a = Number(ipv4Match[1]);
+      const b = Number(ipv4Match[2]);
+      if (a === 127 || a === 10 || a === 0) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeRequestedOrgId(requestedOrgId?: string | null): string {
+  const clean = String(requestedOrgId || "").trim();
+  if (!clean || clean.toLowerCase() === "default_org") return "";
+  return clean;
+}
+
 export function resolveVisitorOrgId(
   auth: RentRollAuthContext,
   requestedOrgId?: string | null
 ): string {
-  if (auth.isSuperAdmin && requestedOrgId && requestedOrgId.trim()) {
-    return requestedOrgId.trim();
+  const clean = sanitizeRequestedOrgId(requestedOrgId);
+  if (auth.isSuperAdmin && clean) {
+    return clean;
   }
+  return auth.orgId;
+}
+
+/**
+ * Resolves the caller's authorized Visitor orgId, verifying organization_memberships
+ * for invited non-owner team members (receptionist, security_manager, tenant, etc.).
+ */
+export async function resolveVisitorOrgIdForCaller(
+  auth: RentRollAuthContext,
+  requestedOrgId?: string | null
+): Promise<string> {
+  const clean = sanitizeRequestedOrgId(requestedOrgId);
+  if (auth.isSuperAdmin && clean) {
+    return clean;
+  }
+
+  if (clean && clean === auth.orgId) {
+    return auth.orgId;
+  }
+
+  if (auth.userEmail) {
+    try {
+      const memberRows = await db
+        .select({ organizationId: organizationMemberships.organizationId })
+        .from(organizationMemberships)
+        .innerJoin(users, eq(organizationMemberships.userId, users.id))
+        .where(
+          and(
+            ilike(users.email, auth.userEmail.trim()),
+            eq(organizationMemberships.status, "active")
+          )
+        );
+
+      const memberOrgIds = memberRows.map((r) => r.organizationId);
+      if (clean && UUID_REGEX.test(clean) && memberOrgIds.includes(clean)) {
+        return clean;
+      }
+
+      if (memberOrgIds.length > 0 && !memberOrgIds.includes(auth.orgId)) {
+        const ownHasSub = await hasActiveVisitorSubscription(auth.orgId);
+        if (!ownHasSub) {
+          for (const candidateOrgId of memberOrgIds) {
+            if (await hasActiveVisitorSubscription(candidateOrgId)) {
+              return candidateOrgId;
+            }
+          }
+          return memberOrgIds[0];
+        }
+      }
+    } catch {
+      // Fallback safely to deterministic auth.orgId
+    }
+  }
+
   return auth.orgId;
 }
 
@@ -1047,7 +1178,8 @@ export function isWithinQuietHours(rules: Partial<VcApprovalRulesConfig>, now = 
   };
   const startMin = parseHHMM(rules.quiet_hours_start || "22:00");
   const endMin = parseHHMM(rules.quiet_hours_end || "07:00");
-  const curMin = now.getHours() * 60 + now.getMinutes();
+  const ist = getIstHourMinute(now);
+  const curMin = ist.hour * 60 + ist.minute;
   if (startMin <= endMin) {
     return curMin >= startMin && curMin <= endMin;
   }
@@ -1062,7 +1194,7 @@ export async function dispatchSignedVcWebhook(params: {
   try {
     const settings = await getOrgVcSettings(params.orgId);
     const webhookUrl = String(settings.approvalRules.webhook_url || "").trim();
-    if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) return;
+    if (!webhookUrl || !isSafeWebhookUrl(webhookUrl)) return;
 
     const correlationId = `OX-WH-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
     const bodyStr = JSON.stringify({
@@ -1220,9 +1352,9 @@ export function computeVisitorAnalytics(
     if (ts) {
       const d = new Date(ts);
       if (!Number.isNaN(d.getTime())) {
-        const hr = d.getHours();
+        const { hour: hr } = getIstHourMinute(d);
         hourMap.set(hr, (hourMap.get(hr) || 0) + 1);
-        const dayKey = d.toISOString().slice(0, 10);
+        const dayKey = toIstDateKey(d);
         dayMap.set(dayKey, (dayMap.get(dayKey) || 0) + 1);
       }
     }
@@ -1266,8 +1398,12 @@ export function computeVisitorAnalytics(
   const dailyVolume: Array<{ date: string; label: string; count: number }> = [];
   for (let offset = 6; offset >= 0; offset--) {
     const dt = new Date(nowMs - offset * 24 * 60 * 60 * 1000);
-    const dateKey = dt.toISOString().slice(0, 10);
-    const label = dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const dateKey = toIstDateKey(dt);
+    const label = dt.toLocaleDateString("en-IN", {
+      month: "short",
+      day: "numeric",
+      timeZone: "Asia/Kolkata",
+    });
     dailyVolume.push({
       date: dateKey,
       label,

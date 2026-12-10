@@ -5,7 +5,7 @@ import {
   canRoleManageVisitorSettings,
   getOrgVcSettings,
   recordVcAuditLog,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
   upsertOrgVcSettings,
 } from "@/lib/vc-visitor-helpers";
 
@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
     }
     const auth = getAuthContext(req);
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }

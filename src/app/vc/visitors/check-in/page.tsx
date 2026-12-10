@@ -44,10 +44,11 @@ export default function ReceptionCheckInPage() {
     setCheckedInSuccess(false);
 
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/visitors/verify?query=${encodeURIComponent(queryText.trim())}&orgId=${encodeURIComponent(org)}`, {
-        headers: getClientAuthHeaders(),
-      });
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const res = await fetch(
+        `/api/vc/visitors/verify?query=${encodeURIComponent(queryText.trim())}${org ? `&orgId=${encodeURIComponent(org)}` : ""}`,
+        { headers: getClientAuthHeaders() }
+      );
       const json = await res.json();
 
       if (!res.ok || !json.success) {

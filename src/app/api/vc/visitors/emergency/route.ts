@@ -15,7 +15,7 @@ import {
   recordVcAuditLog,
   recordVcNotification,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
   upsertOrgVcSettings,
 } from "@/lib/vc-visitor-helpers";
 import { eq, and, isNotNull, isNull, desc, inArray } from "drizzle-orm";
@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
@@ -182,7 +182,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }

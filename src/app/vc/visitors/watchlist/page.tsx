@@ -41,8 +41,11 @@ export default function SecurityWatchlistPage() {
   const fetchWatchlist = async () => {
     setLoading(true);
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
-      const res = await fetch(`/api/vc/visitors/watchlist?orgId=${encodeURIComponent(org)}`, { headers: getClientAuthHeaders() });
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
+      const res = await fetch(
+        `/api/vc/visitors/watchlist${org ? `?orgId=${encodeURIComponent(org)}` : ""}`,
+        { headers: getClientAuthHeaders() }
+      );
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setWatchlist(json.data);
@@ -64,12 +67,12 @@ export default function SecurityWatchlistPage() {
     setErrorMsg("");
 
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
       const res = await fetch("/api/vc/visitors/watchlist", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          orgId: org,
+          orgId: org || undefined,
           name,
           mobile,
           email: email || undefined,
@@ -110,11 +113,11 @@ export default function SecurityWatchlistPage() {
 
   const handleGovernanceStatus = async (id: string, nextStatus: "active" | "suspended") => {
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
       const res = await fetch("/api/vc/visitors/watchlist", {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
-        body: JSON.stringify({ orgId: org, id, approvalStatus: nextStatus }),
+        body: JSON.stringify({ orgId: org || undefined, id, approvalStatus: nextStatus }),
       });
       if (res.ok) {
         setNotice(`Watchlist entry updated to ${nextStatus.toUpperCase()}.`);

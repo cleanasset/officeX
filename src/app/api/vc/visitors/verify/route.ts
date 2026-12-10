@@ -13,8 +13,9 @@ import {
   evaluateVisitorClearance,
   findActiveWatchlistMatch,
   getOrgVcSettings,
+  normalizeVisitorQrToken,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
 } from "@/lib/vc-visitor-helpers";
 import { eq, and, or, ilike, desc } from "drizzle-orm";
 
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const token = searchParams.get("token");
     const query = searchParams.get("query"); // passNumber, qrToken, mobile, or name
-    const orgId = resolveVisitorOrgId(auth, searchParams.get("orgId"));
+    const orgId = await resolveVisitorOrgIdForCaller(auth, searchParams.get("orgId"));
 
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
@@ -92,7 +93,7 @@ export async function GET(req: NextRequest) {
 
     let records;
     if (token) {
-      const cleanToken = token.trim();
+      const cleanToken = normalizeVisitorQrToken(token);
       records = await db
         .select(selectShape)
         .from(vcAccessPasses)
@@ -111,7 +112,8 @@ export async function GET(req: NextRequest) {
         .orderBy(desc(vcVisits.createdAt))
         .limit(1);
     } else {
-      const q = query!.trim();
+      const rawQ = query!.trim();
+      const q = normalizeVisitorQrToken(rawQ);
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
       const isUuidQuery = uuidRegex.test(q);
       records = await db

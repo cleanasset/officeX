@@ -13,9 +13,10 @@ import {
   canAccessVisitForRole,
   canRoleWriteVisitors,
   dispatchSignedVcWebhook,
+  normalizeVisitorQrToken,
   recordVcAuditLog,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
 } from "@/lib/vc-visitor-helpers";
 import { and, desc, eq, isNull, or } from "drizzle-orm";
 
@@ -47,10 +48,11 @@ export async function POST(req: NextRequest) {
       badgeReturned = true,
     } = body;
 
-    const orgId = resolveVisitorOrgId(auth, body.orgId);
+    const orgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     const subErr = await requireVisitorSubscription(orgId, auth.isSuperAdmin);
     if (subErr) return subErr;
-    const lookupQuery = String(passNumber || qrToken || query || "").trim();
+    const rawLookupQuery = String(passNumber || qrToken || query || "").trim();
+    const lookupQuery = normalizeVisitorQrToken(rawLookupQuery);
 
     if (!visitId && !lookupQuery) {
       return NextResponse.json(

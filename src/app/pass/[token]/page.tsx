@@ -66,8 +66,12 @@ export default function PublicVisitorPassPage() {
     if (!passData?.qrToken) return;
     setDownloading(true);
     try {
+      const passUrl =
+        typeof window !== "undefined"
+          ? `${window.location.origin}/pass/${encodeURIComponent(passData.qrToken)}`
+          : passData.qrToken;
       await downloadQrPng(
-        passData.qrToken,
+        passUrl,
         `officex-pass-${passData.passNumber || "qr"}.png`
       );
     } finally {
@@ -137,7 +141,15 @@ export default function PublicVisitorPassPage() {
 
         <div className="flex flex-col items-center space-y-2 py-1">
           <div className="w-48 h-48 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-center">
-            <QrCodeImage value={passData.qrToken} size={220} alt={`QR Pass ${passData.passNumber}`} />
+            <QrCodeImage
+              value={
+                typeof window !== "undefined"
+                  ? `${window.location.origin}/pass/${encodeURIComponent(passData.qrToken)}`
+                  : passData.qrToken
+              }
+              size={220}
+              alt={`QR Pass ${passData.passNumber}`}
+            />
           </div>
           <div className="text-xs font-mono font-bold text-[#0D7B6C]">{passData.passNumber}</div>
           <p className="text-[11px] text-slate-500 text-center">
@@ -186,7 +198,12 @@ export default function PublicVisitorPassPage() {
               Date
             </span>
             <span className="font-semibold text-slate-900">
-              {new Date(passData.visitStart).toLocaleDateString()}
+              {new Date(passData.visitStart).toLocaleDateString("en-IN", {
+                day: "2-digit",
+                month: "short",
+                year: "numeric",
+                timeZone: "Asia/Kolkata",
+              })}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -195,9 +212,17 @@ export default function PublicVisitorPassPage() {
               Valid Window
             </span>
             <span className="font-mono font-bold text-slate-900">
-              {new Date(passData.visitStart).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              {new Date(passData.visitStart).toLocaleTimeString("en-IN", {
+                hour: "2-digit",
+                minute: "2-digit",
+                timeZone: "Asia/Kolkata",
+              })}
               {" – "}
-              {new Date(passData.visitEnd).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              {new Date(passData.visitEnd).toLocaleTimeString("en-IN", {
+                hour: "2-digit",
+                minute: "2-digit",
+                timeZone: "Asia/Kolkata",
+              })}
             </span>
           </div>
         </div>

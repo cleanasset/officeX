@@ -189,7 +189,7 @@ function VisitorComplianceDashboardContent() {
           visitorType: "guest",
           propertyId: activeProp?.id || "",
           propertyName: activeProp?.propertyName || "OfficeX Facility",
-          isWalkIn: false,
+          isWalkIn: true,
           purpose: "Express Front-Desk Check-In",
         }),
       });

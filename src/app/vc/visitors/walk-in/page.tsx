@@ -71,7 +71,7 @@ export default function WalkInRegistrationPage() {
     setErrorMsg("");
 
     try {
-      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "default_org" : "default_org";
+      const org = typeof window !== "undefined" ? localStorage.getItem("officex_org_id") || "" : "";
       const activeProp = coreCtx.properties.find((p) => p.id === selectedPropertyId);
       const start = new Date();
       const end = new Date(start.getTime() + 4 * 60 * 60 * 1000);
@@ -80,7 +80,7 @@ export default function WalkInRegistrationPage() {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
-          orgId: org,
+          orgId: org || undefined,
           strictValidation: true,
           name: visitorName,
           company,
@@ -356,11 +356,26 @@ export default function WalkInRegistrationPage() {
           {qrToken && (
             <div className="flex flex-col items-center gap-2 py-1">
               <div className="w-32 h-32 bg-white p-2 rounded-2xl border border-slate-200">
-                <QrCodeImage value={qrToken} size={160} alt="Walk-In QR Pass" />
+                <QrCodeImage
+                  value={
+                    typeof window !== "undefined"
+                      ? `${window.location.origin}/pass/${encodeURIComponent(qrToken)}`
+                      : qrToken
+                  }
+                  size={160}
+                  alt="Walk-In QR Pass"
+                />
               </div>
               <button
                 type="button"
-                onClick={() => void downloadQrPng(qrToken, `officex-walkin-${passNumber}.png`)}
+                onClick={() =>
+                  void downloadQrPng(
+                    typeof window !== "undefined"
+                      ? `${window.location.origin}/pass/${encodeURIComponent(qrToken)}`
+                      : qrToken,
+                    `officex-walkin-${passNumber}.png`
+                  )
+                }
                 className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold border border-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 text-[#0D7B6C]" />

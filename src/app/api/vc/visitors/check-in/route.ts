@@ -19,11 +19,12 @@ import {
   findActiveWatchlistMatch,
   getOrgVcSettings,
   isWithinQuietHours,
+  normalizeVisitorQrToken,
   recordVcAuditLog,
   recordVcNotification,
   renderVcTemplate,
   requireVisitorSubscription,
-  resolveVisitorOrgId,
+  resolveVisitorOrgIdForCaller,
 } from "@/lib/vc-visitor-helpers";
 import { sendVisitorNotificationEmail } from "@/lib/email-service";
 import { eq, and, or } from "drizzle-orm";
@@ -58,7 +59,7 @@ export async function POST(req: NextRequest) {
       accessPoint = "Main Lobby Speed-Gate #1",
     } = body;
 
-    const callerOrgId = resolveVisitorOrgId(auth, body.orgId);
+    const callerOrgId = await resolveVisitorOrgIdForCaller(auth, body.orgId);
     const subErr = await requireVisitorSubscription(callerOrgId, auth.isSuperAdmin);
     if (subErr) return subErr;
 
@@ -78,7 +79,7 @@ export async function POST(req: NextRequest) {
         .where(
           or(
             passNumber ? eq(vcAccessPasses.passNumber, String(passNumber).trim().toUpperCase()) : undefined,
-            qrToken ? eq(vcAccessPasses.qrToken, String(qrToken).trim()) : undefined
+            qrToken ? eq(vcAccessPasses.qrToken, normalizeVisitorQrToken(String(qrToken))) : undefined
           )
         )
         .limit(1);
