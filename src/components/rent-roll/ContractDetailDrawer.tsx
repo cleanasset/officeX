@@ -968,7 +968,7 @@ export default function ContractDetailDrawer({
                     <div className="relative">
                       <div className="absolute -left-[31px] top-1 w-3 h-3 bg-teal-600 rounded-full border-2 border-white" />
                       <p className="font-semibold text-slate-900">Contract Created (Version {data.version})</p>
-                      <p className="text-[10px] text-slate-400">{new Date(data.created_at).toLocaleString()}</p>
+                      <p className="text-[10px] text-slate-400">{new Date(data.created_at).toLocaleString("en-IN")}</p>
                     </div>
                     {data.remarks && (
                       <div className="relative">
@@ -1213,7 +1213,7 @@ export default function ContractDetailDrawer({
                 rows={2}
                 value={terminateForm.deposit_adjustment_notes}
                 onChange={(e) => setTerminateForm({ ...terminateForm, deposit_adjustment_notes: e.target.value })}
-                placeholder="e.g. ₹50,000 adjusted for electricity dues, remaining ₹450,000 refunded via RTGS..."
+                placeholder="e.g. ₹50,000 adjusted for electricity dues, remaining ₹4,50,000 refunded via RTGS..."
                 className="w-full p-2.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
               />
             </div>

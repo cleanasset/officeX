@@ -7,9 +7,8 @@ import {
   hasCapability,
   normalizeRoleKey,
   getRoleHomeDashboard,
-  isRestrictedDelegatedRole,
 } from "./permissions";
-import { getAuthCookie, setAuthCookie, getClientAuthHeaders } from "@/lib/auth-storage";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 export function usePermission() {
   const [roleKey, setRoleKey] = useState<SpecRoleKey>("owner");
@@ -20,21 +19,10 @@ export function usePermission() {
     let cancelled = false;
 
     const syncFromClient = () => {
-      const isAdmin =
-        localStorage.getItem("officex_admin") === "1" ||
-        sessionStorage.getItem("officex_admin") === "1";
-      if (isAdmin) {
-        setRoleKey("super_admin");
-        setRoleLabel("Super Admin");
-        return;
-      }
-
       const storedKey = normalizeRoleKey(
-        getAuthCookie("officex_role_key") ||
-          localStorage.getItem("officex_role_key") ||
+        localStorage.getItem("officex_role_key") ||
           sessionStorage.getItem("officex_role_key") ||
           localStorage.getItem("officex_active_portal") ||
-          getAuthCookie("officex_user_role") ||
           localStorage.getItem("officex_user_role") ||
           sessionStorage.getItem("officex_user_role") ||
           "owner"
@@ -42,7 +30,6 @@ export function usePermission() {
       const storedLabel =
         localStorage.getItem("officex_user_role") ||
         sessionStorage.getItem("officex_user_role") ||
-        getAuthCookie("officex_user_role") ||
         "Owner / Client Principal";
       setRoleKey(storedKey);
       setRoleLabel(storedLabel);
@@ -59,27 +46,36 @@ export function usePermission() {
         if (!res.ok || cancelled) return;
         const data = await res.json();
         const user = data?.user;
-        if (!user || user.isAdmin) return;
+        if (!user) return;
+
+        if (user.isAdmin) {
+          localStorage.setItem("officex_role_key", "super_admin");
+          sessionStorage.setItem("officex_role_key", "super_admin");
+          localStorage.setItem("officex_user_role", "Super Admin");
+          sessionStorage.setItem("officex_user_role", "Super Admin");
+          if (!cancelled) {
+            setRoleKey("super_admin");
+            setRoleLabel("Super Admin");
+          }
+          return;
+        }
 
         const rawServerRole = user.roleKey || user.dbRole;
         if (!rawServerRole) return;
 
         const serverRk = normalizeRoleKey(rawServerRole);
-        if (!isRestrictedDelegatedRole(serverRk)) return;
-
-        const serverLabel = user.currentRole || "Delegated Workspace";
+        const serverLabel = user.currentRole || "Owner / Client Principal";
         const needsSync =
-          getAuthCookie("officex_role_key") !== serverRk ||
           localStorage.getItem("officex_role_key") !== serverRk ||
           localStorage.getItem("officex_active_portal") !== serverRk;
 
         localStorage.setItem("officex_role_key", serverRk);
         sessionStorage.setItem("officex_role_key", serverRk);
         localStorage.setItem("officex_active_portal", serverRk);
-        setAuthCookie("officex_role_key", serverRk);
         localStorage.setItem("officex_user_role", serverLabel);
         sessionStorage.setItem("officex_user_role", serverLabel);
-        setAuthCookie("officex_user_role", serverLabel);
+        localStorage.removeItem("officex_admin");
+        sessionStorage.removeItem("officex_admin");
 
         if (!cancelled) {
           setRoleKey(serverRk);

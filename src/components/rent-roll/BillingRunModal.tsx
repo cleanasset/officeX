@@ -25,7 +25,18 @@ import {
   Percent,
 } from "lucide-react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
-import { getCurrentBillingPeriodLabelIst, getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+import { getCurrentBillingPeriodLabelIst, getTodayYmdIst, roundInr } from "@/lib/rent-roll/billing/lease-financial-engine";
+
+function formatBillingInr(amount: number): string {
+  const safe = roundInr(Number(amount) || 0);
+  if (Number.isInteger(safe)) {
+    return safe.toLocaleString("en-IN");
+  }
+  return safe.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
 import InvoiceViewModal from "./InvoiceViewModal";
 
 interface BillingRunModalProps {
@@ -179,14 +190,19 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
   const draftInvoices = runData?.draft_invoices || [];
   const hasActiveLeases = tenantBillings.length > 0;
 
-  // Compute live summary accounting for manual adjustments in UI
-  let adjustedTaxable = Number(rawSummary.total_taxable || 0);
+  // Compute live summary accounting for manual adjustments in UI with exact paise parity to server billing-runs
+  const hasAdjustments = Object.keys(adjustments).length > 0;
+  let adjustedTaxable = roundInr(Number(rawSummary.total_taxable || 0));
   Object.values(adjustments).forEach((adj) => {
-    adjustedTaxable += adj.adjustment_amount;
+    adjustedTaxable = roundInr(adjustedTaxable + adj.adjustment_amount);
   });
   adjustedTaxable = Math.max(0, adjustedTaxable);
-  const adjustedGst = Math.round(adjustedTaxable * 0.18);
-  const adjustedGross = adjustedTaxable + adjustedGst;
+  const adjustedGst = !hasAdjustments && rawSummary.total_gst !== undefined
+    ? roundInr(Number(rawSummary.total_gst))
+    : roundInr(adjustedTaxable * 0.18);
+  const adjustedGross = !hasAdjustments && rawSummary.total_gross !== undefined
+    ? roundInr(Number(rawSummary.total_gross))
+    : roundInr(adjustedTaxable + adjustedGst);
 
   return (
     <>
@@ -394,7 +410,7 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                   Taxable Value
                 </span>
                 <p className="text-xl font-black text-slate-900 mt-1 font-mono">
-                  ₹{adjustedTaxable.toLocaleString("en-IN")}
+                  ₹{formatBillingInr(adjustedTaxable)}
                 </p>
                 <span className="text-[10px] text-teal-700 font-medium">Reconciled to rent roll</span>
               </div>
@@ -404,7 +420,7 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                   GST (CGST + SGST 18%)
                 </span>
                 <p className="text-xl font-black text-slate-900 mt-1 font-mono">
-                  ₹{adjustedGst.toLocaleString("en-IN")}
+                  ₹{formatBillingInr(adjustedGst)}
                 </p>
                 <span className="text-[10px] text-slate-500">SAC 997212 / 997221</span>
               </div>
@@ -414,7 +430,7 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                   Gross Billable
                 </span>
                 <p className="text-xl font-black text-teal-950 mt-1 font-mono">
-                  ₹{adjustedGross.toLocaleString("en-IN")}
+                  ₹{formatBillingInr(adjustedGross)}
                 </p>
                 <span className="text-[10px] text-teal-700 font-medium">Total receivables batch</span>
               </div>
@@ -499,9 +515,9 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                       {tenantBillings.map((t: any) => {
                         const adj = adjustments[t.contract_id];
                         const adjAmount = adj ? adj.adjustment_amount : 0;
-                        const finalTaxable = Math.max(0, t.contract_rent + t.contract_cam + t.contract_utility + adjAmount);
-                        const finalGst = Math.round(finalTaxable * 0.18);
-                        const finalGross = finalTaxable + finalGst;
+                        const finalTaxable = Math.max(0, roundInr(t.contract_rent + t.contract_cam + t.contract_utility + adjAmount));
+                        const finalGst = !adj && t.gst_total !== undefined ? roundInr(Number(t.gst_total)) : roundInr(finalTaxable * 0.18);
+                        const finalGross = !adj && t.gross_total !== undefined ? roundInr(Number(t.gross_total)) : roundInr(finalTaxable + finalGst);
 
                         return (
                           <tr key={t.contract_id} className="hover:bg-slate-50/80 transition">
@@ -523,11 +539,11 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                             </td>
 
                             <td className="p-3 text-right font-mono font-medium text-slate-800">
-                              ₹{Number(t.contract_rent).toLocaleString("en-IN")}
+                              ₹{formatBillingInr(Number(t.contract_rent))}
                             </td>
 
                             <td className="p-3 text-right font-mono text-slate-600">
-                              ₹{Number(t.contract_cam).toLocaleString("en-IN")}
+                              ₹{formatBillingInr(Number(t.contract_cam))}
                             </td>
 
                             <td className="p-3 text-center">
@@ -541,8 +557,8 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                                   title={adj.reason}
                                 >
                                   {adj.adjustment_amount < 0
-                                    ? `-₹${Math.abs(adj.adjustment_amount).toLocaleString("en-IN")}`
-                                    : `+₹${adj.adjustment_amount.toLocaleString("en-IN")}`}
+                                    ? `-₹${formatBillingInr(Math.abs(adj.adjustment_amount))}`
+                                    : `+₹${formatBillingInr(adj.adjustment_amount)}`}
                                   <span className="text-[9px] opacity-75 truncate max-w-[80px]">({adj.reason})</span>
                                 </span>
                               ) : (
@@ -553,9 +569,9 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
                             </td>
 
                             <td className="p-3 text-right font-mono font-black text-slate-900 text-xs">
-                              ₹{finalGross.toLocaleString("en-IN")}
+                              ₹{formatBillingInr(finalGross)}
                               <span className="text-[9px] block text-slate-400 font-normal">
-                                (Taxable ₹{finalTaxable.toLocaleString("en-IN")} + 18% GST)
+                                (Taxable ₹{formatBillingInr(finalTaxable)} + 18% GST)
                               </span>
                             </td>
 

@@ -8,7 +8,7 @@ import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { getDeterministicUserId } from '@/lib/rent-roll/ensure-org';
 import { markDelegatedManagerActiveByEmail } from '@/lib/rent-roll/delegation-access';
-import { hashPassword, isSentinelPasswordHash, verifyPassword } from '@/lib/password-utils';
+import { hashPassword, isBcryptHash, isSentinelPasswordHash, verifyPassword } from '@/lib/password-utils';
 import {
   applyAuthenticatedSessionCookies,
   buildWorkspaceMemberships,
@@ -100,6 +100,13 @@ export async function POST(request: Request) {
           });
         } else {
           userId = dbUsers[0].id;
+          if (!isBcryptHash(dbUsers[0].passwordHash)) {
+            const hashedPassword = await hashPassword(password);
+            await db
+              .update(users)
+              .set({ passwordHash: hashedPassword, updatedAt: new Date() })
+              .where(eq(users.id, dbUsers[0].id));
+          }
         }
       } catch (err) {
         console.warn('Admin user sync notice:', err);

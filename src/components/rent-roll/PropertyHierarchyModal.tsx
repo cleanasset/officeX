@@ -319,7 +319,7 @@ function recalculateAreaRent(
   const areaNum = Number(nextAreaStr) || 0;
   const rateNum = Number(ratePerSqft) || 0;
   if (billingModel === "Area-based" && rateNum > 0 && areaNum > 0) {
-    return String(Math.round(rateNum * areaNum));
+    return String(roundInr(rateNum * areaNum));
   }
   return fallbackRent;
 }
@@ -2100,6 +2100,24 @@ export default function PropertyHierarchyModal({
               const existingBldgs = Array.isArray(bData.data) ? bData.data.filter((b: any) => b.property_id === effectivePropId) : [];
 
               if (propForm.hasMultipleBuildings && towersBreakdown.length > 0) {
+                // Track existing building_codes to avoid unique [property_id, building_code] collisions on edit
+                const usedBldgCodes = new Set(
+                  existingBldgs
+                    .map((b: any) => String(b.building_code || "").trim().toUpperCase())
+                    .filter(Boolean)
+                );
+                let nextSuffix = 1;
+                const allocateUniqueBldgCode = () => {
+                  let candidate = `BLD-${uniqueCodeToUse}-${nextSuffix}`;
+                  while (usedBldgCodes.has(candidate.toUpperCase())) {
+                    nextSuffix++;
+                    candidate = `BLD-${uniqueCodeToUse}-${nextSuffix}`;
+                  }
+                  usedBldgCodes.add(candidate.toUpperCase());
+                  nextSuffix++;
+                  return candidate;
+                };
+
                 // Provision each tower in campus
                 for (let i = 0; i < towersBreakdown.length; i++) {
                   const tower = towersBreakdown[i];
@@ -2115,7 +2133,7 @@ export default function PropertyHierarchyModal({
                       headers: { "Content-Type": "application/json", ...authHeaders },
                       body: JSON.stringify({
                         building_name: towerName,
-                        building_code: `BLD-${uniqueCodeToUse}-${i + 1}`,
+                        building_code: allocateUniqueBldgCode(),
                         property_id: effectivePropId,
                         floors: towerFloors,
                         total_area_sqft: towerArea,
@@ -2323,29 +2341,48 @@ export default function PropertyHierarchyModal({
           }));
         }
 
-                // If single_tenant, auto-provision entire building space and jump directly to Tenant tab
+        // If single_tenant, auto-provision entire building space(s) and jump directly to Tenant tab
         if (propForm.leasingModel === "single_tenant" && effectivePropId) {
           try {
             const bRes = await fetch("/api/buildings", { headers: authHeaders });
             const bData = bRes.ok ? await bRes.json() : { data: [] };
             const existingBldgs = Array.isArray(bData.data) ? bData.data.filter((b: any) => b.property_id === effectivePropId) : [];
-            const bldgId = existingBldgs[0]?.id;
 
-            if (bldgId) {
-              const alreadyHasEntire = spacesList.some(
-                (s) =>
-                  s.buildingId === bldgId &&
-                  (s.unitType === "entire_building" || /entire\s*(building|facility)/i.test(s.name || ""))
-              );
-              if (!alreadyHasEntire) {
+            if (existingBldgs.length > 0) {
+              const targetTowers = existingBldgs.length > 1 ? existingBldgs : [existingBldgs[0]];
+              for (let ti = 0; ti < targetTowers.length; ti++) {
+                const bRow = targetTowers[ti];
+                const bldgId = bRow.id;
+                const alreadyHasEntire = spacesList.some(
+                  (s) =>
+                    s.buildingId === bldgId &&
+                    (s.unitType === "entire_building" || /entire\s*(building|facility)/i.test(s.name || ""))
+                );
+                if (alreadyHasEntire) continue;
+
+                const towerAreaNum =
+                  targetTowers.length > 1
+                    ? (Number(bRow.total_area_sqft) > 0
+                        ? Number(bRow.total_area_sqft)
+                        : Math.round(enteredArea / targetTowers.length))
+                    : enteredArea;
+                const labelPrefix =
+                  targetTowers.length > 1
+                    ? (bRow.building_name || `Tower ${ti + 1}`)
+                    : propForm.propertyName.trim();
+                const spCode =
+                  targetTowers.length > 1
+                    ? `SP-${uniqueCodeToUse}-T${ti + 1}-ALL`
+                    : `SP-${uniqueCodeToUse}-ALL`;
+
                 const entireSpaceRes = await fetch("/api/spaces", {
                   method: "POST",
                   headers: { "Content-Type": "application/json", ...authHeaders },
                   body: JSON.stringify({
-                    space_name: `${propForm.propertyName.trim()} - Entire Building`,
-                    space_code: `SP-${uniqueCodeToUse}-ALL`,
+                    space_name: `${labelPrefix} - Entire Building`,
+                    space_code: spCode,
                     building_id: bldgId,
-                    chargeable_area_sqft: enteredArea,
+                    chargeable_area_sqft: towerAreaNum,
                     floor_name: "Entire Facility",
                     space_type: "entire_building",
                     occupancy_status: "vacant",
@@ -2353,7 +2390,7 @@ export default function PropertyHierarchyModal({
                     default_fitout_days: propForm.defaultFitoutDays || "60",
                   }),
                 });
-                if (entireSpaceRes.ok) {
+                if (entireSpaceRes.ok && ti === 0) {
                   const spData = await entireSpaceRes.json();
                   if (spData?.data?.id) {
                     setContractForm((prev) => ({
@@ -2483,21 +2520,32 @@ export default function PropertyHierarchyModal({
       showToast("Space / Unit Name is required", "error");
       return;
     }
-    const selectedBldg = buildingsList.find((b) => b.id === (spaceForm.buildingId || buildingsList[0]?.id));
+    const selectedBldg =
+      buildingsList.find((b) => b.id === (spaceForm.buildingId || displayBuildings[0]?.id || buildingsList[0]?.id)) || null;
     const selectedProp = propertiesList.find((p) => p.id === selectedBldg?.propertyId) || activePropertyObj;
-    const propTotalArea = Number(propForm.areaSqft) || Number(selectedProp?.area) || Number(selectedBldg?.totalAreaSqft) || 0;
+    const isCampusMode = displayBuildings.length > 1 || (propForm.hasMultipleBuildings && Boolean(selectedBldg));
+    const scopedSpaces = selectedBldg
+      ? displaySpaces.filter((s) => s.buildingId === selectedBldg.id)
+      : displaySpaces;
+    const scopedFloors = isCampusMode ? buildingFloorNumbersForSpace : allFloorNumbers;
+    const propTotalArea =
+      isCampusMode && Number(selectedBldg?.totalAreaSqft) > 0
+        ? Number(selectedBldg!.totalAreaSqft)
+        : Number(propForm.areaSqft) || Number(selectedProp?.area) || Number(selectedBldg?.totalAreaSqft) || 0;
     const enteredArea = Number(spaceForm.areaSqft) || 0;
     if (enteredArea <= 0) {
       showToast("Please enter a valid area in Sq.Ft", "error");
       return;
     }
 
-    // Floor and Building Area Capacity Check
+    // Floor and Building Area Capacity Check (scoped strictly to the active building/tower)
     const rawFloorNum = Number(spaceForm.floorNumber || "0");
-    const targetFloorPlanned = Number(floorBreakdown.find((f) => f.floorNumber === rawFloorNum)?.areaSqft) || (allFloorNumbers.length > 0 ? Math.floor(propTotalArea / allFloorNumbers.length) : propTotalArea);
+    const targetFloorPlanned =
+      Number(floorBreakdown.find((f) => f.floorNumber === rawFloorNum)?.areaSqft) ||
+      (scopedFloors.length > 0 ? Math.floor(propTotalArea / scopedFloors.length) : propTotalArea);
 
-    // Check if there is an unleased sole placeholder taking the full floor
-    const floorSpaces = displaySpaces.filter((s) => extractFloorNumberFromSpace(s) === rawFloorNum);
+    // Check if there is an unleased sole placeholder taking the full floor in this tower
+    const floorSpaces = scopedSpaces.filter((s) => extractFloorNumberFromSpace(s) === rawFloorNum);
     const isSolePlaceholder = floorSpaces.length === 1 && floorSpaces[0].area >= targetFloorPlanned;
 
     if (targetFloorPlanned > 0) {
@@ -2512,7 +2560,7 @@ export default function PropertyHierarchyModal({
       }
     }
     if (propTotalArea > 0) {
-      const alreadyAllocatedBuilding = displaySpaces
+      const alreadyAllocatedBuilding = scopedSpaces
         .filter((s) => !(isSolePlaceholder && s.id === floorSpaces[0]?.id))
         .reduce((acc, s) => acc + (s.area || 0), 0);
       const remainingBuilding = Math.max(0, propTotalArea - alreadyAllocatedBuilding);
@@ -2524,7 +2572,7 @@ export default function PropertyHierarchyModal({
         return;
       }
     }
-    const bldgId = spaceForm.buildingId || buildingsList[0]?.id;
+    const bldgId = selectedBldg?.id || spaceForm.buildingId || buildingsList[0]?.id;
     if (!bldgId) {
       showToast("Please select or add a building first", "error");
       return;
@@ -2532,7 +2580,7 @@ export default function PropertyHierarchyModal({
     setLoading(true);
     try {
       const authHeaders = getClientAuthHeaders();
-      const rawFloor = spaceForm.floorNumber || (allFloorNumbers[0] !== undefined ? String(allFloorNumbers[0]) : "0");
+      const rawFloor = spaceForm.floorNumber || (scopedFloors[0] !== undefined ? String(scopedFloors[0]) : "0");
       const isG = Number(rawFloor) === 0;
       const floorStr = isG ? "Ground Floor" : formatFloorName(Number(rawFloor));
 
@@ -2590,13 +2638,15 @@ export default function PropertyHierarchyModal({
         } else if (proceedAction === "finish") {
           setActiveTab("tenant");
         } else {
-          // Linear advancement to next floor
-          const currentIdx = allFloorNumbers.indexOf(rawFloorNum);
-          const nextFloors = allFloorNumbers.slice(currentIdx + 1);
+          // Linear advancement to next floor in selected building/tower
+          const currentIdx = scopedFloors.indexOf(rawFloorNum);
+          const nextFloors = scopedFloors.slice(currentIdx + 1);
           if (nextFloors.length > 0) {
             const nextFl = nextFloors[0];
             const nextFlLabel = nextFl === 0 ? "Ground Floor" : formatFloorName(nextFl);
-            const nextFlPlanned = Number(floorBreakdown.find((f) => f.floorNumber === nextFl)?.areaSqft) || (allFloorNumbers.length > 0 ? Math.floor(propTotalArea / allFloorNumbers.length) : 0);
+            const nextFlPlanned =
+              Number(floorBreakdown.find((f) => f.floorNumber === nextFl)?.areaSqft) ||
+              (scopedFloors.length > 0 ? Math.floor(propTotalArea / scopedFloors.length) : 0);
 
             setActiveStudioFloor(String(nextFl));
             setSpaceForm((prev) => ({
@@ -4804,10 +4854,28 @@ export default function PropertyHierarchyModal({
                         type="button"
                         onClick={() => {
                           setFloorBreakdown([]);
+                          const nextCount = propForm.buildingsCount && propForm.buildingsCount !== "1" ? propForm.buildingsCount : "2";
+                          if (towersBreakdown.length === 0) {
+                            const countNum = Math.min(Math.max(parseInt(nextCount, 10) || 2, 2), 20);
+                            const totalArea = Number(propForm.areaSqft) || 0;
+                            const perTower = totalArea > 0 ? Math.floor(totalArea / countNum) : 0;
+                            const remainder = totalArea > 0 ? totalArea - perTower * countNum : 0;
+                            const defaultFloors = propForm.floorsCount || "5";
+                            const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+                            setTowersBreakdown(
+                              Array.from({ length: countNum }, (_, idx) => ({
+                                id: String(idx + 1),
+                                name: `Tower ${alphabet[idx] || idx + 1}`,
+                                floorsCount: defaultFloors,
+                                areaSqft: totalArea > 0 ? String(idx === 0 ? perTower + remainder : perTower) : "",
+                                gateOrAddress: "",
+                              }))
+                            );
+                          }
                           setPropForm({
                             ...propForm,
                             hasMultipleBuildings: true,
-                            buildingsCount: propForm.buildingsCount && propForm.buildingsCount !== "1" ? propForm.buildingsCount : "2",
+                            buildingsCount: nextCount,
                           });
                         }}
                         className={`py-2 px-3 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-2 cursor-pointer ${
@@ -5908,8 +5976,16 @@ export default function PropertyHierarchyModal({
           {activeTab === "space" && (() => {
             const selectedBldg = buildingsList.find((b) => b.id === (spaceForm.buildingId || displayBuildings[0]?.id));
             const selectedProp = propertiesList.find((p) => p.id === selectedBldg?.propertyId) || activePropertyObj;
-            const buildingTotalArea = Number(propForm.areaSqft) || Number(selectedProp?.area) || Number(selectedBldg?.totalAreaSqft) || 0;
-            const allocatedUnitsArea = displaySpaces.reduce((acc, s) => acc + (s.area || 0), 0);
+            const isCampusMode = displayBuildings.length > 1 || (propForm.hasMultipleBuildings && Boolean(selectedBldg));
+            const activeFloorList = isCampusMode ? buildingFloorNumbersForSpace : allFloorNumbers;
+            const scopedSpaceRows = selectedBldg
+              ? displaySpaces.filter((s) => s.buildingId === selectedBldg.id)
+              : displaySpaces;
+            const buildingTotalArea =
+              isCampusMode && Number(selectedBldg?.totalAreaSqft) > 0
+                ? Number(selectedBldg!.totalAreaSqft)
+                : Number(propForm.areaSqft) || Number(selectedProp?.area) || Number(selectedBldg?.totalAreaSqft) || 0;
+            const allocatedUnitsArea = scopedSpaceRows.reduce((acc, s) => acc + (s.area || 0), 0);
             const remainingBuildingArea = Math.max(0, buildingTotalArea - allocatedUnitsArea);
             const isExceededBuilding = buildingTotalArea > 0 && allocatedUnitsArea > buildingTotalArea;
             const pctBuildingAllocated = buildingTotalArea > 0 ? Math.min(100, Math.round((allocatedUnitsArea / buildingTotalArea) * 100)) : 0;
@@ -5917,8 +5993,8 @@ export default function PropertyHierarchyModal({
             const getFloorNum = (s: any) => extractFloorNumberFromSpace(s);
 
             const selectedFloorNum = Number(spaceForm.floorNumber || "0");
-            const currentFloorPlanned = Number(floorBreakdown.find((f) => f.floorNumber === selectedFloorNum)?.areaSqft) || (allFloorNumbers.length > 0 ? Math.floor(buildingTotalArea / allFloorNumbers.length) : buildingTotalArea);
-            const currentFloorSpaces = displaySpaces.filter((s) => getFloorNum(s) === selectedFloorNum);
+            const currentFloorPlanned = Number(floorBreakdown.find((f) => f.floorNumber === selectedFloorNum)?.areaSqft) || (activeFloorList.length > 0 ? Math.floor(buildingTotalArea / activeFloorList.length) : buildingTotalArea);
+            const currentFloorSpaces = scopedSpaceRows.filter((s) => getFloorNum(s) === selectedFloorNum);
             const isSolePlaceholderOnCurrentFloor = currentFloorSpaces.length === 1 && currentFloorSpaces[0].area >= currentFloorPlanned;
             const currentFloorAllocated = isSolePlaceholderOnCurrentFloor ? 0 : currentFloorSpaces.reduce((acc, s) => acc + (s.area || 0), 0);
             const currentFloorRemaining = Math.max(0, currentFloorPlanned - currentFloorAllocated);
@@ -5929,9 +6005,9 @@ export default function PropertyHierarchyModal({
             const totalPlannedRooms = Number(propForm.meetingRoomsCount) || 0;
             const totalPlannedDesks = Number(propForm.workstationsCount) || 0;
 
-            const allocatedCabins = displaySpaces.reduce((acc, s) => acc + (Number(s.cabinsCount) || 0), 0);
-            const allocatedRooms = displaySpaces.reduce((acc, s) => acc + (Number(s.meetingRoomsCount) || 0), 0);
-            const allocatedDesks = displaySpaces.reduce((acc, s) => acc + (Number(s.workstationsCount) || 0), 0);
+            const allocatedCabins = scopedSpaceRows.reduce((acc, s) => acc + (Number(s.cabinsCount) || 0), 0);
+            const allocatedRooms = scopedSpaceRows.reduce((acc, s) => acc + (Number(s.meetingRoomsCount) || 0), 0);
+            const allocatedDesks = scopedSpaceRows.reduce((acc, s) => acc + (Number(s.workstationsCount) || 0), 0);
 
             const remainingCabins = Math.max(0, totalPlannedCabins - allocatedCabins);
             const remainingRooms = Math.max(0, totalPlannedRooms - allocatedRooms);
@@ -5939,8 +6015,8 @@ export default function PropertyHierarchyModal({
 
             const hasAnyPlannedFitout = totalPlannedCabins > 0 || totalPlannedRooms > 0 || totalPlannedDesks > 0;
 
-            const currentFloorIdx = allFloorNumbers.indexOf(selectedFloorNum);
-            const nextFloorNum = allFloorNumbers[currentFloorIdx + 1];
+            const currentFloorIdx = activeFloorList.indexOf(selectedFloorNum);
+            const nextFloorNum = activeFloorList[currentFloorIdx + 1];
             const nextFloorLabel = nextFloorNum !== undefined ? (nextFloorNum === 0 ? "Ground Floor" : formatFloorName(nextFloorNum)) : null;
 
             const inputArea = Number(spaceForm.areaSqft) || 0;
@@ -5981,7 +6057,8 @@ export default function PropertyHierarchyModal({
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-bold text-slate-800">
-                      Total: <strong className="font-mono text-teal-800">{buildingTotalArea.toLocaleString("en-IN")} Sq.Ft</strong> ({allFloorNumbers.length} Floors)
+                      {isCampusMode && selectedBldg ? `${selectedBldg.name}: ` : "Total: "}
+                      <strong className="font-mono text-teal-800">{buildingTotalArea.toLocaleString("en-IN")} Sq.Ft</strong> ({activeFloorList.length} Floors)
                     </span>
                     <span className="text-slate-300">•</span>
                     <span className="text-xs text-slate-600">
@@ -6015,10 +6092,10 @@ export default function PropertyHierarchyModal({
                     <span className="text-[11px] text-slate-400">Click a floor to configure its units</span>
                   </div>
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar border-b border-slate-200">
-                    {allFloorNumbers.map((fl) => {
+                    {activeFloorList.map((fl) => {
                       const flLabel = fl === 0 ? "Ground Floor" : formatFloorName(fl);
-                      const unitsOnFloor = displaySpaces.filter((s) => getFloorNum(s) === fl);
-                      const flPlanned = Number(floorBreakdown.find((f) => f.floorNumber === fl)?.areaSqft) || (allFloorNumbers.length > 0 ? Math.floor(buildingTotalArea / allFloorNumbers.length) : 0);
+                      const unitsOnFloor = scopedSpaceRows.filter((s) => getFloorNum(s) === fl);
+                      const flPlanned = Number(floorBreakdown.find((f) => f.floorNumber === fl)?.areaSqft) || (activeFloorList.length > 0 ? Math.floor(buildingTotalArea / activeFloorList.length) : 0);
                       const flAllocated = unitsOnFloor.reduce((acc, s) => acc + (s.area || 0), 0);
                       const isSelected = activeStudioFloor === String(fl);
                       const isComplete = flPlanned > 0 && flAllocated >= flPlanned;
@@ -6123,7 +6200,8 @@ export default function PropertyHierarchyModal({
                           value={spaceForm.buildingId || displayBuildings[0]?.id || buildingsList[0]?.id || ""}
                           onChange={(e) => {
                             const newBldgId = e.target.value;
-                            setSpaceForm({ ...spaceForm, buildingId: newBldgId, floorNumber: "0" });
+                            setActiveStudioFloor("0");
+                            setSpaceForm({ ...spaceForm, buildingId: newBldgId, floorNumber: "0", spaceName: "", areaSqft: "" });
                           }}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold focus:border-[#0F8B7D] outline-none cursor-pointer bg-white"
                         >
@@ -8553,7 +8631,7 @@ export default function PropertyHierarchyModal({
                             clearFieldHighlight("ratePerSqft");
                             const rate = e.target.value;
                             const area = Number(contractForm.areaSqft) || 0;
-                            const calcRent = rate && area ? String(Math.round(Number(rate) * area)) : contractForm.monthlyRent;
+                            const calcRent = rate && area ? String(roundInr(Number(rate) * area)) : contractForm.monthlyRent;
                             setContractForm({
                               ...contractForm,
                               ratePerSqft: rate,
@@ -8599,7 +8677,7 @@ export default function PropertyHierarchyModal({
                               return;
                             }
                             const rate = Number(contractForm.ratePerSqft) || 0;
-                            const calcRent = rate && area ? String(Math.round(rate * Number(area))) : contractForm.monthlyRent;
+                            const calcRent = rate && area ? String(roundInr(rate * Number(area))) : contractForm.monthlyRent;
                             setContractForm({
                               ...contractForm,
                               areaSqft: area,
@@ -8770,7 +8848,7 @@ export default function PropertyHierarchyModal({
                           if (type === "Included") {
                             nextMonthly = "0";
                           } else if (type === "Per Sq.Ft" && contractForm.camRate && contractForm.areaSqft) {
-                            nextMonthly = String(Math.round(Number(contractForm.camRate) * Number(contractForm.areaSqft)));
+                            nextMonthly = String(roundInr(Number(contractForm.camRate) * Number(contractForm.areaSqft)));
                           }
                           setContractForm({ ...contractForm, camType: type, camMonthly: nextMonthly });
                         }}
@@ -8809,7 +8887,7 @@ export default function PropertyHierarchyModal({
                             clearFieldHighlight("camRate");
                             const rate = e.target.value;
                             const area = Number(contractForm.areaSqft) || 0;
-                            const monthly = rate && area ? String(Math.round(Number(rate) * area)) : "";
+                            const monthly = rate && area ? String(roundInr(Number(rate) * area)) : "";
                             setContractForm({ ...contractForm, camRate: rate, camMonthly: monthly });
                           }}
                           className={getHighlightClass(
@@ -8849,7 +8927,7 @@ export default function PropertyHierarchyModal({
 
                   {contractForm.camType === "Per Sq.Ft" && contractForm.camRate && contractForm.areaSqft && (
                     <div className="text-[11px] text-teal-800 font-medium">
-                      CAM Total: ₹{Math.round(Number(contractForm.camRate) * Number(contractForm.areaSqft)).toLocaleString("en-IN")} / month
+                      CAM Total: ₹{formatInr(roundInr(Number(contractForm.camRate) * Number(contractForm.areaSqft)))} / month
                     </div>
                   )}
                 </div>
