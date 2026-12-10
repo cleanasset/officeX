@@ -653,7 +653,7 @@ export function syncContractLockIn(params: {
   const curM = Math.max(0, Math.trunc(Number(params.currentLockInMonths) || 0));
 
   if (!hasStart) {
-    const m = params.forceAutoRecalc || curM <= 0 ? 12 : curM;
+    const m = params.forceAutoRecalc && curM <= 0 ? 12 : curM;
     return {
       lockInMonths: m,
       lockInEndDate: "",
@@ -663,7 +663,7 @@ export function syncContractLockIn(params: {
   }
 
   if (!fullTenure.valid) {
-    const m = params.forceAutoRecalc || curM <= 0 ? 12 : curM;
+    const m = params.forceAutoRecalc && curM <= 0 ? 12 : curM;
     return {
       lockInMonths: m,
       lockInEndDate: m > 0 ? computeInclusivePeriodEndYmd(lockBaseDate, m) : "",
@@ -682,8 +682,10 @@ export function syncContractLockIn(params: {
   }
 
   const effectiveMonths =
-    params.forceAutoRecalc || curM <= 0
-      ? Math.min(12, maxLockInMonths)
+    curM <= 0
+      ? params.forceAutoRecalc
+        ? Math.min(12, maxLockInMonths)
+        : 0
       : Math.min(curM, maxLockInMonths);
 
   const lockInEndDate =

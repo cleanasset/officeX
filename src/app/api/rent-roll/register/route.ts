@@ -469,7 +469,7 @@ export async function GET(req: Request) {
 
         const noticeMonths = c.contract.notice_period_days
           ? Math.round(c.contract.notice_period_days / 30)
-          : ((c.contract as any)?.notice_period_months || 3);
+          : ((c.contract as any)?.notice_period_months ? Number((c.contract as any).notice_period_months) : 0);
 
         // Arrears
         const arrearsData = contractArrearsMap[c.contract.id];

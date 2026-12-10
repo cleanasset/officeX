@@ -80,15 +80,15 @@ export default function ContractWizardModal({
     direction: "receivable",
 
     // Step 2: Terms & Statutory Compliance (§5.5a)
-    start_date: new Date().toISOString().split("T")[0],
-    end_date: new Date(Date.now() + 3 * 365 * 24 * 3600 * 1000).toISOString().split("T")[0],
+    start_date: "",
+    end_date: "",
     commencement_date: "",
-    lock_in_period_days: 365,
-    notice_period_days: 90,
+    lock_in_period_days: 0,
+    notice_period_days: 0,
     registration_status: "registered", // registered | unregistered
     stamp_duty_amount: "",
     stamp_duty_borne_by: "shared", // landlord | tenant | shared
-    tds_applicable: true, // Section 194-I 10% commercial rent TDS deduction
+    tds_applicable: false,
 
     // Step 3: Repeating Charges Table (§S-21 Step 3)
     charges: [
@@ -96,7 +96,7 @@ export default function ContractWizardModal({
         id: "ch-1",
         component: "base_rent",
         calc_basis: "per_area",
-        rate: "85",
+        rate: "",
         rate_period: "month",
         quantity_basis: "",
         invoice_group: "rent",
@@ -107,7 +107,7 @@ export default function ContractWizardModal({
         id: "ch-2",
         component: "cam",
         calc_basis: "per_area",
-        rate: "18",
+        rate: "",
         rate_period: "month",
         quantity_basis: "",
         invoice_group: "cam",
@@ -118,23 +118,23 @@ export default function ContractWizardModal({
 
     // Step 4: Escalation & Concessions
     escalation_type: "percentage",
-    escalation_value: "5",
-    has_escalation: true,
+    escalation_value: "",
+    has_escalation: false,
     has_concession: false,
     concession_type: "rent_free",
-    concession_months: "1",
+    concession_months: "",
     concession_value: "",
 
     // Step 5: Deposits & Clauses
-    deposit_amount_inr: "510000",
+    deposit_amount_inr: "",
     deposit_status: "pending",
-    clause_title: "Lock-in & Notice Covenant",
-    clause_text: "Standard commercial 12-month lock-in with 90-day mutual notice requirement post expiry of lock-in period.",
+    clause_title: "",
+    clause_text: "",
 
     // Step 6: Documents
-    doc_file_name: "Executed_Lease_Agreement.pdf",
+    doc_file_name: "",
     doc_type: "lease_agreement",
-    has_uploaded_doc: true,
+    has_uploaded_doc: false,
 
     // General remarks
     remarks: "",

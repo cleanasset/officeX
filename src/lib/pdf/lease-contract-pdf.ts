@@ -155,7 +155,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
     (fitoutDays > 0 && parseLocalYmd(data.startDate) ? addDaysYmd(data.startDate, fitoutDays - 1) : "");
   const camDuringFitout = Boolean(data.camPayableDuringFitout);
 
-  const lockInMonths = data.lockInMonths !== undefined ? Math.max(0, Number(data.lockInMonths) || 0) : 12;
+  const lockInMonths = data.lockInMonths !== undefined ? Math.max(0, Number(data.lockInMonths) || 0) : 0;
   const lockInDisplay = lockInMonths >= 12
     ? `${Math.round(lockInMonths / 12)} Year${Math.round(lockInMonths / 12) > 1 ? "s" : ""} (${lockInMonths} Months)`
     : `${lockInMonths} Months`;
@@ -173,14 +173,14 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         ? `<strong>${lockInDisplay}</strong> commencing strictly from the Rent Commencement Date (<strong>${rcdDate}</strong>)${lockInEndRef ? ` up to <strong>${lockInEndRef}</strong>` : ""}. Neither Party can terminate during this period except for material uncured default.`
         : `<strong>${lockInDisplay}</strong> commencing from the Lease Commencement / Physical Handover Date (<strong>${data.startDate}</strong>)${lockInEndRef ? ` up to <strong>${lockInEndRef}</strong>` : ""}. Neither Party can terminate during this period except for material uncured default.`;
 
-  const noticePeriodDays = data.noticePeriodDays !== undefined ? Number(data.noticePeriodDays) : 90;
-  const noticeMonths = Math.max(1, Math.round(noticePeriodDays / 30));
+  const noticePeriodDays = data.noticePeriodDays !== undefined ? Math.max(0, Number(data.noticePeriodDays) || 0) : 0;
+  const noticeMonths = noticePeriodDays > 0 ? Math.max(1, Math.round(noticePeriodDays / 30)) : 0;
   const penalInterestPct = data.penalInterestPct || 18;
   const rawPaymentDue = (data.paymentDueDate || "5th day of each English calendar month").trim();
   const paymentDueDate = rawPaymentDue.replace(/^due\s+(on\s+)?/i, "").trim() || rawPaymentDue;
   const stampDutySharing = data.stampDutySharing || "Shared equally (50:50) between Lessor and Lessee";
 
-  const escalationPct = data.escalationPct !== undefined ? Number(data.escalationPct) : 5;
+  const escalationPct = data.escalationPct !== undefined ? Math.max(0, Number(data.escalationPct) || 0) : 0;
   const rawEscFreq = (data.escalationFrequency || "Annual").trim();
   const escalationFreqDisplay =
     rawEscFreq.toLowerCase() === "annual"
@@ -746,7 +746,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         <td class="col-sr">7</td>
         <td class="col-key">Rent Escalation</td>
         <td class="col-val">
-          <strong>${escalationPct}% ${escalationFreqDisplay}</strong> on the last paid monthly base rental${data.escalationAnchor === "rcd" ? " (anchored to Rent Commencement Date)" : ""}.
+          ${escalationPct > 0 ? `<strong>${escalationPct}% ${escalationFreqDisplay}</strong> on the last paid monthly base rental${data.escalationAnchor === "rcd" ? " (anchored to Rent Commencement Date)" : ""}.` : "<strong>No Escalation (0%)</strong> — Flat base rental throughout term."}
         </td>
       </tr>
       <tr>
@@ -785,7 +785,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         <td class="col-sr">12</td>
         <td class="col-key">Exit Notice Period (Post Lock-in)</td>
         <td class="col-val">
-          <strong>${noticePeriodDays} Days (${noticeMonths} Months)</strong> prior written notice by either Party.
+          ${noticePeriodDays > 0 ? `<strong>${noticePeriodDays} Days (${noticeMonths} Months)</strong> prior written notice by either Party.` : "<strong>Not Specified</strong> (Mutual written notice / Statutory terms apply)."}
         </td>
       </tr>
       <tr>
@@ -850,7 +850,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
 
     <li class="clause-item">
       <strong>RENT ESCALATION:</strong><br>
-      The monthly base lease rent shall automatically escalate by <strong>${escalationPct}% ${escalationFreqDisplay}</strong> computed on the immediately preceding last paid monthly lease rental, as delineated in Schedule II hereinabove.
+      ${escalationPct > 0 ? `The monthly base lease rent shall automatically escalate by <strong>${escalationPct}% ${escalationFreqDisplay}</strong> computed on the immediately preceding last paid monthly lease rental, as delineated in Schedule II hereinabove.` : "No scheduled rent escalation (0%) applies to the base monthly rental unless mutually amended in writing."}
     </li>
 
     <li class="clause-item">
@@ -887,7 +887,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
 
     <li class="clause-item">
       <strong>TERMINATION POST LOCK-IN &amp; EXIT NOTICE:</strong><br>
-      Post expiration of the mandatory lock-in period, either Party may terminate this lease deed by serving <strong>${noticePeriodDays} Days (${noticeMonths} Months)</strong> prior written notice to the other Party. Upon the expiry of the notice period, the Lessee shall hand over vacant, peaceful physical possession of the Demised Premises to the Lessor.
+      ${noticePeriodDays > 0 ? `Post expiration of the mandatory lock-in period, either Party may terminate this lease deed by serving <strong>${noticePeriodDays} Days (${noticeMonths} Months)</strong> prior written notice to the other Party.` : "Post expiration of the lock-in period (if any), either Party may terminate this lease deed by serving prior written notice as mutually agreed."} Upon the expiry of the notice period, the Lessee shall hand over vacant, peaceful physical possession of the Demised Premises to the Lessor.
     </li>
 
     <li class="clause-item">

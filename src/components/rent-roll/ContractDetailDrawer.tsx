@@ -490,7 +490,7 @@ export default function ContractDetailDrawer({
                   disabled={actionLoading}
                   onClick={() => {
                     const d = new Date();
-                    const days = data.notice_period_days || 90;
+                    const days = Number(data.notice_period_days) || 0;
                     d.setDate(d.getDate() + days);
                     setNoticeForm((prev) => ({
                       ...prev,

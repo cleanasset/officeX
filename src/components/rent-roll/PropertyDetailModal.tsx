@@ -130,9 +130,9 @@ export default function PropertyDetailModal({
       startDate: c.start_date ? new Date(c.start_date).toLocaleDateString("en-IN") : "",
       endDate: c.end_date ? new Date(c.end_date).toLocaleDateString("en-IN") : "",
       lockInMonths: c.lock_in_period_days ? Math.round(c.lock_in_period_days / 30) : (c.lock_in_months || 0),
-      noticePeriodDays: c.notice_period_days || 90,
+      noticePeriodDays: c.notice_period_days !== undefined && c.notice_period_days !== null && Number(c.notice_period_days) > 0 ? Number(c.notice_period_days) : undefined,
       fitoutPeriodDays: c.fitout_period_days || 0,
-      escalationPct: Number(c.escalation_pct || c.escalation_value || 5),
+      escalationPct: Number(c.escalation_pct ?? c.escalation_value ?? 0),
       escalationFrequency: c.escalation_frequency || "Annual",
     };
 
@@ -743,7 +743,9 @@ export default function PropertyDetailModal({
                       <div className="flex justify-between border-b border-slate-200/60 pb-1.5">
                         <span className="text-slate-500 font-semibold">Base Price PSF:</span>
                         <span className="font-bold text-slate-900">
-                          ₹{property.price_per_sqft || 90} / sqft / mo
+                          {property.price_per_sqft && Number(property.price_per_sqft) > 0
+                            ? `₹${Number(property.price_per_sqft).toLocaleString("en-IN")} / sqft / mo`
+                            : "Not Set"}
                         </span>
                       </div>
                     </div>
@@ -1456,13 +1458,15 @@ export default function PropertyDetailModal({
                     <div>
                       <span className="text-[10px] text-slate-500 font-bold block">Notice Period</span>
                       <span className="font-semibold text-slate-800">
-                        {selectedContractForView.notice_period_days || 90} Days
+                        {Number(selectedContractForView.notice_period_days) > 0 ? `${selectedContractForView.notice_period_days} Days` : "Not Specified"}
                       </span>
                     </div>
                     <div>
                       <span className="text-[10px] text-slate-500 font-bold block">Escalation Rate</span>
                       <span className="font-semibold text-teal-700">
-                        {selectedContractForView.escalation_pct || selectedContractForView.escalation_value || 5}% ({selectedContractForView.escalation_frequency || "Annual"})
+                        {Number(selectedContractForView.escalation_pct ?? selectedContractForView.escalation_value ?? 0) > 0
+                          ? `${selectedContractForView.escalation_pct || selectedContractForView.escalation_value}% (${selectedContractForView.escalation_frequency || "Annual"})`
+                          : "None (0%)"}
                       </span>
                     </div>
                     <div>

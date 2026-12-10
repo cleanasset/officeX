@@ -267,15 +267,15 @@ function createEmptyContractForm() {
     camRate: "",
     camMonthly: "",
     electricityBillingType: "sub_metered",
-    gridRatePerKwh: "11.00",
-    dgBackupRatePerKwh: "22.00",
+    gridRatePerKwh: "",
+    dgBackupRatePerKwh: "",
     freeUtilityDays: "",
     fixedMonthlyUtility: "",
     hvacOperatingHours: "8:00 AM - 8:00 PM (Included in CAM)",
     hvacStartTime: "08:00",
     hvacEndTime: "20:00",
     hasOvertimeHvac: false,
-    overtimeHvacRatePerHour: "1500",
+    overtimeHvacRatePerHour: "",
     carParkingFreeSlots: "",
     carParkingPaidSlots: "",
     carParkingRate: "",
@@ -285,21 +285,21 @@ function createEmptyContractForm() {
     carParkingSlots: "",
     twoWheelerSlots: "",
     securityDeposit: "",
-    depositMonths: "6",
-    fitoutDays: "0",
+    depositMonths: "",
+    fitoutDays: "",
     camPayableDuringFitout: false,
-    lockInMonths: "12",
+    lockInMonths: "",
     lockInCommencement: "handover" as "handover" | "rcd",
     lockInEndDate: "",
     lockInZeroExplicit: false,
-    noticeDays: "90",
-    escalationPct: "5",
+    noticeDays: "",
+    escalationPct: "",
     escalationStartDate: "",
     escalationAnchor: "start" as "start" | "rcd",
     escalationFrequency: "Annual",
-    tdsEnabled: true,
-    tdsPreset: "rent_only_194i" as TdsPresetMode,
-    tdsRentPct: "10",
+    tdsEnabled: false,
+    tdsPreset: "no_tds_exempt" as TdsPresetMode,
+    tdsRentPct: "0",
     tdsCamPct: "0",
     tdsParkingPct: "0",
     tdsUtilityPct: "0",
@@ -528,9 +528,7 @@ export default function PropertyHierarchyModal({
         const nextArea = prev.areaSqft || propForm.areaSqft || "";
         return {
           ...prev,
-          fitoutDays: (prev.fitoutDays && prev.fitoutDays !== "0" && prev.fitoutDays !== "90")
-            ? prev.fitoutDays
-            : (propForm.defaultFitoutDays || "60"),
+          fitoutDays: prev.fitoutDays || propForm.defaultFitoutDays || "",
           areaSqft: nextArea,
           monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextArea, prev.monthlyRent),
         };
@@ -588,7 +586,7 @@ export default function PropertyHierarchyModal({
     workstationsCount: "",
     cabinsCount: "",
     meetingRoomsCount: "",
-    defaultFitoutDays: "60",
+    defaultFitoutDays: "",
     // Warehouse & Industrial Specifications
     warehouseClearHeight: "",
     warehouseDocksCount: "",
@@ -630,7 +628,7 @@ export default function PropertyHierarchyModal({
     floorNumber: "",
     unitType: "Office",
     occupancyStatus: "vacant" as "vacant" | "occupied" | "occupied_self",
-    fitoutDays: "60",
+    fitoutDays: "",
     powerLoadKva: "",
     retailFrontageFt: "",
     clearHeightFt: "",
@@ -698,15 +696,15 @@ export default function PropertyHierarchyModal({
     camMonthly: "",
     // Electricity & Utilities Billing (Point 10)
     electricityBillingType: "sub_metered", // "sub_metered" | "free_24_7" | "free_days_fitout" | "direct_discom" | "fixed_monthly"
-    gridRatePerKwh: "11.00",
-    dgBackupRatePerKwh: "22.00",
+    gridRatePerKwh: "",
+    dgBackupRatePerKwh: "",
     freeUtilityDays: "",
     fixedMonthlyUtility: "",
     hvacOperatingHours: "8:00 AM - 8:00 PM (Included in CAM)",
     hvacStartTime: "08:00",
     hvacEndTime: "20:00",
     hasOvertimeHvac: false,
-    overtimeHvacRatePerHour: "1500",
+    overtimeHvacRatePerHour: "",
     // Parking Allocations (Free vs Paid) - Left blank until detected or filled by user
     carParkingFreeSlots: "",
     carParkingPaidSlots: "",
@@ -718,23 +716,23 @@ export default function PropertyHierarchyModal({
     twoWheelerSlots: "",
     // Security Deposit & Period
     securityDeposit: "",
-    depositMonths: "6",
-    fitoutDays: "0",
+    depositMonths: "",
+    fitoutDays: "",
     camPayableDuringFitout: false,
-    lockInMonths: "12",
+    lockInMonths: "",
     lockInCommencement: "handover" as "handover" | "rcd",
     lockInEndDate: "",
     lockInZeroExplicit: false,
-    noticeDays: "90",
+    noticeDays: "",
     // Escalation
-    escalationPct: "5",
+    escalationPct: "",
     escalationStartDate: "",
     escalationAnchor: "start" as "start" | "rcd",
     escalationFrequency: "Annual", // "Annual" | "Biannual" | "Triennial" | "Quarterly"
     // Statutory TDS Rules (Owner-Configurable Per Component)
-    tdsEnabled: true,
-    tdsPreset: "rent_only_194i" as TdsPresetMode,
-    tdsRentPct: "10",
+    tdsEnabled: false,
+    tdsPreset: "no_tds_exempt" as TdsPresetMode,
+    tdsRentPct: "0",
     tdsCamPct: "0",
     tdsParkingPct: "0",
     tdsUtilityPct: "0",
@@ -785,7 +783,7 @@ export default function PropertyHierarchyModal({
       workstationsCount: "",
       cabinsCount: "",
       meetingRoomsCount: "",
-      defaultFitoutDays: "60",
+      defaultFitoutDays: "",
       warehouseClearHeight: "",
       warehouseDocksCount: "",
       warehouseFlooringType: "Laser Screed FM2 (5T/m²)",
@@ -862,7 +860,7 @@ export default function PropertyHierarchyModal({
         workstationsCount: ob.workstationsCount ? String(ob.workstationsCount) : "",
         cabinsCount: ob.cabinsCount ? String(ob.cabinsCount) : "",
         meetingRoomsCount: ob.meetingRoomsCount ? String(ob.meetingRoomsCount) : "",
-        defaultFitoutDays: ob.defaultFitoutDays ? String(ob.defaultFitoutDays) : "60",
+        defaultFitoutDays: ob.defaultFitoutDays ? String(ob.defaultFitoutDays) : "",
         contactName: ob.contactName || "",
         contactPhone: ob.contactPhone || "",
       }));
@@ -933,7 +931,10 @@ export default function PropertyHierarchyModal({
                 currentLockInMonths: merged.lockInMonths,
                 explicitZero: false,
               });
-              merged.lockInMonths = String(synced.lockInMonths);
+              merged.lockInMonths =
+                synced.lockInMonths > 0 || merged.lockInZeroExplicit
+                  ? String(synced.lockInMonths)
+                  : "";
               merged.lockInEndDate = synced.lockInEndDate;
             }
             return merged;
@@ -1347,9 +1348,8 @@ export default function PropertyHierarchyModal({
           buildingId: primaryBldgId || prev.buildingId,
           billingEntity: prev.billingEntity || spvVal || matchedRawProp.primary_contact_name || "",
           fitoutDays:
-            prev.fitoutDays && prev.fitoutDays !== "0"
-              ? prev.fitoutDays
-              : String(matchedRawProp.default_fitout_days || prev.fitoutDays || "0"),
+            prev.fitoutDays ||
+            (matchedRawProp.default_fitout_days ? String(matchedRawProp.default_fitout_days) : ""),
         }));
       } else if (bArr.length > 0) {
         if (!spaceForm.buildingId) {
@@ -1433,6 +1433,8 @@ export default function PropertyHierarchyModal({
           industrySector: t.industry_sector || "IT & Software",
           email: t.email || "",
           phone: t.phone || "",
+          altContactName: t.alt_contact_name || "",
+          altContactPhone: t.alt_contact_phone || "",
         }));
         setTenantsList(tArr);
         if (tArr.length > 0 && targetPropId) {
@@ -2173,7 +2175,7 @@ export default function PropertyHierarchyModal({
                           space_type: "suite",
                           occupancy_status: "vacant",
                           fitout_condition: propForm.fitoutCondition || "Warm Shell",
-                          default_fitout_days: propForm.defaultFitoutDays || "60",
+                          default_fitout_days: propForm.defaultFitoutDays || "",
                         }),
                       }).catch(() => {});
                     }
@@ -2236,7 +2238,7 @@ export default function PropertyHierarchyModal({
                             space_type: isSingle ? "entire_building" : "suite",
                             occupancy_status: "vacant",
                             fitout_condition: propForm.fitoutCondition || "Warm Shell",
-                            default_fitout_days: propForm.defaultFitoutDays || "60",
+                            default_fitout_days: propForm.defaultFitoutDays || "",
                           }),
                         }).catch(() => {});
                       }
@@ -2387,7 +2389,7 @@ export default function PropertyHierarchyModal({
                     space_type: "entire_building",
                     occupancy_status: "vacant",
                     fitout_condition: propForm.fitoutCondition || "Fully Furnished",
-                    default_fitout_days: propForm.defaultFitoutDays || "60",
+                    default_fitout_days: propForm.defaultFitoutDays || "",
                   }),
                 });
                 if (entireSpaceRes.ok && ti === 0) {
@@ -3185,7 +3187,7 @@ export default function PropertyHierarchyModal({
               spaceId: selectedTenantSuites[0] || prev.spaceId,
               areaSqft: nextAreaStr,
               monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextAreaStr, prev.monthlyRent),
-              fitoutDays: propForm.defaultFitoutDays || prev.fitoutDays || "60",
+              fitoutDays: prev.fitoutDays || propForm.defaultFitoutDays || "",
               billingEntity: propForm.spvName || billingEntities[0] || propForm.contactName || prev.billingEntity,
             };
           });
@@ -3195,27 +3197,8 @@ export default function PropertyHierarchyModal({
           setSelectedContractFloor(selectedTenantFloor === "all" || selectedTenantFloor === "multiple" ? "" : selectedTenantFloor);
         }
 
-        // Reset tenant form
-        setTenantForm({
-          companyType: "pvt_ltd",
-          companyName: "",
-          tradeName: "",
-          occupantName: "",
-          email: "",
-          phone: "",
-          gst: "",
-          pan: "",
-          billingAddress: "",
-          city: "",
-          state: "",
-          pincode: "",
-          altContactName: "",
-          altContactPhone: "",
-          cinNumber: "",
-          industryType: "IT & Software",
-          signatoryName: "",
-          signatoryDesignation: "",
-        });
+        // Preserve saved tenantForm values so navigating back to Step 2 shows all saved details for review/editing (matching Step 1).
+        // Clicking "Add New Tenant" clears the form explicitly for a fresh tenant entry.
 
         // Switch to contract creation
         setActiveTab("contract");
@@ -3503,14 +3486,14 @@ export default function PropertyHierarchyModal({
       monthlyRent: "",
       ratePerSqft: "",
       securityDeposit: "",
-      depositMonths: "6",
+      depositMonths: "",
       startDate: "",
       endDate: "",
-      lockInMonths: "12",
+      lockInMonths: "",
       lockInEndDate: "",
       lockInZeroExplicit: false,
-      noticeDays: "90",
-      escalationPct: "5",
+      noticeDays: "",
+      escalationPct: "",
       escalationStartDate: "",
       camRate: "",
       camMonthly: "",
@@ -3974,11 +3957,9 @@ export default function PropertyHierarchyModal({
       return;
     }
 
-    // Security Deposit: Auto-default if empty
+    // Security Deposit: Keep 0 unless explicitly entered or selected by user
     const effectiveSecurityDeposit = contractForm.securityDeposit !== ""
       ? contractForm.securityDeposit
-      : (enteredRent > 0 && contractForm.depositMonths)
-      ? String(Math.round(enteredRent * Number(contractForm.depositMonths)))
       : "0";
 
     // Parking terms: default to 0 slots if not specified
@@ -4082,7 +4063,7 @@ export default function PropertyHierarchyModal({
         contractForm.ratePerSeat ? `Rate Seat: ₹${contractForm.ratePerSeat}/seat (${contractForm.seatCount} seats)` : null,
         contractForm.camType === "Included" ? "CAM: Included in Base Rent" : (camAmount > 0 ? `CAM: ₹${camAmount.toLocaleString("en-IN")}/mo (${contractForm.camType})` : null),
         contractForm.electricityBillingType === "sub_metered"
-          ? `Electricity: Sub-Metered (Grid: ₹${contractForm.gridRatePerKwh}/unit, DG: ₹${contractForm.dgBackupRatePerKwh}/unit)`
+          ? `Electricity: Sub-Metered${contractForm.gridRatePerKwh || contractForm.dgBackupRatePerKwh ? ` (${[contractForm.gridRatePerKwh ? `Grid: ₹${contractForm.gridRatePerKwh}/unit` : null, contractForm.dgBackupRatePerKwh ? `DG: ₹${contractForm.dgBackupRatePerKwh}/unit` : null].filter(Boolean).join(", ")})` : ""}`
           : contractForm.electricityBillingType === "fixed_monthly"
           ? `Electricity: Fixed ₹${contractForm.fixedMonthlyUtility}/month`
           : `Electricity: ${contractForm.electricityBillingType === "included_in_cam" ? "Included in CAM" : "Direct Discom"}`,
@@ -4263,7 +4244,7 @@ export default function PropertyHierarchyModal({
           deposit_amount_inr: Number(effectiveSecurityDeposit) || 0,
           lock_in_period_days: lockInMonthsNum * 30,
           lock_in_months: lockInMonthsNum,
-          notice_period_days: Number(contractForm.noticeDays) || 90,
+          notice_period_days: Number(contractForm.noticeDays) || 0,
           billing_entity: contractForm.billingEntity.trim(),
           payment_terms: contractForm.paymentTerms.trim(),
           stamp_duty_sharing: contractForm.stampDutySharing,
@@ -4481,7 +4462,36 @@ export default function PropertyHierarchyModal({
 
           <button
             type="button"
-            onClick={() => setActiveTab("tenant")}
+            onClick={() => {
+              if (!tenantForm.companyName.trim() && tenantsList.length > 0) {
+                const activeTenant =
+                  tenantsList.find((item) => item.id === contractForm.occupantId) || tenantsList[0];
+                if (activeTenant) {
+                  setTenantForm((prev) => ({
+                    ...prev,
+                    companyType: (activeTenant.companyType as any) || prev.companyType,
+                    companyName: activeTenant.name || "",
+                    tradeName: activeTenant.company || activeTenant.name || "",
+                    pan: activeTenant.pan || "",
+                    gst: activeTenant.gstin || "",
+                    cinNumber: activeTenant.cin || "",
+                    billingAddress: activeTenant.billingAddress || "",
+                    city: activeTenant.city || "",
+                    state: activeTenant.state || "",
+                    pincode: activeTenant.pincode || "",
+                    signatoryName: activeTenant.signatoryName || "",
+                    occupantName: activeTenant.signatoryName || "",
+                    signatoryDesignation: activeTenant.signatoryDesignation || "",
+                    industryType: activeTenant.industrySector || prev.industryType,
+                    email: activeTenant.email || "",
+                    phone: activeTenant.phone || "",
+                    altContactName: (activeTenant as any).altContactName || "",
+                    altContactPhone: (activeTenant as any).altContactPhone || "",
+                  }));
+                }
+              }
+              setActiveTab("tenant");
+            }}
             className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-all border-b-2 flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               activeTab === "tenant"
                 ? "border-[#0F8B7D] text-[#0F8B7D] bg-white font-black"
@@ -6767,6 +6777,7 @@ export default function PropertyHierarchyModal({
                     type="button"
                     onClick={() => {
                       setTenantOnboardingMode("new");
+                      setContractForm((prev) => ({ ...prev, occupantId: "" }));
                       // Reset tenant form and clear any parsed doc state for a fresh manual entry
                       setTenantForm({
                         companyType: "pvt_ltd",
@@ -9085,7 +9096,7 @@ export default function PropertyHierarchyModal({
                             setContractForm({
                               ...contractForm,
                               hasOvertimeHvac: e.target.checked,
-                              overtimeHvacRatePerHour: e.target.checked ? (contractForm.overtimeHvacRatePerHour || "1500") : "0",
+                              overtimeHvacRatePerHour: e.target.checked ? contractForm.overtimeHvacRatePerHour : "",
                             })
                           }
                           className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
@@ -9338,7 +9349,7 @@ export default function PropertyHierarchyModal({
                           return {
                             ...prev,
                             fitoutDays: nextFit,
-                            lockInMonths: String(synced.lockInMonths),
+                            lockInMonths: synced.lockInMonths > 0 || prev.lockInZeroExplicit ? String(synced.lockInMonths) : "",
                             lockInEndDate: synced.lockInEndDate,
                           };
                         });
@@ -9417,7 +9428,7 @@ export default function PropertyHierarchyModal({
                           currentLockInMonths: prev.lockInMonths,
                           explicitZero: prev.lockInZeroExplicit,
                         });
-                        updated.lockInMonths = String(synced.lockInMonths);
+                        updated.lockInMonths = synced.lockInMonths > 0 || prev.lockInZeroExplicit ? String(synced.lockInMonths) : "";
                         updated.lockInEndDate = synced.lockInEndDate;
                         return updated;
                       });
@@ -9470,7 +9481,7 @@ export default function PropertyHierarchyModal({
                         return {
                           ...prev,
                           endDate: nextEnd,
-                          lockInMonths: String(synced.lockInMonths),
+                          lockInMonths: synced.lockInMonths > 0 || prev.lockInZeroExplicit ? String(synced.lockInMonths) : "",
                           lockInEndDate: synced.lockInEndDate,
                         };
                       });
@@ -9505,7 +9516,7 @@ export default function PropertyHierarchyModal({
                                 return {
                                   ...prev,
                                   endDate: snappedEnd,
-                                  lockInMonths: String(synced.lockInMonths),
+                                  lockInMonths: synced.lockInMonths > 0 || prev.lockInZeroExplicit ? String(synced.lockInMonths) : "",
                                   lockInEndDate: synced.lockInEndDate,
                                 };
                               });
@@ -9736,7 +9747,7 @@ export default function PropertyHierarchyModal({
                                   return {
                                     ...prev,
                                     lockInCommencement: "handover" as const,
-                                    lockInMonths: String(synced.lockInMonths),
+                                    lockInMonths: synced.lockInMonths > 0 || prev.lockInZeroExplicit ? String(synced.lockInMonths) : "",
                                     lockInEndDate: synced.lockInEndDate,
                                   };
                                 });
@@ -9764,7 +9775,7 @@ export default function PropertyHierarchyModal({
                                   return {
                                     ...prev,
                                     lockInCommencement: "rcd" as const,
-                                    lockInMonths: String(synced.lockInMonths),
+                                    lockInMonths: synced.lockInMonths > 0 || prev.lockInZeroExplicit ? String(synced.lockInMonths) : "",
                                     lockInEndDate: synced.lockInEndDate,
                                   };
                                 });
@@ -9914,7 +9925,7 @@ export default function PropertyHierarchyModal({
                       ? contractForm.escalationStartDate.slice(0, 10)
                       : addMonthsYmd(anchorDate, stepMonths);
                   const curRent = Number(contractForm.monthlyRent) || 0;
-                  const escPct = Number(contractForm.escalationPct) || 5;
+                  const escPct = Number(contractForm.escalationPct) || 0;
                   const steps = contractForm.endDate
                     ? buildEscalationSchedule({
                         startDate: anchorDate,
@@ -10063,7 +10074,7 @@ export default function PropertyHierarchyModal({
                   contractForm.electricityBillingType === "fixed_monthly"
                     ? Number(contractForm.fixedMonthlyUtility) || 0
                     : 0;
-                const deposit = Number(contractForm.securityDeposit) || (Number(contractForm.depositMonths) || 6) * rent;
+                const deposit = Number(contractForm.securityDeposit) || 0;
 
                 const selectedOccupant = tenantsList.find((t) => t.id === contractForm.occupantId);
                 const currentEntity = (selectedOccupant as any)?.companyType || tenantForm.companyType || "pvt_ltd";
@@ -10431,7 +10442,14 @@ export default function PropertyHierarchyModal({
                           <span>Electricity: Sub-Metered on Actuals</span>
                         </span>
                         <span className="font-mono text-[10px] text-slate-300">
-                          Grid: ₹{contractForm.gridRatePerKwh || "11"}/kWh • DG Backup: ₹{contractForm.dgBackupRatePerKwh || "22"}/kWh
+                          {contractForm.gridRatePerKwh || contractForm.dgBackupRatePerKwh
+                            ? [
+                                contractForm.gridRatePerKwh ? `Grid: ₹${contractForm.gridRatePerKwh}/kWh` : null,
+                                contractForm.dgBackupRatePerKwh ? `DG Backup: ₹${contractForm.dgBackupRatePerKwh}/kWh` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" • ")
+                            : "Tariff rates not entered yet"}
                         </span>
                       </div>
                     )}
@@ -10490,19 +10508,19 @@ export default function PropertyHierarchyModal({
                         buildingName: activeBldg?.name,
                         floorName: selectedTenantFloor === "all" ? "Entire Building (All Floors)" : selectedTenantFloor === "0" ? "Ground Floor" : formatFloorName(Number(selectedTenantFloor)),
                         spaceName: activeSpc?.name || "Demised Commercial Suite",
-                        chargeableAreaSqft: Number(contractForm.areaSqft) || 5000,
+                        chargeableAreaSqft: Number(contractForm.areaSqft) || 0,
                         monthlyRent: Number(contractForm.monthlyRent) || 0,
                         ratePerSqft: Number(contractForm.ratePerSqft) || undefined,
                         camMonthly: Number(contractForm.camMonthly) || undefined,
                         camRatePerSqft: Number(contractForm.camRate) || undefined,
                         securityDeposit: Number(contractForm.securityDeposit) || 0,
                         securityDepositMonths: undefined,
-                        startDate: contractForm.startDate || getTodayLocalYmd(),
-                        endDate: contractForm.endDate || addMonthsYmd(getTodayLocalYmd(), 36),
-                        lockInMonths: Number(contractForm.lockInMonths) || undefined,
-                        noticePeriodDays: Number(contractForm.noticeDays) || 90,
-                        fitoutPeriodDays: Number(contractForm.fitoutDays) || undefined,
-                        escalationPct: Number(contractForm.escalationPct) || 5,
+                        startDate: contractForm.startDate || "",
+                        endDate: contractForm.endDate || "",
+                        lockInMonths: contractForm.lockInMonths !== "" ? Number(contractForm.lockInMonths) : undefined,
+                        noticePeriodDays: contractForm.noticeDays !== "" ? Number(contractForm.noticeDays) : undefined,
+                        fitoutPeriodDays: contractForm.fitoutDays !== "" ? Number(contractForm.fitoutDays) : undefined,
+                        escalationPct: contractForm.escalationPct !== "" ? Number(contractForm.escalationPct) : 0,
                         escalationFrequency: contractForm.escalationFrequency,
                         billingEntity: contractForm.billingEntity || undefined,
                         paymentDueDate: contractForm.paymentTerms || undefined,
