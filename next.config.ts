@@ -81,11 +81,6 @@ const nextConfig: NextConfig = {
         permanent: false,
       },
       {
-        source: "/ops",
-        destination: "/operate",
-        permanent: false,
-      },
-      {
         source: "/rent-roll",
         destination: "/operate/rent-roll",
         permanent: false,

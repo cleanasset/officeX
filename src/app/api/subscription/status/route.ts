@@ -334,24 +334,38 @@ export async function GET(request: Request) {
       // Non-blocking
     }
 
-    // 6. Check Visitor & Compliance standalone subscription table
+    // 6. Check Visitor, Compliance & PPM standalone subscription table
     try {
       const vcSubs = await db
         .select()
         .from(vcSubscriptions)
         .where(and(eq(vcSubscriptions.orgId, userOrgId), eq(vcSubscriptions.status, "active")))
         .orderBy(desc(vcSubscriptions.createdAt))
-        .limit(1);
+        .limit(10);
 
-      if (vcSubs.length > 0) {
-        const sub = vcSubs[0];
+      for (const sub of vcSubs) {
         const endsAtMs = sub.endsAt ? new Date(sub.endsAt).getTime() : Date.now() + 30 * 86400000;
         if (endsAtMs > Date.now()) {
           isSubscribedAny = true;
-          mergedModules = mergeModules(mergedModules, resolveModules("vc", false));
+          const inferred = resolveModules(sub.planName || "vc", false);
+          const hasSpecific =
+            inferred.allInOne ||
+            inferred.visitors ||
+            inferred.compliance ||
+            inferred.ppm ||
+            inferred.helpdesk;
+          mergedModules = mergeModules(
+            mergedModules,
+            hasSpecific ? inferred : resolveModules("vc", false)
+          );
           if (primaryPlan === "none") {
             maxEndsAtMs = Math.max(maxEndsAtMs, endsAtMs);
-            primaryPlan = "vc-commercial-pass";
+            primaryPlan =
+              inferred.helpdesk && !inferred.visitors && !inferred.ppm
+                ? "helpdesk"
+                : inferred.ppm && !inferred.visitors
+                ? "ppm"
+                : "vc-commercial-pass";
             primaryPlanName = sub.planName || "Visitor & Compliance Pass";
             primaryEndsAt = new Date(endsAtMs).toISOString();
           }

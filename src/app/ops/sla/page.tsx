@@ -1,172 +1,255 @@
 "use client";
-import React, { useState, useEffect } from "react";
-import { Download } from "lucide-react";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { Download, Lock, ShieldCheck } from "lucide-react";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import HelpdeskSubscriptionGateModal from "@/components/ops/HelpdeskSubscriptionGateModal";
+
+function csvCell(v: unknown): string {
+  let s = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return `"${s.replace(/"/g, '""')}"`;
+}
 
 export default function SLAMonitoring() {
-  const [breaches, setBreaches] = useState<any[]>([]);
+  const [tickets, setTickets] = useState<any[]>([]);
+  const [metrics, setMetrics] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [subscribed, setSubscribed] = useState(true);
+  const [gateOpen, setGateOpen] = useState(false);
 
-  useEffect(() => {
-    fetchBreaches();
-  }, []);
-
-  const fetchBreaches = async () => {
+  const loadSla = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/tickets");
+      const res = await fetch("/api/tickets", {
+        headers: getClientAuthHeaders(),
+        cache: "no-store",
+      });
+      if (res.status === 402) {
+        setSubscribed(false);
+        return;
+      }
       const json = await res.json();
-      if (json.success && Array.isArray(json.tickets)) {
-        const breached = json.tickets
-          .filter((t: any) => t.slaState === "Breached")
-          .map((t: any) => ({
-            ref: t.id,
-            property: t.location || "Commercial Property",
-            category: t.category,
-            priority: t.priority,
-            prColor: t.priority === "Critical" ? "bg-red-100 text-red-600" : "bg-amber-100 text-amber-600",
-            sla: t.slaDeadline || "4 Hours",
-            actual: "Breached",
-            exceeded: "SLA Overdue",
-            penalty: "₹5,000",
-            status: "Under Review",
-            stColor: "bg-amber-50 text-amber-700 border border-amber-200"
-          }));
-        setBreaches(breached);
+      if (json.success) {
+        setSubscribed(true);
+        setTickets(json.tickets || []);
+        setMetrics(json.metrics || null);
       }
     } catch (e) {
+      console.error("Failed loading SLA telemetry:", e);
     } finally {
       setLoading(false);
     }
   };
 
-  const compliance = [
-    { cat: "MEP", pct: 100, color: "bg-[#0F8B7D]" },
-    { cat: "HVAC", pct: 100, color: "bg-[#0F8B7D]" },
-    { cat: "Security", pct: 100, color: "bg-[#0F8B7D]" },
-    { cat: "Housekeeping", pct: 100, color: "bg-[#0F8B7D]" }
-  ];
+  useEffect(() => {
+    loadSla();
+  }, []);
 
-  const totalPenalties = breaches.reduce((acc, b) => acc + (parseInt(b.penalty.replace(/[^0-9]/g, "")) || 0), 0);
+  if (!loading && !subscribed) {
+    return (
+      <div className="max-w-2xl mx-auto py-12 text-center space-y-4">
+        <div className="bg-white rounded-3xl border border-gray-200 p-8 shadow-sm space-y-4">
+          <Lock size={28} className="mx-auto text-[#0F8B7D]" />
+          <h1 className="text-xl font-black text-gray-900">
+            Helpdesk &amp; SLA Analytics Subscription Required
+          </h1>
+          <p className="text-xs text-gray-500">
+            Activate Tenant Helpdesk &amp; Rooms to track live response/resolution SLAs and category breach logs.
+          </p>
+          <button
+            onClick={() => setGateOpen(true)}
+            className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] text-white text-xs font-bold cursor-pointer"
+          >
+            Activate Plan
+          </button>
+        </div>
+        <HelpdeskSubscriptionGateModal
+          isOpen={gateOpen}
+          onClose={() => setGateOpen(false)}
+          onSuccess={() => loadSla()}
+        />
+      </div>
+    );
+  }
+
+  const breaches = tickets.filter(
+    (t) => t.slaState === "Breached" || t.resolutionMet === false
+  );
+  const complianceBars: Array<{ cat: string; total: number; met: number; pct: number }> =
+    metrics?.categoryCompliance || [];
+
+  const handleExportCsv = () => {
+    const header = [
+      "Ticket Code",
+      "Property",
+      "Category",
+      "Priority",
+      "Status",
+      "SLA Deadline",
+      "SLA State",
+      "Remaining/Result",
+    ];
+    const rows = breaches.map((t) => [
+      csvCell(t.ticketCode),
+      csvCell(t.location),
+      csvCell(t.category),
+      csvCell(t.priority),
+      csvCell(t.status),
+      csvCell(t.slaDeadline),
+      csvCell(t.slaState),
+      csvCell(t.slaRemaining),
+    ]);
+    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `officex-helpdesk-sla-breaches.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
-    <div className="flex flex-col gap-6 font-sans">
-      {/* KPIs */}
-      <div className="grid grid-cols-4 gap-3">
+    <div className="flex flex-col gap-6 font-sans max-w-7xl mx-auto pb-12">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-black text-gray-900">Live Helpdesk SLA Analytics</h1>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Real-time response &amp; resolution SLA standing calculated from PostgreSQL work orders.
+          </p>
+        </div>
+        <Link
+          href="/ops/helpdesk"
+          className="px-4 py-2 rounded-xl bg-white border border-gray-200 text-xs font-bold text-gray-700"
+        >
+          ← Back to Helpdesk
+        </Link>
+      </div>
+
+      {/* Live KPIs */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl border border-gray-200 p-5">
-          <p className="text-[10px] font-bold text-gray-400 uppercase">SLA Compliance Rate</p>
-          <p className="text-2xl font-black text-gray-900">{breaches.length === 0 ? "100%" : "94.2%"}</p>
-          <p className="text-[10px] font-bold text-emerald-600">✅ 100% On-Target Standard</p>
+          <p className="text-[10px] font-bold text-gray-400 uppercase">Overall SLA Compliance</p>
+          <p className="text-2xl font-black text-gray-900">
+            {loading ? "…" : `${metrics?.slaCompliancePct ?? 100}%`}
+          </p>
+          <p className="text-[10px] font-bold text-emerald-600 mt-0.5">
+            {metrics?.totalTickets ?? 0} Total Logged Tickets
+          </p>
         </div>
         <div className="bg-white rounded-2xl border border-gray-200 p-5">
           <p className="text-[10px] font-bold text-gray-400 uppercase">Response SLA Met</p>
-          <p className="text-2xl font-black text-gray-900">100%</p>
-          <p className="text-[10px] font-bold text-emerald-600">✅ Active Dispatch SLA</p>
+          <p className="text-2xl font-black text-gray-900">
+            {loading ? "…" : `${metrics?.responseSlaPct ?? 100}%`}
+          </p>
+          <p className="text-[10px] font-bold text-emerald-600 mt-0.5">
+            15m–180m Policy Target
+          </p>
         </div>
         <div className="bg-white rounded-2xl border border-gray-200 p-5">
           <p className="text-[10px] font-bold text-gray-400 uppercase">Resolution SLA Met</p>
-          <p className="text-2xl font-black text-gray-900">{breaches.length === 0 ? "100%" : "91.5%"}</p>
-          <p className="text-[10px] font-bold text-emerald-600">✅ Zero Critical Delays</p>
+          <p className="text-2xl font-black text-gray-900">
+            {loading ? "…" : `${metrics?.resolutionSlaPct ?? 100}%`}
+          </p>
+          <p className="text-[10px] font-bold text-gray-500 mt-0.5">
+            Avg Resolution: {metrics?.avgResolutionMinutes ?? 0} mins
+          </p>
         </div>
         <div className="bg-white rounded-2xl border border-gray-200 p-5">
-          <p className="text-[10px] font-bold text-gray-400 uppercase">Penalties Accrued</p>
-          <p className="text-2xl font-black text-red-500">₹{totalPenalties.toLocaleString("en-IN")}</p>
-          <p className="text-[10px] text-gray-500">Current Month</p>
+          <p className="text-[10px] font-bold text-gray-400 uppercase">Breached Tickets</p>
+          <p className="text-2xl font-black text-rose-600">
+            {loading ? "…" : breaches.length}
+          </p>
+          <p className="text-[10px] text-gray-500 mt-0.5">
+            {metrics?.breachedOpenCount ?? 0} Currently Open
+          </p>
         </div>
       </div>
 
+      {/* Category Adherence Bars */}
+      <div className="bg-white rounded-2xl border border-gray-200 p-6 space-y-4">
+        <h2 className="text-base font-bold text-gray-900">Category SLA Adherence</h2>
+        {complianceBars.length === 0 ? (
+          <p className="text-xs text-gray-400">No tickets logged yet for category breakdown.</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {complianceBars.map((c) => (
+              <div key={c.cat} className="space-y-1.5">
+                <div className="flex justify-between text-xs font-bold">
+                  <span className="text-gray-800">
+                    {c.cat} ({c.met}/{c.total} on time)
+                  </span>
+                  <span className="text-[#0F8B7D]">{c.pct}%</span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-gray-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#0F8B7D]"
+                    style={{ width: `${c.pct}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Breach Ledger */}
-      <div className="bg-white rounded-2xl border border-gray-200 p-6">
+      <div className="bg-white rounded-2xl border border-gray-200 p-6 overflow-x-auto">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-base font-bold text-gray-900">SLA Breach Ledger</h2>
-          <button className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 flex items-center gap-1 cursor-pointer">
-            <Download size={13} /> Export
+          <h2 className="text-base font-bold text-gray-900">Live SLA Breach Ledger</h2>
+          <button
+            onClick={handleExportCsv}
+            disabled={breaches.length === 0}
+            className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <Download size={13} /> Export CSV
           </button>
         </div>
-        <table className="w-full text-left border-collapse">
+
+        <table className="w-full text-left border-collapse text-xs min-w-[680px]">
           <thead>
             <tr className="border-b border-gray-200 text-[10px] font-bold text-gray-400 uppercase tracking-wider">
-              <th className="py-3 pr-3">Ticket Ref</th>
-              <th className="py-3 pr-3">Property</th>
+              <th className="py-3 pr-3">Ticket Code</th>
+              <th className="py-3 pr-3">Issue</th>
+              <th className="py-3 pr-3">Building / Unit</th>
               <th className="py-3 pr-3">Category</th>
               <th className="py-3 pr-3">Priority</th>
-              <th className="py-3 pr-3">SLA Limit</th>
-              <th className="py-3 pr-3">Actual Res.</th>
-              <th className="py-3 pr-3">Exceeded By</th>
-              <th className="py-3 pr-3">Penalty</th>
-              <th className="py-3">Status</th>
+              <th className="py-3 pr-3">Target Deadline</th>
+              <th className="py-3 pr-3">SLA Status</th>
+              <th className="py-3">Stage</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={9} className="py-8 text-center text-gray-400 text-xs">
-                  Loading SLA records...
+                <td colSpan={8} className="py-8 text-center text-gray-400">
+                  Loading live SLA data...
                 </td>
               </tr>
             ) : breaches.length === 0 ? (
               <tr>
-                <td colSpan={9} className="py-12 text-center text-gray-400">
-                  <div className="flex flex-col items-center justify-center gap-1.5">
-                    <span className="text-xs font-bold text-gray-700">Zero SLA Breaches Recorded</span>
-                    <span className="text-[11px] text-gray-400">
-                      All maintenance and incident response tickets are within standard SLA response targets.
-                    </span>
-                  </div>
+                <td colSpan={8} className="py-8 text-center text-emerald-700 font-bold">
+                  <ShieldCheck className="inline w-4 h-4 mr-1" /> Zero SLA breaches detected across your portfolio.
                 </td>
               </tr>
             ) : (
               breaches.map((b) => (
-                <tr key={b.ref} className="border-b border-gray-100 text-xs">
-                  <td className="py-3.5 pr-3 font-bold text-[#0F8B7D]">{b.ref}</td>
-                  <td className="py-3.5 pr-3 text-gray-600">{b.property}</td>
-                  <td className="py-3.5 pr-3 text-gray-600">{b.category}</td>
-                  <td className="py-3.5 pr-3">
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${b.prColor}`}>
-                      {b.priority}
-                    </span>
-                  </td>
-                  <td className="py-3.5 pr-3 text-gray-600">{b.sla}</td>
-                  <td className="py-3.5 pr-3 text-gray-600">{b.actual}</td>
-                  <td className="py-3.5 pr-3 font-bold text-red-500">{b.exceeded}</td>
-                  <td className="py-3.5 pr-3 font-bold text-red-500">{b.penalty}</td>
-                  <td className="py-3.5">
-                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${b.stColor}`}>
-                      {b.status}
-                    </span>
-                  </td>
+                <tr key={b.id} className="border-b border-gray-100">
+                  <td className="py-3 pr-3 font-black text-[#0F8B7D]">{b.ticketCode}</td>
+                  <td className="py-3 pr-3 font-bold text-gray-900">{b.title}</td>
+                  <td className="py-3 pr-3 text-gray-600">{b.location}</td>
+                  <td className="py-3 pr-3 font-semibold">{b.category}</td>
+                  <td className="py-3 pr-3">{b.priority}</td>
+                  <td className="py-3 pr-3 font-mono">{b.slaDeadline}</td>
+                  <td className="py-3 pr-3 text-rose-600 font-bold">{b.slaRemaining}</td>
+                  <td className="py-3 uppercase font-bold text-gray-700">{b.status}</td>
                 </tr>
               ))
             )}
           </tbody>
         </table>
-      </div>
-
-      {/* Compliance + SLA Params */}
-      <div className="grid grid-cols-[1fr_320px] gap-4">
-        <div className="bg-white rounded-2xl border border-gray-200 p-6">
-          <h2 className="text-base font-bold text-gray-900 mb-4">Compliance by Category</h2>
-          <div className="space-y-4">
-            {compliance.map((c) => (
-              <div key={c.cat}>
-                <div className="flex justify-between text-xs mb-1"><span className="font-semibold text-gray-700">{c.cat}</span><span className="font-bold">{c.pct}%</span></div>
-                <div className="w-full h-2.5 rounded-full bg-gray-200"><div className={`h-full rounded-full ${c.color}`} style={{ width: `${c.pct}%` }} /></div>
-              </div>
-            ))}
-          </div>
-        </div>
-        <div className="bg-white rounded-2xl border border-gray-200 p-6">
-          <h2 className="text-base font-bold text-gray-900 mb-4">⚙️ SLA Parameters</h2>
-          <div className="space-y-3">
-            <div className="border border-red-200 bg-red-50 rounded-xl p-4">
-              <p className="text-xs font-bold text-red-600 mb-2">❗ Critical Priority</p>
-              <div className="grid grid-cols-2 gap-2 text-xs"><div><p className="text-gray-500">Response</p><p className="font-bold">≤ 1 Hour</p></div><div><p className="text-gray-500">Resolution</p><p className="font-bold">≤ 4 Hours</p></div></div>
-            </div>
-            <div className="border border-amber-200 bg-amber-50 rounded-xl p-4">
-              <p className="text-xs font-bold text-amber-600 mb-2">↑ High Priority</p>
-              <div className="grid grid-cols-2 gap-2 text-xs"><div><p className="text-gray-500">Response</p><p className="font-bold">≤ 4 Hours</p></div><div><p className="text-gray-500">Resolution</p><p className="font-bold">≤ 24 Hours</p></div></div>
-            </div>
-          </div>
-        </div>
       </div>
     </div>
   );

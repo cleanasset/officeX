@@ -537,16 +537,36 @@ export const complianceCertificates = pgTable("compliance_certificates", {
 
 export const helpdeskTickets = pgTable("helpdesk_tickets", {
   id: uuid("id").primaryKey().defaultRandom(),
+  orgId: varchar("org_id", { length: 100 }),
+  ticketCode: varchar("ticket_code", { length: 32 }),
   tenantId: uuid("tenant_id").references(() => users.id),
   propertyId: uuid("property_id").references(() => properties.id),
+  corePropertyId: varchar("core_property_id", { length: 100 }),
+  propertyName: varchar("property_name", { length: 255 }),
+  buildingName: varchar("building_name", { length: 255 }),
+  unitOrZone: varchar("unit_or_zone", { length: 255 }),
+  assetId: uuid("asset_id"),
+  assetName: varchar("asset_name", { length: 255 }),
+  qrZoneId: uuid("qr_zone_id"),
   category: varchar("category", { length: 100 }).notNull(),
   priority: varchar("priority", { length: 50 }).notNull(),
   title: varchar("title", { length: 255 }).notNull(),
   description: text("description").notNull(),
+  requesterName: varchar("requester_name", { length: 255 }),
+  requesterEmail: varchar("requester_email", { length: 255 }),
+  requesterPhone: varchar("requester_phone", { length: 50 }),
+  assigneeName: varchar("assignee_name", { length: 255 }),
+  assigneeEmail: varchar("assignee_email", { length: 255 }),
   slaResponseDeadline: timestamp("sla_response_deadline", { withTimezone: true }).notNull(),
   slaResolutionDeadline: timestamp("sla_resolution_deadline", { withTimezone: true }).notNull(),
+  respondedAt: timestamp("responded_at", { withTimezone: true }),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  closedAt: timestamp("closed_at", { withTimezone: true }),
+  resolutionNotes: text("resolution_notes"),
+  rating: integer("rating"),
   status: varchar("status", { length: 50 }).default("open"),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow()
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow()
 });
 
 export const utilityMetrics = pgTable("utility_metrics", {
@@ -1287,3 +1307,5 @@ export * from "./rent-roll-schema";
 export * from "./validation";
 export * from "./marketplace-schema";
 export * from "./visitor-compliance-schema";
+export * from "./ppm-schema";
+export * from "./helpdesk-schema";

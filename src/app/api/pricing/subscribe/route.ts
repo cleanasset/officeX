@@ -15,6 +15,7 @@ import {
   validateAdminCouponForUser,
   verifyRazorpayTransaction,
 } from "@/lib/subscription-billing";
+import { computeAuthoritativeSubscriptionAmountInr } from "@/lib/ppm/ppm-entitlements";
 
 export async function POST(req: NextRequest) {
   try {
@@ -80,11 +81,38 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      let couponDiscountPct = 0;
+      if (rawCoupon) {
+        const couponOutcome = await validateAdminCouponForUser({
+          code: rawCoupon,
+          userEmail: cleanEmail,
+          planId: productCode,
+        });
+        if (!couponOutcome.valid) {
+          return NextResponse.json(
+            { error: couponOutcome.message || "Invalid coupon code." },
+            { status: 400 }
+          );
+        }
+        couponDiscountPct = couponOutcome.discountPct;
+        appliedCouponCode = couponOutcome.code;
+      }
+
+      const expectedPricing = await computeAuthoritativeSubscriptionAmountInr({
+        productCode,
+        edition,
+        billingCycle,
+        propertyCount,
+        subscribedSqft: subscribed_sqft ? Number(subscribed_sqft) : null,
+        discountPct: couponDiscountPct,
+      });
+      const expectedMinPaise = Math.max(100, Math.round(expectedPricing.finalAmountInr * 100));
+
       const rzpVerify = await verifyRazorpayTransaction({
         orderId: String(razorpay_order_id),
         paymentId: String(razorpay_payment_id),
         signature: String(razorpay_signature),
-        minAmountPaise: 100,
+        minAmountPaise: expectedMinPaise,
       });
       if (!rzpVerify.verified) {
         return NextResponse.json(
@@ -96,16 +124,8 @@ export async function POST(req: NextRequest) {
       verifiedPayId = rzpVerify.paymentId;
       verifiedOrderId = rzpVerify.orderId;
 
-      if (rawCoupon) {
-        const couponOutcome = await validateAdminCouponForUser({
-          code: rawCoupon,
-          userEmail: cleanEmail,
-          planId: productCode,
-        });
-        if (couponOutcome.valid) {
-          appliedCouponCode = couponOutcome.code;
-          await incrementAdminCouponUsage(couponOutcome.code);
-        }
+      if (appliedCouponCode) {
+        await incrementAdminCouponUsage(appliedCouponCode);
       }
     } else if (rawCoupon) {
       const couponOutcome = await validateAdminCouponForUser({
@@ -255,8 +275,8 @@ export async function POST(req: NextRequest) {
       ]
     ).catch(() => {});
 
-    // Dual persist to vc_subscriptions when Compliance / Visitor / CAFM module activated
-    if (["COMPLIANCE", "VISITOR", "CAFM"].includes(String(productCode).toUpperCase())) {
+    // Dual persist to vc_subscriptions & quota settings when Compliance / Visitor / PPM / Helpdesk / CAFM activated
+    if (["COMPLIANCE", "VISITOR", "PPM", "HELPDESK", "CAFM"].includes(String(productCode).toUpperCase())) {
       try {
         await ensureTenantOrgRecord(targetOrgId, orgId ? undefined : cleanEmail, cleanEmail);
         await db.insert(vcSubscriptions).values({
@@ -276,8 +296,12 @@ export async function POST(req: NextRequest) {
         const curSettings = await getOrgVcSettings(targetOrgId);
         const prevLicensed = Number((curSettings.approvalRules as any)?.licensed_property_count || 0);
         const prevVisitorLicensed = Number((curSettings.approvalRules as any)?.visitor_licensed_building_count || 0);
+        const prevPpmLicensed = Number((curSettings.approvalRules as any)?.ppm_licensed_building_count || 0);
+        const prevHelpdeskLicensed = Number((curSettings.approvalRules as any)?.helpdesk_licensed_building_count || 0);
         const upperCode = String(productCode || "").toUpperCase();
         const isVisitorProduct = ["VISITOR", "VC", "CAFM"].includes(upperCode);
+        const isPpmProduct = ["PPM", "CAFM"].includes(upperCode);
+        const isHelpdeskProduct = ["HELPDESK", "CAFM"].includes(upperCode);
         await upsertOrgVcSettings(targetOrgId, {
           approvalRules: {
             ...curSettings.approvalRules,
@@ -286,6 +310,18 @@ export async function POST(req: NextRequest) {
               ? {
                   visitor_licensed_building_count: Math.max(prevVisitorLicensed, propertyCount),
                   visitor_unlimited_buildings: upperCode === "CAFM",
+                }
+              : {}),
+            ...(isPpmProduct
+              ? {
+                  ppm_licensed_building_count: Math.max(prevPpmLicensed, propertyCount),
+                  ppm_unlimited_buildings: upperCode === "CAFM",
+                }
+              : {}),
+            ...(isHelpdeskProduct
+              ? {
+                  helpdesk_licensed_building_count: Math.max(prevHelpdeskLicensed, propertyCount),
+                  helpdesk_unlimited_buildings: upperCode === "CAFM",
                 }
               : {}),
             unlimited_test_coupon: appliedCouponCode === "OFFICEX001" || productCode === "CAFM",

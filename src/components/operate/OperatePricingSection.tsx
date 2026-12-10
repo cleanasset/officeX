@@ -108,6 +108,8 @@ function OperatePricingInner({
   // Billing cycle: "monthly" vs "annual" (15% discount)
   const [billingCycle, setBillingCycle] = useState<"monthly" | "annual">("monthly");
   const [compliancePropCount, setCompliancePropCount] = useState<number>(1);
+  const [ppmPropCount, setPpmPropCount] = useState<number>(1);
+  const [helpdeskPropCount, setHelpdeskPropCount] = useState<number>(1);
   
   // Portfolio Floor + Property square footage
   const { minAllowedSqft, totalPortfolioSqft } = useUniversalPortfolioSqft(1000);
@@ -451,6 +453,7 @@ function OperatePricingInner({
                 userEmail,
                 billingCycle,
                 subscribed_sqft: safeSqft,
+                propertyCount: plan.propertyCount || 1,
                 coupon: appliedPromo || undefined,
               }),
             });
@@ -1199,19 +1202,45 @@ function OperatePricingInner({
                 </p>
 
                 {/* PRICE BOX: MAIN IS PER MONTH, PER SQ FT SHOWN RIGHT BELOW */}
-                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/90 mb-5 space-y-2">
+                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/90 mb-4 space-y-2">
                   {/* Main: Per Month */}
                   <div className="flex items-baseline gap-1">
                     <span className="text-2xl font-black text-slate-900 font-mono">
-                      ₹{Math.round(standalone.ppm.monthly * annualMultiplier).toLocaleString("en-IN")}
+                      ₹{(Math.round(standalone.ppm.monthly * annualMultiplier) * ppmPropCount).toLocaleString("en-IN")}
                     </span>
-                    <span className="text-xs font-semibold text-slate-500">/ building / mo</span>
+                    <span className="text-xs font-semibold text-slate-500">
+                      / {ppmPropCount === 1 ? "mo (1 building)" : `mo (${ppmPropCount} buildings)`}
+                    </span>
+                  </div>
+
+                  {/* Building slot selector */}
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60">
+                    <span className="text-[11px] font-bold text-slate-700">Buildings Licensed:</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPpmPropCount((c) => Math.max(1, c - 1))}
+                        className="w-6 h-6 rounded-md bg-white border border-slate-300 text-slate-700 font-black text-xs hover:bg-slate-100 cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <span className="text-xs font-mono font-black text-slate-900 w-5 text-center">
+                        {ppmPropCount}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPpmPropCount((c) => Math.min(50, c + 1))}
+                        className="w-6 h-6 rounded-md bg-white border border-slate-300 text-slate-700 font-black text-xs hover:bg-slate-100 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
 
                   {/* Below: Per Sq.Ft Rate */}
                   <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200/60">
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-xs font-black font-mono text-amber-700">
-                      ₹{formatSqftRate(Math.round(standalone.ppm.monthly * annualMultiplier))}
+                      ₹{formatSqftRate(Math.round(standalone.ppm.monthly * annualMultiplier) * ppmPropCount)}
                     </span>
                     <span className="text-[11px] font-bold text-slate-700">/ sq.ft / mo</span>
                     <span className="text-[10px] text-slate-400">({safeSqft.toLocaleString()} sq.ft)</span>
@@ -1250,8 +1279,9 @@ function OperatePricingInner({
                     productCode: "PPM",
                     planName: "52-Week PPM",
                     edition: "standalone",
-                    monthlyPrice: Math.round(standalone.ppm.monthly * annualMultiplier),
-                    sqftRate: formatSqftRate(Math.round(standalone.ppm.monthly * annualMultiplier)),
+                    monthlyPrice: Math.round(standalone.ppm.monthly * annualMultiplier) * ppmPropCount,
+                    propertyCount: ppmPropCount,
+                    sqftRate: formatSqftRate(Math.round(standalone.ppm.monthly * annualMultiplier) * ppmPropCount),
                   })}
                   className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
@@ -1532,15 +1562,41 @@ function OperatePricingInner({
                   {/* Main: Per Month */}
                   <div className="flex items-baseline gap-1">
                     <span className="text-2xl font-black text-slate-900 font-mono">
-                      ₹{Math.round(standalone.helpdesk.monthly * annualMultiplier).toLocaleString("en-IN")}
+                      ₹{(Math.round(standalone.helpdesk.monthly * annualMultiplier) * helpdeskPropCount).toLocaleString("en-IN")}
                     </span>
-                    <span className="text-xs font-semibold text-slate-500">/ building / mo</span>
+                    <span className="text-xs font-semibold text-slate-500">
+                      / {helpdeskPropCount === 1 ? "mo (1 building)" : `mo (${helpdeskPropCount} buildings)`}
+                    </span>
+                  </div>
+
+                  {/* Building slot selector */}
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60">
+                    <span className="text-[11px] font-bold text-slate-700">Buildings Licensed:</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setHelpdeskPropCount((c) => Math.max(1, c - 1))}
+                        className="w-6 h-6 rounded-md bg-white border border-slate-300 text-slate-700 font-black text-xs hover:bg-slate-100 cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <span className="text-xs font-mono font-black text-slate-900 w-5 text-center">
+                        {helpdeskPropCount}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setHelpdeskPropCount((c) => Math.min(50, c + 1))}
+                        className="w-6 h-6 rounded-md bg-white border border-slate-300 text-slate-700 font-black text-xs hover:bg-slate-100 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
 
                   {/* Below: Per Sq.Ft Rate */}
                   <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200/60">
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-50 border border-cyan-200 text-xs font-black font-mono text-cyan-700">
-                      ₹{formatSqftRate(Math.round(standalone.helpdesk.monthly * annualMultiplier))}
+                      ₹{formatSqftRate(Math.round(standalone.helpdesk.monthly * annualMultiplier) * helpdeskPropCount)}
                     </span>
                     <span className="text-[11px] font-bold text-slate-700">/ sq.ft / mo</span>
                     <span className="text-[10px] text-slate-400">({safeSqft.toLocaleString()} sq.ft)</span>
@@ -1579,8 +1635,9 @@ function OperatePricingInner({
                     productCode: "HELPDESK",
                     planName: "Tenant Helpdesk & Rooms",
                     edition: "standalone",
-                    monthlyPrice: Math.round(standalone.helpdesk.monthly * annualMultiplier),
-                    sqftRate: formatSqftRate(Math.round(standalone.helpdesk.monthly * annualMultiplier)),
+                    monthlyPrice: Math.round(standalone.helpdesk.monthly * annualMultiplier) * helpdeskPropCount,
+                    propertyCount: helpdeskPropCount,
+                    sqftRate: formatSqftRate(Math.round(standalone.helpdesk.monthly * annualMultiplier) * helpdeskPropCount),
                   })}
                   className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >

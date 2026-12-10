@@ -662,12 +662,20 @@ export default function HelpdeskProductPage() {
                 <span>✓ Active Subscription · Open Helpdesk Console →</span>
               </Link>
             ) : (
-              <button
-                onClick={() => setEnquiryOpen(true)}
-                className="px-7 py-3.5 bg-white text-[#0D7B6C] hover:bg-slate-100 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition-all cursor-pointer"
-              >
-                Request Custom Deployment Plan
-              </button>
+              <>
+                <Link
+                  href="/operate/pricing?mode=standalone&module=helpdesk"
+                  className="px-7 py-3.5 bg-white text-[#0D7B6C] hover:bg-slate-100 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition-all cursor-pointer"
+                >
+                  Activate Helpdesk &amp; Rooms Plan →
+                </Link>
+                <button
+                  onClick={() => setEnquiryOpen(true)}
+                  className="px-7 py-3.5 bg-teal-900/60 hover:bg-teal-950 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all cursor-pointer"
+                >
+                  Request Custom Deployment Plan
+                </button>
+              </>
             )}
             <Link
               href="/operate"

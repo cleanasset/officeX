@@ -244,7 +244,7 @@ export default function PpmProductPage() {
                     </span>
                   </div>
                   <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-teal-50 text-[#0D7B6C] border border-teal-200">
-                    WEEK 38 ACTIVE
+                    WORKFLOW PREVIEW
                   </span>
                 </div>
 
@@ -278,7 +278,7 @@ export default function PpmProductPage() {
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-medium">
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                    34 Active Scheduled Maintenance Tickets
+                    Illustrative OEM Matrix (52 Weeks · Q1–Q4)
                   </span>
                   <Link href="/ops/ppm" className="text-[#0D7B6C] hover:text-[#0A6357] font-bold flex items-center gap-1">
                     <span>Open PPM Console</span>

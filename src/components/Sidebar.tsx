@@ -146,6 +146,8 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
     { name: "Utility Meter Readings", href: "/operate/meters", icon: Zap },
     { name: "CAM Pools & True-Up", href: "/operate/cam-pools", icon: Sparkles },
     { name: "Helpdesk & Work Orders", href: "/ops/helpdesk", icon: AlertTriangle },
+    { name: "Meeting Rooms & Amenities", href: "/ops/rooms", icon: Users },
+    { name: "Helpdesk SLA Analytics", href: "/ops/sla", icon: BarChart3 },
     { name: "52-Week PPM Calendar", href: "/ops/ppm", icon: Calendar },
     { name: "Asset Register & Health", href: "/ops/assets", icon: Settings },
     { name: "Space & Building Directory", href: "/properties/registry", icon: Building },
@@ -201,6 +203,7 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
     { name: "Invoices & Settlement", href: "/portal/invoices", icon: DollarSign },
     { name: "Payments & Tax Receipts", href: "/portal/payments", icon: CreditCard },
     { name: "Raise Dispute", href: "/portal/disputes", icon: AlertTriangle },
+    { name: "Helpdesk & Room Booking", href: "/portal/helpdesk", icon: ClipboardList },
     { name: "My Lease Contract", href: "/portal/contracts", icon: FileText },
     { name: "Lease Documents", href: "/portal/documents", icon: FolderOpen },
     { name: "Contacts & Sub-Users", href: "/portal/sub-users", icon: Users }
@@ -212,6 +215,7 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
     { name: "Invoices & Settlement", href: "/portal/invoices", icon: DollarSign },
     { name: "Payments & Tax Receipts", href: "/portal/payments", icon: CreditCard },
     { name: "Raise Dispute", href: "/portal/disputes", icon: AlertTriangle },
+    { name: "Helpdesk & Room Booking", href: "/portal/helpdesk", icon: ClipboardList },
     { name: "My Lease Contract", href: "/portal/contracts", icon: FileText },
     { name: "Lease Documents", href: "/portal/documents", icon: FolderOpen },
     { name: "Contacts & Sub-Users", href: "/portal/sub-users", icon: Users }
@@ -278,6 +282,8 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
   ops: [
     { name: "FM Command Centre", href: "/dashboard/fm", icon: ClipboardList },
     { name: "Helpdesk Tickets", href: "/ops/helpdesk", icon: AlertTriangle },
+    { name: "Rooms & Amenities", href: "/ops/rooms", icon: Users },
+    { name: "Helpdesk SLA Ledger", href: "/ops/sla", icon: BarChart3 },
     { name: "52-Week PPM Calendar", href: "/ops/ppm", icon: Calendar },
     { name: "Asset Register & Health", href: "/ops/assets", icon: Settings },
     { name: "Outcome-Based FM", href: "/ops/outcomes", icon: Activity },
