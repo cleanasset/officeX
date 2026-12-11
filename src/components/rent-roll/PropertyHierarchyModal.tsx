@@ -399,7 +399,7 @@ export default function PropertyHierarchyModal({
   const [warehouseLeaseChoice, setWarehouseLeaseChoice] = useState<"entire" | "partial">("entire");
 
   // Step 4: Existing vs New Tenant Mode & Document Auto-Fill State
-  const [tenantOnboardingMode, setTenantOnboardingMode] = useState<"existing" | "new">("existing");
+  const [tenantOnboardingMode, setTenantOnboardingMode] = useState<"existing" | "new">("new");
   const [tenantDocCategory, setTenantDocCategory] = useState<"rent" | "maintenance" | "both">("both");
   const [uploadedTenantFileList, setUploadedTenantFileList] = useState<Array<{ name: string; size: number; category: string }>>([]);
   const [isUploadingTenantAgreement, setIsUploadingTenantAgreement] = useState(false);
@@ -807,6 +807,7 @@ export default function PropertyHierarchyModal({
       { id: "2", name: "Tower B", floorsCount: "5", areaSqft: "", gateOrAddress: "" },
     ]);
     // RR-19 & RR-22: Reset downstream tenant, contract, and space selections so previous owner/property state never leaks
+    setTenantOnboardingMode("new");
     setTenantForm(createEmptyTenantForm());
     setContractForm(createEmptyContractForm());
     setTenantsList([]);
@@ -1157,6 +1158,7 @@ export default function PropertyHierarchyModal({
       cabinsCount: "",
       meetingRoomsCount: "",
     });
+    setTenantOnboardingMode("new");
     setTenantForm(createEmptyTenantForm());
     setContractForm(createEmptyContractForm());
     setTenantsList([]);
@@ -4488,6 +4490,9 @@ export default function PropertyHierarchyModal({
                     altContactName: (activeTenant as any).altContactName || "",
                     altContactPhone: (activeTenant as any).altContactPhone || "",
                   }));
+                  if (uploadedTenantFileList.length === 0) {
+                    setTenantOnboardingMode("new");
+                  }
                 }
               }
               setActiveTab("tenant");
