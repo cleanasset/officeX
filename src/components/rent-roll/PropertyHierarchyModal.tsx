@@ -10236,12 +10236,12 @@ export default function PropertyHierarchyModal({
                             )}
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-                            <div>
-                              <label className="text-[10px] font-bold text-slate-600 block mb-1">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                            <div className="min-w-0">
+                              <label className="text-[10px] font-bold text-slate-600 block mb-1 truncate">
                                 Base Rent TDS Rate (%)
                               </label>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
                                 <select
                                   value={["0", "5", "10"].includes(contractForm.tdsRentPct) ? contractForm.tdsRentPct : "custom"}
                                   onChange={(e) => {
@@ -10252,7 +10252,7 @@ export default function PropertyHierarchyModal({
                                       setContractForm({ ...contractForm, tdsPreset: "custom" });
                                     }
                                   }}
-                                  className="flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800 text-xs outline-none focus:border-teal-600"
+                                  className="min-w-0 flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800 text-xs outline-none focus:border-teal-600 truncate"
                                 >
                                   <option value="10">10% (Sec 194-I)</option>
                                   <option value="5">5% (Sec 194-IB)</option>
@@ -10266,16 +10266,16 @@ export default function PropertyHierarchyModal({
                                   step="0.1"
                                   value={contractForm.tdsRentPct}
                                   onChange={(e) => setContractForm({ ...contractForm, tdsPreset: "custom", tdsRentPct: e.target.value })}
-                                  className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs outline-none focus:border-teal-600"
+                                  className="w-14 shrink-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-center outline-none focus:border-teal-600"
                                 />
                               </div>
                             </div>
 
-                            <div>
-                              <label className="text-[10px] font-bold text-slate-600 block mb-1">
+                            <div className="min-w-0">
+                              <label className="text-[10px] font-bold text-slate-600 block mb-1 truncate">
                                 CAM / Maintenance TDS (%)
                               </label>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
                                 <select
                                   value={["0", "2", "10"].includes(contractForm.tdsCamPct) ? contractForm.tdsCamPct : "custom"}
                                   onChange={(e) => {
@@ -10286,11 +10286,11 @@ export default function PropertyHierarchyModal({
                                       setContractForm({ ...contractForm, tdsPreset: "custom" });
                                     }
                                   }}
-                                  className="flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800 text-xs outline-none focus:border-teal-600"
+                                  className="min-w-0 flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800 text-xs outline-none focus:border-teal-600 truncate"
                                 >
                                   <option value="0">0% (Exempt / No TDS)</option>
-                                  <option value="2">2% (Sec 194-C Contractor)</option>
-                                  <option value="10">10% (Sec 194-I Bundled)</option>
+                                  <option value="2">2% (Sec 194-C)</option>
+                                  <option value="10">10% (Sec 194-I)</option>
                                   <option value="custom">Custom %</option>
                                 </select>
                                 <input
@@ -10300,16 +10300,16 @@ export default function PropertyHierarchyModal({
                                   step="0.1"
                                   value={contractForm.tdsCamPct}
                                   onChange={(e) => setContractForm({ ...contractForm, tdsPreset: "custom", tdsCamPct: e.target.value })}
-                                  className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs outline-none focus:border-teal-600"
+                                  className="w-14 shrink-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-center outline-none focus:border-teal-600"
                                 />
                               </div>
                             </div>
 
-                            <div>
-                              <label className="text-[10px] font-bold text-slate-600 block mb-1">
+                            <div className="min-w-0">
+                              <label className="text-[10px] font-bold text-slate-600 block mb-1 truncate">
                                 Parking TDS Rate (%)
                               </label>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
                                 <select
                                   value={["0", "2", "10"].includes(contractForm.tdsParkingPct) ? contractForm.tdsParkingPct : "custom"}
                                   onChange={(e) => {
@@ -10320,7 +10320,7 @@ export default function PropertyHierarchyModal({
                                       setContractForm({ ...contractForm, tdsPreset: "custom" });
                                     }
                                   }}
-                                  className="flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800 text-xs outline-none focus:border-teal-600"
+                                  className="min-w-0 flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800 text-xs outline-none focus:border-teal-600 truncate"
                                 >
                                   <option value="0">0% (Exempt)</option>
                                   <option value="2">2% (Sec 194-C)</option>
@@ -10334,7 +10334,7 @@ export default function PropertyHierarchyModal({
                                   step="0.1"
                                   value={contractForm.tdsParkingPct}
                                   onChange={(e) => setContractForm({ ...contractForm, tdsPreset: "custom", tdsParkingPct: e.target.value })}
-                                  className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs outline-none focus:border-teal-600"
+                                  className="w-14 shrink-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-center outline-none focus:border-teal-600"
                                 />
                               </div>
                             </div>
