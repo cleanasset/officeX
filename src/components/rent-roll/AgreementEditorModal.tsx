@@ -124,10 +124,10 @@ export default function AgreementEditorModal({
   const [commencementDate, setCommencementDate] = useState<string>("");
   const [fitoutPeriodDays, setFitoutPeriodDays] = useState<number>(0);
   const [camPayableDuringFitout, setCamPayableDuringFitout] = useState<boolean>(false);
-  const [lockInMonths, setLockInMonths] = useState<number>(12);
+  const [lockInMonths, setLockInMonths] = useState<number>(0);
   const [lockInCommencement, setLockInCommencement] = useState<"handover" | "rcd">("handover");
-  const [noticePeriodDays, setNoticePeriodDays] = useState<number>(90);
-  const [escalationPct, setEscalationPct] = useState<number>(5);
+  const [noticePeriodDays, setNoticePeriodDays] = useState<number>(0);
+  const [escalationPct, setEscalationPct] = useState<number>(0);
   const [escalationFrequency, setEscalationFrequency] = useState<string>("Annual");
   const [escalationAnchor, setEscalationAnchor] = useState<"start" | "rcd">("start");
   const [summaryNotes, setSummaryNotes] = useState<string>("");
@@ -199,7 +199,7 @@ export default function AgreementEditorModal({
         setNoticePeriodDays(
           isPendingRev && rev.noticePeriodDays !== undefined
             ? Number(rev.noticePeriodDays)
-            : Number(ct?.notice_period_days ?? 90)
+            : Number(ct?.notice_period_days ?? 0)
         );
         setEscalationPct(
           isPendingRev && rev.escalationPct !== undefined

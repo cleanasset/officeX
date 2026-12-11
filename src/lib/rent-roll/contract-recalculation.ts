@@ -178,7 +178,7 @@ export function resolveAmendedContractTerms(params: {
     lock_in_end_date:
       cleanYmdOrEmpty(typeof rawMeta.lock_in_end_date === "string" ? rawMeta.lock_in_end_date : null) ||
       curLockSync.lockInEndDate,
-    notice_period_days: c.notice_period_days ?? 90,
+    notice_period_days: c.notice_period_days ?? 0,
     escalation_pct: curEscPct,
     escalation_frequency: curEscFreq,
     escalation_anchor: curEscAnchor,

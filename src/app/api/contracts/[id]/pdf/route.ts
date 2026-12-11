@@ -227,7 +227,7 @@ export async function GET(
     const monthlyRent = snapshot.monthly_base_rent_inr || Number(cAny.base_rent_rate || cAny.monthly_rent || 0);
     const depositAmount = Number(cAny.deposit_amount_inr || 0);
     let lockInMonths = snapshot.lock_in_months;
-    let noticePeriodDays = snapshot.notice_period_days || 90;
+    let noticePeriodDays = snapshot.notice_period_days || 0;
     let fitoutPeriodDays = snapshot.fitout_days;
     let penalInterestPct = 18;
     const cMeta = parseJsonMeta(c.source_row_id);

@@ -41,12 +41,15 @@ export interface WizardDraftData {
   updatedAt: number;
 }
 
-export const WIZARD_DRAFT_KEY = "officex_hierarchy_wizard_draft";
+export const LEGACY_WIZARD_DRAFT_KEY = "officex_hierarchy_wizard_draft";
+export const WIZARD_DRAFT_KEY = "officex_hierarchy_wizard_draft_v2";
 const DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 export function getWizardDraft(): WizardDraftData | null {
   if (typeof window === "undefined") return null;
   try {
+    // Discard pre-v2 drafts that may carry removed hardcoded contract defaults
+    localStorage.removeItem(LEGACY_WIZARD_DRAFT_KEY);
     const raw = localStorage.getItem(WIZARD_DRAFT_KEY);
     if (!raw) return null;
     const parsed: WizardDraftData = JSON.parse(raw);
@@ -98,6 +101,7 @@ export function setWizardDraftOpen(isOpen: boolean): void {
 export function clearWizardDraft(): void {
   if (typeof window === "undefined") return;
   try {
+    localStorage.removeItem(LEGACY_WIZARD_DRAFT_KEY);
     localStorage.removeItem(WIZARD_DRAFT_KEY);
     window.dispatchEvent(new CustomEvent("officex-wizard-draft-cleared"));
   } catch {}

@@ -1148,7 +1148,7 @@ export default function PropertyHierarchyModal({
       floorNumber: "",
       unitType: "Office",
       occupancyStatus: "vacant",
-      fitoutDays: "60",
+      fitoutDays: "",
       powerLoadKva: "",
       retailFrontageFt: "",
       clearHeightFt: "",
