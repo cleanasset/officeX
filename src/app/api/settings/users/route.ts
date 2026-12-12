@@ -10,6 +10,13 @@ export async function GET(req: Request) {
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const auth = getAuthContext(req);
+    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+      return NextResponse.json(
+        { error: "Forbidden: Only owners or administrators can view user & role settings." },
+        { status: 403 }
+      );
+    }
     const rolesList = [
       { code: "org_admin", name: "Organisation Admin", scope: "global", description: "Full ERP configuration, billing entities, users and global controls" },
       { code: "owner_principal", name: "Owner / Client Principal", scope: "client_assigned", description: "Portfolio approvals, owner statements, MIS investor packs" },
