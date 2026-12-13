@@ -1,6 +1,7 @@
 "use client";
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
@@ -39,6 +40,7 @@ interface ExceptionItem {
 }
 
 export default function ExceptionCentrePage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [exceptions, setExceptions] = useState<ExceptionItem[]>([]);
   const [k23Score, setK23Score] = useState<number>(98.5);
   const [counts, setCounts] = useState<any>({
@@ -58,7 +60,10 @@ export default function ExceptionCentrePage() {
   const fetchExceptions = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/exceptions", { headers: getClientAuthHeaders() });
+      const params = new URLSearchParams();
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = params.toString() ? `/api/exceptions?${params.toString()}` : "/api/exceptions";
+      const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success) {
         setExceptions(json.exceptions || []);
@@ -73,8 +78,9 @@ export default function ExceptionCentrePage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchExceptions();
-  }, []);
+  }, [propertyId, scopeReady]);
 
   const filtered = exceptions.filter((item) => {
     if (selectedCategory !== "all" && item.category !== selectedCategory) return false;

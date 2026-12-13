@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { contract, occupant, space, invoice, property, contract_charge, payment } from "@/db/schema";
+import { contract, occupant, space, building, invoice, property, contract_charge, expenses, camPools, camPoolCosts } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { sql, eq, and, desc } from "drizzle-orm";
+import { sql, eq, and, or, inArray } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
@@ -16,14 +16,22 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const format = searchParams.get("format") || "json";
     const period = searchParams.get("period") || new Date().toISOString().slice(0, 7);
+    const propertyId = searchParams.get("property_id");
+    const hasPropFilter = Boolean(propertyId && propertyId !== "all");
 
-    // 1. Resolve real portfolio / property info scoped by org
-    let portfolioName = "Commercial Real Estate Portfolio";
+    // 1. Resolve real portfolio / property info scoped by org (and selected property)
+    let portfolioName = hasPropFilter ? "Selected Property" : "Commercial Real Estate Portfolio";
     try {
       const prop = await db
         .select({ name: property.property_name })
         .from(property)
-        .where(and(eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`))
+        .where(
+          and(
+            eq(property.org_id, auth.orgId),
+            sql`${property.deleted_at} IS NULL`,
+            hasPropFilter ? eq(property.id, propertyId!) : undefined
+          )
+        )
         .limit(1);
       if (prop.length > 0 && prop[0].name) {
         portfolioName = prop[0].name;
@@ -31,9 +39,10 @@ export async function GET(req: Request) {
     } catch (e) {}
 
     // 2. Query real spaces for physical and economic area
-    const spaceConditions: any[] = [];
+    const spaceConditions: any[] = [sql`${space.deleted_at} IS NULL`];
     if (auth.orgId) spaceConditions.push(eq(space.org_id, auth.orgId));
-    
+    if (hasPropFilter) spaceConditions.push(eq(building.property_id, propertyId!));
+
     let allSpaces: any[] = [];
     try {
       allSpaces = await db
@@ -44,7 +53,8 @@ export async function GET(req: Request) {
           status: space.occupancy_status,
         })
         .from(space)
-        .where(spaceConditions.length > 0 ? and(...spaceConditions) : sql`1=1`);
+        .leftJoin(building, eq(space.building_id, building.id))
+        .where(and(...spaceConditions));
     } catch (e) {}
 
     let totalAreaSqft = 0;
@@ -62,8 +72,12 @@ export async function GET(req: Request) {
       : "0.0%";
 
     // 3. Query real active contracts & their charges
-    const contractConditions = [sql`${contract.contract_status} IN ('active', 'holding_over', 'notice_served')`];
+    const contractConditions = [
+      sql`${contract.deleted_at} IS NULL`,
+      sql`${contract.contract_status} IN ('active', 'holding_over', 'notice_served')`,
+    ];
     if (auth.orgId) contractConditions.push(eq(contract.org_id, auth.orgId));
+    if (hasPropFilter) contractConditions.push(eq(building.property_id, propertyId!));
 
     const activeContracts = await db
       .select({
@@ -81,15 +95,19 @@ export async function GET(req: Request) {
       .from(contract)
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(and(...contractConditions));
 
+    const contractIds = activeContracts.map((c) => c.id);
     let allCharges: any[] = [];
-    try {
-      allCharges = await db
-        .select()
-        .from(contract_charge)
-        .where(and(eq(contract_charge.org_id, auth.orgId), sql`${contract_charge.deleted_at} IS NULL`));
-    } catch (e) {}
+    if (contractIds.length > 0) {
+      try {
+        allCharges = await db
+          .select()
+          .from(contract_charge)
+          .where(and(inArray(contract_charge.contract_id, contractIds), sql`${contract_charge.deleted_at} IS NULL`));
+      } catch (e) {}
+    }
 
     // 4. Build Sheet 2: Verified Rent Roll Register
     const now = new Date();
@@ -122,10 +140,6 @@ export async function GET(req: Request) {
         }
       });
 
-      if (baseRent === 0 && area > 0) {
-        baseRent = Math.round(area * 100);
-      }
-
       const ratePsf = area > 0 ? Math.round((baseRent / area) * 100) / 100 : 0;
       totalMonthlyBaseRentSum += baseRent;
 
@@ -157,8 +171,11 @@ export async function GET(req: Request) {
       : "0.0";
 
     // 5. Query real invoices & payments for billed / collections metrics
-    const invoiceConditions = [sql`${invoice.status} IS NOT NULL`];
+    const invoiceConditions = [sql`${invoice.status} != 'cancelled'`];
     if (auth.orgId) invoiceConditions.push(eq(invoice.org_id, auth.orgId));
+    if (hasPropFilter) {
+      invoiceConditions.push(or(eq(invoice.property_id, propertyId!), eq(building.property_id, propertyId!))!);
+    }
 
     let allInvoices: any[] = [];
     try {
@@ -175,6 +192,9 @@ export async function GET(req: Request) {
         })
         .from(invoice)
         .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+        .leftJoin(contract, eq(invoice.contract_id, contract.id))
+        .leftJoin(space, eq(contract.space_id, space.id))
+        .leftJoin(building, eq(space.building_id, building.id))
         .where(and(...invoiceConditions));
     } catch (e) {}
 
@@ -185,13 +205,34 @@ export async function GET(req: Request) {
       totalCollectedInr += parseFloat(String(inv.amountPaid || "0"));
     });
 
+    let totalRealOpex = 0;
+    try {
+      const expRows = await db
+        .select({ totalAmount: expenses.totalAmount, amount: expenses.amount })
+        .from(expenses)
+        .where(and(eq(expenses.orgId, auth.orgId), hasPropFilter ? eq(expenses.propertyId, propertyId!) : undefined));
+      expRows.forEach((e) => {
+        totalRealOpex += parseFloat(String(e.totalAmount || e.amount || "0")) || 0;
+      });
+    } catch {}
+    try {
+      const camRows = await db
+        .select({ actualCost: camPoolCosts.actual_cost, budgetAmount: camPoolCosts.budget_amount })
+        .from(camPoolCosts)
+        .innerJoin(camPools, eq(camPoolCosts.pool_id, camPools.id))
+        .where(and(eq(camPools.org_id, auth.orgId), hasPropFilter ? eq(camPools.property_id, propertyId!) : undefined));
+      camRows.forEach((c) => {
+        totalRealOpex += parseFloat(String(c.actualCost || c.budgetAmount || "0")) || 0;
+      });
+    } catch {}
+
     const collectionEfficiencyPct = totalBilledInr > 0
       ? ((totalCollectedInr / totalBilledInr) * 100).toFixed(1) + "%"
-      : "100.0%";
+      : "0.0%";
 
     const grossMonthly = Math.round(totalBilledInr > 0 ? totalBilledInr : totalMonthlyBaseRentSum);
-    const noi = grossMonthly > 0 ? Math.round(grossMonthly * 0.76) : 0;
-    const noiMargin = grossMonthly > 0 ? "76.0%" : "0.0%";
+    const noi = Math.round(grossMonthly - totalRealOpex);
+    const noiMargin = grossMonthly > 0 ? ((noi / grossMonthly) * 100).toFixed(1) + "%" : "0.0%";
 
     // 6. Sheet 1: Executive Summary KPIs
     const executiveSummary = {

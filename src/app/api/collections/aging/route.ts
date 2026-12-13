@@ -17,13 +17,15 @@ export async function GET(req: NextRequest) {
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const asOfDate = searchParams.get("as_of_date") || undefined;
+    const propertyId = searchParams.get("property_id") || undefined;
 
     const report = await calculateAgingReport(
       auth.orgId,
       auth.clientAccountId,
       asOfDate,
       scope,
-      auth.isSuperAdmin
+      auth.isSuperAdmin,
+      propertyId
     );
 
     return NextResponse.json({

@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import InvoiceDetailModal from "@/components/rent-roll/InvoiceDetailModal";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import { usePermission } from "@/lib/rent-roll/use-permission";
 
 interface InvoiceItem {
@@ -64,6 +65,7 @@ interface InvoiceItem {
 export default function InvoiceListPage() {
   const { homeDashboard, role } = usePermission();
   const isOwnerOrAdmin = role === "owner" || role === "org_admin" || role === "super_admin";
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
   const [kpis, setKpis] = useState({
     total_invoiced_inr: 0,
@@ -87,8 +89,9 @@ export default function InvoiceListPage() {
   const [isDetailOpen, setIsDetailOpen] = useState(false);
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchInvoices();
-  }, [activeTab, monthFilter]);
+  }, [activeTab, monthFilter, propertyId, scopeReady]);
 
   const fetchInvoices = async () => {
     try {
@@ -97,6 +100,7 @@ export default function InvoiceListPage() {
       if (activeTab !== "all") params.set("status", activeTab);
       if (monthFilter) params.set("month", monthFilter);
       if (searchTerm) params.set("search", searchTerm);
+      if (!isAll && propertyId) params.set("property_id", propertyId);
 
       const res = await fetch(`/api/invoices?${params.toString()}`, {
         headers: getClientAuthHeaders(),
@@ -125,7 +129,10 @@ export default function InvoiceListPage() {
       const res = await fetch("/api/invoices", {
         method: "POST",
         headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ billing_month: monthFilter }),
+        body: JSON.stringify({
+          billing_month: monthFilter,
+          ...(!isAll && propertyId ? { property_id: propertyId } : {}),
+        }),
       });
       const json = await res.json();
       if (res.ok) {

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { occupant } from "@/db/schema";
+import { occupant, contract, space, building } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { validateCsrfOrResponse } from "@/lib/csrf";
@@ -22,6 +22,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const status = searchParams.get("status");
     const query = searchParams.get("query");
+    const propertyId = searchParams.get("property_id");
 
     const conditions = [
       auth.isSuperAdmin
@@ -65,6 +66,26 @@ export async function GET(req: Request) {
       list = rawList.filter((o) => {
         if (scope.ownOrgId && o.org_id === scope.ownOrgId) return true;
         return accessible.occupantIds.has(o.id);
+      });
+    }
+
+    if (propertyId && propertyId !== "all") {
+      const propContracts = await db
+        .select({ occupant_id: contract.occupant_id })
+        .from(contract)
+        .innerJoin(space, eq(contract.space_id, space.id))
+        .innerJoin(building, eq(space.building_id, building.id))
+        .where(and(eq(building.property_id, propertyId), sql`${contract.deleted_at} IS NULL`));
+      const propOccIds = new Set(propContracts.map((c) => c.occupant_id));
+      list = list.filter((o) => {
+        if (propOccIds.has(o.id)) return true;
+        if (o.source_row_id && o.source_row_id.trim().startsWith("{")) {
+          try {
+            const meta = JSON.parse(o.source_row_id);
+            if (meta.property_id === propertyId) return true;
+          } catch {}
+        }
+        return false;
       });
     }
 

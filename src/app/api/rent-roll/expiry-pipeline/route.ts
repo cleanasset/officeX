@@ -25,6 +25,7 @@ export async function GET(req: Request) {
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const windowFilter = searchParams.get("window"); // 1 | 3 | 6 | 12 | all
+    const propertyId = searchParams.get("property_id");
 
     const today = new Date();
 
@@ -35,6 +36,10 @@ export async function GET(req: Request) {
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
     ];
+
+    if (propertyId && propertyId !== "all") {
+      conditions.push(eq(property.id, propertyId));
+    }
 
     if (!scope.hasDelegatedAccess && !auth.isSuperAdmin && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(contract.client_account_id, auth.clientAccountId));

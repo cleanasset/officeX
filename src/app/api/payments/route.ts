@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { payment, payment_allocation, invoice, occupant } from "@/db/rent-roll-schema";
+import { payment, payment_allocation, invoice, occupant, contract, space, building } from "@/db/rent-roll-schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
@@ -21,6 +21,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
 
     const occupantId = searchParams.get("occupant_id");
+    const propertyId = searchParams.get("property_id");
     const status = searchParams.get("status");
     const isMatched = searchParams.get("is_matched");
     const isTenant = auth.role === "occupant" || auth.role === "tenant";
@@ -64,6 +65,9 @@ export async function GET(req: NextRequest) {
     if (isMatched !== null && isMatched !== undefined) {
       conditions.push(eq(payment.is_matched, isMatched === "true"));
     }
+    if (propertyId && propertyId !== "all") {
+      conditions.push(eq(building.property_id, propertyId));
+    }
 
     const fetchedPayments = await db
       .select({
@@ -88,6 +92,9 @@ export async function GET(req: NextRequest) {
       })
       .from(payment)
       .leftJoin(occupant, eq(payment.occupant_id, occupant.id))
+      .leftJoin(contract, eq(payment.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(and(...conditions))
       .orderBy(desc(payment.payment_date), desc(payment.created_at))
       .limit(100);

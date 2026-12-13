@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
   AlertTriangle,
   Clock,
@@ -51,6 +52,7 @@ interface AgingOccupantRow {
 }
 
 export default function AgeingCollectionsPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [rows, setRows] = useState<AgingOccupantRow[]>([]);
   const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -147,7 +149,10 @@ export default function AgeingCollectionsPage() {
   const fetchAgingData = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/collections/aging", {
+      const params = new URLSearchParams();
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = params.toString() ? `/api/collections/aging?${params.toString()}` : "/api/collections/aging";
+      const res = await fetch(url, {
         headers: getClientAuthHeaders(),
       });
       const json = await res.json();
@@ -163,8 +168,9 @@ export default function AgeingCollectionsPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchAgingData();
-  }, []);
+  }, [propertyId, scopeReady]);
 
   const handleSendDunningNotice = async (e: React.FormEvent) => {
     e.preventDefault();

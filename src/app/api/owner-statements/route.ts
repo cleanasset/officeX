@@ -9,11 +9,14 @@ import {
   managementMandates,
   invoice,
   occupant,
+  contract,
+  space,
+  building,
 } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { eq, and, sql, desc, or } from "drizzle-orm";
 
 export const revalidate = 0;
 
@@ -31,6 +34,8 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
     const clientAccountId = searchParams.get("client_account_id");
+    const propertyId = searchParams.get("property_id");
+    const hasPropFilter = Boolean(propertyId && propertyId !== "all");
 
     // 1. Fetch managed client accounts strictly for this organization (RR-01, RR-02)
     const clients = await db
@@ -93,6 +98,9 @@ export async function GET(req: Request) {
       if (activeClient?.id) {
         invWhere.push(eq(invoice.client_account_id, activeClient.id));
       }
+      if (hasPropFilter) {
+        invWhere.push(or(eq(invoice.property_id, propertyId!), eq(building.property_id, propertyId!))!);
+      }
 
       realInvoices = await db
         .select({
@@ -106,6 +114,9 @@ export async function GET(req: Request) {
         })
         .from(invoice)
         .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+        .leftJoin(contract, eq(invoice.contract_id, contract.id))
+        .leftJoin(space, eq(contract.space_id, space.id))
+        .leftJoin(building, eq(space.building_id, building.id))
         .where(and(...invWhere))
         .limit(50);
     } catch (e) {}
@@ -171,7 +182,12 @@ export async function GET(req: Request) {
       const expRows = await db
         .select()
         .from(expenses)
-        .where(eq(expenses.orgId, auth.orgId))
+        .where(
+          and(
+            eq(expenses.orgId, auth.orgId),
+            hasPropFilter ? eq(expenses.propertyId, propertyId!) : undefined
+          )
+        )
         .limit(100);
       expBreakdown = expRows.map((e) => ({
         category: e.expenseCategory,

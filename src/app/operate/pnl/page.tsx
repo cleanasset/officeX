@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
   TrendingUp,
   BarChart3,
@@ -18,6 +20,7 @@ import {
 } from "lucide-react";
 
 export default function PropertyPnlPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [period, setPeriod] = useState("Oct-2026");
@@ -25,7 +28,11 @@ export default function PropertyPnlPage() {
   const fetchPnl = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/pnl?period=${period}`);
+      const params = new URLSearchParams({ period });
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const res = await fetch(`/api/pnl?${params.toString()}`, {
+        headers: getClientAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success) {
         setData(json);
@@ -38,8 +45,9 @@ export default function PropertyPnlPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchPnl();
-  }, [period]);
+  }, [period, propertyId, scopeReady]);
 
   const rev = data?.revenue;
   const opex = data?.operating_expenses;

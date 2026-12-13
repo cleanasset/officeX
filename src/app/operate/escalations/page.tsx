@@ -6,6 +6,7 @@ import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
   TrendingUp,
   Calendar,
@@ -63,6 +64,7 @@ interface EscalationItem {
 export default function EscalationsCalendarPage() {
   const { role } = usePermission();
   const isDelegatedRestricted = isRestrictedDelegatedRole(role);
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [escalations, setEscalations] = useState<EscalationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [windowFilter, setWindowFilter] = useState("all");
@@ -92,6 +94,7 @@ export default function EscalationsCalendarPage() {
         status: statusFilter,
         search: search.trim(),
       });
+      if (!isAll && propertyId) query.set("property_id", propertyId);
       const res = await fetch(`/api/escalations/calendar?${query.toString()}`, {
         headers: getClientAuthHeaders(),
       });
@@ -108,8 +111,9 @@ export default function EscalationsCalendarPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchEscalations();
-  }, [windowFilter, statusFilter]);
+  }, [windowFilter, statusFilter, propertyId, scopeReady]);
 
   const handleApplySingle = async (esc: EscalationItem) => {
     const isOverdue = esc.status === "overdue";

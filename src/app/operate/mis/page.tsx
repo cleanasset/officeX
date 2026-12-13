@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
   FileSpreadsheet,
   Download,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 
 export default function MonthlyMisPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [activeSheet, setActiveSheet] = useState<
     "summary" | "rent_roll" | "aging" | "rollover" | "concentration"
   >("summary");
@@ -29,7 +32,11 @@ export default function MonthlyMisPage() {
   const fetchMisData = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/mis/export?format=json&period=${period}`);
+      const params = new URLSearchParams({ format: "json", period });
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const res = await fetch(`/api/mis/export?${params.toString()}`, {
+        headers: getClientAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success) {
         setData(json.sheets);
@@ -42,8 +49,9 @@ export default function MonthlyMisPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchMisData();
-  }, [period]);
+  }, [period, propertyId, scopeReady]);
 
   const summary = data?.executive_summary;
   const rentRoll = data?.verified_rent_roll || [];
@@ -74,7 +82,7 @@ export default function MonthlyMisPage() {
 
         <div className="flex flex-wrap items-center gap-3">
           <a
-            href={`/api/mis/export?format=csv&period=${period}`}
+            href={`/api/mis/export?format=csv&period=${period}${!isAll && propertyId ? `&property_id=${encodeURIComponent(propertyId)}` : ""}`}
             className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-sm"
           >
             <Download className="w-4 h-4" /> Export Workbook (.CSV / Excel)

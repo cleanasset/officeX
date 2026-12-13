@@ -142,8 +142,10 @@ export async function GET(req: Request) {
       conditions.push(eq(invoice.occupant_id, occupantId));
     }
 
-    if (propertyId) {
-      conditions.push(eq(invoice.property_id, propertyId));
+    if (propertyId && propertyId !== "all") {
+      conditions.push(
+        or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))!
+      );
     }
 
     if (contractId) {
@@ -251,6 +253,9 @@ export async function GET(req: Request) {
           sql`(${contract.id} IS NULL OR (${contract.deleted_at} IS NULL AND ${contract.contract_status} != 'terminated'))`,
           !scope.hasDelegatedAccess && !auth.isSuperAdmin && !auth.isPortfolioRole && auth.clientAccountId
             ? eq(invoice.client_account_id, auth.clientAccountId)
+            : undefined,
+          propertyId && propertyId !== "all"
+            ? or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))
             : undefined
         )
       );
@@ -449,15 +454,29 @@ export async function POST(req: Request) {
       });
     }
 
-    // Otherwise, trigger batch run strictly for authorized / delegated contracts
+    const reqPropertyId =
+      typeof body.property_id === "string" && body.property_id.trim() && body.property_id !== "all"
+        ? body.property_id.trim()
+        : null;
+
+    // Otherwise, trigger batch run strictly for authorized / delegated contracts (and optional selected property)
     let batchResult;
-    if (scope.hasDelegatedAccess || scope.authorizedOrgIds.length > 1) {
-      const accessible = await resolveScopedAccessTargets(scope, auth.isSuperAdmin);
-      const rawContractIds = Array.from(accessible.contractIds);
+    if (scope.hasDelegatedAccess || scope.authorizedOrgIds.length > 1 || reqPropertyId) {
+      let rawContractIds: string[];
+      if (scope.hasDelegatedAccess || scope.authorizedOrgIds.length > 1) {
+        const accessible = await resolveScopedAccessTargets(scope, auth.isSuperAdmin);
+        rawContractIds = Array.from(accessible.contractIds);
+      } else {
+        const ownContracts = await db
+          .select({ id: contract.id })
+          .from(contract)
+          .where(and(eq(contract.org_id, auth.orgId), sql`${contract.deleted_at} IS NULL`));
+        rawContractIds = ownContracts.map((c) => c.id);
+      }
       let accessibleContractIds = rawContractIds;
       let forceDraftOnly = false;
 
-      if (!auth.isSuperAdmin && rawContractIds.length > 0) {
+      if (rawContractIds.length > 0 && (!auth.isSuperAdmin || reqPropertyId)) {
         const contractProps = await db
           .select({
             contract_id: contract.id,
@@ -471,17 +490,20 @@ export async function POST(req: Request) {
 
         const allowedIds: string[] = [];
         for (const cp of contractProps) {
-          const r = resolvePropertyRightsForScope(scope, {
-            propertyId: cp.property_id,
-            recordOrgId: cp.org_id,
-            isSuperAdmin: auth.isSuperAdmin,
-          });
-          if (r?.monthlyInvoicing === "restricted") continue;
-          if (r?.monthlyInvoicing === "draft_only") forceDraftOnly = true;
+          if (reqPropertyId && cp.property_id !== reqPropertyId) continue;
+          if (!auth.isSuperAdmin) {
+            const r = resolvePropertyRightsForScope(scope, {
+              propertyId: cp.property_id,
+              recordOrgId: cp.org_id,
+              isSuperAdmin: auth.isSuperAdmin,
+            });
+            if (r?.monthlyInvoicing === "restricted") continue;
+            if (r?.monthlyInvoicing === "draft_only") forceDraftOnly = true;
+          }
           allowedIds.push(cp.contract_id);
         }
 
-        if (allowedIds.length === 0) {
+        if (allowedIds.length === 0 && !reqPropertyId) {
           return NextResponse.json(
             { error: "Restricted: Monthly Invoicing & CAM Billing is frozen by the Property Owner." },
             { status: 403 }

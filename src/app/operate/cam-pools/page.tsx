@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
   FileText,
   Layers,
@@ -49,6 +50,7 @@ interface CamPoolItem {
 }
 
 export default function CamPoolsPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [pools, setPools] = useState<CamPoolItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedPool, setSelectedPool] = useState<CamPoolItem | null>(null);
@@ -69,7 +71,10 @@ export default function CamPoolsPage() {
   const fetchPools = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/cam-pools", { headers: getClientAuthHeaders() });
+      const params = new URLSearchParams();
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = params.toString() ? `/api/cam-pools?${params.toString()}` : "/api/cam-pools";
+      const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.pools) {
         setPools(json.pools);
@@ -85,8 +90,9 @@ export default function CamPoolsPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchPools();
-  }, []);
+  }, [propertyId, scopeReady]);
 
   const handleCreatePool = async (e: React.FormEvent) => {
     e.preventDefault();

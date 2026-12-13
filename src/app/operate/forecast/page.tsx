@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
   TrendingUp,
   Calendar,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 
 export default function RevenueForecastPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [renewalPct, setRenewalPct] = useState(70);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -26,7 +29,11 @@ export default function RevenueForecastPage() {
   const fetchForecast = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/forecast?renewal_pct=${renewalPct}`);
+      const params = new URLSearchParams({ renewal_pct: String(renewalPct) });
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const res = await fetch(`/api/forecast?${params.toString()}`, {
+        headers: getClientAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success) {
         setData(json);
@@ -39,8 +46,9 @@ export default function RevenueForecastPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchForecast();
-  }, [renewalPct]);
+  }, [renewalPct, propertyId, scopeReady]);
 
   const timeline = data?.monthly_timeline || [];
 

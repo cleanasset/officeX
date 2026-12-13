@@ -663,19 +663,23 @@ export async function GET(req: Request) {
     let totalWeightedPipelineRent = 0;
 
     if (viewType === "forecast" && !scope.hasDelegatedAccess) {
-      const dealConditions = [
-        eq(deal.org_id, auth.orgId),
-        sql`${deal.deleted_at} IS NULL`,
-        sql`${deal.deal_stage} NOT IN ('lost', 'won')`,
-      ];
-      if (clientAccountId) dealConditions.push(eq(deal.client_account_id, clientAccountId));
+      const scopedSpaceIds = propertyFilteredSpaces.map((s) => s.space.id);
+      const isPropertyFiltered = Boolean(propertyId && propertyId !== "all");
+      if (!isPropertyFiltered || scopedSpaceIds.length > 0) {
+        const dealConditions = [
+          eq(deal.org_id, auth.orgId),
+          sql`${deal.deleted_at} IS NULL`,
+          sql`${deal.deal_stage} NOT IN ('lost', 'won')`,
+        ];
+        if (clientAccountId) dealConditions.push(eq(deal.client_account_id, clientAccountId));
+        if (isPropertyFiltered) dealConditions.push(inArray(deal.space_id, scopedSpaceIds));
 
-      const dealsList = await db
-        .select()
-        .from(deal)
-        .where(and(...dealConditions));
+        const dealsList = await db
+          .select()
+          .from(deal)
+          .where(and(...dealConditions));
 
-      for (const d of dealsList) {
+        for (const d of dealsList) {
         const prob = d.probability_percent || 0;
         const estRent = d.estimated_rent_inr ? parseFloat(d.estimated_rent_inr) : 0;
         const weightedRent = (estRent * prob) / 100;
@@ -725,6 +729,7 @@ export async function GET(req: Request) {
           data_quality_status: "draft",
           renewal_stage: `Pipeline (${d.deal_stage})`,
         });
+        }
       }
     }
 

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import { getCurrentBillingPeriodLabelIst, getBillingPeriodOptionsIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import {
   Gauge,
@@ -52,6 +53,7 @@ interface MeterReadingRow {
 }
 
 export default function MeterReadingsPage() {
+  const { propertyId: globalPropertyId, scopeReady } = usePropertyScope();
   const [loading, setLoading] = useState(true);
   const [propertyId, setPropertyId] = useState("all");
   const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
@@ -91,8 +93,14 @@ export default function MeterReadingsPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
+    setPropertyId(globalPropertyId || "all");
+  }, [globalPropertyId, scopeReady]);
+
+  useEffect(() => {
+    if (!scopeReady) return;
     fetchReadings();
-  }, [propertyId, period]);
+  }, [propertyId, period, scopeReady]);
 
   // Handle closing reading input change with immediate F-09 formula calculation
   const handleClosingChange = (meterId: string, valStr: string) => {

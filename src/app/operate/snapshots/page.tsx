@@ -1,6 +1,7 @@
 "use client";
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 
 export default function SnapshotsPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [locking, setLocking] = useState(false);
@@ -28,7 +30,9 @@ export default function SnapshotsPage() {
   const fetchSnapshots = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/snapshots?period=${period}`, { headers: getClientAuthHeaders() });
+      const params = new URLSearchParams({ period });
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const res = await fetch(`/api/snapshots?${params.toString()}`, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success) {
         setData(json);
@@ -41,8 +45,9 @@ export default function SnapshotsPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchSnapshots();
-  }, [period]);
+  }, [period, propertyId, scopeReady]);
 
   const handleLockSnapshot = async () => {
     if (!confirm(`Are you sure you want to permanently FREEZE and LOCK the rent roll financial state for ${period}? Once locked, no retroactive edits can be made.`)) {

@@ -44,6 +44,8 @@ import {
   User
 } from "lucide-react";
 import Topbar from "@/components/Topbar";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import ContractDetailDrawer from "@/components/rent-roll/ContractDetailDrawer";
 import PropertyHierarchyModal, { HierarchyTab } from "@/components/rent-roll/PropertyHierarchyModal";
 import EscalationCalendarView from "@/components/rent-roll/EscalationCalendarView";
@@ -89,6 +91,7 @@ export default function RentRollRegisterPage() {
   const [summary, setSummary] = useState<any>(null);
 
   // Filters Bar State (§S-10)
+  const { propertyId: globalPropertyId, isAll: isGlobalAll, scopeReady } = usePropertyScope();
   const [selectedProperty, setSelectedProperty] = useState<string>("all");
   const [selectedSpace, setSelectedSpace] = useState<string>("all");
   const [occupantQuery, setOccupantQuery] = useState<string>("");
@@ -124,10 +127,18 @@ export default function RentRollRegisterPage() {
   // Row Dropdown Menu State
   const [activeMenuRowId, setActiveMenuRowId] = useState<string | null>(null);
 
+  // Sync local table filter reset when Topbar PropertySelector changes
+  useEffect(() => {
+    setSelectedProperty("all");
+    setSelectedSpace("all");
+    setCurrentPage(1);
+  }, [globalPropertyId]);
+
   // Fetch Register Data
   useEffect(() => {
+    if (!scopeReady) return;
     fetchRegisterData();
-  }, [viewTab, asOfDate, selectedProperty]);
+  }, [viewTab, asOfDate, selectedProperty, globalPropertyId, scopeReady]);
 
   async function fetchRegisterData() {
     try {
@@ -135,9 +146,17 @@ export default function RentRollRegisterPage() {
       const params = new URLSearchParams();
       params.set("view", viewTab);
       params.set("as_of_date", asOfDate);
-      if (selectedProperty !== "all") params.set("property_id", selectedProperty);
+      const effectivePropertyId =
+        selectedProperty !== "all"
+          ? selectedProperty
+          : !isGlobalAll && globalPropertyId
+            ? globalPropertyId
+            : "all";
+      if (effectivePropertyId !== "all") params.set("property_id", effectivePropertyId);
 
-      const res = await fetch(`/api/rent-roll/register?${params.toString()}`);
+      const res = await fetch(`/api/rent-roll/register?${params.toString()}`, {
+        headers: getClientAuthHeaders(),
+      });
       if (res.ok) {
         const json = await res.json();
         if (json.rows) {

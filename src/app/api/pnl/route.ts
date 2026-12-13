@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { invoice, expenses, property, camPools, camPoolCosts } from "@/db/schema";
+import { invoice, expenses, property, camPools, camPoolCosts, contract, space, building } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { addMonthsYmd, getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
-import { sql, eq, and } from "drizzle-orm";
+import { sql, eq, and, or } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
@@ -54,7 +54,9 @@ export async function GET(req: Request) {
       invoiceConditions.push(eq(invoice.org_id, auth.orgId));
     }
     if (propertyId && propertyId !== "all") {
-      invoiceConditions.push(eq(invoice.property_id, propertyId));
+      invoiceConditions.push(
+        or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))!
+      );
     }
 
     const invoices = await db
@@ -69,6 +71,9 @@ export async function GET(req: Request) {
         grossTotal: invoice.gross_total,
       })
       .from(invoice)
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(and(...invoiceConditions));
 
     let rentRevenue = 0;

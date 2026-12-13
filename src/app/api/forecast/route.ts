@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { contract, contract_charge, space, deals, rent_step } from "@/db/schema";
+import { contract, contract_charge, space, building, deals, rent_step } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import {
@@ -42,12 +42,15 @@ export async function GET(req: Request) {
 
     const { searchParams } = new URL(req.url);
     const renewalPct = parseFloat(searchParams.get("renewal_pct") || "70") / 100;
+    const propertyId = searchParams.get("property_id");
+    const hasPropFilter = Boolean(propertyId && propertyId !== "all");
 
-    // 1. Fetch live active contracts strictly scoped to authorized orgs
+    // 1. Fetch live active contracts strictly scoped to authorized orgs & optional selected property
     const contractConditions = [
       ...(orgIds ? [inArray(contract.org_id, orgIds)] : []),
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
+      ...(hasPropFilter ? [eq(building.property_id, propertyId!)] : []),
     ];
 
     const activeContracts = await db
@@ -61,6 +64,7 @@ export async function GET(req: Request) {
       })
       .from(contract)
       .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(and(...contractConditions));
 
     const activeContractIds = activeContracts.map((c) => c.id);
@@ -98,7 +102,8 @@ export async function GET(req: Request) {
         .where(
           and(
             eq(deals.orgId, auth.orgId),
-            sql`${deals.stage} NOT IN ('lost', 'closed_lost')`
+            sql`${deals.stage} NOT IN ('lost', 'closed_lost')`,
+            hasPropFilter ? eq(deals.propertyId, propertyId!) : undefined
           )
         );
     } catch (e) {}

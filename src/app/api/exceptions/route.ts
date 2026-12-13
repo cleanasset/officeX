@@ -3,6 +3,8 @@ import { db } from "@/db";
 import {
   contract,
   occupant,
+  space,
+  building,
   invoice,
   payment,
   meters,
@@ -13,7 +15,8 @@ import {
   contractCharge,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, or, isNull, ne } from "drizzle-orm";
+import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+import { eq, and, sql, or, ne, inArray } from "drizzle-orm";
 
 export interface ExceptionItem {
   id: string;
@@ -41,7 +44,30 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const orgId = auth.orgId;
+    const { searchParams } = new URL(req.url);
+    const propertyId = searchParams.get("property_id");
+    const hasPropFilter = Boolean(propertyId && propertyId !== "all");
+    const currentBillingPeriod = getCurrentBillingPeriodLabelIst();
     const exceptions: ExceptionItem[] = [];
+
+    let propContractIds: string[] | null = null;
+    let propOccupantIds: string[] | null = null;
+    if (hasPropFilter) {
+      const propContracts = await db
+        .select({ id: contract.id, occupantId: contract.occupant_id })
+        .from(contract)
+        .leftJoin(space, eq(contract.space_id, space.id))
+        .leftJoin(building, eq(space.building_id, building.id))
+        .where(
+          and(
+            eq(contract.org_id, orgId),
+            sql`${contract.deleted_at} IS NULL`,
+            eq(building.property_id, propertyId!)
+          )
+        );
+      propContractIds = propContracts.map((c) => c.id);
+      propOccupantIds = Array.from(new Set(propContracts.map((c) => c.occupantId).filter(Boolean) as string[]));
+    }
 
     // -------------------------------------------------------------------------
     // 1. CONTRACT & ESCALATION EXCEPTIONS (AL-01, AL-02, AL-03, AL-04, AL-05, AL-13)
@@ -58,10 +84,13 @@ export async function GET(req: Request) {
       })
       .from(contract)
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           eq(contract.org_id, orgId),
           sql`${contract.deleted_at} IS NULL`,
+          hasPropFilter ? eq(building.property_id, propertyId!) : undefined,
           or(
             eq(contract.contract_status, "holding_over"),
             and(
@@ -107,12 +136,15 @@ export async function GET(req: Request) {
       .innerJoin(contractCharge, eq(rentStep.contract_charge_id, contractCharge.id))
       .innerJoin(contract, eq(contractCharge.contract_id, contract.id))
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           eq(rentStep.org_id, orgId),
           sql`${rentStep.deleted_at} IS NULL`,
           ne(rentStep.status, "applied"),
-          sql`${rentStep.effective_date} <= CURRENT_DATE`
+          sql`${rentStep.effective_date} <= CURRENT_DATE`,
+          hasPropFilter ? eq(building.property_id, propertyId!) : undefined
         )
       );
 
@@ -148,13 +180,16 @@ export async function GET(req: Request) {
       .innerJoin(contractCharge, eq(rentStep.contract_charge_id, contractCharge.id))
       .innerJoin(contract, eq(contractCharge.contract_id, contract.id))
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           eq(rentStep.org_id, orgId),
           sql`${rentStep.deleted_at} IS NULL`,
           ne(rentStep.status, "applied"),
           sql`${rentStep.effective_date} > CURRENT_DATE`,
-          sql`${rentStep.effective_date} <= CURRENT_DATE + INTERVAL '30 days'`
+          sql`${rentStep.effective_date} <= CURRENT_DATE + INTERVAL '30 days'`,
+          hasPropFilter ? eq(building.property_id, propertyId!) : undefined
         )
       );
 
@@ -185,12 +220,15 @@ export async function GET(req: Request) {
       })
       .from(contract)
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           eq(contract.org_id, orgId),
           sql`${contract.deleted_at} IS NULL`,
           eq(contract.contract_status, "active"),
-          eq(contract.approval_status, "draft")
+          eq(contract.approval_status, "draft"),
+          hasPropFilter ? eq(building.property_id, propertyId!) : undefined
         )
       );
 
@@ -222,13 +260,16 @@ export async function GET(req: Request) {
       })
       .from(contract)
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           eq(contract.org_id, orgId),
           sql`${contract.deleted_at} IS NULL`,
           eq(contract.contract_status, "active"),
           sql`${contract.end_date} > CURRENT_DATE`,
-          sql`${contract.end_date} <= CURRENT_DATE + INTERVAL '90 days'`
+          sql`${contract.end_date} <= CURRENT_DATE + INTERVAL '90 days'`,
+          hasPropFilter ? eq(building.property_id, propertyId!) : undefined
         )
       );
 
@@ -257,7 +298,13 @@ export async function GET(req: Request) {
     const unapprovedSeats = await db
       .select()
       .from(seatCounts)
-      .where(and(eq(seatCounts.org_id, orgId), sql`${seatCounts.status} != 'approved'`));
+      .where(
+        and(
+          eq(seatCounts.org_id, orgId),
+          sql`${seatCounts.status} != 'approved'`,
+          hasPropFilter ? eq(seatCounts.property_id, propertyId!) : undefined
+        )
+      );
 
     unapprovedSeats.forEach((s) => {
       exceptions.push({
@@ -278,20 +325,24 @@ export async function GET(req: Request) {
     });
 
     // B. Missing GSTIN for Corporate Occupants (RULE-46)
-    const occupantsNoGstin = await db
-      .select({
-        id: occupant.id,
-        name: occupant.occupant_name,
-        code: occupant.occupant_code,
-      })
-      .from(occupant)
-      .where(
-        and(
-          eq(occupant.org_id, orgId),
-          sql`${occupant.deleted_at} IS NULL`,
-          or(sql`${occupant.gst_number} IS NULL`, sql`trim(${occupant.gst_number}) = ''`)
-        )
-      );
+    const occupantsNoGstin =
+      hasPropFilter && (!propOccupantIds || propOccupantIds.length === 0)
+        ? []
+        : await db
+            .select({
+              id: occupant.id,
+              name: occupant.occupant_name,
+              code: occupant.occupant_code,
+            })
+            .from(occupant)
+            .where(
+              and(
+                eq(occupant.org_id, orgId),
+                sql`${occupant.deleted_at} IS NULL`,
+                or(sql`${occupant.gst_number} IS NULL`, sql`trim(${occupant.gst_number}) = ''`),
+                hasPropFilter && propOccupantIds ? inArray(occupant.id, propOccupantIds) : undefined
+              )
+            );
 
     occupantsNoGstin.forEach((o) => {
       exceptions.push({
@@ -315,11 +366,23 @@ export async function GET(req: Request) {
     const activeMeters = await db
       .select()
       .from(meters)
-      .where(and(eq(meters.org_id, orgId), eq(meters.status, "active")));
+      .where(
+        and(
+          eq(meters.org_id, orgId),
+          eq(meters.status, "active"),
+          hasPropFilter ? eq(meters.property_id, propertyId!) : undefined
+        )
+      );
     const currentReadings = await db
       .select()
       .from(meterReadings)
-      .where(and(eq(meterReadings.org_id, orgId), eq(meterReadings.period, "Oct-2026")));
+      .where(
+        and(
+          eq(meterReadings.org_id, orgId),
+          eq(meterReadings.period, currentBillingPeriod),
+          hasPropFilter ? eq(meterReadings.property_id, propertyId!) : undefined
+        )
+      );
     const readMeterIds = new Set(currentReadings.map((r) => r.meter_id));
     const unreadMeters = activeMeters.filter((m) => !readMeterIds.has(m.id));
 
@@ -330,7 +393,7 @@ export async function GET(req: Request) {
         code: "AL-15",
         severity: "warning",
         title: "Sub-Meter Missing Monthly Consumption Reading",
-        description: `Meter ${m.meter_code} (${m.utility}) has no logged reading for Oct-2026. Utility bill will be skipped.`,
+        description: `Meter ${m.meter_code} (${m.utility}) has no logged reading for ${currentBillingPeriod}. Utility bill will be skipped.`,
         entity_type: "meter",
         entity_id: m.id,
         entity_name: m.meter_code,
@@ -355,12 +418,16 @@ export async function GET(req: Request) {
       })
       .from(invoice)
       .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           eq(invoice.org_id, orgId),
           sql`CAST(${invoice.balance_due} AS NUMERIC) > 0`,
           sql`${invoice.due_date} < CURRENT_DATE - INTERVAL '30 days'`,
-          sql`${invoice.status} != 'draft'`
+          sql`${invoice.status} != 'draft'`,
+          hasPropFilter ? or(eq(invoice.property_id, propertyId!), eq(building.property_id, propertyId!)) : undefined
         )
       );
 
@@ -385,14 +452,23 @@ export async function GET(req: Request) {
 
     // B. Unallocated Cash > 7 Days (AL-09)
     const unallocatedPayments = await db
-      .select()
+      .select({
+        id: payment.id,
+        amount_inr: payment.amount_inr,
+        payment_code: payment.payment_code,
+        payment_date: payment.payment_date,
+      })
       .from(payment)
+      .leftJoin(contract, eq(payment.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           eq(payment.org_id, orgId),
           sql`${payment.deleted_at} IS NULL`,
           eq(payment.is_matched, false),
-          sql`${payment.payment_date} < CURRENT_DATE - INTERVAL '7 days'`
+          sql`${payment.payment_date} < CURRENT_DATE - INTERVAL '7 days'`,
+          hasPropFilter ? eq(building.property_id, propertyId!) : undefined
         )
       );
 
@@ -418,16 +494,20 @@ export async function GET(req: Request) {
     // -------------------------------------------------------------------------
     // 4. COMPLIANCE & DEPOSIT EXCEPTIONS (AL-11, AL-12)
     // -------------------------------------------------------------------------
-    const bgTransactions = await db
-      .select()
-      .from(depositTransactions)
-      .where(
-        and(
-          eq(depositTransactions.orgId, orgId),
-          eq(depositTransactions.instrumentType, "bank_guarantee"),
-          sql`${depositTransactions.validityDate} < CURRENT_DATE + INTERVAL '30 days'`
-        )
-      );
+    const bgTransactions =
+      hasPropFilter && (!propContractIds || propContractIds.length === 0)
+        ? []
+        : await db
+            .select()
+            .from(depositTransactions)
+            .where(
+              and(
+                eq(depositTransactions.orgId, orgId),
+                eq(depositTransactions.instrumentType, "bank_guarantee"),
+                sql`${depositTransactions.validityDate} < CURRENT_DATE + INTERVAL '30 days'`,
+                hasPropFilter && propContractIds ? inArray(depositTransactions.contractId, propContractIds) : undefined
+              )
+            );
 
     bgTransactions.forEach((bg) => {
       exceptions.push({
@@ -451,9 +531,25 @@ export async function GET(req: Request) {
     // K-23 DATA QUALITY SCORE CALCULATION
     // Formula: Records with data_quality_status passed ÷ all records × 100%
     // -------------------------------------------------------------------------
-    const totalContractsCount = await db.$count(contract, and(eq(contract.org_id, orgId), sql`${contract.deleted_at} IS NULL`));
-    const totalOccupantsCount = await db.$count(occupant, and(eq(occupant.org_id, orgId), sql`${occupant.deleted_at} IS NULL`));
-    const totalInvoicesCount = await db.$count(invoice, eq(invoice.org_id, orgId));
+    const totalContractsCount = hasPropFilter
+      ? (propContractIds?.length || 0)
+      : await db.$count(contract, and(eq(contract.org_id, orgId), sql`${contract.deleted_at} IS NULL`));
+    const totalOccupantsCount = hasPropFilter
+      ? (propOccupantIds?.length || 0)
+      : await db.$count(occupant, and(eq(occupant.org_id, orgId), sql`${occupant.deleted_at} IS NULL`));
+    const [invCountRow] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(invoice)
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .where(
+        and(
+          eq(invoice.org_id, orgId),
+          hasPropFilter ? or(eq(invoice.property_id, propertyId!), eq(building.property_id, propertyId!)) : undefined
+        )
+      );
+    const totalInvoicesCount = Number(invCountRow?.count || 0);
     const actualTotalRecords = totalContractsCount + totalOccupantsCount + totalInvoicesCount + activeMeters.length;
 
     const activeCriticalExceptions = exceptions.filter((e) => e.severity === "critical").length;

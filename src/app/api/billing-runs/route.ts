@@ -288,7 +288,24 @@ export async function GET(req: Request) {
         (!accessible || !s.contract_id || accessible.contractIds.has(s.contract_id))
     );
 
-    // Pre-check 2: Occupants without GSTIN (B2B check)
+    // Pre-check 2: Occupants without GSTIN (B2B check, strictly scoped to selected property when provided)
+    let propertyOccupantIds: Set<string> | null = null;
+    if (propertyId && propertyId !== "all") {
+      const propContractOccs = await db
+        .select({ occupant_id: contract.occupant_id })
+        .from(contract)
+        .leftJoin(space, eq(contract.space_id, space.id))
+        .leftJoin(building, eq(space.building_id, building.id))
+        .where(
+          and(
+            orgFilter(contract.org_id),
+            sql`${contract.deleted_at} IS NULL`,
+            eq(building.property_id, propertyId)
+          )
+        );
+      propertyOccupantIds = new Set(propContractOccs.map((r) => r.occupant_id));
+    }
+
     const rawOccupantsNoGstin = await db
       .select({ id: occupant.id, name: occupant.occupant_name, org_id: occupant.org_id })
       .from(occupant)
@@ -301,6 +318,7 @@ export async function GET(req: Request) {
       );
     const occupantsNoGstin = rawOccupantsNoGstin
       .filter((o) => {
+        if (propertyOccupantIds && !propertyOccupantIds.has(o.id)) return false;
         if (auth.isSuperAdmin) return true;
         if (scope.hasDelegatedAccess && !(scope.ownOrgId && o.org_id === scope.ownOrgId)) {
           return accessible ? accessible.occupantIds.has(o.id) : false;
@@ -337,9 +355,17 @@ export async function GET(req: Request) {
 
     // Pre-check 4: Unapplied escalations due on or before period end (AL-04)
     const rawUnappliedEscalations = await db
-      .select({ id: rentStep.id, contract_id: contractCharge.contract_id, org_id: rentStep.org_id })
+      .select({
+        id: rentStep.id,
+        contract_id: contractCharge.contract_id,
+        org_id: rentStep.org_id,
+        property_id: building.property_id,
+      })
       .from(rentStep)
       .innerJoin(contractCharge, eq(rentStep.contract_charge_id, contractCharge.id))
+      .innerJoin(contract, eq(contractCharge.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           orgFilter(rentStep.org_id),
@@ -351,7 +377,9 @@ export async function GET(req: Request) {
         )
       );
     const unappliedEscalations = rawUnappliedEscalations.filter(
-      (u) => !accessible || accessible.contractIds.has(u.contract_id)
+      (u) =>
+        (!propertyId || propertyId === "all" || u.property_id === propertyId) &&
+        (!accessible || accessible.contractIds.has(u.contract_id))
     );
 
     // 2. Fetch existing invoices generated for this period
@@ -691,10 +719,13 @@ export async function POST(req: Request) {
           ? inArray(col as any, scope.authorizedOrgIds)
           : eq(col as any, auth.orgId);
 
-    const fetchScopedDraftInvoices = async (periodYyyyMm?: string) => {
+    const fetchScopedDraftInvoices = async (periodYyyyMm?: string, reqPropertyId?: string | null) => {
       const conds = [orgFilter(invoice.org_id), eq(invoice.status, "draft")];
       if (periodYyyyMm) {
         conds.push(sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${periodYyyyMm}`);
+      }
+      if (reqPropertyId && reqPropertyId !== "all") {
+        conds.push(or(eq(invoice.property_id, reqPropertyId), eq(building.property_id, reqPropertyId))!);
       }
       const rows = await db
         .select({
@@ -733,6 +764,7 @@ export async function POST(req: Request) {
 
     const {
       period = "Oct-2026",
+      property_id: bodyPropertyId,
       billing_entity_ids = [],
       invoice_date = getTodayYmdIst(),
       include_groups = ["rent", "cam", "electricity"],
@@ -750,8 +782,13 @@ export async function POST(req: Request) {
 
     const fy = getFiscalYear(new Date(Date.now() + 330 * 60 * 1000));
 
+    const reqPropertyId =
+      typeof bodyPropertyId === "string" && bodyPropertyId.trim() && bodyPropertyId !== "all"
+        ? bodyPropertyId.trim()
+        : null;
+
     if (action === "approve") {
-      const scopedDrafts = await fetchScopedDraftInvoices();
+      const scopedDrafts = await fetchScopedDraftInvoices(undefined, reqPropertyId);
       for (const d of scopedDrafts) {
         const pmRights = resolvePropertyRightsForScope(scope, {
           propertyId: d.property_id,
@@ -802,7 +839,7 @@ export async function POST(req: Request) {
 
     if (action === "issue") {
       const isBuffer = dispatch_mode === "buffer";
-      const existingDrafts = await fetchScopedDraftInvoices(yyyyMm);
+      const existingDrafts = await fetchScopedDraftInvoices(yyyyMm, reqPropertyId);
 
       for (const d of existingDrafts) {
         const pmRights = resolvePropertyRightsForScope(scope, {
@@ -892,7 +929,7 @@ export async function POST(req: Request) {
     const targetStatus = action === "issue" && !isBufferDispatch ? "issued" : "draft";
 
     // Clean up any stale draft runs ONLY for authorized/delegated properties for this period
-    const existingDrafts = await fetchScopedDraftInvoices(yyyyMm);
+    const existingDrafts = await fetchScopedDraftInvoices(yyyyMm, reqPropertyId);
     for (const d of existingDrafts) {
       await db.delete(invoice_line).where(eq(invoice_line.invoice_id, d.id)).catch(() => {});
       await db.delete(invoice).where(eq(invoice.id, d.id)).catch(() => {});
@@ -940,7 +977,8 @@ export async function POST(req: Request) {
             eq(contract.contract_status, "active"),
             eq(contract.contract_status, "notice_served"),
             eq(contract.contract_status, "holding_over")
-          )
+          ),
+          reqPropertyId ? eq(property.id, reqPropertyId) : undefined
         )
       )
       .limit(50);

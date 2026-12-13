@@ -21,6 +21,7 @@ import {
   FileCheck,
 } from "lucide-react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 
 interface ExpiringLease {
   id: string;
@@ -40,6 +41,7 @@ interface ExpiringLease {
 }
 
 export default function LeaseRenewalsPipelinePage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [leases, setLeases] = useState<ExpiringLease[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedBucket, setSelectedBucket] = useState<string>("all");
@@ -49,7 +51,10 @@ export default function LeaseRenewalsPipelinePage() {
   const fetchRenewals = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/rent-roll/expiry-pipeline", {
+      const params = new URLSearchParams();
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = params.toString() ? `/api/rent-roll/expiry-pipeline?${params.toString()}` : "/api/rent-roll/expiry-pipeline";
+      const res = await fetch(url, {
         headers: getClientAuthHeaders(),
       });
       const json = await res.json();
@@ -64,8 +69,9 @@ export default function LeaseRenewalsPipelinePage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchRenewals();
-  }, []);
+  }, [propertyId, scopeReady]);
 
   const handleInitiateRenewal = async (lease: ExpiringLease) => {
     if (!confirm(`Initiate formal contract renewal for ${lease.occupant_name} (${lease.contract_code})?`)) return;

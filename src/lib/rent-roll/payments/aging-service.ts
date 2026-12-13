@@ -10,7 +10,7 @@
 
 import { db } from "@/db";
 import { invoice, occupant, contract, space, building, property } from "@/db/schema";
-import { eq, and, isNull, sql, inArray } from "drizzle-orm";
+import { eq, and, isNull, sql, inArray, or } from "drizzle-orm";
 import type { WorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { getTodayYmdIst, signedDiffDaysYmd } from "@/lib/rent-roll/billing/lease-financial-engine";
 
@@ -81,7 +81,8 @@ export async function calculateAgingReport(
   clientAccountId?: string | null,
   asOfDateStr?: string,
   scope?: WorkspaceDelegationScope | null,
-  isSuperAdmin?: boolean
+  isSuperAdmin?: boolean,
+  propertyId?: string
 ): Promise<AgingReportResponse> {
   const asOf = asOfDateStr ? new Date(asOfDateStr) : new Date();
 
@@ -101,6 +102,11 @@ export async function calculateAgingReport(
   if (clientAccountId && clientAccountId !== "all" && !scope?.hasDelegatedAccess && !isSuperAdmin) {
     conditions.push(eq(invoice.client_account_id, clientAccountId));
   }
+  if (propertyId && propertyId !== "all") {
+    conditions.push(
+      or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))!
+    );
+  }
 
   const rawInvoices = await db
     .select({
@@ -116,7 +122,7 @@ export async function calculateAgingReport(
       occupant_id: invoice.occupant_id,
       contract_id: invoice.contract_id,
       contract_code: contract.contract_code,
-      property_id: property.id,
+      property_id: sql<string | null>`COALESCE(${invoice.property_id}, ${property.id})`,
       property_name: property.property_name,
       floor_name: space.floor_name,
       space_name: space.space_name,
@@ -125,7 +131,7 @@ export async function calculateAgingReport(
     .leftJoin(contract, eq(invoice.contract_id, contract.id))
     .leftJoin(space, eq(contract.space_id, space.id))
     .leftJoin(building, eq(space.building_id, building.id))
-    .leftJoin(property, eq(building.property_id, property.id))
+    .leftJoin(property, or(eq(invoice.property_id, property.id), eq(building.property_id, property.id)))
     .where(and(...conditions));
 
   // Query all occupants in authorized orgs

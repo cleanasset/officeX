@@ -1,6 +1,7 @@
 "use client";
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
@@ -82,6 +83,7 @@ interface StatementData {
 }
 
 export default function OwnerStatementsPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [data, setData] = useState<StatementData | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedPeriod, setSelectedPeriod] = useState("Oct-2026");
@@ -92,13 +94,17 @@ export default function OwnerStatementsPage() {
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchStatement();
-  }, [selectedPeriod, selectedClientId]);
+  }, [selectedPeriod, selectedClientId, propertyId, scopeReady]);
 
   const fetchStatement = async () => {
     setLoading(true);
     try {
-      const url = `/api/owner-statements?period=${selectedPeriod}${selectedClientId ? `&client_account_id=${selectedClientId}` : ""}`;
+      const params = new URLSearchParams({ period: selectedPeriod });
+      if (selectedClientId) params.set("client_account_id", selectedClientId);
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = `/api/owner-statements?${params.toString()}`;
       const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.data) {

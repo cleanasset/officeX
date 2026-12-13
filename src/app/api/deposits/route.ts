@@ -204,7 +204,7 @@ export async function GET(req: Request) {
       return {
         contract_id: c.id,
         contract_code: c.contract_code,
-        property_id: c.property_id || "prop-1",
+        property_id: c.property_id || null,
         property_name: c.property_name || "Commercial Centre",
         occupant_id: c.occupant_id,
         occupant_name: c.occupant_name || "Commercial Tenant",
@@ -228,6 +228,12 @@ export async function GET(req: Request) {
       };
     });
 
+    const visibleContractIds = new Set(items.map((i) => i.contract_id));
+    const filteredRecentTx =
+      propertyId && propertyId !== "all"
+        ? allTx.filter((tx) => visibleContractIds.has(tx.contractId))
+        : allTx;
+
     return NextResponse.json({
       summary: {
         total_required: totalRequired,
@@ -237,7 +243,7 @@ export async function GET(req: Request) {
         pending_refunds: pendingRefunds,
       },
       deposits: items,
-      recent_transactions: allTx.slice(0, 50),
+      recent_transactions: filteredRecentTx.slice(0, 50),
     });
   } catch (error: any) {
     console.error("GET /api/deposits error:", error);

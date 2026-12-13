@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { invoice, dispute, occupant } from "@/db/rent-roll-schema";
+import { invoice, dispute, occupant, contract, space, building } from "@/db/rent-roll-schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { isTenantAuthorizedForOccupant } from "@/lib/rent-roll/portal-occupant";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import { notifyPartiesOnDisputeRaised, notifyOnDisputeUpdated } from "@/lib/rent-roll/dispute-notifications";
-import { eq, and, desc, inArray, sql } from "drizzle-orm";
+import { eq, and, desc, inArray, or, sql } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
@@ -149,6 +149,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const invoiceId = searchParams.get("invoice_id");
     const status = searchParams.get("status");
+    const propertyId = searchParams.get("property_id");
 
     const conditions = [
       auth.isSuperAdmin
@@ -162,6 +163,11 @@ export async function GET(req: NextRequest) {
     }
     if (status && status !== "all") {
       conditions.push(eq(dispute.dispute_status, status as any));
+    }
+    if (propertyId && propertyId !== "all") {
+      conditions.push(
+        or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))!
+      );
     }
 
     const rawList = await db
@@ -188,6 +194,9 @@ export async function GET(req: NextRequest) {
       })
       .from(dispute)
       .leftJoin(invoice, eq(dispute.invoice_id, invoice.id))
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .leftJoin(occupant, eq(dispute.occupant_id, occupant.id))
       .where(and(...conditions))
       .orderBy(desc(dispute.created_at));

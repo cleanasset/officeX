@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
   CreditCard,
   Plus,
@@ -61,6 +62,7 @@ interface OpenInvoice {
 }
 
 export default function PaymentCentrePage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [payments, setPayments] = useState<PaymentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState<string>("all");
@@ -90,12 +92,15 @@ export default function PaymentCentrePage() {
     try {
       setLoading(true);
       const authHeaders = getClientAuthHeaders();
-      const res = await fetch("/api/payments", { headers: authHeaders });
+      const params = new URLSearchParams();
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const qs = params.toString();
+      const res = await fetch(qs ? `/api/payments?${qs}` : "/api/payments", { headers: authHeaders });
       const json = await res.json();
       if (json.success || json.payments) {
         setPayments(json.payments || []);
       }
-      const occRes = await fetch("/api/occupants", { headers: authHeaders });
+      const occRes = await fetch(qs ? `/api/occupants?${qs}` : "/api/occupants", { headers: authHeaders });
       const occJson = await occRes.json();
       const occList = Array.isArray(occJson.occupants)
         ? occJson.occupants
@@ -111,8 +116,9 @@ export default function PaymentCentrePage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchPayments();
-  }, []);
+  }, [propertyId, scopeReady]);
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();

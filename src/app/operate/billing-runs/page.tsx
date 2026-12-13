@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import { getCurrentBillingPeriodLabelIst, getBillingPeriodOptionsIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import {
   FileText,
@@ -37,6 +38,7 @@ interface PreCheckItem {
 }
 
 export default function BillingRunsPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const currentPeriod = getCurrentBillingPeriodLabelIst();
   const periodOptions = getBillingPeriodOptionsIst(3, 2);
   const [period, setPeriod] = useState(currentPeriod);
@@ -50,7 +52,9 @@ export default function BillingRunsPage() {
   const fetchPreChecks = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/billing-runs?period=${period}`, {
+      const params = new URLSearchParams({ period });
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const res = await fetch(`/api/billing-runs?${params.toString()}`, {
         headers: getClientAuthHeaders(),
       });
       const json = await res.json();
@@ -65,8 +69,9 @@ export default function BillingRunsPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchPreChecks();
-  }, [period]);
+  }, [period, propertyId, scopeReady]);
 
   const handleExecuteBillingRun = async (action: "approve" | "issue") => {
     setExecuting(true);
@@ -78,6 +83,7 @@ export default function BillingRunsPage() {
           period,
           consolidate: !splitMode,
           action,
+          ...(!isAll && propertyId ? { property_id: propertyId } : {}),
         }),
       });
       const json = await res.json();

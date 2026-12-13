@@ -28,6 +28,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const windowFilter = searchParams.get("window") || "all"; // "90d" | "180d" | "365d" | "all"
     const statusFilter = searchParams.get("status") || "all"; // "due" | "scheduled" | "applied" | "overdue" | "all"
+    const propertyId = searchParams.get("property_id");
     const search = searchParams.get("search")?.toLowerCase();
 
     const conditions = [
@@ -40,6 +41,10 @@ export async function GET(req: Request) {
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} != 'terminated'`,
     ];
+
+    if (propertyId && propertyId !== "all") {
+      conditions.push(eq(property.id, propertyId));
+    }
 
     if (!scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(rentStep.client_account_id, auth.clientAccountId));

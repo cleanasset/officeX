@@ -1,6 +1,7 @@
 "use client";
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
@@ -48,6 +49,7 @@ interface DisputeRecord {
 }
 
 export default function DisputesRegisterPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [disputes, setDisputes] = useState<DisputeRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState("all");
@@ -71,13 +73,17 @@ export default function DisputesRegisterPage() {
   const [submittingNew, setSubmittingNew] = useState(false);
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchDisputes();
-  }, [statusFilter]);
+  }, [statusFilter, propertyId, scopeReady]);
 
   async function fetchDisputes() {
     try {
       setLoading(true);
-      const url = statusFilter === "all" ? "/api/collections/dispute" : `/api/collections/dispute?status=${statusFilter}`;
+      const params = new URLSearchParams();
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = params.toString() ? `/api/collections/dispute?${params.toString()}` : "/api/collections/dispute";
       const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {

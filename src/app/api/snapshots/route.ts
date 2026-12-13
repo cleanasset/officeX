@@ -4,6 +4,7 @@ import {
   rentRollSnapshots,
   contract,
   space,
+  building,
   property,
   invoice,
   payment,
@@ -13,7 +14,7 @@ import {
 } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { desc, eq, and, sql } from "drizzle-orm";
+import { desc, eq, and, sql, or } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
@@ -26,6 +27,8 @@ export async function GET(req: Request) {
     }
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || "2026-10-01";
+    const propertyId = searchParams.get("property_id");
+    const hasPropFilter = Boolean(propertyId && propertyId !== "all");
     const orgScope = auth.isSuperAdmin ? sql`1=1` : eq(rentRollSnapshots.orgId, auth.orgId);
 
     const snapshots = await db
@@ -34,26 +37,34 @@ export async function GET(req: Request) {
       .where(orgScope)
       .orderBy(desc(rentRollSnapshots.snapshotMonth));
 
-    // Check pre-lock criteria for current period scoped by org
+    // Check pre-lock criteria for current period scoped by org & selected property
     const [issuedInvCount] = await db
       .select({ count: sql<number>`count(*)` })
       .from(invoice)
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           auth.isSuperAdmin ? sql`1=1` : eq(invoice.org_id, auth.orgId),
-          sql`${invoice.status} = 'issued'`
+          sql`${invoice.status} = 'issued'`,
+          hasPropFilter ? or(eq(invoice.property_id, propertyId!), eq(building.property_id, propertyId!)) : undefined
         )
       );
 
     const [unallocatedPayments] = await db
       .select({ count: sql<number>`count(*)` })
       .from(payment)
+      .leftJoin(contract, eq(payment.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
           auth.isSuperAdmin ? sql`1=1` : eq(payment.org_id, auth.orgId),
           sql`${payment.deleted_at} IS NULL`,
           eq(payment.is_matched, false),
-          sql`${payment.payment_date} < CURRENT_DATE - INTERVAL '7 days'`
+          sql`${payment.payment_date} < CURRENT_DATE - INTERVAL '7 days'`,
+          hasPropFilter ? eq(building.property_id, propertyId!) : undefined
         )
       );
 

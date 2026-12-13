@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import {
   ShieldCheck,
@@ -60,6 +61,7 @@ interface DepositSummary {
 }
 
 export default function SecurityDepositsPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [items, setItems] = useState<DepositItem[]>([]);
   const [summary, setSummary] = useState<DepositSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -81,13 +83,17 @@ export default function SecurityDepositsPage() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchDeposits();
-  }, []);
+  }, [propertyId, scopeReady]);
 
   async function fetchDeposits() {
     try {
       setLoading(true);
-      const res = await fetch("/api/deposits", { headers: getClientAuthHeaders() });
+      const params = new URLSearchParams();
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = params.toString() ? `/api/deposits?${params.toString()}` : "/api/deposits";
+      const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       const rawList = Array.isArray(json.deposits) ? json.deposits : (Array.isArray(json.items) ? json.items : []);
       if (res.ok && (json.deposits || json.items || json.summary)) {

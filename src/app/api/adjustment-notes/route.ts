@@ -41,6 +41,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const invoiceId = searchParams.get("invoice_id");
     const noteType = searchParams.get("type"); // credit_note or debit_note
+    const propertyId = searchParams.get("property_id");
 
     const orgCondition = auth.isSuperAdmin
       ? sql`1=1`
@@ -102,6 +103,9 @@ export async function GET(req: Request) {
     }
     if (noteType) {
       filtered = filtered.filter((n) => n.noteType === noteType);
+    }
+    if (propertyId && propertyId !== "all") {
+      filtered = filtered.filter((n) => n.propertyId === propertyId);
     }
 
     return NextResponse.json({

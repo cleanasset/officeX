@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
   FileText,
   Plus,
@@ -51,6 +52,7 @@ interface ParentInvoiceOption {
 }
 
 export default function CreditNotesPage() {
+  const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [notes, setNotes] = useState<AdjustmentNote[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
@@ -68,7 +70,10 @@ export default function CreditNotesPage() {
   const fetchNotes = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/adjustment-notes", { headers: getClientAuthHeaders() });
+      const params = new URLSearchParams();
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = params.toString() ? `/api/adjustment-notes?${params.toString()}` : "/api/adjustment-notes";
+      const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success) {
         setNotes(json.notes || []);
@@ -82,7 +87,10 @@ export default function CreditNotesPage() {
 
   const fetchInvoices = async () => {
     try {
-      const res = await fetch("/api/invoices", { headers: getClientAuthHeaders() });
+      const params = new URLSearchParams();
+      if (!isAll && propertyId) params.set("property_id", propertyId);
+      const url = params.toString() ? `/api/invoices?${params.toString()}` : "/api/invoices";
+      const res = await fetch(url, { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.invoices) {
         setInvoices(
@@ -102,9 +110,10 @@ export default function CreditNotesPage() {
   };
 
   useEffect(() => {
+    if (!scopeReady) return;
     fetchNotes();
     fetchInvoices();
-  }, []);
+  }, [propertyId, scopeReady]);
 
   const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId);
   const parsedAmount = parseFloat(amount) || 0;
