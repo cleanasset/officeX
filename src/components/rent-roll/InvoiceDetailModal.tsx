@@ -470,7 +470,9 @@ export default function InvoiceDetailModal({
                                   ? "Monthly Commercial Lease Rent (SAC 997212)"
                                   : line.description === "cam"
                                     ? "Common Area Maintenance Charges (SAC 998599)"
-                                    : line.description}
+                                    : line.description === "parking"
+                                      ? "Parking Allocation Charges (SAC 996743)"
+                                      : line.description}
                                 {conc > 0 && (
                                   <span className="block text-[10px] text-emerald-600">
                                     Gross ₹{amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })} · Concession Applied: -₹{conc.toLocaleString("en-IN", { minimumFractionDigits: 2 })}

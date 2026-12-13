@@ -34,9 +34,76 @@ function inferSacCode(desc?: string | null): string {
   const explicitMatch = d.match(/SAC[:\s]*(\d{4,6})/);
   if (explicitMatch) return explicitMatch[1];
   if (d.includes("CAM") || d.includes("MAINTENANCE")) return "998599";
-  if (d.includes("UTILIT") || d.includes("ELECTRIC") || d.includes("METER") || d.includes("WATER")) return "9969";
-  if (d.includes("PARKING")) return "9967";
+  if (d.includes("UTILIT") || d.includes("ELECTRIC") || d.includes("METER") || d.includes("WATER")) return "996912";
+  if (d.includes("PARKING")) return "996743";
   return "997212";
+}
+
+function formatLineDescription(desc?: string | null): string {
+  const raw = String(desc || "").trim();
+  if (!raw) return "Commercial Lease Charge";
+  const key = raw.toLowerCase();
+  if (key === "base_rent" || key === "rent") return "Commercial Space Lease — Base Rent";
+  if (key === "cam" || key === "cam_charges") return "Common Area Maintenance (CAM)";
+  if (key === "parking" || key === "parking_slot" || key === "parking_charges") return "Parking Allocation Charges";
+  if (key === "utility" || key === "electricity" || key === "power") return "Utility & Sub-Metered Charges";
+  if (/^[a-z0-9_]+$/.test(raw)) {
+    return raw
+      .split("_")
+      .filter(Boolean)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(" ");
+  }
+  return raw;
+}
+
+function formatAddressParts(
+  address?: string | null,
+  city?: string | null,
+  state?: string | null,
+  postalCode?: string | null
+): string {
+  const parts: string[] = [];
+  const pushUnique = (val?: string | null) => {
+    const clean = String(val || "").trim();
+    if (!clean) return;
+    if (parts.some((p) => p.toLowerCase() === clean.toLowerCase())) return;
+    parts.push(clean);
+  };
+  pushUnique(address);
+  if (city && (!address || !address.toLowerCase().includes(city.trim().toLowerCase()))) {
+    pushUnique(city);
+  }
+  const stateClean = String(state || "").trim();
+  const pinClean = String(postalCode || "").trim();
+  if (stateClean && pinClean) {
+    pushUnique(`${stateClean} - ${pinClean}`);
+  } else {
+    pushUnique(stateClean);
+    pushUnique(pinClean);
+  }
+  return parts.join(", ");
+}
+
+function formatPremisesLabel(propName?: string | null, bldName?: string | null, spaceName?: string | null): string {
+  const propClean = String(propName || "").trim();
+  const parts: string[] = [];
+  if (propClean) parts.push(propClean);
+
+  const stripPropPrefix = (val?: string | null) => {
+    let s = String(val || "").trim();
+    if (!s) return "";
+    if (propClean && s.toLowerCase().startsWith(propClean.toLowerCase())) {
+      s = s.slice(propClean.length).replace(/^[\s\-–·,:]+/, "").trim();
+    }
+    return s;
+  };
+
+  const bldClean = stripPropPrefix(bldName);
+  const spClean = stripPropPrefix(spaceName);
+  if (bldClean && !parts.some((p) => p.toLowerCase() === bldClean.toLowerCase())) parts.push(bldClean);
+  if (spClean && !parts.some((p) => p.toLowerCase() === spClean.toLowerCase())) parts.push(spClean);
+  return parts.join(" · ") || "Demised Premises";
 }
 
 const STATE_CODE_MAP: Record<string, string> = {
@@ -275,30 +342,34 @@ export async function GET(
     const supplierAddress =
       supplier?.registeredAddress ||
       propMeta.registered_address ||
-      (prop?.address ? `${prop.address}${prop.city ? `, ${prop.city}` : ""}${prop.state ? `, ${prop.state}` : ""}${prop.postal_code ? ` - ${prop.postal_code}` : ""}` : `${prop?.city || ""}${prop?.state ? `, ${prop.state}` : ""}`.trim() || "Commercial Registered Address");
+      formatAddressParts(prop?.address, prop?.city, prop?.state, prop?.postal_code) ||
+      "Commercial Registered Address";
     const supplierGstin = propMeta.gstin || prop?.gstin || supplier?.gstin || "Unregistered / Pending";
     const supplierStateCode = supplierGstin && /^[0-9]{2}/.test(supplierGstin) ? supplierGstin.slice(0, 2) : (prop?.state_code || "24");
     const supplierState = prop?.state || supplier?.state || getStateName(supplierStateCode);
     const supplierPan = propMeta.pan || prop?.pan || supplier?.pan || (supplierGstin && supplierGstin.length >= 12 && /^[0-9]{2}/.test(supplierGstin) ? supplierGstin.slice(2, 12) : "—");
     const supplierCin = propMeta.cin || prop?.cin || "—";
-    const supplierEmail = propMeta.contact_email || propMeta.owner_email || supplier?.email || "—";
-    const supplierPhone = propMeta.contact_phone || propMeta.primary_contact_phone || "—";
+    const supplierEmail = propMeta.contact_email || propMeta.owner_email || supplier?.email || "";
+    const supplierPhone = propMeta.contact_phone || propMeta.primary_contact_phone || "";
+    const supplierContactText = [supplierEmail, supplierPhone].map((s) => String(s || "").trim()).filter(Boolean).join(" · ");
 
-    const bankName = resolvedBank?.bank_name || supplier?.bankName || propMeta.bank_name || "Commercial Escrow Bank";
-    const bankAccount = resolvedBank?.account_number || supplier?.bankAccountNumber || propMeta.bank_account || "—";
-    const bankIfsc = resolvedBank?.ifsc_code || supplier?.bankIfsc || propMeta.bank_ifsc || "—";
-    const bankBranch = resolvedBank?.branch || supplier?.bankBranch || prop?.city || "Commercial Banking Branch";
+    const bankName = resolvedBank?.bank_name || supplier?.bankName || propMeta.bank_name || "";
+    const bankAccount = resolvedBank?.account_number || supplier?.bankAccountNumber || propMeta.bank_account || "";
+    const bankIfsc = resolvedBank?.ifsc_code || supplier?.bankIfsc || propMeta.bank_ifsc || "";
+    const bankBranch = resolvedBank?.branch || supplier?.bankBranch || prop?.city || "";
+    const hasBankConfigured = Boolean(bankAccount && bankIfsc);
 
     const buyerLegalName = occ?.occupant_name || occ?.trade_name || "Commercial Occupant";
     const buyerGstin = occ?.gst_number || occMeta.gst_number || occMeta.gstin || "Unregistered";
     const buyerStateCode = buyerGstin && buyerGstin.length >= 2 && /^[0-9]{2}/.test(buyerGstin) ? buyerGstin.slice(0, 2) : supplierStateCode;
     const buyerState = occ?.state || prop?.state || getStateName(buyerStateCode);
     const buyerPan = occ?.pan_number || occMeta.pan_number || occMeta.pan || (buyerGstin && buyerGstin.length >= 12 && /^[0-9]{2}/.test(buyerGstin) ? buyerGstin.slice(2, 12) : "—");
-    const buyerEmail = occ?.email || occMeta.email || "—";
-    const buyerPhone = occ?.phone || occMeta.phone || "—";
-    const buyerAddress = occ?.address || occMeta.address
-      ? `${occ?.address || occMeta.address}${occ?.city ? `, ${occ.city}` : ""}${occ?.state ? `, ${occ.state}` : ""}${occ?.postal_code ? ` - ${occ.postal_code}` : ""}`
-      : (sp?.space_name ? `${sp.space_name}, ${prop?.property_name || "Commercial Center"}` : "Demised Premises");
+    const buyerEmail = occ?.email || occMeta.email || "";
+    const buyerPhone = occ?.phone || occMeta.phone || "";
+    const buyerContactText = [buyerEmail, buyerPhone].map((s) => String(s || "").trim()).filter(Boolean).join(" · ");
+    const buyerAddress =
+      formatAddressParts(occ?.address || occMeta.address, occ?.city, occ?.state, occ?.postal_code) ||
+      (sp?.space_name ? `${sp.space_name}, ${prop?.property_name || "Commercial Center"}` : "Demised Premises");
 
     const isIntraState = supplierStateCode === buyerStateCode;
     const grossTotal = parseFloat(inv.gross_total || "0");
@@ -332,8 +403,18 @@ export async function GET(
     const netPayable = inv.net_payable != null && parseFloat(inv.net_payable) > 0 && persistedTds > 0
       ? parseFloat(inv.net_payable)
       : Math.max(0, Math.round((grossTotal - expectedTds) * 100) / 100);
+    const tdsRateParts: string[] = [];
+    if (tdsPolicy?.enabled) {
+      if (Number(tdsPolicy.rentRatePercent || 0) > 0) tdsRateParts.push(`Rent ${Number(tdsPolicy.rentRatePercent)}%`);
+      if (Number(tdsPolicy.camRatePercent || 0) > 0) tdsRateParts.push(`CAM ${Number(tdsPolicy.camRatePercent)}%`);
+      if (Number(tdsPolicy.parkingRatePercent || 0) > 0) tdsRateParts.push(`Parking ${Number(tdsPolicy.parkingRatePercent)}%`);
+      if (Number(tdsPolicy.utilityRatePercent || 0) > 0) tdsRateParts.push(`Utility ${Number(tdsPolicy.utilityRatePercent)}%`);
+    }
+    const tdsLabelDetail =
+      tdsPolicy?.sectionNote?.trim() ||
+      (tdsRateParts.length > 0 ? tdsRateParts.join(" · ") : `${effectiveTdsPct}%`);
     const tdsNoteText = expectedTds > 0
-      ? `Applicable TDS (${tdsPolicy?.sectionNote ? escHtml(tdsPolicy.sectionNote) : `${effectiveTdsPct}%`}): <span style="font-weight: 700; color: #b45309;">₹${expectedTds.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span><br>Expected Net Remittance: <span style="font-weight: 700; color: #0f172a;">₹${netPayable.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`
+      ? `Applicable TDS (${escHtml(tdsLabelDetail)}): <span style="font-weight: 700; color: #b45309;">₹${expectedTds.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span><br>Expected Net Remittance: <span style="font-weight: 700; color: #0f172a;">₹${netPayable.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`
       : `${escHtml(tdsPolicy?.sectionNote || "No TDS Deduction (0%)")}<br>Net Remittance Payable: <span style="font-weight: 700; color: #0f172a;">₹${grossTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>`;
 
     const amountInWords = numberToIndianWords(grossTotal);
@@ -394,8 +475,8 @@ export async function GET(
         },
         lines: lines.map((l, idx) => ({
           sl_no: idx + 1,
-          description: l.description,
-          sac_code: "997212",
+          description: formatLineDescription(l.description),
+          sac_code: inferSacCode(l.description),
           quantity: l.quantity,
           rate: l.rate,
           taxable_amount: l.amount_inr,
@@ -617,6 +698,7 @@ export async function GET(
       line-height: 1.4;
     }
     @media print {
+      @page { size: A4; margin: 12mm; }
       body { background: #ffffff !important; }
       .toolbar { display: none !important; }
       .page-container {
@@ -691,7 +773,7 @@ export async function GET(
         <p>${escHtml(supplierAddress)}</p>
         <p><span class="bold">GSTIN:</span> ${escHtml(supplierGstin)}</p>
         <p><span class="bold">PAN:</span> ${escHtml(supplierPan)} &middot; <span class="bold">State:</span> ${escHtml(supplierState)} (${escHtml(supplierStateCode)})</p>
-        <p style="margin-top: 4px; font-size: 11px; color: #475569;"><span class="bold">Contact:</span> ${escHtml(supplierEmail)}${supplierPhone !== "—" ? ` &middot; ${escHtml(supplierPhone)}` : ""}</p>
+        ${supplierContactText ? `<p style="margin-top: 4px; font-size: 11px; color: #475569;"><span class="bold">Contact:</span> ${escHtml(supplierContactText)}</p>` : ""}
       </div>
 
       <!-- Buyer -->
@@ -702,7 +784,7 @@ export async function GET(
         <p><span class="bold">GSTIN:</span> ${escHtml(buyerGstin || "Unregistered / B2C")}</p>
         <p><span class="bold">PAN:</span> ${escHtml(buyerPan)} &middot; <span class="bold">State:</span> ${escHtml(buyerState)} (${escHtml(buyerStateCode)})</p>
         <p style="margin-top: 4px; font-size: 11px; color: #475569;">
-          <span class="bold">Premises:</span> ${escHtml(prop?.property_name || "Commercial Complex")}${bld?.building_name ? `, ${escHtml(bld.building_name)}` : ""}${sp?.space_name ? `, ${escHtml(sp.space_name)}` : ""} &middot; <span class="bold">Contact:</span> ${escHtml(buyerEmail)}${buyerPhone !== "—" ? ` &middot; ${escHtml(buyerPhone)}` : ""}
+          <span class="bold">Premises:</span> ${escHtml(formatPremisesLabel(prop?.property_name, bld?.building_name, sp?.space_name))}${buyerContactText ? ` &middot; <span class="bold">Contact:</span> ${escHtml(buyerContactText)}` : ""}
         </p>
       </div>
     </div>
@@ -734,7 +816,7 @@ export async function GET(
           <tr>
             <td class="text-center">${idx + 1}</td>
             <td>
-              <div style="font-weight: 600; color: #0f172a;">${escHtml(l.description)}</div>
+              <div style="font-weight: 600; color: #0f172a;">${escHtml(formatLineDescription(l.description))}</div>
               <div style="font-size: 10px; color: #64748b;">Period: ${escHtml(inv.period_start || inv.invoice_date)} to ${escHtml(inv.period_end || inv.due_date)}</div>
             </td>
             <td class="text-center font-mono">${escHtml(inferSacCode(l.description))}</td>
@@ -814,10 +896,16 @@ export async function GET(
       <div class="bank-box">
         <h4>Electronic Bank Transfer Details (NEFT / RTGS)</h4>
         <p><span class="bold">Beneficiary:</span> ${escHtml(supplierLegalName)}</p>
-        <p><span class="bold">Bank Name:</span> ${escHtml(bankName)}</p>
+        ${
+          hasBankConfigured
+            ? `
+        ${bankName ? `<p><span class="bold">Bank Name:</span> ${escHtml(bankName)}</p>` : ""}
         <p><span class="bold">Account Number:</span> ${escHtml(bankAccount)}</p>
-        <p><span class="bold">IFSC Code:</span> ${escHtml(bankIfsc)} &middot; <span class="bold">Branch:</span> ${escHtml(bankBranch)}</p>
+        <p><span class="bold">IFSC Code:</span> ${escHtml(bankIfsc)}${bankBranch ? ` &middot; <span class="bold">Branch:</span> ${escHtml(bankBranch)}` : ""}</p>
         <p style="margin-top: 4px; color: #0284c7; font-weight: 600;">Remittance Mode: RTGS / NEFT / Direct Escrow</p>
+        `
+            : `<p style="margin-top: 4px; color: #64748b;">Bank account details not yet configured for this billing entity. Please add bank details in Property / Billing Entity settings or pay online via Tenant Portal.</p>`
+        }
       </div>
 
       <div class="signatory-box">
