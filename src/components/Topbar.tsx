@@ -77,15 +77,7 @@ export default function Topbar() {
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
   const notificationRef = useRef<HTMLDivElement>(null);
   const lastNotificationFetchRef = useRef<number>(0);
-  const [notifications, setNotifications] = useState<any[]>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const stored = localStorage.getItem("officex_notifications");
-        if (stored) return JSON.parse(stored);
-      } catch {}
-    }
-    return [];
-  });
+  const [notifications, setNotifications] = useState<any[]>([]);
 
   // Multi-Client Operator State
   const [clients, setClients] = useState<any[]>([]);
@@ -269,6 +261,13 @@ export default function Topbar() {
   };
 
   useEffect(() => {
+    try {
+      const stored = localStorage.getItem("officex_notifications");
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) setNotifications(parsed);
+      }
+    } catch {}
     fetchLiveNotifications();
     const handleRefresh = () => fetchLiveNotifications();
     window.addEventListener("officex-notification-refresh", handleRefresh);

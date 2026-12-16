@@ -1,3 +1,5 @@
+import { isAllInOneSuitePlan } from "@/lib/subscription/suite-plan-match";
+
 export type HelpdeskTier = "none" | "standalone" | "cafm";
 
 export interface HelpdeskEntitlements {
@@ -45,7 +47,7 @@ export const HELPDESK_TIERS: Record<HelpdeskTier, HelpdeskEntitlements> = {
 export function getHelpdeskEntitlements(planName?: string | null): HelpdeskEntitlements {
   const lower = String(planName || "").toLowerCase();
   if (!lower || lower === "none" || lower === "free") return HELPDESK_TIERS.none;
-  if (lower.includes("cafm") || lower.includes("suite") || lower.includes("reit") || lower.includes("enterprise")) {
+  if (isAllInOneSuitePlan(lower)) {
     return HELPDESK_TIERS.cafm;
   }
   if (lower.includes("helpdesk") || lower.includes("room") || lower.includes("workplace")) {

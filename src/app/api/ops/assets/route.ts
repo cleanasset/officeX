@@ -5,13 +5,13 @@ import { ppmAssets, ppmSchedules } from "@/db/ppm-schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
+  assertPpmPropertySlotAllowed,
   canRoleReadPpm,
   canRoleWritePpm,
   formatWeekLabel,
   generatePpmQrToken,
   generateWeeklySlots,
   getDefaultChecklistForCategory,
-  getPpmBuildingCapacity,
   getScheduledDateForWeek,
   recordPpmAuditLog,
   requirePpmSubscription,
@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
-    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin);
+    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const propertyId = searchParams.get("propertyId");
@@ -119,7 +119,7 @@ export async function POST(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
-    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin);
+    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const {
@@ -159,21 +159,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const capacity = await getPpmBuildingCapacity(orgId, auth.isSuperAdmin);
-    if (
-      !capacity.unlimited &&
-      capacity.hasExplicitSelection &&
-      !capacity.activatedPropertyIds.includes(ownedProp.id)
-    ) {
-      return NextResponse.json(
-        {
-          success: false,
-          code: "PPM_BUILDING_NOT_ACTIVATED",
-          message: "Selected building is not activated under your PPM plan slot.",
-        },
-        { status: 403 }
-      );
-    }
+    const slotErr = await assertPpmPropertySlotAllowed(orgId, ownedProp.id, auth.isSuperAdmin, auth.userEmail);
+    if (slotErr) return slotErr;
 
     const cleanCode =
       String(assetCode || "").trim().toUpperCase() ||
@@ -277,7 +264,7 @@ export async function PATCH(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
-    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin);
+    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const { id } = body;
@@ -348,7 +335,7 @@ export async function DELETE(req: NextRequest) {
     if (!id) {
       return NextResponse.json({ success: false, message: "Asset id is required" }, { status: 400 });
     }
-    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin);
+    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const deleted = await db

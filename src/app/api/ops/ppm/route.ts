@@ -37,7 +37,7 @@ export async function GET(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
-    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin);
+    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const propertyId = searchParams.get("propertyId");
@@ -178,7 +178,7 @@ export async function PATCH(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
     }
-    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin);
+    const subErr = await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const {

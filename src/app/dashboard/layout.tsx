@@ -49,10 +49,19 @@ export default function DashboardLayout({
         }
       }
 
-      // Only redirect to /admin if on top-level /dashboard hub and is genuinely super admin
-      if (isSuperAdminEmail && pathname === "/dashboard") {
-        router.replace("/admin");
-        return;
+      // Only redirect /dashboard -> /admin when the server-verified session itself holds isAdmin: true.
+      // Google OAuth intentionally grants isSuperAdmin: false so owners can use /dashboard & Rent Roll without bouncing to /admin/login.
+      if (isSuperAdminEmail && pathname === "/dashboard" && (localStorage.getItem("officex_admin") === "1" || sessionStorage.getItem("officex_admin") === "1")) {
+        try {
+          const meRes = await fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" });
+          if (meRes.ok) {
+            const meData = await meRes.json();
+            if (meData?.user?.isAdmin && !cancelled) {
+              router.replace("/admin");
+              return;
+            }
+          }
+        } catch {}
       }
 
       const sessionActive =

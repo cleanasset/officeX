@@ -113,6 +113,13 @@ const ownerMenuItems: MenuItem[] = [
   }
 ];
 
+// Focused 52-Week PPM Workspace Menu (hides unrelated Rent Roll / Helpdesk / FM clutter)
+const ppmWorkspaceMenuItems: MenuItem[] = [
+  { name: "52-Week PPM Calendar", href: "/ops/ppm", icon: Calendar, section: "52-Week PPM" },
+  { name: "Asset Register & Health", href: "/ops/assets", icon: Settings },
+  { name: "Statutory Compliance", href: "/ops/compliance", icon: ShieldCheck }
+];
+
 // 2. Role-Specific Menus (Strict namespace isolation per UX Spec §2.2 & §7.1)
 const roleSpecificMenus: Record<string, MenuItem[]> = {
   // PROPERTY OWNER / LANDLORD (§3.1, §S-02)
@@ -809,8 +816,15 @@ function SidebarInner() {
     }
   }, [pathname, matchedFromPath]);
 
+  const isPpmWorkspacePath =
+    pathname.startsWith("/ops/ppm") ||
+    pathname.startsWith("/ops/assets") ||
+    pathname.startsWith("/ops/compliance");
+
   const activeRole = roleHomes[currentPortalKey] || roleHomes.owner;
-  const activeMenu = roleSpecificMenus[currentPortalKey] || roleSpecificMenus.owner;
+  const activeMenu = isPpmWorkspacePath
+    ? ppmWorkspaceMenuItems
+    : roleSpecificMenus[currentPortalKey] || roleSpecificMenus.owner;
 
   const handleRoleChange = (key: string) => {
     setSelectedRole(key);

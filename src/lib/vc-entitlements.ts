@@ -3,6 +3,8 @@
  * Defines pricing tiers, feature allowances, and commercial gating restrictions.
  */
 
+import { isAllInOneSuitePlan } from "@/lib/subscription/suite-plan-match";
+
 export type VisitorTier = "none" | "starter" | "pro" | "cafm";
 export type ComplianceTier = "none" | "essential" | "enterprise" | "cafm";
 
@@ -172,7 +174,7 @@ export function resolveVisitorTier(planName?: string | null): VisitorTier {
   if (!lower || lower === "none" || lower === "free" || lower === "unsubscribed" || lower === "inactive") {
     return "none";
   }
-  if (lower.includes("cafm") || lower.includes("sovereign")) return "cafm";
+  if (isAllInOneSuitePlan(lower)) return "cafm";
   if (lower.includes("commercial pass") || lower === "vc") return "pro";
   if (
     lower.includes("compliance") ||
@@ -197,7 +199,7 @@ export function resolveComplianceTier(planName?: string | null): ComplianceTier 
   if (!lower || lower === "none" || lower === "free" || lower === "unsubscribed" || lower === "inactive") {
     return "none";
   }
-  if (lower.includes("cafm") || lower.includes("sovereign")) return "cafm";
+  if (isAllInOneSuitePlan(lower)) return "cafm";
   if (lower.includes("commercial pass") || lower === "vc") return "enterprise";
   if (
     lower.includes("visitor") ||

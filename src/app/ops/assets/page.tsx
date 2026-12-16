@@ -18,8 +18,13 @@ import {
   Loader2,
 } from "lucide-react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import { QrCodeImage, downloadQrPng } from "@/components/visitor/QrCodeImage";
 import PpmSubscriptionGateModal from "@/components/ops/PpmSubscriptionGateModal";
+import OpsBuildingSlotModal, {
+  OpsPortfolioProperty,
+  OpsQuotaInfo,
+} from "@/components/ops/OpsBuildingSlotModal";
 
 interface CoreProperty {
   id: string;
@@ -28,8 +33,12 @@ interface CoreProperty {
 }
 
 export default function AssetRegistryDashboard() {
+  const { propertyId: globalPropertyId, isAll: isGlobalAll, scopeReady } = usePropertyScope();
   const [assets, setAssets] = useState<any[]>([]);
   const [properties, setProperties] = useState<CoreProperty[]>([]);
+  const [allPortfolioProps, setAllPortfolioProps] = useState<OpsPortfolioProperty[]>([]);
+  const [ppmQuota, setPpmQuota] = useState<OpsQuotaInfo | null>(null);
+  const [slotModalOpen, setSlotModalOpen] = useState(false);
   const [selectedPropertyId, setSelectedPropertyId] = useState<string>("ALL");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [selected, setSelected] = useState<any | null>(null);
@@ -94,6 +103,8 @@ export default function AssetRegistryDashboard() {
         const ctxJson = await ctxRes.json();
         const props = ctxJson?.data?.properties || [];
         setProperties(props);
+        setAllPortfolioProps(ctxJson?.data?.allPortfolioProperties || []);
+        setPpmQuota(ctxJson?.data?.ppmQuota || null);
         if (props.length > 0 && !form.propertyId) {
           setForm((prev) => ({ ...prev, propertyId: props[0].id }));
         }
@@ -116,8 +127,14 @@ export default function AssetRegistryDashboard() {
   }, [selectedPropertyId, selectedCategory]);
 
   useEffect(() => {
+    if (!scopeReady) return;
+    setSelectedPropertyId(isGlobalAll || !globalPropertyId ? "ALL" : globalPropertyId);
+  }, [globalPropertyId, isGlobalAll, scopeReady]);
+
+  useEffect(() => {
+    if (!scopeReady) return;
     loadAll();
-  }, [loadAll]);
+  }, [loadAll, scopeReady]);
 
   const handleCreateAsset = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -156,6 +173,11 @@ export default function AssetRegistryDashboard() {
       const json = await res.json();
       if (res.status === 402) {
         setSubGateOpen(true);
+        return;
+      }
+      if (res.status === 403 && (json.code === "PPM_BUILDING_LIMIT_REACHED" || json.code === "PPM_BUILDING_NOT_ACTIVATED")) {
+        setErrorMsg(json.message || "Building slot limit reached for your PPM plan.");
+        setSlotModalOpen(true);
         return;
       }
       if (!res.ok || !json.success) {
@@ -230,6 +252,25 @@ export default function AssetRegistryDashboard() {
               className="px-4 py-2 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold text-xs shrink-0 cursor-pointer"
             >
               Activate PPM Plan →
+            </button>
+          </div>
+        )}
+
+        {!needsSub && ppmQuota && !ppmQuota.unlimited && (ppmQuota.needsBuildingSelection || allPortfolioProps.length > ppmQuota.licensedBuildings) && (
+          <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-sky-950">
+              <Building2 className="w-4 h-4 text-sky-700 shrink-0" />
+              <span>
+                <strong>Building Slots ({ppmQuota.usedBuildings}/{ppmQuota.licensedBuildings}):</strong>{" "}
+                Choose which building(s) are active under your PPM plan or upgrade to add more.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSlotModalOpen(true)}
+              className="px-3.5 py-1.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-bold text-xs shrink-0 cursor-pointer"
+            >
+              Select Licensed Buildings
             </button>
           </div>
         )}
@@ -731,6 +772,15 @@ export default function AssetRegistryDashboard() {
         onClose={() => setSubGateOpen(false)}
         onSuccess={() => void loadAll()}
         unitPriceInr={unitPriceInr}
+      />
+      <OpsBuildingSlotModal
+        isOpen={slotModalOpen}
+        onClose={() => setSlotModalOpen(false)}
+        onSaved={() => void loadAll()}
+        onUpgradeClick={() => setSubGateOpen(true)}
+        properties={allPortfolioProps}
+        licensedBuildings={ppmQuota?.licensedBuildings || 1}
+        module="ppm"
       />
     </div>
   );

@@ -16,7 +16,12 @@ import {
   Building2,
 } from "lucide-react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import PpmSubscriptionGateModal from "@/components/ops/PpmSubscriptionGateModal";
+import OpsBuildingSlotModal, {
+  OpsPortfolioProperty,
+  OpsQuotaInfo,
+} from "@/components/ops/OpsBuildingSlotModal";
 
 interface ChecklistEntry {
   item: string;
@@ -84,10 +89,14 @@ function getCurrentQuarterKey(): string {
 }
 
 export default function PPMCalendarDashboard() {
+  const { propertyId: globalPropertyId, isAll: isGlobalAll, scopeReady } = usePropertyScope();
   const [selectedQuarter, setSelectedQuarter] = useState<string>(getCurrentQuarterKey());
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [selectedPropertyId, setSelectedPropertyId] = useState<string>("ALL");
   const [properties, setProperties] = useState<Array<{ id: string; propertyName: string }>>([]);
+  const [allPortfolioProps, setAllPortfolioProps] = useState<OpsPortfolioProperty[]>([]);
+  const [ppmQuota, setPpmQuota] = useState<OpsQuotaInfo | null>(null);
+  const [slotModalOpen, setSlotModalOpen] = useState(false);
   const [assets, setAssets] = useState<PPMAssetRow[]>([]);
   const [stats, setStats] = useState<PPMStats | null>(null);
   const [propertyName, setPropertyName] = useState<string>("Commercial Portfolio");
@@ -146,6 +155,8 @@ export default function PPMCalendarDashboard() {
       if (ctxRes.ok) {
         const cJson = await ctxRes.json();
         setProperties(cJson?.data?.properties || []);
+        setAllPortfolioProps(cJson?.data?.allPortfolioProperties || []);
+        setPpmQuota(cJson?.data?.ppmQuota || null);
       }
 
       if (ppmRes.ok) {
@@ -167,8 +178,14 @@ export default function PPMCalendarDashboard() {
   }, [selectedPropertyId, selectedCategory, fiscalYear]);
 
   useEffect(() => {
+    if (!scopeReady) return;
+    setSelectedPropertyId(isGlobalAll || !globalPropertyId ? "ALL" : globalPropertyId);
+  }, [globalPropertyId, isGlobalAll, scopeReady]);
+
+  useEffect(() => {
+    if (!scopeReady) return;
     fetchPPMData();
-  }, [fetchPPMData]);
+  }, [fetchPPMData, scopeReady]);
 
   const activeWeeks = QUARTERS[selectedQuarter]?.weeks || ALL_52_WEEKS.slice(0, 13);
 
@@ -432,6 +449,25 @@ export default function PPMCalendarDashboard() {
         </div>
       )}
 
+      {!needsSub && ppmQuota && !ppmQuota.unlimited && (ppmQuota.needsBuildingSelection || allPortfolioProps.length > ppmQuota.licensedBuildings) && (
+        <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-sky-950">
+            <Building2 className="w-4 h-4 text-sky-700 shrink-0" />
+            <span>
+              <strong>Building Slots ({ppmQuota.usedBuildings}/{ppmQuota.licensedBuildings}):</strong>{" "}
+              You have {allPortfolioProps.length} properties, while your PPM plan covers {ppmQuota.licensedBuildings} building(s).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSlotModalOpen(true)}
+            className="px-3.5 py-1.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-bold text-xs shrink-0 cursor-pointer"
+          >
+            Select Licensed Buildings
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white border border-gray-200 rounded-2xl p-5 shadow-xs">
         <div>
@@ -502,8 +538,12 @@ export default function PPMCalendarDashboard() {
         <div className="bg-white rounded-2xl border border-gray-200 p-4 col-span-2 md:col-span-1 flex items-center justify-between">
           <div>
             <span className="text-[10px] font-bold text-gray-400 uppercase block">PPM ADHERENCE</span>
-            <p className="text-2xl font-black text-[#0F8B7D] mt-0.5">{stats?.onSchedulePct ?? 100}%</p>
-            <span className="text-[10px] text-teal-700 font-bold">Done vs Due</span>
+            <p className="text-2xl font-black text-[#0F8B7D] mt-0.5">
+              {(stats?.totalTasks || 0) > 0 ? `${stats?.onSchedulePct ?? 100}%` : "—"}
+            </p>
+            <span className="text-[10px] text-teal-700 font-bold">
+              {(stats?.totalTasks || 0) > 0 ? "Done vs Due" : "Awaiting assets"}
+            </span>
           </div>
           <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-[#0F8B7D]">
             <ShieldCheck size={20} />
@@ -783,6 +823,15 @@ export default function PPMCalendarDashboard() {
         onClose={() => setSubGateOpen(false)}
         onSuccess={() => void fetchPPMData()}
         unitPriceInr={unitPriceInr}
+      />
+      <OpsBuildingSlotModal
+        isOpen={slotModalOpen}
+        onClose={() => setSlotModalOpen(false)}
+        onSaved={() => void fetchPPMData()}
+        onUpgradeClick={() => setSubGateOpen(true)}
+        properties={allPortfolioProps}
+        licensedBuildings={ppmQuota?.licensedBuildings || 1}
+        module="ppm"
       />
     </div>
   );

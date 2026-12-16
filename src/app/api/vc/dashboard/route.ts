@@ -22,6 +22,7 @@ import {
 } from "@/lib/vc-visitor-helpers";
 import { computeWeightedComplianceSummary } from "@/lib/cm-compliance-helpers";
 import { getVisitorEntitlements, getComplianceEntitlements } from "@/lib/vc-entitlements";
+import { resolveOrgSuiteSubscriptions } from "@/lib/subscription/org-plan-resolver";
 import { eq, and, desc, inArray, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
@@ -44,23 +45,48 @@ export async function GET(req: NextRequest) {
     const settings = await getOrgVcSettings(orgId);
     const overstayGraceMs = (settings.approvalRules.overstay_grace_minutes ?? 15) * 60 * 1000;
 
-    // 0. Fetch Active Subscription strictly scoped to this org
-    const subscriptionRecord = await db
-      .select()
-      .from(vcSubscriptions)
-      .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")))
-      .orderBy(desc(vcSubscriptions.createdAt))
-      .limit(1);
+    // 0. Fetch Active Subscription strictly scoped to this org (vcSubscriptions + suite subscriptions)
+    const [subscriptionRecord, suiteSubs] = await Promise.all([
+      db
+        .select()
+        .from(vcSubscriptions)
+        .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")))
+        .orderBy(desc(vcSubscriptions.createdAt))
+        .limit(1),
+      resolveOrgSuiteSubscriptions(orgId, auth.userEmail),
+    ]);
+
+    const suiteMatch = suiteSubs.find(
+      (s) =>
+        s.isAllInOne ||
+        getVisitorEntitlements(s.planName || s.planId).tier !== "none" ||
+        getComplianceEntitlements(s.planName || s.planId).tier !== "none"
+    );
+
+    const vcSub = subscriptionRecord[0] || null;
+    const vcVisitorTier = getVisitorEntitlements(vcSub?.planName).tier;
+    const suiteIsHigher =
+      Boolean(suiteMatch) &&
+      (!vcSub || (suiteMatch!.isAllInOne && vcVisitorTier !== "cafm"));
 
     const subscription =
-      subscriptionRecord.length > 0
+      suiteIsHigher && suiteMatch
         ? {
-            status: subscriptionRecord[0].status,
-            planName: subscriptionRecord[0].planName,
-            billingCycle: subscriptionRecord[0].billingCycle,
-            couponCode: subscriptionRecord[0].couponCode,
-            amount: subscriptionRecord[0].amount,
-            createdAt: subscriptionRecord[0].createdAt,
+            status: "active",
+            planName: suiteMatch.planName,
+            billingCycle: "annual",
+            couponCode: suiteMatch.couponCode,
+            amount: "0.00",
+            createdAt: vcSub?.createdAt || null,
+          }
+        : vcSub
+        ? {
+            status: vcSub.status,
+            planName: vcSub.planName,
+            billingCycle: vcSub.billingCycle,
+            couponCode: vcSub.couponCode,
+            amount: vcSub.amount,
+            createdAt: vcSub.createdAt,
           }
         : null;
 

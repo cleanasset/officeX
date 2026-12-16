@@ -13,6 +13,7 @@ import {
   getHelpdeskBuildingCapacity,
   resolveHelpdeskOrgIdForCaller,
 } from "@/lib/helpdesk/helpdesk-engine";
+import { resolveOrgSuiteSubscriptions } from "@/lib/subscription/org-plan-resolver";
 
 export const dynamic = "force-dynamic";
 
@@ -59,7 +60,7 @@ export async function GET(req: NextRequest) {
     }
 
     const now = new Date();
-    const [subs, entRows, capacity] = await Promise.all([
+    const [subs, entRows, suiteSubs, capacity] = await Promise.all([
       db
         .select()
         .from(vcSubscriptions)
@@ -70,7 +71,8 @@ export async function GET(req: NextRequest) {
         .from(entitlements)
         .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active")))
         .orderBy(desc(entitlements.updatedAt)),
-      getHelpdeskBuildingCapacity(orgId, auth.isSuperAdmin),
+      resolveOrgSuiteSubscriptions(orgId, auth.userEmail),
+      getHelpdeskBuildingCapacity(orgId, auth.isSuperAdmin, auth.userEmail),
     ]);
 
     const rank: Record<string, number> = { none: 0, standalone: 1, cafm: 2 };
@@ -98,6 +100,16 @@ export async function GET(req: NextRequest) {
         activePlanName =
           code === "CAFM" ? "CAFM Enterprise Suite" : "Tenant Helpdesk & Rooms";
         endsAt = e.validUntil ? new Date(e.validUntil).toISOString() : null;
+      }
+    }
+
+    for (const s of suiteSubs) {
+      const candidatePlan = s.isAllInOne ? "cafm" : s.planName || s.planId;
+      const ent = getHelpdeskEntitlements(candidatePlan);
+      if ((rank[ent.tier] ?? 0) > (rank[best.tier] ?? 0)) {
+        best = ent;
+        activePlanName = s.planName || "OfficeX Commercial Suite";
+        endsAt = s.endsAt;
       }
     }
 

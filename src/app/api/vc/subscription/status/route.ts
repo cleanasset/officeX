@@ -6,6 +6,7 @@ import { and, eq, desc } from "drizzle-orm";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getVisitorEntitlements, getComplianceEntitlements, COMPLIANCE_PRICE_PER_PROPERTY_INR } from "@/lib/vc-entitlements";
 import { getOrgVcSettings } from "@/lib/vc-visitor-helpers";
+import { resolveOrgSuiteSubscriptions } from "@/lib/subscription/org-plan-resolver";
 
 export const dynamic = "force-dynamic";
 
@@ -46,17 +47,19 @@ export async function GET(req: NextRequest) {
     }
 
     const now = new Date();
-    const subs = await db
-      .select()
-      .from(vcSubscriptions)
-      .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")))
-      .orderBy(desc(vcSubscriptions.createdAt));
-
-    const entRows = await db
-      .select()
-      .from(entitlements)
-      .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active")))
-      .orderBy(desc(entitlements.updatedAt));
+    const [subs, entRows, suiteSubs] = await Promise.all([
+      db
+        .select()
+        .from(vcSubscriptions)
+        .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")))
+        .orderBy(desc(vcSubscriptions.createdAt)),
+      db
+        .select()
+        .from(entitlements)
+        .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active")))
+        .orderBy(desc(entitlements.updatedAt)),
+      resolveOrgSuiteSubscriptions(orgId, auth.userEmail),
+    ]);
 
     const activeSubs = subs.filter((s) => !s.endsAt || new Date(s.endsAt) >= now);
     const activeEnts = entRows.filter((e) => !e.validUntil || new Date(e.validUntil) >= now);
@@ -93,6 +96,27 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    let suitePrimaryPlanName = "";
+    let suiteEndsAt: string | null = null;
+    let suiteCoupon: string | null = null;
+    for (const s of suiteSubs) {
+      const planStr = s.isAllInOne ? "cafm" : s.planName || s.planId;
+      const vEnt = getVisitorEntitlements(planStr);
+      if ((visitorRank[vEnt.tier] ?? 0) > (visitorRank[bestVisitor.tier] ?? 0)) {
+        bestVisitor = vEnt;
+        suitePrimaryPlanName = s.planName || suitePrimaryPlanName;
+        suiteEndsAt = s.endsAt || suiteEndsAt;
+        suiteCoupon = s.couponCode || suiteCoupon;
+      }
+      const cEnt = getComplianceEntitlements(planStr);
+      if ((complianceRank[cEnt.tier] ?? 0) > (complianceRank[bestCompliance.tier] ?? 0)) {
+        bestCompliance = cEnt;
+        suitePrimaryPlanName = s.planName || suitePrimaryPlanName;
+        suiteEndsAt = s.endsAt || suiteEndsAt;
+        suiteCoupon = s.couponCode || suiteCoupon;
+      }
+    }
+
     const visitorSubscribed = bestVisitor.tier !== "none";
     const complianceSubscribed = bestCompliance.tier !== "none";
 
@@ -102,7 +126,8 @@ export async function GET(req: NextRequest) {
       const licensedPropertyCount = Number((settings?.approvalRules as any)?.licensed_property_count || 1);
       const unlimitedTestCoupon = Boolean(
         (settings?.approvalRules as any)?.unlimited_test_coupon ||
-          activeSubs.some((s) => s.couponCode === "OFFICEX001")
+          activeSubs.some((s) => s.couponCode === "OFFICEX001") ||
+          suiteSubs.some((s) => s.couponCode === "OFFICEX001")
       );
 
       return NextResponse.json({
@@ -110,10 +135,10 @@ export async function GET(req: NextRequest) {
         visitorSubscribed,
         complianceSubscribed,
         status: "active",
-        planName: primarySub?.planName || bestCompliance.tierName || bestVisitor.tierName,
-        couponCode: primarySub?.couponCode || null,
+        planName: primarySub?.planName || suitePrimaryPlanName || bestCompliance.tierName || bestVisitor.tierName,
+        couponCode: primarySub?.couponCode || suiteCoupon || null,
         amount: primarySub?.amount || "0.00",
-        endsAt: primarySub?.endsAt || null,
+        endsAt: primarySub?.endsAt || suiteEndsAt || null,
         unitPriceInr: COMPLIANCE_PRICE_PER_PROPERTY_INR,
         licensedPropertyCount: activeSubs.length === 0 ? 99 : licensedPropertyCount,
         unlimitedProperties:

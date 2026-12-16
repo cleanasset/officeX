@@ -1,4 +1,5 @@
 import { getAdminPool } from "@/lib/admin-db";
+import { isAllInOneSuitePlan } from "@/lib/subscription/suite-plan-match";
 
 export type PpmTier = "none" | "essentials" | "pro" | "cafm";
 
@@ -61,7 +62,7 @@ export const PPM_TIERS: Record<PpmTier, PpmEntitlements> = {
 export function getPpmEntitlements(planName?: string | null): PpmEntitlements {
   const lower = String(planName || "").toLowerCase();
   if (!lower || lower === "none" || lower === "free") return PPM_TIERS.none;
-  if (lower.includes("cafm") || lower.includes("suite") || lower.includes("reit") || lower.includes("enterprise")) {
+  if (isAllInOneSuitePlan(lower)) {
     return PPM_TIERS.cafm;
   }
   if (lower.includes("ppm") || lower.includes("maintenance")) {

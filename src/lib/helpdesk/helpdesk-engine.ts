@@ -14,6 +14,7 @@ import { vcSubscriptions } from "@/db/visitor-compliance-schema";
 import type { RentRollAuthContext } from "@/lib/rent-roll/auth-context";
 import { getOrgVcSettings, toIstDateKey } from "@/lib/vc-visitor-helpers";
 import { getHelpdeskEntitlements } from "./helpdesk-entitlements";
+import { resolveOrgSuiteSubscriptions } from "@/lib/subscription/org-plan-resolver";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -401,14 +402,21 @@ export async function resolveHelpdeskOrgIdForCaller(
   return auth.orgId;
 }
 
-export async function hasActiveHelpdeskSubscription(orgId: string): Promise<boolean> {
+export async function hasActiveHelpdeskSubscription(orgId: string, callerEmail?: string | null): Promise<boolean> {
   if (!orgId) return false;
   try {
     const now = new Date();
-    const ents = await db
-      .select({ productCode: entitlements.productCode, validUntil: entitlements.validUntil })
-      .from(entitlements)
-      .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active")));
+    const [ents, subs, suiteSubs] = await Promise.all([
+      db
+        .select({ productCode: entitlements.productCode, validUntil: entitlements.validUntil })
+        .from(entitlements)
+        .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active"))),
+      db
+        .select({ planName: vcSubscriptions.planName, endsAt: vcSubscriptions.endsAt })
+        .from(vcSubscriptions)
+        .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active"))),
+      resolveOrgSuiteSubscriptions(orgId, callerEmail),
+    ]);
 
     for (const e of ents) {
       if (e.validUntil && new Date(e.validUntil) < now) continue;
@@ -416,14 +424,19 @@ export async function hasActiveHelpdeskSubscription(orgId: string): Promise<bool
       if (["HELPDESK", "CAFM"].includes(code)) return true;
     }
 
-    const subs = await db
-      .select({ planName: vcSubscriptions.planName, endsAt: vcSubscriptions.endsAt })
-      .from(vcSubscriptions)
-      .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")));
-
     for (const s of subs) {
       if (s.endsAt && new Date(s.endsAt) < now) continue;
       if (getHelpdeskEntitlements(s.planName).tier !== "none") return true;
+    }
+
+    for (const s of suiteSubs) {
+      if (
+        s.isAllInOne ||
+        getHelpdeskEntitlements(s.planId).tier !== "none" ||
+        getHelpdeskEntitlements(s.planName).tier !== "none"
+      ) {
+        return true;
+      }
     }
   } catch (err) {
     console.warn("Helpdesk subscription check error:", err);
@@ -433,10 +446,11 @@ export async function hasActiveHelpdeskSubscription(orgId: string): Promise<bool
 
 export async function requireHelpdeskSubscription(
   orgId: string,
-  isSuperAdmin?: boolean
+  isSuperAdmin?: boolean,
+  callerEmail?: string | null
 ): Promise<NextResponse | null> {
   if (isSuperAdmin) return null;
-  if (!orgId || !(await hasActiveHelpdeskSubscription(orgId))) {
+  if (!orgId || !(await hasActiveHelpdeskSubscription(orgId, callerEmail))) {
     return NextResponse.json(
       {
         success: false,
@@ -451,7 +465,8 @@ export async function requireHelpdeskSubscription(
 
 export async function getHelpdeskBuildingCapacity(
   orgId: string,
-  isSuperAdmin?: boolean
+  isSuperAdmin?: boolean,
+  callerEmail?: string | null
 ): Promise<{
   licensedBuildings: number;
   unlimited: boolean;
@@ -474,7 +489,7 @@ export async function getHelpdeskBuildingCapacity(
 
   try {
     const now = new Date();
-    const [subs, ents] = await Promise.all([
+    const [subs, ents, suiteSubs] = await Promise.all([
       db
         .select({ planName: vcSubscriptions.planName, endsAt: vcSubscriptions.endsAt })
         .from(vcSubscriptions)
@@ -484,11 +499,22 @@ export async function getHelpdeskBuildingCapacity(
         .select({ productCode: entitlements.productCode, validUntil: entitlements.validUntil })
         .from(entitlements)
         .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active"))),
+      resolveOrgSuiteSubscriptions(orgId, callerEmail),
     ]);
 
     for (const e of ents) {
       if (e.validUntil && new Date(e.validUntil) < now) continue;
       if (String(e.productCode || "").toUpperCase() === "CAFM") hasCafm = true;
+    }
+
+    for (const s of suiteSubs) {
+      if (
+        s.isAllInOne ||
+        getHelpdeskEntitlements(s.planName).tier === "cafm" ||
+        getHelpdeskEntitlements(s.planId).tier === "cafm"
+      ) {
+        hasCafm = true;
+      }
     }
 
     if (!licensedBuildings || licensedBuildings <= 0) {

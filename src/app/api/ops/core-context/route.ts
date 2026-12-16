@@ -48,8 +48,8 @@ export async function GET(req: NextRequest) {
     }
     const subErr =
       mod === "helpdesk"
-        ? await requireHelpdeskSubscription(orgId, auth.isSuperAdmin)
-        : await requirePpmSubscription(orgId, auth.isSuperAdmin);
+        ? await requireHelpdeskSubscription(orgId, auth.isSuperAdmin, auth.userEmail)
+        : await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const [rawProperties, rawBuildings, rawSpaces, capacity] = await Promise.all([
@@ -84,8 +84,8 @@ export async function GET(req: NextRequest) {
         .where(and(eq(space.org_id, orgId), isNull(space.deleted_at)))
         .limit(200),
       mod === "helpdesk"
-        ? getHelpdeskBuildingCapacity(orgId, auth.isSuperAdmin)
-        : getPpmBuildingCapacity(orgId, auth.isSuperAdmin),
+        ? getHelpdeskBuildingCapacity(orgId, auth.isSuperAdmin, auth.userEmail)
+        : getPpmBuildingCapacity(orgId, auth.isSuperAdmin, auth.userEmail),
     ]);
 
     const contractRows = await db
@@ -255,14 +255,14 @@ export async function POST(req: NextRequest) {
     }
     const subErr =
       mod === "helpdesk"
-        ? await requireHelpdeskSubscription(orgId, auth.isSuperAdmin)
-        : await requirePpmSubscription(orgId, auth.isSuperAdmin);
+        ? await requireHelpdeskSubscription(orgId, auth.isSuperAdmin, auth.userEmail)
+        : await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const capacity =
       mod === "helpdesk"
-        ? await getHelpdeskBuildingCapacity(orgId, auth.isSuperAdmin)
-        : await getPpmBuildingCapacity(orgId, auth.isSuperAdmin);
+        ? await getHelpdeskBuildingCapacity(orgId, auth.isSuperAdmin, auth.userEmail)
+        : await getPpmBuildingCapacity(orgId, auth.isSuperAdmin, auth.userEmail);
     const existingProps = await db
       .select({ id: property.id })
       .from(property)
@@ -371,8 +371,8 @@ export async function PATCH(req: NextRequest) {
     }
     const subErr =
       mod === "helpdesk"
-        ? await requireHelpdeskSubscription(orgId, auth.isSuperAdmin)
-        : await requirePpmSubscription(orgId, auth.isSuperAdmin);
+        ? await requireHelpdeskSubscription(orgId, auth.isSuperAdmin, auth.userEmail)
+        : await requirePpmSubscription(orgId, auth.isSuperAdmin, auth.userEmail);
     if (subErr) return subErr;
 
     const requestedIds: string[] = Array.isArray(body.propertyIds)
@@ -397,8 +397,8 @@ export async function PATCH(req: NextRequest) {
 
     const capacity =
       mod === "helpdesk"
-        ? await getHelpdeskBuildingCapacity(orgId, auth.isSuperAdmin)
-        : await getPpmBuildingCapacity(orgId, auth.isSuperAdmin);
+        ? await getHelpdeskBuildingCapacity(orgId, auth.isSuperAdmin, auth.userEmail)
+        : await getPpmBuildingCapacity(orgId, auth.isSuperAdmin, auth.userEmail);
     if (!capacity.unlimited && verifiedIds.length > capacity.licensedBuildings) {
       return NextResponse.json(
         {

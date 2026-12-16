@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
-import { and, desc, eq, ilike } from "drizzle-orm";
+import { and, desc, eq, ilike, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   alertNotifications,
@@ -10,10 +10,12 @@ import {
   property,
   users,
 } from "@/db/schema";
+import { ppmAssets } from "@/db/ppm-schema";
 import { vcSubscriptions } from "@/db/visitor-compliance-schema";
 import type { RentRollAuthContext } from "@/lib/rent-roll/auth-context";
 import { getOrgVcSettings, toIstDateKey } from "@/lib/vc-visitor-helpers";
 import { getPpmEntitlements } from "./ppm-entitlements";
+import { resolveOrgSuiteSubscriptions } from "@/lib/subscription/org-plan-resolver";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -306,14 +308,21 @@ export async function resolvePpmOrgIdForCaller(
   return auth.orgId;
 }
 
-export async function hasActivePpmSubscription(orgId: string): Promise<boolean> {
+export async function hasActivePpmSubscription(orgId: string, callerEmail?: string | null): Promise<boolean> {
   if (!orgId) return false;
   try {
     const now = new Date();
-    const ents = await db
-      .select({ productCode: entitlements.productCode, validUntil: entitlements.validUntil })
-      .from(entitlements)
-      .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active")));
+    const [ents, subs, suiteSubs] = await Promise.all([
+      db
+        .select({ productCode: entitlements.productCode, validUntil: entitlements.validUntil })
+        .from(entitlements)
+        .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active"))),
+      db
+        .select({ planName: vcSubscriptions.planName, endsAt: vcSubscriptions.endsAt })
+        .from(vcSubscriptions)
+        .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active"))),
+      resolveOrgSuiteSubscriptions(orgId, callerEmail),
+    ]);
 
     for (const e of ents) {
       if (e.validUntil && new Date(e.validUntil) < now) continue;
@@ -321,14 +330,15 @@ export async function hasActivePpmSubscription(orgId: string): Promise<boolean> 
       if (["PPM", "CAFM"].includes(code)) return true;
     }
 
-    const subs = await db
-      .select({ planName: vcSubscriptions.planName, endsAt: vcSubscriptions.endsAt })
-      .from(vcSubscriptions)
-      .where(and(eq(vcSubscriptions.orgId, orgId), eq(vcSubscriptions.status, "active")));
-
     for (const s of subs) {
       if (s.endsAt && new Date(s.endsAt) < now) continue;
       if (getPpmEntitlements(s.planName).tier !== "none") return true;
+    }
+
+    for (const s of suiteSubs) {
+      if (s.isAllInOne || getPpmEntitlements(s.planId).tier !== "none" || getPpmEntitlements(s.planName).tier !== "none") {
+        return true;
+      }
     }
   } catch (err) {
     console.warn("PPM subscription check error:", err);
@@ -338,7 +348,8 @@ export async function hasActivePpmSubscription(orgId: string): Promise<boolean> 
 
 export async function requirePpmSubscription(
   orgId: string,
-  isSuperAdmin?: boolean
+  isSuperAdmin?: boolean,
+  callerEmail?: string | null
 ): Promise<NextResponse | null> {
   if (isSuperAdmin) return null;
   if (!orgId) {
@@ -351,7 +362,7 @@ export async function requirePpmSubscription(
       { status: 402 }
     );
   }
-  const active = await hasActivePpmSubscription(orgId);
+  const active = await hasActivePpmSubscription(orgId, callerEmail);
   if (!active) {
     return NextResponse.json(
       {
@@ -367,7 +378,8 @@ export async function requirePpmSubscription(
 
 export async function getPpmBuildingCapacity(
   orgId: string,
-  isSuperAdmin?: boolean
+  isSuperAdmin?: boolean,
+  callerEmail?: string | null
 ): Promise<{
   licensedBuildings: number;
   unlimited: boolean;
@@ -390,7 +402,7 @@ export async function getPpmBuildingCapacity(
 
   try {
     const now = new Date();
-    const [subs, ents] = await Promise.all([
+    const [subs, ents, suiteSubs] = await Promise.all([
       db
         .select({ planName: vcSubscriptions.planName, endsAt: vcSubscriptions.endsAt })
         .from(vcSubscriptions)
@@ -400,11 +412,18 @@ export async function getPpmBuildingCapacity(
         .select({ productCode: entitlements.productCode, validUntil: entitlements.validUntil })
         .from(entitlements)
         .where(and(eq(entitlements.orgId, orgId), eq(entitlements.status, "active"))),
+      resolveOrgSuiteSubscriptions(orgId, callerEmail),
     ]);
 
     for (const e of ents) {
       if (e.validUntil && new Date(e.validUntil) < now) continue;
       if (String(e.productCode || "").toUpperCase() === "CAFM") {
+        hasCafm = true;
+      }
+    }
+
+    for (const s of suiteSubs) {
+      if (s.isAllInOne || getPpmEntitlements(s.planName).tier === "cafm" || getPpmEntitlements(s.planId).tier === "cafm") {
         hasCafm = true;
       }
     }
@@ -427,6 +446,50 @@ export async function getPpmBuildingCapacity(
     hasExplicitSelection,
     activatedPropertyIds,
   };
+}
+
+/**
+ * Enforces standalone per-building PPM slot limits both when explicit buildings
+ * are pinned AND as a hard fallback counting distinct properties with active assets.
+ */
+export async function assertPpmPropertySlotAllowed(
+  orgId: string,
+  propertyId: string,
+  isSuperAdmin?: boolean,
+  callerEmail?: string | null
+): Promise<NextResponse | null> {
+  const capacity = await getPpmBuildingCapacity(orgId, isSuperAdmin, callerEmail);
+  if (capacity.unlimited) return null;
+
+  if (capacity.hasExplicitSelection && !capacity.activatedPropertyIds.includes(propertyId)) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "PPM_BUILDING_NOT_ACTIVATED",
+        message: "Selected building is not activated under your PPM plan slot. Manage Licensed Buildings or upgrade.",
+      },
+      { status: 403 }
+    );
+  }
+
+  const activeAssetProps = await db
+    .select({ propertyId: ppmAssets.propertyId })
+    .from(ppmAssets)
+    .where(and(eq(ppmAssets.orgId, orgId), ne(ppmAssets.status, "retired")));
+
+  const usedPropIds = new Set(activeAssetProps.map((r) => r.propertyId).filter(Boolean));
+  if (!usedPropIds.has(propertyId) && usedPropIds.size >= capacity.licensedBuildings) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "PPM_BUILDING_LIMIT_REACHED",
+        message: `Your PPM plan covers ${capacity.licensedBuildings} building slot(s) (${usedPropIds.size}/${capacity.licensedBuildings} used). Upgrade slots to add equipment to more properties.`,
+      },
+      { status: 403 }
+    );
+  }
+
+  return null;
 }
 
 export async function recordPpmAuditLog(params: {
