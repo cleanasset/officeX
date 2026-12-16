@@ -775,6 +775,8 @@ export async function runAutonomousRentRollBillingCycle(options?: {
       and(
         options?.orgId ? eq(contract.org_id, options.orgId) : sql`TRUE`,
         sql`${contract.deleted_at} IS NULL`,
+        sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+        sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
         sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
         eq(contract.approval_status, "approved")
       )

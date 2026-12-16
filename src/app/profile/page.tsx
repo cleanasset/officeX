@@ -119,38 +119,36 @@ export default function UserProfileAndSubscriptionsPage() {
         setUserName(email.split("@")[0]);
       }
 
-      const role = localStorage.getItem("officex_user_role") || localStorage.getItem("officex_role");
-      if (role) {
-        setUserRole(
-          role === "super_admin" ? "Super Administrator" :
-          role === "owner" || role === "landlord" ? "Property Owner & Asset Manager" :
-          role === "property_manager" ? "Property Manager" :
-          role === "facility_manager" ? "Facility & Maintenance Lead" :
-          role === "tenant_admin" || role === "tenant" ? "Tenant Occupant" :
-          "Property Owner & Asset Manager"
-        );
-      } else {
-        setUserRole("Property Owner & Asset Manager");
-      }
+      setUserRole("Commercial Account");
 
       const org = localStorage.getItem("officex_active_org") || localStorage.getItem("officex_org_name");
       if (org) setOrgName(org);
 
-      fetchSubscription(email);
-
       if (email) {
-        fetch("/api/users/me")
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
-            if (d?.tenant_access) {
-              setTenantAccess(d.tenant_access);
-            }
-            if (d?.user?.currentRole) {
-              setUserRole(d.user.currentRole);
-            }
-          })
-          .catch(() => {});
+        fetchSubscription(email);
       }
+
+      fetch("/api/users/me", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.user?.email && !email) {
+            const meEmail = String(d.user.email).toLowerCase().trim();
+            setUserEmail(meEmail);
+            fetchSubscription(meEmail);
+          }
+          if (d?.user?.fullName && /[a-zA-Z]/.test(d.user.fullName)) {
+            setUserName(d.user.fullName);
+          }
+          if (d?.tenant_access) {
+            setTenantAccess(d.tenant_access);
+          }
+          if (d?.user?.isAdmin) {
+            setUserRole("Super Administrator");
+          } else if (d?.user?.currentRole) {
+            setUserRole(d.user.currentRole);
+          }
+        })
+        .catch(() => {});
     }
   }, []);
 

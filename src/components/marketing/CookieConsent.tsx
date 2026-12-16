@@ -63,7 +63,7 @@ export default function CookieConsent() {
   return (
     <aside
       aria-label="Privacy and Cookie Notice"
-      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-50 bg-[#071324] text-white p-5 rounded-2xl shadow-2xl border border-slate-700 animate-fadeIn"
+      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-40 bg-[#071324] text-white p-5 rounded-2xl shadow-2xl border border-slate-700 animate-fadeIn"
     >
       <div className="flex items-start gap-3">
         <div className="w-8 h-8 rounded-lg bg-teal-500/20 text-[#0F8B7D] flex items-center justify-center shrink-0 mt-0.5">

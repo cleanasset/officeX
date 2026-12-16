@@ -36,6 +36,21 @@ export async function GET(req: Request) {
     const clientAccountId = searchParams.get("client_account_id");
     const propertyId = searchParams.get("property_id");
     const hasPropFilter = Boolean(propertyId && propertyId !== "all");
+    const resolvePeriodYm = (p: string): string => {
+      if (/^\d{4}-\d{2}/.test(p.trim())) return p.trim().slice(0, 7);
+      const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+      const tokens = p.toLowerCase().replace(/[^a-z0-9]/g, " ").trim().split(/\s+/);
+      const nowYm = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 7);
+      let y = nowYm.slice(0, 4);
+      let m = nowYm.slice(5, 7);
+      for (const t of tokens) {
+        if (/^\d{4}$/.test(t)) y = t;
+        const idx = mNames.indexOf(t.slice(0, 3));
+        if (idx >= 0) m = String(idx + 1).padStart(2, "0");
+      }
+      return `${y}-${m}`;
+    };
+    const periodYm = resolvePeriodYm(period);
 
     // 1. Fetch managed client accounts strictly for this organization (RR-01, RR-02)
     const clients = await db
@@ -94,6 +109,8 @@ export async function GET(req: Request) {
       const invWhere = [
         eq(invoice.org_id, auth.orgId),
         sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+        sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${periodYm}`,
+        sql`(${contract.id} IS NULL OR COALESCE(${contract.direction}::text, 'receivable') != 'payable')`,
       ];
       if (activeClient?.id) {
         invWhere.push(eq(invoice.client_account_id, activeClient.id));
@@ -118,7 +135,7 @@ export async function GET(req: Request) {
         .leftJoin(space, eq(contract.space_id, space.id))
         .leftJoin(building, eq(space.building_id, building.id))
         .where(and(...invWhere))
-        .limit(50);
+        .limit(500);
     } catch (e) {}
 
     let grossBilled = 0;
@@ -275,7 +292,22 @@ export async function POST(req: Request) {
 
     const statementNumber = `STMT-${effectivePeriod}-${crypto.randomInt(100, 999)}`;
 
-    // Calculate live aggregates strictly for this organization (exclude cancelled/draft/deleted)
+    // Calculate live aggregates strictly for this organization & period (exclude cancelled/draft/deleted/payable)
+    const resolvePostYm = (p: string): string => {
+      if (/^\d{4}-\d{2}/.test(p.trim())) return p.trim().slice(0, 7);
+      const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+      const tokens = p.toLowerCase().replace(/[^a-z0-9]/g, " ").trim().split(/\s+/);
+      const nowYm = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 7);
+      let y = nowYm.slice(0, 4);
+      let m = nowYm.slice(5, 7);
+      for (const t of tokens) {
+        if (/^\d{4}$/.test(t)) y = t;
+        const idx = mNames.indexOf(t.slice(0, 3));
+        if (idx >= 0) m = String(idx + 1).padStart(2, "0");
+      }
+      return `${y}-${m}`;
+    };
+    const postPeriodYm = resolvePostYm(effectivePeriod);
     let liveGross = 0;
     let liveCollected = 0;
     let liveArrears = 0;
@@ -283,6 +315,7 @@ export async function POST(req: Request) {
       const invWhere = [
         eq(invoice.org_id, auth.orgId),
         sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+        sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${postPeriodYm}`,
       ];
       if (client_account_id) {
         invWhere.push(eq(invoice.client_account_id, client_account_id));

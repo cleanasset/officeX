@@ -5,7 +5,13 @@ import { verifyStoredOtp } from "@/lib/otp-store";
 import { supabaseAdmin } from "@/lib/supabase";
 import { validateCsrf } from "@/lib/csrf";
 import { checkRateLimit } from "@/lib/rate-limiter";
-import { findSupabaseAuthUserByEmail, MASTER_ADMIN_EMAILS } from "@/lib/auth-server";
+import {
+  applyAuthenticatedSessionCookies,
+  findSupabaseAuthUserByEmail,
+  formatRoleLabel,
+  MASTER_ADMIN_EMAILS,
+  roleKeyForPgRole,
+} from "@/lib/auth-server";
 
 export async function POST(req: Request) {
   try {
@@ -45,19 +51,19 @@ export async function POST(req: Request) {
       if (MASTER_ADMIN_EMAILS.has(cleanEmail)) {
         return NextResponse.json({ error: "Reserved administrator email." }, { status: 403 });
       }
+      let targetRole =
+        body.role === "pm" || body.role === "property_manager"
+          ? "property_manager"
+          : body.role === "tenant" || body.role === "tenant_admin"
+          ? "tenant_admin"
+          : body.role === "broker"
+          ? "broker"
+          : body.role === "vendor" || body.role === "vendor_admin"
+          ? "vendor_admin"
+          : "owner";
       try {
         let supaId: string | undefined;
         let existingUser: any = null;
-        let targetRole =
-          body.role === "pm" || body.role === "property_manager"
-            ? "property_manager"
-            : body.role === "tenant" || body.role === "tenant_admin"
-            ? "tenant_admin"
-            : body.role === "broker"
-            ? "broker"
-            : body.role === "vendor" || body.role === "vendor_admin"
-            ? "vendor_admin"
-            : "owner";
 
         if (supabaseAdmin) {
           existingUser = await findSupabaseAuthUserByEmail(cleanEmail);
@@ -96,6 +102,24 @@ export async function POST(req: Request) {
       } catch (e) {
         console.warn("[VERIFY-OTP] Supabase sync notice:", e);
       }
+
+      const response = NextResponse.json({
+        success: true,
+        stage: "K0_CONTACT_VERIFIED",
+        message: "Email and mobile number verified successfully.",
+        verified: {
+          email: true,
+          mobile: true
+        },
+        nextStep: "S04_SELECT_USER_TYPE"
+      });
+      applyAuthenticatedSessionCookies(response, {
+        email: cleanEmail,
+        userRole: formatRoleLabel(targetRole),
+        roleKey: roleKeyForPgRole(targetRole),
+        isSuperAdmin: false,
+      });
+      return response;
     }
 
     return NextResponse.json({

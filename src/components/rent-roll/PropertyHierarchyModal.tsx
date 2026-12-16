@@ -100,6 +100,21 @@ const getTodayLocalYmd = (): string => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 };
 
+const isReplaceableFullFloorPlaceholder = (
+  sp: { area: number; unitType?: string; name?: string; occupancyStatus?: string } | undefined,
+  plannedFloorArea: number
+): boolean => {
+  if (!sp || sp.occupancyStatus === "occupied") return false;
+  const name = (sp.name || "").trim();
+  const uType = (sp.unitType || "").toLowerCase();
+  const looksPlaceholder =
+    uType === "entire_building" ||
+    /^entire\s+(building|floor|facility)$/i.test(name) ||
+    /\s-\s*(entire\s+(building|facility)|full\s+floor|ground\s+floor|floor\s+\d+)$/i.test(name) ||
+    /^floor\s+\d+(\s*-\s*full\s+floor)?$/i.test(name);
+  return looksPlaceholder && sp.area >= plannedFloorArea;
+};
+
 const normalizeDisplayPropertyType = (rawType?: string): string => {
   if (!rawType) return "Commercial Office Tower";
   const cleaned = rawType.toLowerCase().replace(/[\s_-]+/g, "");
@@ -250,6 +265,8 @@ function createEmptyTenantForm() {
 function createEmptyContractForm() {
   return {
     occupantId: "",
+    contractDirection: "receivable" as "receivable" | "payable",
+    masterLandlordName: "",
     propertyId: "",
     buildingId: "",
     spaceId: "",
@@ -297,9 +314,9 @@ function createEmptyContractForm() {
     escalationStartDate: "",
     escalationAnchor: "start" as "start" | "rcd",
     escalationFrequency: "Annual",
-    tdsEnabled: false,
-    tdsPreset: "no_tds_exempt" as TdsPresetMode,
-    tdsRentPct: "0",
+    tdsEnabled: true,
+    tdsPreset: "rent_only_194i" as TdsPresetMode,
+    tdsRentPct: "10",
     tdsCamPct: "0",
     tdsParkingPct: "0",
     tdsUtilityPct: "0",
@@ -511,6 +528,29 @@ export default function PropertyHierarchyModal({
       phone?: string;
     }>
   >([]);
+  const [orgTenantsList, setOrgTenantsList] = useState<
+    Array<{
+      id: string;
+      name: string;
+      company?: string;
+      companyType?: string;
+      pan?: string;
+      gstin?: string;
+      cin?: string;
+      billingAddress?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+      signatoryName?: string;
+      signatoryDesignation?: string;
+      industrySector?: string;
+      email?: string;
+      phone?: string;
+      propertyId?: string;
+      propertyName?: string;
+    }>
+  >([]);
+  const [selectedExistingTenantGst, setSelectedExistingTenantGst] = useState<string>("");
 
   // Agreement Variance Review Modal State & Temporary Highlight
   const [varianceModalOpen, setVarianceModalOpen] = useState(false);
@@ -676,6 +716,8 @@ export default function PropertyHierarchyModal({
   // ──── 5. CONTRACT FORM (Comprehensive Commercial Terms) ────
   const [contractForm, setContractForm] = useState({
     occupantId: "",
+    contractDirection: "receivable" as "receivable" | "payable",
+    masterLandlordName: "",
     propertyId: "",
     buildingId: "",
     spaceId: "",
@@ -730,9 +772,9 @@ export default function PropertyHierarchyModal({
     escalationAnchor: "start" as "start" | "rcd",
     escalationFrequency: "Annual", // "Annual" | "Biannual" | "Triennial" | "Quarterly"
     // Statutory TDS Rules (Owner-Configurable Per Component)
-    tdsEnabled: false,
-    tdsPreset: "no_tds_exempt" as TdsPresetMode,
-    tdsRentPct: "0",
+    tdsEnabled: true,
+    tdsPreset: "rent_only_194i" as TdsPresetMode,
+    tdsRentPct: "10",
     tdsCamPct: "0",
     tdsParkingPct: "0",
     tdsUtilityPct: "0",
@@ -811,6 +853,8 @@ export default function PropertyHierarchyModal({
     setTenantForm(createEmptyTenantForm());
     setContractForm(createEmptyContractForm());
     setTenantsList([]);
+    setOrgTenantsList([]);
+    setSelectedExistingTenantGst("");
     setSelectedTenantSuites([]);
     setSelectedTenantFloor("");
     setSelectedContractFloor("");
@@ -970,6 +1014,8 @@ export default function PropertyHierarchyModal({
           setTenantForm(createEmptyTenantForm());
           setContractForm({ ...createEmptyContractForm(), propertyId: initialPropertyId });
           setTenantsList([]);
+    setOrgTenantsList([]);
+    setSelectedExistingTenantGst("");
           setStepError(null);
         }
         setIsDraftRestored(false);
@@ -1162,6 +1208,8 @@ export default function PropertyHierarchyModal({
     setTenantForm(createEmptyTenantForm());
     setContractForm(createEmptyContractForm());
     setTenantsList([]);
+    setOrgTenantsList([]);
+    setSelectedExistingTenantGst("");
     setSelectedTenantSuites([]);
     setSelectedTenantFloor("");
     setSelectedContractFloor("");
@@ -1172,7 +1220,7 @@ export default function PropertyHierarchyModal({
     showToast("✓ Draft cleared. Starting fresh from Step 1.");
   };
 
-  const loadHierarchyDropdowns = async (opts?: { skipPropFormHydration?: boolean; propertyIdOverride?: string }) => {
+  const loadHierarchyDropdowns = async (opts?: { skipPropFormHydration?: boolean; propertyIdOverride?: string; preserveStep1Config?: boolean }) => {
     try {
       const authHeaders = getClientAuthHeaders();
 
@@ -1242,6 +1290,7 @@ export default function PropertyHierarchyModal({
       const matchedRawProp = targetPropId ? rawProps.find((p: any) => p.id === targetPropId) : null;
       const shouldHydrateStep1PropForm = Boolean(
         !skipPropHydration &&
+          !opts?.preserveStep1Config &&
           matchedRawProp &&
           (initialPropertyId || matchedSpaceBldg?.propertyId || propForm.existingPropId)
       );
@@ -1249,6 +1298,12 @@ export default function PropertyHierarchyModal({
         const propBldgs = bArr.filter((b) => b.propertyId === matchedRawProp.id);
         const propBldgIds = new Set(propBldgs.map((b) => b.id));
         const propSpaces = sArr.filter((s) => s.buildingId && propBldgIds.has(s.buildingId));
+
+        const inferredFloors = propBldgs.length > 0
+          ? Math.max(...propBldgs.map((b) => Number(b.floors) || 1))
+          : 1;
+        const propTotalAreaNum = Number(matchedRawProp.total_leasable_area_sqft || matchedRawProp.area_sqft || 0);
+        const totalSpacesAllocated = propSpaces.reduce((acc, s) => acc + (s.area || 0), 0);
 
         const hasEntireSpace = propSpaces.some(
           (s) =>
@@ -1258,13 +1313,12 @@ export default function PropertyHierarchyModal({
         );
         const inferredLeasingModel: "single_tenant" | "multi_tenant" = hasEntireSpace
           ? "single_tenant"
-          : propSpaces.length > 1
+          : propSpaces.length > 1 ||
+            propBldgs.length > 1 ||
+            inferredFloors > 1 ||
+            (propSpaces.length === 1 && propTotalAreaNum > 0 && totalSpacesAllocated < propTotalAreaNum * 0.95)
           ? "multi_tenant"
           : "single_tenant";
-
-        const inferredFloors = propBldgs.length > 0
-          ? Math.max(...propBldgs.map((b) => Number(b.floors) || 1))
-          : 1;
 
         const hydratedCity = matchedRawProp.city || "";
         const hydratedState = matchCanonicalIndianState(matchedRawProp.state) || matchedRawProp.state || "";
@@ -1290,7 +1344,10 @@ export default function PropertyHierarchyModal({
             areaSqft: String(Number(matchedRawProp.total_leasable_area_sqft || matchedRawProp.area_sqft || 0) || prev.areaSqft || ""),
             totalSeats: matchedRawProp.total_leasable_seats ? String(matchedRawProp.total_leasable_seats) : prev.totalSeats,
             propertyType: normalizeDisplayPropertyType(matchedRawProp.property_type) || prev.propertyType,
-            leasingModel: inferredLeasingModel,
+            leasingModel:
+              propForm.existingPropId === matchedRawProp.id && prev.leasingModel === "multi_tenant" && !hasEntireSpace
+                ? "multi_tenant"
+                : inferredLeasingModel,
             hasMultipleBuildings: propBldgs.length > 1,
             buildingsCount: String(Math.max(1, propBldgs.length)),
             floorsCount: String(inferredFloors),
@@ -1319,8 +1376,14 @@ export default function PropertyHierarchyModal({
             );
           }
 
-          if (propSpaces.length > 0 && !hasEntireSpace) {
+          if (
+            propSpaces.length > 0 &&
+            !hasEntireSpace &&
+            propForm.existingPropId !== matchedRawProp.id
+          ) {
             const flMap = new Map<number, { floorNumber: number; spaceName: string; areaSqft: string }>();
+            const equalFloorShare =
+              propTotalAreaNum > 0 && inferredFloors > 0 ? Math.floor(propTotalAreaNum / inferredFloors) : 0;
             for (const sp of propSpaces) {
               const flNum = extractFloorNumberFromSpace(sp);
               if (!flMap.has(flNum)) {
@@ -1334,33 +1397,39 @@ export default function PropertyHierarchyModal({
                 cur.areaSqft = String((Number(cur.areaSqft) || 0) + (sp.area || 0));
               }
             }
+            if (equalFloorShare > 0) {
+              flMap.forEach((entry) => {
+                if (Number(entry.areaSqft) < equalFloorShare && totalSpacesAllocated <= propTotalAreaNum) {
+                  entry.areaSqft = String(equalFloorShare);
+                }
+              });
+            }
             setFloorBreakdown(Array.from(flMap.values()).sort((a, b) => a.floorNumber - b.floorNumber));
           }
         }
 
-        const primaryBldgId = matchedSpace?.buildingId || propBldgs[0]?.id || bArr[0]?.id || "";
-        if (primaryBldgId) {
-          setSpaceForm((prev) => ({ ...prev, buildingId: prev.buildingId || primaryBldgId }));
-          setSelectedTenantBuilding((prev) => prev || primaryBldgId);
-        }
+        const primaryBldgId = matchedSpace?.buildingId || propBldgs[0]?.id || "";
+        const propBldgIdSet = new Set(propBldgs.map((b) => b.id));
+        const belongsToActiveProp = (bId?: string) => Boolean(bId && propBldgIdSet.has(bId));
+        setSpaceForm((prev) => ({
+          ...prev,
+          buildingId: belongsToActiveProp(prev.buildingId) ? prev.buildingId : primaryBldgId,
+        }));
+        setSelectedTenantBuilding((prev) => (belongsToActiveProp(prev) ? prev : primaryBldgId));
         setBldgForm((prev) => ({ ...prev, propertyId: matchedRawProp.id }));
         setContractForm((prev) => ({
           ...prev,
           propertyId: matchedRawProp.id,
-          buildingId: primaryBldgId || prev.buildingId,
+          buildingId: belongsToActiveProp(prev.buildingId) ? prev.buildingId : primaryBldgId,
           billingEntity: prev.billingEntity || spvVal || matchedRawProp.primary_contact_name || "",
           fitoutDays:
             prev.fitoutDays ||
             (matchedRawProp.default_fitout_days ? String(matchedRawProp.default_fitout_days) : ""),
         }));
-      } else if (bArr.length > 0) {
-        if (!spaceForm.buildingId) {
-          setSpaceForm((prev) => ({ ...prev, buildingId: bArr[0].id }));
-          setContractForm((prev) => ({ ...prev, buildingId: bArr[0].id }));
-        }
-        if (!selectedTenantBuilding) {
-          setSelectedTenantBuilding(bArr[0].id);
-        }
+      } else {
+        setSpaceForm((prev) => ({ ...prev, buildingId: "" }));
+        setSelectedTenantBuilding("");
+        setContractForm((prev) => ({ ...prev, propertyId: "", buildingId: "", spaceId: "" }));
       }
 
       if (matchedSpace) {
@@ -1396,48 +1465,67 @@ export default function PropertyHierarchyModal({
         if (matchedSpace.buildingId) {
           setSelectedTenantBuilding(matchedSpace.buildingId);
         }
-      } else if (sArr.length > 0 && !contractForm.spaceId && !skipPropHydration) {
-        const propScopedSpaces = targetPropId
-          ? sArr.filter((s) => bArr.find((b) => b.id === s.buildingId)?.propertyId === targetPropId)
-          : sArr;
+      } else if (targetPropId && sArr.length > 0 && !contractForm.spaceId && !skipPropHydration) {
+        const propScopedSpaces = sArr.filter(
+          (s) => bArr.find((b) => b.id === s.buildingId)?.propertyId === targetPropId
+        );
         if (propScopedSpaces.length > 0) {
           const nextAreaStr = String(propScopedSpaces[0].area || "");
           setContractForm((prev) => ({
             ...prev,
             spaceId: propScopedSpaces[0].id,
+            buildingId: propScopedSpaces[0].buildingId || prev.buildingId,
             areaSqft: nextAreaStr,
             monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextAreaStr, prev.monthlyRent),
           }));
         }
       }
 
-      // 4. Fetch tenants strictly scoped to targetPropId so another property/owner's tenants never leak into this wizard (RR-19)
+      // 4. Fetch tenants strictly scoped to targetPropId AND owner-portfolio directory for cross-building linking (RR-19 & RR-35)
       const tenantQueryParam = targetPropId
         ? `?property_id=${encodeURIComponent(targetPropId)}`
         : "?property_id=none";
-      const tRes = await fetch(`/api/rent-roll/tenants${tenantQueryParam}`, { headers: authHeaders });
+      const mapTenantRow = (t: any) => ({
+        id: t.id,
+        name: t.tenant_name || t.trade_name,
+        company: t.trade_name,
+        companyType: t.company_type || (t.occupant_type === "individual" ? "sole_proprietorship" : "pvt_ltd"),
+        pan: t.pan || "",
+        gstin: t.gstin || "",
+        cin: t.cin_number || "",
+        billingAddress: t.billing_address || t.address || "",
+        city: t.city || "",
+        state: t.state || "",
+        pincode: t.pincode || t.postal_code || "",
+        signatoryName: t.signatory_name || "",
+        signatoryDesignation: t.signatory_designation || "",
+        industrySector: t.industry_sector || "IT & Software",
+        email: t.email || "",
+        phone: t.phone || "",
+        altContactName: t.alt_contact_name || "",
+        altContactPhone: t.alt_contact_phone || "",
+        propertyId: t.property_id || "",
+        propertyName: t.property_name || "",
+      });
+
+      const [tRes, dirRes] = await Promise.all([
+        fetch(`/api/rent-roll/tenants${tenantQueryParam}`, { headers: authHeaders }),
+        targetPropId
+          ? fetch(`/api/rent-roll/tenants?property_id=${encodeURIComponent(targetPropId)}&include_org_directory=1`, { headers: authHeaders })
+          : Promise.resolve(null),
+      ]);
+
+      if (dirRes && dirRes.ok) {
+        const dirData = await dirRes.json();
+        const dirArr = (Array.isArray(dirData.data) ? dirData.data : []).map(mapTenantRow);
+        setOrgTenantsList(dirArr);
+      } else {
+        setOrgTenantsList([]);
+      }
+
       if (tRes.ok) {
         const tData = await tRes.json();
-        const tArr = (Array.isArray(tData.data) ? tData.data : []).map((t: any) => ({
-          id: t.id,
-          name: t.tenant_name || t.trade_name,
-          company: t.trade_name,
-          companyType: t.company_type || (t.occupant_type === "individual" ? "sole_proprietorship" : "pvt_ltd"),
-          pan: t.pan || "",
-          gstin: t.gstin || "",
-          cin: t.cin_number || "",
-          billingAddress: t.billing_address || t.address || "",
-          city: t.city || "",
-          state: t.state || "",
-          pincode: t.pincode || t.postal_code || "",
-          signatoryName: t.signatory_name || "",
-          signatoryDesignation: t.signatory_designation || "",
-          industrySector: t.industry_sector || "IT & Software",
-          email: t.email || "",
-          phone: t.phone || "",
-          altContactName: t.alt_contact_name || "",
-          altContactPhone: t.alt_contact_phone || "",
-        }));
+        const tArr = (Array.isArray(tData.data) ? tData.data : []).map(mapTenantRow);
         setTenantsList(tArr);
         if (tArr.length > 0 && targetPropId) {
           const matchedInitTenant = initialOccupantId
@@ -1454,7 +1542,7 @@ export default function PropertyHierarchyModal({
                 : tArr[0].id,
             };
           });
-        } else {
+        } else if (!contractForm.occupantId) {
           setContractForm((prev) => ({ ...prev, occupantId: "" }));
         }
       }
@@ -1770,8 +1858,44 @@ export default function PropertyHierarchyModal({
       "Commercial Asset Owner";
     const subActive = checkIsOwnerSubscribed();
 
-    // RR-12, RR-27: Save delegation to server via /api/invitations
+    // RR-12, RR-27, RR-40: Persist authoritative delegation & rights_config to DB property record, then issue invite link
     const authHeaders = getClientAuthHeaders();
+    if (targetPropId) {
+      const mr = delegationForm.managerRights;
+      const mappedRightsConfig = {
+        leaseIssuance: mr.contractExecution ? "full_authority" : "requires_approval",
+        concessionLimit: mr.concessions ? 20 : 0,
+        monthlyInvoicing: mr.billingRuns ? "full_authority" : "restricted",
+        depositRefunds: mr.depositRefunds ? "full_authority" : "requires_approval",
+        spendingThreshold: Number(mr.maxMaintenanceSpend) || 25000,
+        utilitySubmetering: mr.canLogCAM ? "allowed" : "restricted",
+        evictionNotice: mr.canTerminateLeases ? "delegated" : "owner_only",
+      };
+      try {
+        const patchRes = await fetch(`/api/rent-roll/properties/${targetPropId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({
+            has_delegated_manager: true,
+            manager_name: delegationForm.managerName.trim(),
+            manager_email: delegationForm.managerEmail.trim().toLowerCase(),
+            manager_phone: delegationForm.managerPhone.trim(),
+            manager_type: delegationForm.managerType,
+            manager_rights: JSON.stringify(mr),
+            delegation_scope: "whole_property",
+            rights_config: mappedRightsConfig,
+          }),
+        });
+        if (!patchRes.ok) {
+          const errJson = await patchRes.json().catch(() => ({}));
+          showToast(errJson.error || "Failed to save property delegation.", "error");
+          return;
+        }
+      } catch (patchErr) {
+        console.warn("Property delegation PATCH notice:", patchErr);
+      }
+    }
+
     let link = "";
     try {
       const inviteRes = await fetch("/api/invitations", {
@@ -1989,6 +2113,7 @@ export default function PropertyHierarchyModal({
               pan: propForm.panNumber.trim(),
               gstin: propForm.gstin.trim(),
               cin: propForm.cinNumber.trim(),
+              ownershipType: propForm.ownershipStructure,
               targetType: "organization",
               orgId: authHeaders["x-org-id"] || undefined,
             }),
@@ -2053,6 +2178,7 @@ export default function PropertyHierarchyModal({
         // Sync local storage active property & registered lists
         if (typeof window !== "undefined") {
           localStorage.setItem("officex_active_property", propForm.propertyName);
+          window.dispatchEvent(new Event("officex-rent-roll-updated"));
 
           if (propForm.contactName && propForm.contactName.trim() && /[a-zA-Z]/.test(propForm.contactName)) {
             const enteredContact = propForm.contactName.trim();
@@ -2087,11 +2213,27 @@ export default function PropertyHierarchyModal({
             if (contractForm.propertyId !== effectivePropId) {
               setTenantForm(createEmptyTenantForm());
               setTenantsList([]);
+    setOrgTenantsList([]);
+    setSelectedExistingTenantGst("");
               setSelectedTenantSuites([]);
               setSelectedTenantFloor("");
               setSelectedContractFloor("");
               setSelectedTenantFloors([]);
               setSelectedTenantBuilding("");
+              setActiveStudioFloor("0");
+              setSpaceForm((prev) => ({
+                ...prev,
+                buildingId: "",
+                floorNumber: "0",
+                spaceName: "",
+                areaSqft: "",
+                unitType: "Office",
+                occupancyStatus: "vacant",
+                fitoutCondition: propForm.fitoutCondition || "Fully Furnished",
+                workstationsCount: "",
+                cabinsCount: "",
+                meetingRoomsCount: "",
+              }));
             }
             setDelegationForm((prev) => ({ ...prev, propertyId: effectivePropId, propertyName: propForm.propertyName.trim() }));
           }
@@ -2122,6 +2264,7 @@ export default function PropertyHierarchyModal({
                   return candidate;
                 };
 
+                let firstTowerBldgId = "";
                 // Provision each tower in campus
                 for (let i = 0; i < towersBreakdown.length; i++) {
                   const tower = towersBreakdown[i];
@@ -2147,11 +2290,10 @@ export default function PropertyHierarchyModal({
                     if (newBldRes.ok) {
                       const nbData = await newBldRes.json();
                       targetBldgId = nbData.data?.id;
-                      if (targetBldgId) {
-                        setSpaceForm((prev) => ({ ...prev, buildingId: prev.buildingId || targetBldgId }));
-                        setContractForm((prev) => ({ ...prev, buildingId: prev.buildingId || targetBldgId }));
-                      }
                     }
+                  }
+                  if (i === 0 && targetBldgId) {
+                    firstTowerBldgId = targetBldgId;
                   }
 
                   // Only auto-create space if skipping the space step completely (e.g. single-level asset)
@@ -2182,6 +2324,13 @@ export default function PropertyHierarchyModal({
                       }).catch(() => {});
                     }
                   }
+                }
+                const resolvedPrimaryTowerId = firstTowerBldgId || existingBldgs[0]?.id || "";
+                if (resolvedPrimaryTowerId) {
+                  setSpaceForm((prev) => ({ ...prev, buildingId: resolvedPrimaryTowerId, floorNumber: "0" }));
+                  setContractForm((prev) => ({ ...prev, buildingId: resolvedPrimaryTowerId }));
+                  setSelectedTenantBuilding(resolvedPrimaryTowerId);
+                  setActiveStudioFloor("0");
                 }
               } else if (floorBreakdown.length > 0) {
                 // Single Standalone Building / Facility auto-provisioning
@@ -2548,9 +2697,10 @@ export default function PropertyHierarchyModal({
       Number(floorBreakdown.find((f) => f.floorNumber === rawFloorNum)?.areaSqft) ||
       (scopedFloors.length > 0 ? Math.floor(propTotalArea / scopedFloors.length) : propTotalArea);
 
-    // Check if there is an unleased sole placeholder taking the full floor in this tower
+    // Check if there is an unleased sole auto-generated full-floor placeholder in this tower
     const floorSpaces = scopedSpaces.filter((s) => extractFloorNumberFromSpace(s) === rawFloorNum);
-    const isSolePlaceholder = floorSpaces.length === 1 && floorSpaces[0].area >= targetFloorPlanned;
+    const isSolePlaceholder =
+      floorSpaces.length === 1 && isReplaceableFullFloorPlaceholder(floorSpaces[0], targetFloorPlanned);
 
     if (targetFloorPlanned > 0) {
       const alreadyAllocatedOnFloor = isSolePlaceholder ? 0 : floorSpaces.reduce((acc, s) => acc + (s.area || 0), 0);
@@ -2623,11 +2773,13 @@ export default function PropertyHierarchyModal({
         if (data.data?.id) {
           setContractForm((prev) => ({
             ...prev,
+            propertyId: selectedProp?.id || prev.propertyId,
+            buildingId: bldgId,
             spaceId: data.data.id,
             areaSqft: spaceForm.areaSqft || prev.areaSqft,
           }));
         }
-        await loadHierarchyDropdowns();
+        await loadHierarchyDropdowns({ preserveStep1Config: true, propertyIdOverride: selectedProp?.id || undefined });
 
         if (proceedAction === false || proceedAction === "keep_adding") {
           // Keep current floor, reset unit name & area
@@ -2680,7 +2832,7 @@ export default function PropertyHierarchyModal({
     }
   };
 
-  // Active property object currently in the wizard
+  // Active property object currently in the wizard (strictly no cross-property fallback)
   const activePropertyObj = React.useMemo(() => {
     const targetId = propForm.existingPropId || contractForm.propertyId || bldgForm.propertyId;
     if (targetId) {
@@ -2688,21 +2840,21 @@ export default function PropertyHierarchyModal({
       if (found) return found;
     }
     if (propForm.propertyName.trim()) {
-      return { id: propForm.existingPropId || "", name: propForm.propertyName.trim() };
+      return { id: propForm.existingPropId || "", name: propForm.propertyName.trim(), area: Number(propForm.areaSqft) || 0 };
     }
-    return propertiesList[0] || null;
-  }, [propForm.existingPropId, propForm.propertyName, contractForm.propertyId, bldgForm.propertyId, propertiesList]);
+    return null;
+  }, [propForm.existingPropId, propForm.propertyName, propForm.areaSqft, contractForm.propertyId, bldgForm.propertyId, propertiesList]);
 
-  // Buildings filtered for current property
+  // Buildings filtered strictly for current active property
   const displayBuildings = React.useMemo(() => {
-    const activePropId = propForm.existingPropId || bldgForm.propertyId || contractForm.propertyId;
+    const activePropId = propForm.existingPropId || contractForm.propertyId || bldgForm.propertyId;
     if (activePropId) {
       return buildingsList.filter((b) => b.propertyId === activePropId);
     }
-    return propForm.propertyName.trim() ? [] : buildingsList;
-  }, [buildingsList, propForm.existingPropId, bldgForm.propertyId, contractForm.propertyId, propForm.propertyName]);
+    return [];
+  }, [buildingsList, propForm.existingPropId, bldgForm.propertyId, contractForm.propertyId]);
 
-  // Spaces filtered for current property's buildings
+  // Spaces filtered strictly for current property's buildings
   const displaySpaces = React.useMemo(() => {
     if (displayBuildings.length > 0) {
       const bldgIdSet = new Set(displayBuildings.map((b) => b.id));
@@ -2710,6 +2862,33 @@ export default function PropertyHierarchyModal({
     }
     return [];
   }, [spacesList, displayBuildings]);
+
+  // Switch active property inside Step 2 Tenants / Step 3 Contracts without cross-property leaks
+  const handleSelectWizardProperty = (newPropId: string) => {
+    setContractForm((prev) => ({
+      ...createEmptyContractForm(),
+      propertyId: newPropId,
+    }));
+    setPropForm((prev) => ({
+      ...prev,
+      existingPropId: newPropId,
+    }));
+    setBldgForm((prev) => ({ ...prev, propertyId: newPropId }));
+    setSpaceForm((prev) => ({ ...prev, buildingId: "", floorNumber: "0", spaceName: "", areaSqft: "" }));
+    setSelectedTenantBuilding("");
+    setSelectedTenantFloor("");
+    setSelectedContractFloor("");
+    setSelectedTenantFloors([]);
+    setSelectedTenantSuites([]);
+    setTenantsList([]);
+    setOrgTenantsList([]);
+    setSelectedExistingTenantGst("");
+    setLatestTenantInvite(null);
+    setStepError(null);
+    if (newPropId) {
+      loadHierarchyDropdowns({ propertyIdOverride: newPropId });
+    }
+  };
 
   // Total leasable area across all registered properties in portfolio
   // Rule: When subscribing for rent roll, user cannot subscribe below totalPortfolioSqft
@@ -2743,7 +2922,7 @@ export default function PropertyHierarchyModal({
     return hasNoFloors && hasNoMultipleUnits;
   }, [propForm.leasingModel, propForm.floorsCount, propForm.hasMultipleBuildings, floorBreakdown.length, displaySpaces.length]);
 
-  // Derive all active floors for the property
+  // Derive all active floors strictly for the current active property
   const allFloorNumbers: number[] = React.useMemo(() => {
     const nums = new Set<number>();
     floorBreakdown.forEach((f) => nums.add(f.floorNumber));
@@ -2752,17 +2931,18 @@ export default function PropertyHierarchyModal({
     const rawFloors = propForm.floorsCount === "0" ? 0 : Number(propForm.floorsCount);
     const count = isSingle && rawFloors === 0 ? 0 : (rawFloors || 0);
     for (let i = 1; i < count; i++) nums.add(i);
-    spacesList.forEach((s) => {
+    displaySpaces.forEach((s) => {
       nums.add(extractFloorNumberFromSpace(s));
     });
     if (nums.size === 0) nums.add(0);
     return Array.from(nums).sort((a, b) => a - b);
-  }, [floorBreakdown, propForm.floorsCount, propForm.propertyType, spacesList]);
+  }, [floorBreakdown, propForm.floorsCount, propForm.propertyType, displaySpaces]);
 
-  // Floor numbers available for the selected building in Step 3 (Space Master)
+  // Floor numbers available strictly for the active building in Step 2 (Space Master)
   const buildingFloorNumbersForSpace: number[] = React.useMemo(() => {
-    const targetBldgId = spaceForm.buildingId || displayBuildings[0]?.id || buildingsList[0]?.id;
-    const curBldg = buildingsList.find((b) => b.id === targetBldgId);
+    const targetBldgId =
+      displayBuildings.find((b) => b.id === spaceForm.buildingId)?.id || displayBuildings[0]?.id;
+    const curBldg = displayBuildings.find((b) => b.id === targetBldgId);
     const nums = new Set<number>();
     const isSingle = isSingleLevelAssetType(propForm.propertyType);
     nums.add(0); // Always include Ground Floor
@@ -2770,18 +2950,19 @@ export default function PropertyHierarchyModal({
     const count = isSingle && rawFloors === 0 ? 0 : (curBldg?.floors || (propForm.hasMultipleBuildings ? 5 : rawFloors || 1));
     for (let i = 1; i < count; i++) nums.add(i);
 
-    spacesList
-      .filter((s) => !targetBldgId || !s.buildingId || s.buildingId === targetBldgId)
+    displaySpaces
+      .filter((s) => !targetBldgId || s.buildingId === targetBldgId)
       .forEach((s) => {
         nums.add(extractFloorNumberFromSpace(s));
       });
     return Array.from(nums).sort((a, b) => a - b);
-  }, [spaceForm.buildingId, displayBuildings, buildingsList, propForm.hasMultipleBuildings, propForm.floorsCount, propForm.propertyType, spacesList]);
+  }, [spaceForm.buildingId, displayBuildings, propForm.hasMultipleBuildings, propForm.floorsCount, propForm.propertyType, displaySpaces]);
 
-  // Floor numbers available for the selected building/tower in Step 4 (Tenant Demised Premises)
+  // Floor numbers available strictly for the selected building/tower in Step 3 (Tenant Demised Premises)
   const buildingFloorNumbersForTenant: number[] = React.useMemo(() => {
-    const targetBldgId = selectedTenantBuilding || displayBuildings[0]?.id || buildingsList[0]?.id;
-    const curBldg = buildingsList.find((b) => b.id === targetBldgId);
+    const targetBldgId =
+      displayBuildings.find((b) => b.id === selectedTenantBuilding)?.id || displayBuildings[0]?.id;
+    const curBldg = displayBuildings.find((b) => b.id === targetBldgId);
     const nums = new Set<number>();
     const isSingle = isSingleLevelAssetType(propForm.propertyType);
     nums.add(0); // Always include Ground Floor
@@ -2789,18 +2970,19 @@ export default function PropertyHierarchyModal({
     const count = isSingle && rawFloors === 0 ? 0 : (curBldg?.floors || (propForm.hasMultipleBuildings ? 5 : rawFloors || 1));
     for (let i = 1; i < count; i++) nums.add(i);
 
-    spacesList
-      .filter((s) => !targetBldgId || !s.buildingId || s.buildingId === targetBldgId)
+    displaySpaces
+      .filter((s) => !targetBldgId || s.buildingId === targetBldgId)
       .forEach((s) => {
         nums.add(extractFloorNumberFromSpace(s));
       });
     return Array.from(nums).sort((a, b) => a - b);
-  }, [selectedTenantBuilding, displayBuildings, buildingsList, propForm.hasMultipleBuildings, propForm.floorsCount, propForm.propertyType, spacesList]);
+  }, [selectedTenantBuilding, displayBuildings, propForm.hasMultipleBuildings, propForm.floorsCount, propForm.propertyType, displaySpaces]);
 
-  // Floor numbers available for the selected building in Step 5 (Lease Contract)
+  // Floor numbers available strictly for the selected building in Step 4 (Lease Contract)
   const buildingFloorNumbersForContract: number[] = React.useMemo(() => {
-    const targetBldgId = contractForm.buildingId || displayBuildings[0]?.id || buildingsList[0]?.id;
-    const curBldg = buildingsList.find((b) => b.id === targetBldgId);
+    const targetBldgId =
+      displayBuildings.find((b) => b.id === contractForm.buildingId)?.id || displayBuildings[0]?.id;
+    const curBldg = displayBuildings.find((b) => b.id === targetBldgId);
     const nums = new Set<number>();
     const isSingle = isSingleLevelAssetType(propForm.propertyType);
     nums.add(0); // Always include Ground Floor
@@ -2808,17 +2990,17 @@ export default function PropertyHierarchyModal({
     const count = isSingle && rawFloors === 0 ? 0 : (curBldg?.floors || (propForm.hasMultipleBuildings ? 5 : rawFloors || 1));
     for (let i = 1; i < count; i++) nums.add(i);
 
-    spacesList
-      .filter((s) => !targetBldgId || !s.buildingId || s.buildingId === targetBldgId)
+    displaySpaces
+      .filter((s) => !targetBldgId || s.buildingId === targetBldgId)
       .forEach((s) => {
         nums.add(extractFloorNumberFromSpace(s));
       });
     return Array.from(nums).sort((a, b) => a - b);
-  }, [contractForm.buildingId, displayBuildings, buildingsList, propForm.hasMultipleBuildings, propForm.floorsCount, propForm.propertyType, spacesList]);
+  }, [contractForm.buildingId, displayBuildings, propForm.hasMultipleBuildings, propForm.floorsCount, propForm.propertyType, displaySpaces]);
 
-  // Filter spaces that belong to a specific floor or ground bay
+  // Filter spaces that belong strictly to active property's specific floor
   const getSpacesForFloor = (flNum: number) => {
-    return spacesList.filter((s) => extractFloorNumberFromSpace(s) === flNum);
+    return displaySpaces.filter((s) => extractFloorNumberFromSpace(s) === flNum);
   };
 
   // Handler to add a unit to a specific floor
@@ -2867,7 +3049,7 @@ export default function PropertyHierarchyModal({
       const data = await res.json();
       if (res.ok) {
         showToast(`✓ Unit "${newUnitForm.spaceName}" added to ${flName}!`);
-        await loadHierarchyDropdowns();
+        await loadHierarchyDropdowns({ preserveStep1Config: true });
         setAddingUnitToFloor(null);
         setNewUnitForm({
           spaceName: "",
@@ -2903,7 +3085,7 @@ export default function PropertyHierarchyModal({
         showToast(
           `✓ Unit marked as ${nextStatus === "occupied" ? "Occupied (Tenant Present)" : "Vacant (Available)"}!`
         );
-        await loadHierarchyDropdowns();
+        await loadHierarchyDropdowns({ preserveStep1Config: true });
       } else {
         const d = await res.json().catch(() => ({}));
         showToast(d.message || "Failed to update occupancy status", "error");
@@ -2913,10 +3095,11 @@ export default function PropertyHierarchyModal({
     }
   };
 
-  // Helper memo: Spaces on the selected floor(s) for Step 3 Tenant Demised Premises
+  // Helper memo: Spaces on the selected floor(s) strictly within active property & tower
   const floorSpacesForTenant = React.useMemo(() => {
     const isAll = selectedTenantFloor === "all" || selectedTenantFloor === "all_floors";
-    const curBldgId = selectedTenantBuilding || displayBuildings[0]?.id || buildingsList[0]?.id;
+    const curBldgId =
+      displayBuildings.find((b) => b.id === selectedTenantBuilding)?.id || displayBuildings[0]?.id;
 
     if (!selectedTenantFloor && selectedTenantFloors.length === 0) return [];
 
@@ -2926,15 +3109,15 @@ export default function PropertyHierarchyModal({
       ? selectedTenantFloors
       : selectedTenantFloor ? [selectedTenantFloor] : [];
 
-    return spacesList.filter((s) => {
-      if (displayBuildings.length > 1 && curBldgId && s.buildingId && s.buildingId !== curBldgId) {
+    return displaySpaces.filter((s) => {
+      if (curBldgId && s.buildingId !== curBldgId) {
         return false;
       }
       if (isAll) return true;
       const sFlNum = extractFloorNumberFromSpace(s);
       return activeFloors.some((targetFl) => Number(targetFl) === sFlNum);
     });
-  }, [selectedTenantFloor, selectedTenantFloors, selectedTenantBuilding, displayBuildings, buildingsList, spacesList, buildingFloorNumbersForTenant]);
+  }, [selectedTenantFloor, selectedTenantFloors, selectedTenantBuilding, displayBuildings, displaySpaces, buildingFloorNumbersForTenant]);
 
   // Auto-select Entire Building ("all") for single-tenant leases or Ground Floor ONLY when floorsCount === "0" explicitly
   React.useEffect(() => {
@@ -2980,10 +3163,10 @@ export default function PropertyHierarchyModal({
         const d = await res.json().catch(() => ({}));
         showToast(d.message || "Failed to delete space", "error");
       }
-      await loadHierarchyDropdowns();
+      await loadHierarchyDropdowns({ preserveStep1Config: true });
     } catch {
       showToast("Network error deleting space", "error");
-      await loadHierarchyDropdowns();
+      await loadHierarchyDropdowns({ preserveStep1Config: true });
     }
   };
 
@@ -3039,6 +3222,15 @@ export default function PropertyHierarchyModal({
     try {
       const authHeaders = getClientAuthHeaders();
 
+      const cleanEnteredGst = tenantForm.gst.trim().toUpperCase();
+      const isBranchWithNewGstin = Boolean(
+        contractForm.occupantId &&
+          selectedExistingTenantGst &&
+          cleanEnteredGst &&
+          cleanEnteredGst !== selectedExistingTenantGst.trim().toUpperCase()
+      );
+      const effectiveTargetOccupantId = isBranchWithNewGstin ? undefined : (contractForm.occupantId || undefined);
+
       // Pre-validate Tenant Identifiers (Org-scoped PAN, GSTIN & Mobile uniqueness)
       if (tenantForm.pan.trim() || tenantForm.gst.trim() || tenantForm.cinNumber.trim() || tenantForm.phone.trim()) {
         try {
@@ -3052,10 +3244,11 @@ export default function PropertyHierarchyModal({
               pan: tenantForm.pan.trim(),
               gstin: tenantForm.gst.trim(),
               cin: tenantForm.cinNumber.trim(),
+              ownershipType: tenantForm.companyType,
               phone: tenantForm.phone.trim(),
               targetType: "tenant",
               orgId: authHeaders["x-org-id"] || undefined,
-              occupantId: contractForm.occupantId || undefined,
+              occupantId: effectiveTargetOccupantId,
             }),
           });
           const valData = await valRes.json();
@@ -3071,7 +3264,17 @@ export default function PropertyHierarchyModal({
         }
       }
 
-      const targetPropertyId = contractForm.propertyId || propForm.existingPropId || (propertiesList.length === 1 ? propertiesList[0]?.id : null);
+      const targetPropertyId =
+        propForm.existingPropId ||
+        contractForm.propertyId ||
+        (propertiesList.length === 1 ? propertiesList[0]?.id : "");
+      if (!targetPropertyId) {
+        const msg = "Please select which Commercial Property & Unit this tenant belongs to before saving.";
+        setStepError({ tab: "tenant", text: msg });
+        showToast(msg, "error");
+        setLoading(false);
+        return;
+      }
       const parsedTenantLoc = parseLocationFromAddress(tenantForm.billingAddress);
       const resolvedTenantCity = tenantForm.city.trim() || parsedTenantLoc.city || "";
       const resolvedTenantStateRaw = tenantForm.state.trim() || parsedTenantLoc.state || "";
@@ -3085,7 +3288,7 @@ export default function PropertyHierarchyModal({
           ...authHeaders,
         },
         body: JSON.stringify({
-          id: contractForm.occupantId || undefined,
+          id: effectiveTargetOccupantId,
           tenant_name: tenantForm.companyName.trim() || effectiveContactName,
           trade_name: tenantForm.tradeName.trim() || tenantForm.companyName.trim() || effectiveContactName,
           company_type: tenantForm.companyType,
@@ -3169,34 +3372,81 @@ export default function PropertyHierarchyModal({
 
         // RR-22: Do NOT mark space occupied here. Spaces only become occupied upon active contract creation.
 
-        // Auto-select newly created tenant and demised suites in Step 5 (Contract)
+        // Auto-select newly created tenant and demised suites cleanly in Contract tab
         if (data.data?.id) {
+          const primarySpace = displaySpaces.find((s) => s.id === (selectedTenantSuites[0] || contractForm.spaceId));
+          const resolvedBldgId =
+            primarySpace?.buildingId ||
+            selectedTenantBuilding ||
+            displayBuildings[0]?.id ||
+            contractForm.buildingId;
+          const bldgFallbackArea = displaySpaces
+            .filter((s) => !resolvedBldgId || s.buildingId === resolvedBldgId)
+            .reduce((acc, s) => acc + (s.area || 0), 0);
           const effectiveArea =
             propForm.leasingModel === "single_tenant"
-              ? (Number(propForm.areaSqft) || 500000)
+              ? (Number(propForm.areaSqft) || Number(activePropertyObj?.area) || bldgFallbackArea)
               : totalTenantSelectedArea > 0
               ? totalTenantSelectedArea
+              : primarySpace?.area
+              ? primarySpace.area
               : selectedTenantFloor === "all"
-              ? (Number(propForm.areaSqft) || spacesList.reduce((acc, s) => acc + (s.area || 0), 0))
+              ? (bldgFallbackArea || Number(propForm.areaSqft) || Number(activePropertyObj?.area) || 0)
               : 0;
 
           setContractForm((prev) => {
-            const nextAreaStr = effectiveArea > 0 ? String(effectiveArea) : (propForm.areaSqft || prev.areaSqft);
+            const nextAreaStr =
+              effectiveArea > 0 ? String(effectiveArea) : (prev.areaSqft || propForm.areaSqft || "");
+            const isProprietorEntity = tenantForm.companyType === "sole_proprietorship";
             return {
               ...prev,
               occupantId: data.data.id,
-              propertyId: propForm.existingPropId || prev.propertyId,
-              spaceId: selectedTenantSuites[0] || prev.spaceId,
+              propertyId: targetPropertyId,
+              buildingId: resolvedBldgId,
+              spaceId: selectedTenantSuites[0] || primarySpace?.id || prev.spaceId,
               areaSqft: nextAreaStr,
               monthlyRent: recalculateAreaRent(prev.billingModel, prev.ratePerSqft, nextAreaStr, prev.monthlyRent),
               fitoutDays: prev.fitoutDays || propForm.defaultFitoutDays || "",
               billingEntity: propForm.spvName || billingEntities[0] || propForm.contactName || prev.billingEntity,
+              tdsEnabled: isProprietorEntity ? false : prev.tdsEnabled,
+              tdsPreset: isProprietorEntity ? ("no_tds_exempt" as TdsPresetMode) : prev.tdsPreset,
+              tdsRentPct: isProprietorEntity ? "0" : prev.tdsRentPct,
             };
+          });
+          setSelectedExistingTenantGst(cleanEnteredGst || "");
+          setTenantsList((prev) => {
+            if (prev.some((t) => t.id === data.data.id)) return prev;
+            return [
+              {
+                id: data.data.id,
+                name: (tenantForm.companyName || effectiveContactName).trim(),
+                company: tenantForm.tradeName.trim() || tenantForm.companyName.trim(),
+                companyType: tenantForm.companyType,
+                pan: tenantForm.pan.trim().toUpperCase(),
+                gstin: cleanEnteredGst,
+                cin: tenantForm.cinNumber.trim().toUpperCase(),
+                billingAddress: tenantForm.billingAddress.trim(),
+                city: resolvedTenantCity,
+                state: resolvedTenantState,
+                pincode: resolvedTenantPin,
+                signatoryName: effectiveContactName,
+                signatoryDesignation: tenantForm.signatoryDesignation.trim(),
+                industrySector: tenantForm.industryType,
+                email: tenantForm.email.trim(),
+                phone: tenantForm.phone.trim(),
+              },
+              ...prev,
+            ];
           });
         }
 
         if (selectedTenantFloor) {
           setSelectedContractFloor(selectedTenantFloor === "all" || selectedTenantFloor === "multiple" ? "" : selectedTenantFloor);
+        } else if (selectedTenantSuites[0]) {
+          const matchedSp = displaySpaces.find((s) => s.id === selectedTenantSuites[0]);
+          if (matchedSp) {
+            setSelectedContractFloor(String(extractFloorNumberFromSpace(matchedSp)));
+          }
         }
 
         // Preserve saved tenantForm values so navigating back to Step 2 shows all saved details for review/editing (matching Step 1).
@@ -3937,9 +4187,14 @@ export default function PropertyHierarchyModal({
   // ──── SUBMIT 5: CONTRACT / LEASE ────
   const handleSaveContract = async (e: React.FormEvent, targetAction: "finish" | "delegate" = "finish") => {
     e.preventDefault();
+    const isPayableHeadLease = contractForm.contractDirection === "payable";
     const effectiveOccupantId = contractForm.occupantId || tenantsList[0]?.id;
-    if (!effectiveOccupantId) {
+    if (!isPayableHeadLease && !effectiveOccupantId) {
       showToast("Please select an occupant / tenant", "error");
+      return;
+    }
+    if (isPayableHeadLease && !contractForm.masterLandlordName.trim()) {
+      showToast("Please enter Master Landlord / Lessor Legal Name for Head Lease", "error");
       return;
     }
 
@@ -4001,6 +4256,19 @@ export default function PropertyHierarchyModal({
       return;
     }
 
+    if (
+      contractForm.billingModel === "Seat-based" &&
+      activeSpaceObj?.workstationsCount &&
+      activeSpaceObj.workstationsCount > 0 &&
+      (Number(contractForm.seatCount) || 0) > activeSpaceObj.workstationsCount
+    ) {
+      showToast(
+        `Seat cap exceeded: ${Number(contractForm.seatCount)} seats exceeds workstation capacity (${activeSpaceObj.workstationsCount} desks) on ${activeSpaceObj.name}.`,
+        "error"
+      );
+      return;
+    }
+
     setLoading(true);
     try {
       const authHeaders = getClientAuthHeaders();
@@ -4017,7 +4285,7 @@ export default function PropertyHierarchyModal({
               space_code: `SP-${propForm.propertyCode || "DG"}-ALL`,
               building_id: curBId || undefined,
               property_id: contractForm.propertyId || propForm.existingPropId || undefined,
-              chargeable_area_sqft: contractedArea || Number(propForm.areaSqft) || 500000,
+              chargeable_area_sqft: contractedArea || Number(propForm.areaSqft) || Number(activePropertyObj?.area) || 0,
               floor_name: "All Floors",
               space_type: propForm.leasingModel === "single_tenant" ? "entire_building" : "suite",
               occupancy_status: "vacant",
@@ -4118,18 +4386,31 @@ export default function PropertyHierarchyModal({
         utilityRatePercent: Number(contractForm.tdsUtilityPct) || 0,
       });
 
-      // RR-05 & RR-06: Structured Charges Payload (Base Rent uses contract start_date + fitout_period concession for rent-free period)
+      // RR-05, RR-06 & RR-29: Structured Charges Payload (Keep Fixed lump-sum exact without /sqft rounding)
+      const isFixedModel = contractForm.billingModel === "Fixed";
       const initialChargeRate = contractForm.billingModel === "Seat-based"
         ? (contractForm.ratePerSeat || enteredRent)
+        : isFixedModel
+        ? enteredRent
         : (contractForm.ratePerSqft || Math.round(enteredRent / (Number(contractForm.areaSqft) || 1)));
 
       const structuredCharges: any[] = [
         {
           component: "base_rent",
           invoice_group: "rent",
-          calc_basis: contractForm.billingModel === "Seat-based" ? "per_seat" : "per_area",
+          calc_basis:
+            contractForm.billingModel === "Seat-based"
+              ? "per_seat"
+              : isFixedModel
+              ? "fixed"
+              : "per_area",
           rate: initialChargeRate,
-          quantity_basis: contractForm.billingModel === "Seat-based" ? contractForm.seatCount : contractForm.areaSqft,
+          quantity_basis:
+            contractForm.billingModel === "Seat-based"
+              ? contractForm.seatCount
+              : isFixedModel
+              ? "1"
+              : contractForm.areaSqft,
           rate_period: "month",
           start_date: contractForm.startDate,
           end_date: contractForm.endDate,
@@ -4222,10 +4503,12 @@ export default function PropertyHierarchyModal({
           ...authHeaders,
         },
         body: JSON.stringify({
-          occupant_id: effectiveOccupantId,
+          occupant_id: isPayableHeadLease ? undefined : effectiveOccupantId,
+          master_landlord_name: isPayableHeadLease ? contractForm.masterLandlordName.trim() : undefined,
+          direction: isPayableHeadLease ? "payable" : "receivable",
           space_id: targetSpaceId,
           space_ids: selectedTenantSuites.length > 0 ? selectedTenantSuites : [targetSpaceId].filter(Boolean),
-          contract_code: `LEAS-${Date.now().toString().slice(-5)}`,
+          contract_code: `${isPayableHeadLease ? "HL" : "LEAS"}-${Date.now().toString().slice(-5)}`,
           start_date: contractForm.startDate,
           end_date: contractForm.endDate,
           commencement_date: commencementDate || contractForm.startDate,
@@ -4235,7 +4518,7 @@ export default function PropertyHierarchyModal({
           escalation_anchor: escalationAnchor,
           tds_applicable: tdsPolicy.enabled,
           tds_policy: tdsPolicy,
-          contract_type: "lease",
+          contract_type: isPayableHeadLease ? "head_lease" : "lease",
           base_rent_rate: enteredRent,
           billing_model: dbBillingModel,
           escalation_type: "percentage",
@@ -4243,6 +4526,7 @@ export default function PropertyHierarchyModal({
           escalation_frequency: contractForm.escalationFrequency,
           escalation_start_date: contractForm.escalationStartDate || undefined,
           has_escalation: Boolean(Number(contractForm.escalationPct) > 0),
+          seat_count: contractForm.billingModel === "Seat-based" ? Number(contractForm.seatCount) || 0 : undefined,
           deposit_amount_inr: Number(effectiveSecurityDeposit) || 0,
           lock_in_period_days: lockInMonthsNum * 30,
           lock_in_months: lockInMonthsNum,
@@ -6010,7 +6294,9 @@ export default function PropertyHierarchyModal({
             const selectedFloorNum = Number(spaceForm.floorNumber || "0");
             const currentFloorPlanned = Number(floorBreakdown.find((f) => f.floorNumber === selectedFloorNum)?.areaSqft) || (activeFloorList.length > 0 ? Math.floor(buildingTotalArea / activeFloorList.length) : buildingTotalArea);
             const currentFloorSpaces = scopedSpaceRows.filter((s) => getFloorNum(s) === selectedFloorNum);
-            const isSolePlaceholderOnCurrentFloor = currentFloorSpaces.length === 1 && currentFloorSpaces[0].area >= currentFloorPlanned;
+            const isSolePlaceholderOnCurrentFloor =
+              currentFloorSpaces.length === 1 &&
+              isReplaceableFullFloorPlaceholder(currentFloorSpaces[0], currentFloorPlanned);
             const currentFloorAllocated = isSolePlaceholderOnCurrentFloor ? 0 : currentFloorSpaces.reduce((acc, s) => acc + (s.area || 0), 0);
             const currentFloorRemaining = Math.max(0, currentFloorPlanned - currentFloorAllocated);
             const remainingBldgAdjusted = isSolePlaceholderOnCurrentFloor ? remainingBuildingArea + (currentFloorSpaces[0]?.area || 0) : remainingBuildingArea;
@@ -6446,7 +6732,7 @@ export default function PropertyHierarchyModal({
                               type="number"
                               min="0"
                               placeholder="e.g. 90 or 120"
-                              value={spaceForm.fitoutDays || "90"}
+                              value={spaceForm.fitoutDays || ""}
                               onChange={(e) => setSpaceForm({ ...spaceForm, fitoutDays: e.target.value })}
                               className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono focus:border-[#0F8B7D] outline-none bg-white"
                             />
@@ -6475,7 +6761,7 @@ export default function PropertyHierarchyModal({
                               type="number"
                               min="0"
                               placeholder="e.g. 30 or 60"
-                              value={spaceForm.fitoutDays || "45"}
+                              value={spaceForm.fitoutDays || ""}
                               onChange={(e) => setSpaceForm({ ...spaceForm, fitoutDays: e.target.value })}
                               className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono focus:border-[#0F8B7D] outline-none bg-white"
                             />
@@ -7013,16 +7299,18 @@ export default function PropertyHierarchyModal({
                         Independent Lessee Required (Owner phone/email/PAN blocked)
                       </span>
 
-                      {/* Existing Registered Tenant Auto-Fill (Only shown in Existing Tenant mode) */}
-                      {tenantOnboardingMode === "existing" && tenantsList.length > 0 && (
+                      {/* Existing Registered Tenant Auto-Fill across same owner's properties (RR-35) */}
+                      {(orgTenantsList.length > 0 || tenantsList.length > 0) && (
                       <div className="flex items-center gap-1.5 text-xs">
-                        <span className="text-[11px] font-semibold text-slate-600">Existing Tenant:</span>
+                        <span className="text-[11px] font-semibold text-slate-600">Link Existing Tenant:</span>
                         <select
                           onChange={(e) => {
                             const selectedId = e.target.value;
                             if (!selectedId) return;
-                            const t = tenantsList.find((item) => item.id === selectedId);
+                            const pool = orgTenantsList.length > 0 ? orgTenantsList : tenantsList;
+                            const t = pool.find((item) => item.id === selectedId);
                             if (t) {
+                              setSelectedExistingTenantGst(t.gstin || "");
                               setTenantForm((prev) => ({
                                 ...prev,
                                 companyType: (t.companyType as any) || prev.companyType,
@@ -7046,16 +7334,16 @@ export default function PropertyHierarchyModal({
                                 ...prev,
                                 occupantId: t.id,
                               }));
-                              showToast(`✓ Auto-filled details for ${t.name}`);
+                              showToast(`✓ Linked ${t.name}. Update GSTIN if this lease is in a different state.`);
                             }
                           }}
-                          className="px-2 py-1 rounded-lg border border-teal-300 bg-white font-medium text-slate-800 text-xs outline-none cursor-pointer focus:ring-1 focus:ring-teal-500"
+                          className="px-2 py-1 rounded-lg border border-teal-300 bg-white font-medium text-slate-800 text-xs outline-none cursor-pointer focus:ring-1 focus:ring-teal-500 max-w-[260px]"
                           defaultValue=""
                         >
-                          <option value="">-- Auto-Fill from Registered Tenant --</option>
-                          {tenantsList.map((t) => (
+                          <option value="">-- Auto-Fill from Owner&apos;s Registered Tenants --</option>
+                          {(orgTenantsList.length > 0 ? orgTenantsList : tenantsList).map((t: any) => (
                             <option key={t.id} value={t.id}>
-                              {t.name} {t.company ? `(${t.company})` : ""}
+                              {t.name}{t.gstin ? ` • ${t.gstin}` : ""}{t.propertyName ? ` (${t.propertyName})` : ""}
                             </option>
                           ))}
                         </select>
@@ -7547,15 +7835,34 @@ export default function PropertyHierarchyModal({
                   </div>
                 </div>
 
-                {/* Associated Commercial Property */}
-                {/* Associated Commercial Property (Locked to active wizard property) */}
-                <div className="sm:col-span-2 p-2.5 rounded-xl bg-teal-50/70 border border-teal-200 flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] font-bold text-teal-700 uppercase block">Property Being Leased</span>
-                    <span className="font-extrabold text-teal-950 text-xs">{activePropertyObj?.name || propForm.propertyName || "Commercial Property"}</span>
+                {/* Associated Commercial Property Picker (Fixes RR-27 & RR-37 standalone property binding) */}
+                <div className="sm:col-span-2 p-3 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex-1 min-w-0">
+                    <label className="text-[10px] font-bold text-teal-800 uppercase block mb-1">
+                      Property Being Leased <span className="text-rose-500">*</span>
+                    </label>
+                    {propertiesList.length > 0 ? (
+                      <select
+                        required
+                        value={propForm.existingPropId || contractForm.propertyId || ""}
+                        onChange={(e) => handleSelectWizardProperty(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-teal-300 bg-white font-bold text-teal-950 text-xs focus:border-[#0F8B7D] outline-none cursor-pointer shadow-2xs"
+                      >
+                        <option value="">-- Select Commercial Property --</option>
+                        {propertiesList.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} {(p.area || 0) > 0 ? `(${(p.area || 0).toLocaleString("en-IN")} Sq.Ft)` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="font-extrabold text-teal-950 text-xs block">
+                        {activePropertyObj?.name || propForm.propertyName || "Commercial Property"}
+                      </span>
+                    )}
                   </div>
-                  <span className="text-[10px] font-bold text-teal-800 bg-white px-2 py-0.5 rounded-md border border-teal-200">
-                    Auto-Linked
+                  <span className="text-[10px] font-bold text-teal-800 bg-white px-2.5 py-1 rounded-md border border-teal-200 self-start sm:self-end shrink-0">
+                    {activePropertyObj?.id ? "Property Bound" : "Select Property"}
                   </span>
                 </div>
 
@@ -7606,7 +7913,7 @@ export default function PropertyHierarchyModal({
                             </span>
                           </div>
                           <span className="text-base sm:text-lg font-black font-mono text-[#0F8B7D]">
-                            {Number(propForm.areaSqft || 500000).toLocaleString("en-IN")} Sq.Ft
+                            {Number(propForm.areaSqft || activePropertyObj?.area || 0).toLocaleString("en-IN")} Sq.Ft
                           </span>
                         </div>
                       </div>
@@ -7740,9 +8047,10 @@ export default function PropertyHierarchyModal({
                           setSelectedTenantFloor("all");
                           setSelectedContractFloor("all");
                           setSelectedTenantFloors(buildingFloorNumbersForTenant.map(String));
-                          const curBldgId = selectedTenantBuilding || displayBuildings[0]?.id;
-                          const allSpaces = spacesList.filter((s) => {
-                            if (displayBuildings.length > 1 && curBldgId && s.buildingId && s.buildingId !== curBldgId) return false;
+                          const curBldgId =
+                            displayBuildings.find((b) => b.id === selectedTenantBuilding)?.id || displayBuildings[0]?.id;
+                          const allSpaces = displaySpaces.filter((s) => {
+                            if (curBldgId && s.buildingId !== curBldgId) return false;
                             return true;
                           });
                           setSelectedTenantSuites(allSpaces.map((s) => s.id));
@@ -7752,10 +8060,11 @@ export default function PropertyHierarchyModal({
                         setSelectedTenantFloor(fl);
                         setSelectedContractFloor(fl);
                         setSelectedTenantFloors(fl ? [fl] : []);
-                        const curBldgId = selectedTenantBuilding || displayBuildings[0]?.id;
+                        const curBldgId =
+                          displayBuildings.find((b) => b.id === selectedTenantBuilding)?.id || displayBuildings[0]?.id;
                         // Auto-select suites on this floor belonging to this specific tower
-                        const matchingSpaces = spacesList.filter((s) => {
-                          if (displayBuildings.length > 1 && curBldgId && s.buildingId && s.buildingId !== curBldgId) {
+                        const matchingSpaces = displaySpaces.filter((s) => {
+                          if (curBldgId && s.buildingId !== curBldgId) {
                             return false;
                           }
                           return extractFloorNumberFromSpace(s) === Number(fl);
@@ -7769,21 +8078,21 @@ export default function PropertyHierarchyModal({
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold text-slate-900 focus:border-[#0F8B7D] outline-none cursor-pointer text-xs bg-white"
                     >
                       {(() => {
-                        const curBldg = buildingsList.find((b) => b.id === (selectedTenantBuilding || displayBuildings[0]?.id));
-                        const totalBuildingTenantArea = Number(propForm.areaSqft) || Number(curBldg?.totalAreaSqft) || spacesList.reduce((acc, s) => acc + (s.area || 0), 0);
+                        const curBldg = displayBuildings.find((b) => b.id === (selectedTenantBuilding || displayBuildings[0]?.id));
+                        const totalBuildingTenantArea = Number(curBldg?.totalAreaSqft) || Number(propForm.areaSqft) || Number(activePropertyObj?.area) || displaySpaces.reduce((acc, s) => acc + (s.area || 0), 0);
                         return (
                           <>
                             <option value="">
-                              -- Select Demised Floor {displayBuildings.length > 1 ? `in ${(buildingsList.find((b) => b.id === (selectedTenantBuilding || displayBuildings[0]?.id))?.name || "Tower")}` : ""} --
+                              -- Select Demised Floor {displayBuildings.length > 1 ? `in ${(curBldg?.name || "Tower")}` : ""} --
                             </option>
                             <option value="all">
                               🏢 Entire Building / All Floors ({totalBuildingTenantArea.toLocaleString("en-IN")} Sq.Ft Total)
                             </option>
                             {buildingFloorNumbersForTenant.map((flNum) => {
-                              const curBldgId = selectedTenantBuilding || displayBuildings[0]?.id;
-                              const curBName = buildingsList.find((b) => b.id === curBldgId)?.name;
-                              const spacesOnThisFloor = spacesList.filter((s) => {
-                                if (displayBuildings.length > 1 && curBldgId && s.buildingId && s.buildingId !== curBldgId) return false;
+                              const curBldgId = curBldg?.id;
+                              const curBName = curBldg?.name;
+                              const spacesOnThisFloor = displaySpaces.filter((s) => {
+                                if (curBldgId && s.buildingId !== curBldgId) return false;
                                 return extractFloorNumberFromSpace(s) === flNum;
                               });
                               const flArea = spacesOnThisFloor.reduce((sum, s) => sum + (s.area || 0), 0);
@@ -7831,9 +8140,10 @@ export default function PropertyHierarchyModal({
                               setSelectedTenantFloor("all");
                               setSelectedContractFloor("all");
                               setSelectedTenantFloors(buildingFloorNumbersForTenant.map(String));
-                              const curBldgId = selectedTenantBuilding || displayBuildings[0]?.id;
-                              const allSpaces = spacesList.filter((s) => {
-                                if (displayBuildings.length > 1 && curBldgId && s.buildingId && s.buildingId !== curBldgId) return false;
+                              const curBldgId =
+                                displayBuildings.find((b) => b.id === selectedTenantBuilding)?.id || displayBuildings[0]?.id;
+                              const allSpaces = displaySpaces.filter((s) => {
+                                if (curBldgId && s.buildingId !== curBldgId) return false;
                                 return true;
                               });
                               setSelectedTenantSuites(allSpaces.map((s) => s.id));
@@ -7859,9 +8169,10 @@ export default function PropertyHierarchyModal({
                           const flStr = String(flNum);
                           const isChecked = selectedTenantFloor === "all" || selectedTenantFloors.includes(flStr) || selectedTenantFloor === flStr;
                           const flLabel = flNum === 0 ? "Ground Floor" : formatFloorName(flNum);
-                          const flSpaces = spacesList.filter((s) => {
-                            const curBId = selectedTenantBuilding || displayBuildings[0]?.id;
-                            if (displayBuildings.length > 1 && curBId && s.buildingId && s.buildingId !== curBId) return false;
+                          const flSpaces = displaySpaces.filter((s) => {
+                            const curBId =
+                              displayBuildings.find((b) => b.id === selectedTenantBuilding)?.id || displayBuildings[0]?.id;
+                            if (curBId && s.buildingId !== curBId) return false;
                             return extractFloorNumberFromSpace(s) === flNum;
                           });
                           const flArea = flSpaces.reduce((acc, s) => acc + (s.area || 0), 0);
@@ -7895,9 +8206,10 @@ export default function PropertyHierarchyModal({
                                 setSelectedTenantFloors(nextFloors);
 
                                 // Select suites for these floors
-                                const curBId = selectedTenantBuilding || displayBuildings[0]?.id;
-                                const matching = spacesList.filter((s) => {
-                                  if (displayBuildings.length > 1 && curBId && s.buildingId && s.buildingId !== curBId) return false;
+                                const curBId =
+                                  displayBuildings.find((b) => b.id === selectedTenantBuilding)?.id || displayBuildings[0]?.id;
+                                const matching = displaySpaces.filter((s) => {
+                                  if (curBId && s.buildingId !== curBId) return false;
                                   const sFlNum = extractFloorNumberFromSpace(s);
                                   return nextFloors.some((nf) => Number(nf) === sFlNum);
                                 });
@@ -8039,7 +8351,7 @@ export default function PropertyHierarchyModal({
                           {totalTenantSelectedArea > 0
                             ? `${totalTenantSelectedArea.toLocaleString("en-IN")} Sq.Ft`
                             : selectedTenantFloor === "all"
-                            ? `${(Number(propForm.areaSqft) || spacesList.reduce((acc, s) => acc + (s.area || 0), 0)).toLocaleString("en-IN")} Sq.Ft (Entire Building)`
+                            ? `${(Number(propForm.areaSqft) || Number(activePropertyObj?.area) || displaySpaces.reduce((acc, s) => acc + (s.area || 0), 0)).toLocaleString("en-IN")} Sq.Ft (Entire Building)`
                             : (floorBreakdown.find((f) => String(f.floorNumber) === selectedTenantFloor)?.areaSqft
                               ? `${Number(floorBreakdown.find((f) => String(f.floorNumber) === selectedTenantFloor)?.areaSqft).toLocaleString("en-IN")} Sq.Ft`
                               : "Whole Floor")}
@@ -8226,15 +8538,27 @@ export default function PropertyHierarchyModal({
 
               {/* ──── SECTION 1: COMPACT PREMISES & TENANT SUMMARY (DECLUTTERED) ──── */}
               {(() => {
-                const selectedBldg = displayBuildings.find((b) => b.id === contractForm.buildingId) || displayBuildings[0];
-                const selectedSp = spacesList.find((s) => s.id === contractForm.spaceId);
+                const selectedSp = displaySpaces.find((s) => s.id === contractForm.spaceId);
+                const selectedBldg =
+                  displayBuildings.find((b) => b.id === (selectedSp?.buildingId || contractForm.buildingId)) ||
+                  displayBuildings[0];
                 const selectedOcc = tenantsList.find((t) => t.id === contractForm.occupantId);
-                const isAllFloor = !selectedContractFloor || selectedContractFloor === "all" || selectedContractFloor === "multiple";
-                const floorSummary = isAllFloor
+                const isExplicitEntire =
+                  selectedContractFloor === "all" ||
+                  (!selectedSp && selectedContractFloor === "" && propForm.leasingModel === "single_tenant");
+                const floorSummary = isExplicitEntire
                   ? "Entire Building (All Floors)"
-                  : selectedContractFloor === "0"
-                  ? "Ground Floor"
-                  : formatFloorName(Number(selectedContractFloor));
+                  : selectedSp?.floorName
+                  ? selectedSp.floorName
+                  : selectedContractFloor && selectedContractFloor !== "multiple"
+                  ? selectedContractFloor === "0"
+                    ? "Ground Floor"
+                    : formatFloorName(Number(selectedContractFloor))
+                  : "Assigned Premises";
+                const headerArea =
+                  selectedTenantSuites.length > 1
+                    ? totalTenantSelectedArea || Number(contractForm.areaSqft || 0)
+                    : Number(selectedSp?.area || contractForm.areaSqft || propForm.areaSqft || 0);
                 const canCollapseSummary = Boolean(activePropertyObj && selectedOcc && (selectedSp || selectedTenantSuites.length > 0));
 
                 if (canCollapseSummary && !showPremisesEditor) {
@@ -8260,7 +8584,7 @@ export default function PropertyHierarchyModal({
                               ? `${selectedTenantSuites.length} Suites Selected`
                               : selectedSp?.name || "Entire Premises"}{" "}
                             <span className="font-mono text-teal-700 font-bold">
-                              ({Number(contractForm.areaSqft || selectedSp?.area || propForm.areaSqft || 0).toLocaleString("en-IN")} Sq.Ft)
+                              ({headerArea.toLocaleString("en-IN")} Sq.Ft)
                             </span>
                           </span>
                           <span className="text-slate-300">|</span>
@@ -8295,7 +8619,47 @@ export default function PropertyHierarchyModal({
                     </button>
                   </div>
                 )}
-                {/* Tier 1: Property, Building & Floor Location */}
+                {/* ──── CONTRACT DIRECTION: TENANT SUB-LEASE vs MASTER HEAD-LEASE (RR-40) ──── */}
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div>
+                  <span className="font-bold text-slate-900 block">Lease Side / Cashflow Direction</span>
+                  <span className="text-[10px] text-slate-500">
+                    Record tenant receivables or a Managed Office / Co-Working Master Head-Lease payable to landlord.
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setContractForm((prev) => ({ ...prev, contractDirection: "receivable" }))}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                      contractForm.contractDirection !== "payable"
+                        ? "bg-[#0F8B7D] text-white shadow-2xs"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    Tenant Lease (Receivable)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setContractForm((prev) => ({
+                        ...prev,
+                        contractDirection: "payable",
+                        billingModel: prev.billingModel === "Area-based" || prev.billingModel === "Fixed" ? prev.billingModel : "Fixed",
+                      }))
+                    }
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                      contractForm.contractDirection === "payable"
+                        ? "bg-indigo-700 text-white shadow-2xs"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    Master Head-Lease (Payable)
+                  </button>
+                </div>
+              </div>
+
+              {/* Tier 1: Property, Building & Floor Location */}
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
                   <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
                     <div className="flex items-center gap-1.5 font-bold text-slate-800">
@@ -8308,19 +8672,34 @@ export default function PropertyHierarchyModal({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {/* 1. Property (Auto-bound to active property) */}
+                    {/* 1. Commercial Property (Interactive in standalone / contract switching) */}
                     <div>
                       <label className="font-bold text-slate-700 block mb-1">
                         Commercial Property <span className="text-rose-500">*</span>
                       </label>
-                      <div className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold text-slate-900 truncate shadow-2xs flex items-center justify-between">
-                        <span className="truncate">{activePropertyObj?.name || propForm.propertyName || "Commercial Property"}</span>
-                        {propForm.areaSqft && (
-                          <span className="text-[10px] text-slate-500 font-mono shrink-0 ml-1">
-                            {Number(propForm.areaSqft).toLocaleString("en-IN")} Sq.Ft
-                          </span>
-                        )}
-                      </div>
+                      {propertiesList.length > 0 ? (
+                        <select
+                          value={propForm.existingPropId || contractForm.propertyId || ""}
+                          onChange={(e) => handleSelectWizardProperty(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold text-slate-900 text-xs focus:border-[#0F8B7D] outline-none cursor-pointer shadow-2xs"
+                        >
+                          <option value="">-- Select Commercial Property --</option>
+                          {propertiesList.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} {(p.area || 0) > 0 ? `(${(p.area || 0).toLocaleString("en-IN")} Sq.Ft)` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold text-slate-900 truncate shadow-2xs flex items-center justify-between">
+                          <span className="truncate">{activePropertyObj?.name || propForm.propertyName || "Commercial Property"}</span>
+                          {(activePropertyObj?.area || propForm.areaSqft) && (
+                            <span className="text-[10px] text-slate-500 font-mono shrink-0 ml-1">
+                              {Number(activePropertyObj?.area || propForm.areaSqft || 0).toLocaleString("en-IN")} Sq.Ft
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* 2. Building / Tower */}
@@ -8360,9 +8739,10 @@ export default function PropertyHierarchyModal({
                           const fl = e.target.value;
                           setSelectedContractFloor(fl);
                           if (fl && fl !== "all") {
-                            const curBId = contractForm.buildingId || displayBuildings[0]?.id;
+                            const curBId =
+                              displayBuildings.find((b) => b.id === contractForm.buildingId)?.id || displayBuildings[0]?.id;
                             const isG = fl === "0";
-                            const match = spacesList.find(
+                            const match = displaySpaces.find(
                               (s) =>
                                 (!curBId || s.buildingId === curBId) &&
                                 ((isG && ((s.floorName || "").toLowerCase().includes("ground") || (s.floorName || "").toLowerCase() === "g" || s.name.toLowerCase().includes("ground") || s.name.toLowerCase().includes("bay"))) ||
@@ -8409,7 +8789,35 @@ export default function PropertyHierarchyModal({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {/* 1. Occupant (Tenant) */}
+                    {/* 1. Occupant (Tenant) OR Master Landlord for Payable Head Lease (RR-40) */}
+                    {contractForm.contractDirection === "payable" ? (
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="font-bold text-indigo-950">
+                            Master Landlord / Lessor Legal Name <span className="text-rose-500">*</span>
+                          </label>
+                          <a
+                            href="/operate/head-leases"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[10px] font-bold text-indigo-700 hover:underline"
+                          >
+                            View Operator Margin →
+                          </a>
+                        </div>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. Horizon Realty REIT Pvt Ltd"
+                          value={contractForm.masterLandlordName}
+                          onChange={(e) => setContractForm({ ...contractForm, masterLandlordName: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl border border-indigo-300 bg-white font-semibold text-slate-900 focus:border-indigo-600 outline-none shadow-2xs"
+                        />
+                        <span className="text-[10px] text-indigo-800 mt-1 block">
+                          Landlord head-lease payables never block member sub-leases and feed Centre P&amp;L Margin.
+                        </span>
+                      </div>
+                    ) : (
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="font-bold text-slate-700">
@@ -8464,6 +8872,7 @@ export default function PropertyHierarchyModal({
                         {tenantsList.length === 0 && <option value="">No occupants registered yet</option>}
                       </select>
                     </div>
+                    )}
 
                     {/* 2. Space / Unit */}
                     <div>
@@ -8484,18 +8893,19 @@ export default function PropertyHierarchyModal({
 
                       {selectedTenantSuites.length > 1 && (
                         <div className="mb-1.5 p-2 rounded-lg bg-teal-100/60 border border-teal-200 text-[11px] text-teal-950 flex items-center justify-between">
-                          <span className="truncate">🏢 <strong>Leasing {selectedTenantSuites.length} Spaces:</strong> {spacesList.filter(s => selectedTenantSuites.includes(s.id)).map(s => s.name).join(", ")}</span>
+                          <span className="truncate">🏢 <strong>Leasing {selectedTenantSuites.length} Spaces:</strong> {displaySpaces.filter(s => selectedTenantSuites.includes(s.id)).map(s => s.name).join(", ")}</span>
                           <span className="font-mono font-bold text-teal-800 shrink-0 ml-1">
-                            {spacesList.filter(s => selectedTenantSuites.includes(s.id)).reduce((a, s) => a + (s.area || 0), 0).toLocaleString("en-IN")} Sq.Ft
+                            {displaySpaces.filter(s => selectedTenantSuites.includes(s.id)).reduce((a, s) => a + (s.area || 0), 0).toLocaleString("en-IN")} Sq.Ft
                           </span>
                         </div>
                       )}
                       {(() => {
-                        const curBldgId = contractForm.buildingId || displayBuildings[0]?.id;
-                        const filteredSpaces = spacesList.filter((s) => {
-                          if (displayBuildings.length > 1 && curBldgId && s.buildingId && s.buildingId !== curBldgId) {
-                            return false;
-                          }
+                        const curBldgId =
+                          displayBuildings.find((b) => b.id === contractForm.buildingId)?.id || displayBuildings[0]?.id;
+                        const buildingScopedSpaces = displaySpaces.filter(
+                          (s) => !curBldgId || s.buildingId === curBldgId
+                        );
+                        const filteredSpaces = buildingScopedSpaces.filter((s) => {
                           if (!selectedContractFloor || selectedContractFloor === "all" || selectedContractFloor === "multiple") return true;
                           const flStr = (s.floorName || "").toLowerCase().trim();
                           const nameStr = s.name.toLowerCase().trim();
@@ -8518,7 +8928,7 @@ export default function PropertyHierarchyModal({
                             nameStr.includes(`f${targetFl}`)
                           );
                         });
-                        const displayList = filteredSpaces.length > 0 ? filteredSpaces : spacesList;
+                        const displayList = filteredSpaces.length > 0 ? filteredSpaces : buildingScopedSpaces;
                         return (
                           <>
                             <select
@@ -8540,6 +8950,16 @@ export default function PropertyHierarchyModal({
                             {(() => {
                               const curSelected = displayList.find((s) => s.id === contractForm.spaceId);
                               if (curSelected && curSelected.occupancyStatus === "occupied") {
+                                if (contractForm.billingModel === "Seat-based" && (curSelected.workstationsCount || 0) > 0) {
+                                  return (
+                                    <div className="mt-2 p-2.5 rounded-xl bg-teal-50 border border-teal-300 text-teal-900 text-xs flex items-center gap-2 animate-in fade-in">
+                                      <CheckCircle2 size={15} className="text-teal-600 shrink-0" />
+                                      <span>
+                                        <strong>Shared Workstation Pool ({curSelected.workstationsCount} Desks):</strong> Multi-member seat leases are permitted on <strong>{curSelected.name}</strong> up to desk capacity.
+                                      </span>
+                                    </div>
+                                  );
+                                }
                                 return (
                                   <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-center gap-2 animate-in fade-in">
                                     <AlertTriangle size={15} className="text-amber-600 shrink-0" />
@@ -8606,7 +9026,12 @@ export default function PropertyHierarchyModal({
                           } else if (newModel === "Seat-based" && prev.ratePerSeat && prev.seatCount) {
                             nextRent = String(Math.round(Number(prev.ratePerSeat) * Number(prev.seatCount)));
                           }
-                          return { ...prev, billingModel: newModel, monthlyRent: nextRent };
+                          return {
+                            ...prev,
+                            billingModel: newModel,
+                            monthlyRent: nextRent,
+                            ratePerSqft: newModel === "Fixed" ? "" : prev.ratePerSqft,
+                          };
                         });
                       }}
                       className={`p-2.5 rounded-xl text-left border transition cursor-pointer ${

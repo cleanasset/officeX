@@ -754,8 +754,15 @@ function CompleteProfileContent() {
       const storedComp = localStorage.getItem("officex_company_name") || "";
       const storedBrand = localStorage.getItem("officex_brand_name") || "";
       const storedLogo = localStorage.getItem("officex_brand_logo") || "";
-      const storedRole = localStorage.getItem("officex_role_key") || "owner";
+      const storedRole = "owner";
       const hasMgr = localStorage.getItem("officex_has_manager") === "true";
+
+      fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.user?.roleKey) setUserRoleKey(d.user.roleKey);
+        })
+        .catch(() => {});
       const mgrName = localStorage.getItem("officex_manager_name") || "";
       const mgrEmail = localStorage.getItem("officex_manager_email") || "";
       const mgrType = localStorage.getItem("officex_manager_type") || "pm_company";

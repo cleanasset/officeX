@@ -1500,7 +1500,13 @@ export default function RentRollRegisterPage() {
                                   {/* 4. Model */}
                                   {visibleColumns.model && (
                                     <td className="p-3.5 text-[11px] font-semibold text-slate-600 capitalize border-b border-r border-slate-200/80 min-w-[90px]">
-                                      {r.billing_model || "area"}
+                                      <span>{r.billing_model || "area"}</span>
+                                      {Number(r.leased_seats || r.seats || 0) > 0 && r.billing_model === "seats" && (
+                                        <span className="block text-[10px] font-mono text-teal-700 font-bold normal-case">
+                                          {r.leased_seats || r.seats} seats
+                                          {r.workstations_capacity > 0 ? ` / ${r.workstations_capacity}` : ""}
+                                        </span>
+                                      )}
                                     </td>
                                   )}
 
@@ -1516,9 +1522,13 @@ export default function RentRollRegisterPage() {
                                     <td className="p-3.5 text-right font-mono text-slate-700 border-b border-r border-slate-200/80 min-w-[110px] tabular-nums">
                                       {isVacant
                                         ? (r.asking_rate_per_sqft ? `(₹${r.asking_rate_per_sqft})` : "—")
-                                        : r.current_rate_per_sqft
-                                          ? `₹${r.current_rate_per_sqft}`
-                                          : "—"}
+                                        : r.billing_model === "seats" && r.rate_per_seat
+                                          ? `₹${Number(r.rate_per_seat).toLocaleString("en-IN")}/seat`
+                                          : r.billing_model === "fixed"
+                                            ? "Fixed"
+                                            : r.current_rate_per_sqft
+                                              ? `₹${r.current_rate_per_sqft}`
+                                              : "—"}
                                     </td>
                                   )}
 

@@ -15,7 +15,7 @@ import {
   resolveWorkspaceDelegationScope,
   resolveScopedAccessTargets,
 } from "@/lib/rent-roll/delegation-access";
-import { triggerOpportunisticAutoBilling } from "@/lib/rent-roll/billing/auto-billing-engine";
+import { releaseExpiredBufferInvoices } from "@/lib/rent-roll/billing/auto-billing-engine";
 import { supabase } from "@/lib/supabase";
 
 function formatRelativeTime(dateInput?: string | Date | null): string {
@@ -227,7 +227,7 @@ export async function GET(req: Request) {
       }
     }
 
-    // Run pure in-code throttled auto-billing cycle (T-24h notice, 1st-of-month drafts, 2h buffer release, overdue sync)
+    // Only release explicitly queued 2-hour buffer drafts whose safety window expired; never auto-create new draft invoices on notification reads (RR-42).
     if (
       includeRentRollAlerts &&
       !isPlatformAdmin &&
@@ -235,7 +235,7 @@ export async function GET(req: Request) {
       auth.role !== "occupant" &&
       auth.role !== "tenant"
     ) {
-      await triggerOpportunisticAutoBilling({
+      await releaseExpiredBufferInvoices({
         orgIds: scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId],
       }).catch(() => {});
     }

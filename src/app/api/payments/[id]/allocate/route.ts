@@ -92,7 +92,7 @@ export async function GET(
           eq(invoice.org_id, pmt.org_id),
           eq(invoice.occupant_id, pmt.occupant_id),
           sql`CAST(${invoice.balance_due} AS numeric) > 0`,
-          sql`${invoice.status} != 'written_off'`
+          sql`${invoice.status} NOT IN ('draft', 'cancelled', 'written_off')`
         )
       )
       .orderBy(invoice.due_date, invoice.created_at);
@@ -181,7 +181,7 @@ export async function POST(
             eq(invoice.org_id, pmt.org_id),
             eq(invoice.occupant_id, pmt.occupant_id),
             sql`CAST(${invoice.balance_due} AS numeric) > 0`,
-            sql`${invoice.status} != 'written_off'`
+            sql`${invoice.status} NOT IN ('draft', 'cancelled', 'written_off')`
           )
         )
         .orderBy(invoice.due_date, invoice.created_at);
@@ -235,7 +235,32 @@ export async function POST(
         .where(and(eq(invoice.id, alloc.invoice_id), eq(invoice.org_id, pmt.org_id)));
 
       if (!targetInv || (accessible && targetInv.contract_id && !accessible.contractIds.has(targetInv.contract_id))) {
-        throw new Error(`Invoice ${alloc.invoice_id} not found.`);
+        return NextResponse.json({ error: `Invoice ${alloc.invoice_id} not found.` }, { status: 404 });
+      }
+      if (["draft", "cancelled", "written_off"].includes(String(targetInv.status || "").toLowerCase())) {
+        return NextResponse.json(
+          { error: `Cannot allocate payment to ${targetInv.status} invoice (${targetInv.invoice_number}).` },
+          { status: 400 }
+        );
+      }
+
+      // Compute current invoice balance BEFORE inserting allocation
+      const currentPaid = parseFloat(targetInv.amount_paid || "0");
+      const grossTotal = parseFloat(targetInv.gross_total || "0");
+      const tdsDeducted = parseFloat(targetInv.tds_deducted || "0");
+      const netCollectible =
+        targetInv.net_payable != null && parseFloat(targetInv.net_payable) > 0
+          ? parseFloat(targetInv.net_payable)
+          : Math.max(0, grossTotal - tdsDeducted);
+      const currentBalance =
+        targetInv.balance_due != null ? parseFloat(targetInv.balance_due) : netCollectible;
+      if (allocAmt > currentBalance + 0.01) {
+        return NextResponse.json(
+          {
+            error: `Allocation (₹${allocAmt.toLocaleString("en-IN")}) exceeds open balance (₹${currentBalance.toLocaleString("en-IN")}) on invoice ${targetInv.invoice_number}.`,
+          },
+          { status: 400 }
+        );
       }
 
       // 2. Insert payment_allocation row
@@ -258,15 +283,6 @@ export async function POST(
       createdAllocations.push(newAlloc);
 
       // 3. Update invoice amount_paid and balance_due respecting TDS (net_payable) & credit notes
-      const currentPaid = parseFloat(targetInv.amount_paid || "0");
-      const grossTotal = parseFloat(targetInv.gross_total || "0");
-      const tdsDeducted = parseFloat(targetInv.tds_deducted || "0");
-      const netCollectible =
-        targetInv.net_payable != null && parseFloat(targetInv.net_payable) > 0
-          ? parseFloat(targetInv.net_payable)
-          : Math.max(0, grossTotal - tdsDeducted);
-      const currentBalance =
-        targetInv.balance_due != null ? parseFloat(targetInv.balance_due) : netCollectible;
       const newPaid = Math.round((currentPaid + allocAmt) * 100) / 100;
       const newBalance = Math.max(0, Math.round((currentBalance - allocAmt) * 100) / 100);
       const newStatus = newBalance <= 0.01 ? "paid" : "partially_paid";

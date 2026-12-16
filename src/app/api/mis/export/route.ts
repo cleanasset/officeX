@@ -74,6 +74,8 @@ export async function GET(req: Request) {
     // 3. Query real active contracts & their charges
     const contractConditions = [
       sql`${contract.deleted_at} IS NULL`,
+      sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+      sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
       sql`${contract.contract_status} IN ('active', 'holding_over', 'notice_served')`,
     ];
     if (auth.orgId) contractConditions.push(eq(contract.org_id, auth.orgId));
@@ -122,13 +124,18 @@ export async function GET(req: Request) {
       let camCharges = 0;
 
       cCharges.forEach((ch) => {
-        const rate = parseFloat(String(ch.rate || "0"));
+        const rawRate = parseFloat(String(ch.rate || "0"));
+        const rate = ch.rate_period === "year" ? rawRate / 12 : rawRate;
         const qty = parseFloat(String(ch.quantity_basis || area || 1));
         const grp = String(ch.invoice_group || ch.component || "").toLowerCase();
+        const basis = String(ch.calc_basis || "").toLowerCase();
 
         let lineAmt = 0;
-        if (ch.calc_basis === "per_sqft" || ch.calc_basis === "per_area") {
+        if (basis === "per_sqft" || basis === "per_area") {
           lineAmt = rate * (qty > 0 ? qty : area);
+        } else if (basis === "per_seat" || basis === "per_slot") {
+          const units = parseFloat(String(ch.quantity_basis || "1")) || 1;
+          lineAmt = rate * units;
         } else {
           lineAmt = rate;
         }

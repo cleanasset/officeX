@@ -2,12 +2,13 @@ import { db } from "@/db";
 import {
   contract,
   space,
+  building,
   property,
   contract_space,
   contract_charge,
   occupant,
 } from "@/db/rent-roll-schema";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
 export interface CentrePnLResult {
   property_id: string;
@@ -39,44 +40,70 @@ export async function calculateCentrePnL(
   orgId: string,
   propertyId?: string
 ): Promise<CentrePnLResult[]> {
-  // Query properties
-  const propConditions = [eq(property.org_id, orgId)];
+  const propConditions = [eq(property.org_id, orgId), sql`${property.deleted_at} IS NULL`];
   if (propertyId && propertyId !== "all") {
     propConditions.push(eq(property.id, propertyId));
   }
 
   const propertiesList = await db.select().from(property).where(and(...propConditions));
-
   const results: CentrePnLResult[] = [];
 
   for (const prop of propertiesList) {
-    const totalSeats = prop.total_leasable_seats || 0;
+    // Resolve spaces & desk capacities belonging strictly to this property
+    const propSpaces = await db
+      .select({ id: space.id, source_row_id: space.source_row_id })
+      .from(space)
+      .innerJoin(building, eq(space.building_id, building.id))
+      .where(
+        and(
+          eq(building.property_id, prop.id),
+          sql`${building.deleted_at} IS NULL`,
+          sql`${space.deleted_at} IS NULL`
+        )
+      );
+    const propSpaceIds = new Set(propSpaces.map((s) => s.id));
+    const spaceSeatsTotal = propSpaces.reduce((s, sp) => {
+      let ws = 0;
+      if (sp.source_row_id && sp.source_row_id.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(sp.source_row_id);
+          ws = Number(parsed.workstations_count || parsed.seats_count || 0) || 0;
+        } catch {}
+      }
+      return s + ws;
+    }, 0);
+    const totalSeats = Number(prop.total_leasable_seats || 0) || spaceSeatsTotal;
 
-    // 2. Query receivable contracts on this property (Flex Seat Billing: billing_model="seats" or direction="receivable")
-    const receivableContracts = await db
+    const orgContracts = await db
       .select()
       .from(contract)
       .where(
         and(
           eq(contract.org_id, orgId),
-          eq(contract.direction, "receivable"),
-          eq(contract.contract_status, "active")
+          sql`${contract.deleted_at} IS NULL`,
+          sql`${contract.contract_status} IN ('active', 'future', 'notice_served', 'holding_over')`
         )
       );
 
-    // 3. Query head lease payable contracts (direction="payable")
-    const payableContracts = await db
-      .select()
-      .from(contract)
-      .where(
-        and(
-          eq(contract.org_id, orgId),
-          eq(contract.direction, "payable"),
-          eq(contract.contract_status, "active")
-        )
-      );
+    // Scope contracts to THIS property via space_id or metadata property_id
+    const propContracts = orgContracts.filter((c) => {
+      if (c.space_id && propSpaceIds.has(c.space_id)) return true;
+      if (c.source_row_id && c.source_row_id.startsWith("{")) {
+        try {
+          const meta = JSON.parse(c.source_row_id);
+          if (meta.property_id === prop.id) return true;
+        } catch {}
+      }
+      return false;
+    });
 
-    // Calculate seat occupancy & revenue
+    const receivableContracts = propContracts.filter(
+      (c) => c.direction !== "payable" && c.contract_type !== "head_lease"
+    );
+    const payableContracts = propContracts.filter(
+      (c) => c.direction === "payable" || c.contract_type === "head_lease"
+    );
+
     let occupiedSeats = 0;
     let seatRevenue = 0;
 
@@ -84,37 +111,53 @@ export async function calculateCentrePnL(
       const charges = await db
         .select()
         .from(contract_charge)
-        .where(eq(contract_charge.contract_id, c.id));
+        .where(and(eq(contract_charge.contract_id, c.id), sql`${contract_charge.deleted_at} IS NULL`));
 
-      const contractSeats = c.billing_model === "seats" ? (charges.reduce((sum, ch) => sum + (ch.quantity_basis ? parseFloat(ch.quantity_basis) : 0), 0) || 0) : 0;
-      const rent = charges.reduce(
-        (sum, ch) => sum + (parseFloat(ch.rate || "0") || 0) * (ch.quantity_basis ? parseFloat(ch.quantity_basis) : 1),
-        0
-      );
+      let contractSeats = 0;
+      let rent = 0;
+      for (const ch of charges) {
+        if (ch.is_included) continue;
+        const rawRate = parseFloat(ch.rate || "0") || 0;
+        const rate = ch.rate_period === "year" ? rawRate / 12 : rawRate;
+        const basis = (ch.calc_basis || "").toLowerCase();
+        const qty = parseFloat(ch.quantity_basis || "1") || 1;
+        if (basis === "per_seat" || c.billing_model === "seats") {
+          if (basis === "per_seat" || (ch.invoice_group || "rent") === "rent") {
+            contractSeats += qty;
+          }
+          rent += rate * qty;
+        } else if (basis === "fixed" || basis === "lump_sum") {
+          rent += rate;
+        } else {
+          rent += rate * qty;
+        }
+      }
 
       occupiedSeats += contractSeats;
       seatRevenue += rent;
     }
 
-    occupiedSeats = Math.min(occupiedSeats, totalSeats);
+    occupiedSeats = totalSeats > 0 ? Math.min(occupiedSeats, totalSeats) : occupiedSeats;
     const vacantSeats = Math.max(0, totalSeats - occupiedSeats);
     const occupancyPct = totalSeats > 0 ? Math.round((occupiedSeats / totalSeats) * 1000) / 10 : 0;
 
-    // Ancillary revenue
     const ancillaryRevenue = 0;
     const totalRevenue = seatRevenue + ancillaryRevenue;
 
-    // Head lease cost calculation
     let headLeaseCost = 0;
     for (const hc of payableContracts) {
       const charges = await db
         .select()
         .from(contract_charge)
-        .where(eq(contract_charge.contract_id, hc.id));
-      const payableRent = charges.reduce(
-        (sum, ch) => sum + (parseFloat(ch.rate || "0") || 0) * (ch.quantity_basis ? parseFloat(ch.quantity_basis) : 1),
-        0
-      );
+        .where(and(eq(contract_charge.contract_id, hc.id), sql`${contract_charge.deleted_at} IS NULL`));
+      const payableRent = charges.reduce((sum, ch) => {
+        if (ch.is_included) return sum;
+        const rawRate = parseFloat(ch.rate || "0") || 0;
+        const rate = ch.rate_period === "year" ? rawRate / 12 : rawRate;
+        const basis = (ch.calc_basis || "").toLowerCase();
+        const qty = basis === "fixed" || basis === "lump_sum" ? 1 : (parseFloat(ch.quantity_basis || "1") || 1);
+        return sum + rate * qty;
+      }, 0);
       headLeaseCost += payableRent;
     }
 

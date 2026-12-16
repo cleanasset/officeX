@@ -297,16 +297,54 @@ export async function GET(
       }
     }
 
-    // 5. Fetch Supplier / Billing Entity & Org details
+    // 5. Fetch Supplier / Billing Entity & Org details (match contract billing_entity or property state for multi-state UC2)
+    const resolveGstStateCode = (stateName?: string | null): string | null => {
+      if (!stateName) return null;
+      const cleaned = stateName.trim().toUpperCase();
+      if (/^\d{2}$/.test(cleaned)) return cleaned;
+      const map: Record<string, string> = {
+        MAHARASHTRA: "27", MH: "27",
+        KARNATAKA: "29", KA: "29",
+        DELHI: "07", "NEW DELHI": "07", DL: "07",
+        "TAMIL NADU": "33", TN: "33",
+        HARYANA: "06", HR: "06",
+        "UTTAR PRADESH": "09", UP: "09",
+        GUJARAT: "24", GJ: "24",
+        TELANGANA: "36", TS: "36",
+        "WEST BENGAL": "19", WB: "19",
+        RAJASTHAN: "08", RJ: "08",
+        "ANDHRA PRADESH": "37", AP: "37",
+        KERALA: "32", KL: "32",
+        PUNJAB: "03", PB: "03",
+        CHANDIGARH: "04", CH: "04",
+        "MADHYA PRADESH": "23", MP: "23",
+        GOA: "30", GA: "30",
+      };
+      return map[cleaned] || null;
+    };
+
     let supplier: any = null;
     let orgRecord: any = null;
+    const contractMeta = parseContractFinancialMeta(c?.source_row_id);
     if (inv.org_id) {
-      const [be] = await db
+      const entityList = await db
         .select()
         .from(billingEntities)
-        .where(eq(billingEntities.orgId, inv.org_id))
-        .limit(1);
-      supplier = be;
+        .where(eq(billingEntities.orgId, inv.org_id));
+      const targetEntityName = String(contractMeta.billing_entity || "").trim().toLowerCase();
+      const targetPropState = String(prop?.state || "").trim().toLowerCase();
+      const targetPropStateCode = resolveGstStateCode(prop?.state);
+      supplier =
+        entityList.find((e) => targetEntityName && (e.legalName || "").trim().toLowerCase() === targetEntityName) ||
+        entityList.find((e) => {
+          const eSc = String(e.stateCode || "").trim().toLowerCase();
+          return (
+            (targetPropState && eSc === targetPropState) ||
+            (targetPropStateCode && (eSc === targetPropStateCode || resolveGstStateCode(e.stateCode) === targetPropStateCode))
+          );
+        }) ||
+        entityList[0] ||
+        null;
 
       const [o] = await db
         .select()
@@ -326,7 +364,6 @@ export async function GET(
       try { occMeta = JSON.parse(occ.source_row_id); } catch {}
     }
 
-    const contractMeta = parseContractFinancialMeta(c?.source_row_id);
     const resolvedBank = await resolveLandlordBankDetails(
       inv.org_id,
       contractMeta.billing_entity || propMeta.spv_name || supplier?.legalName || null
@@ -345,7 +382,11 @@ export async function GET(
       formatAddressParts(prop?.address, prop?.city, prop?.state, prop?.postal_code) ||
       "Commercial Registered Address";
     const supplierGstin = propMeta.gstin || prop?.gstin || supplier?.gstin || "Unregistered / Pending";
-    const supplierStateCode = supplierGstin && /^[0-9]{2}/.test(supplierGstin) ? supplierGstin.slice(0, 2) : (prop?.state_code || "24");
+    const supplierStateCode =
+      (supplierGstin && /^[0-9]{2}/.test(supplierGstin) ? supplierGstin.slice(0, 2) : null) ||
+      resolveGstStateCode(prop?.state || supplier?.state) ||
+      prop?.state_code ||
+      "27";
     const supplierState = prop?.state || supplier?.state || getStateName(supplierStateCode);
     const supplierPan = propMeta.pan || prop?.pan || supplier?.pan || (supplierGstin && supplierGstin.length >= 12 && /^[0-9]{2}/.test(supplierGstin) ? supplierGstin.slice(2, 12) : "—");
     const supplierCin = propMeta.cin || prop?.cin || "—";
@@ -361,8 +402,11 @@ export async function GET(
 
     const buyerLegalName = occ?.occupant_name || occ?.trade_name || "Commercial Occupant";
     const buyerGstin = occ?.gst_number || occMeta.gst_number || occMeta.gstin || "Unregistered";
-    const buyerStateCode = buyerGstin && buyerGstin.length >= 2 && /^[0-9]{2}/.test(buyerGstin) ? buyerGstin.slice(0, 2) : supplierStateCode;
-    const buyerState = occ?.state || prop?.state || getStateName(buyerStateCode);
+    const buyerStateCode =
+      (buyerGstin && buyerGstin.length >= 2 && /^[0-9]{2}/.test(buyerGstin) ? buyerGstin.slice(0, 2) : null) ||
+      resolveGstStateCode(occ?.state || occMeta.state) ||
+      supplierStateCode;
+    const buyerState = occ?.state || getStateName(buyerStateCode) || prop?.state || "Maharashtra";
     const buyerPan = occ?.pan_number || occMeta.pan_number || occMeta.pan || (buyerGstin && buyerGstin.length >= 12 && /^[0-9]{2}/.test(buyerGstin) ? buyerGstin.slice(2, 12) : "—");
     const buyerEmail = occ?.email || occMeta.email || "";
     const buyerPhone = occ?.phone || occMeta.phone || "";
@@ -373,8 +417,15 @@ export async function GET(
 
     const isIntraState = supplierStateCode === buyerStateCode;
     const grossTotal = parseFloat(inv.gross_total || "0");
-    const subtotal = parseFloat(inv.subtotal || "0") || (grossTotal / 1.18);
-    const totalGst = parseFloat(inv.gst_amount || "0") || (grossTotal - subtotal);
+    const effectiveGstRateNum = inv.gst_rate !== null && inv.gst_rate !== undefined ? parseFloat(inv.gst_rate) : 18;
+    const subtotal = inv.subtotal !== null && inv.subtotal !== undefined
+      ? parseFloat(inv.subtotal)
+      : effectiveGstRateNum > 0
+        ? grossTotal / (1 + effectiveGstRateNum / 100)
+        : grossTotal;
+    const totalGst = inv.gst_amount !== null && inv.gst_amount !== undefined
+      ? parseFloat(inv.gst_amount)
+      : Math.max(0, grossTotal - subtotal);
     const cgst = isIntraState ? Math.round((totalGst / 2) * 100) / 100 : 0;
     const sgst = isIntraState ? Math.round((totalGst - cgst) * 100) / 100 : 0;
     const igst = isIntraState ? 0 : Math.round(totalGst * 100) / 100;
@@ -460,11 +511,11 @@ export async function GET(
           sac_code: "997212",
           is_intra_state: isIntraState,
           subtotal: subtotal.toFixed(2),
-          cgst_rate: isIntraState ? "9.00%" : "0.00%",
+          cgst_rate: isIntraState ? `${(effectiveGstRateNum / 2).toFixed(2)}%` : "0.00%",
           cgst_amount: cgst.toFixed(2),
-          sgst_rate: isIntraState ? "9.00%" : "0.00%",
+          sgst_rate: isIntraState ? `${(effectiveGstRateNum / 2).toFixed(2)}%` : "0.00%",
           sgst_amount: sgst.toFixed(2),
-          igst_rate: !isIntraState ? "18.00%" : "0.00%",
+          igst_rate: !isIntraState ? `${effectiveGstRateNum.toFixed(2)}%` : "0.00%",
           igst_amount: igst.toFixed(2),
           total_gst: totalGst.toFixed(2),
           gross_total: grossTotal.toFixed(2),
@@ -473,16 +524,21 @@ export async function GET(
           net_payable_post_tds: netPayable.toFixed(2),
           amount_in_words: amountInWords,
         },
-        lines: lines.map((l, idx) => ({
-          sl_no: idx + 1,
-          description: formatLineDescription(l.description),
-          sac_code: inferSacCode(l.description),
-          quantity: l.quantity,
-          rate: l.rate,
-          taxable_amount: l.amount_inr,
-          gst_rate: "18%",
-          total_amount: (parseFloat(l.amount_inr) * 1.18).toFixed(2),
-        })),
+        lines: lines.map((l, idx) => {
+          const lineAmt = parseFloat(l.amount_inr || "0");
+          const lineGstRate = l.tax_rate_percent !== null && l.tax_rate_percent !== undefined ? parseFloat(l.tax_rate_percent) : effectiveGstRateNum;
+          const lineGstAmt = l.tax_amount_inr !== null && l.tax_amount_inr !== undefined ? parseFloat(l.tax_amount_inr) : (lineAmt * lineGstRate) / 100;
+          return {
+            sl_no: idx + 1,
+            description: formatLineDescription(l.description),
+            sac_code: inferSacCode(l.description),
+            quantity: l.quantity,
+            rate: l.rate,
+            taxable_amount: l.amount_inr,
+            gst_rate: `${lineGstRate.toFixed(0)}%`,
+            total_amount: (lineAmt + lineGstAmt).toFixed(2),
+          };
+        }),
       });
     }
 
@@ -839,7 +895,7 @@ export async function GET(
             <td class="text-right">1</td>
             <td class="text-right">${subtotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
             <td class="text-right" style="font-weight: 600;">${subtotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
-            <td class="text-center">18%</td>
+            <td class="text-center">${effectiveGstRateNum.toFixed(0)}%</td>
             <td class="text-right" style="font-weight: 700;">${grossTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
           </tr>`
         }
@@ -870,16 +926,16 @@ export async function GET(
             isIntraState
               ? `
           <tr>
-            <td style="color: #64748b;">CGST @ 9.00%:</td>
+            <td style="color: #64748b;">CGST @ ${(effectiveGstRateNum / 2).toFixed(2)}%:</td>
             <td class="text-right">₹${cgst.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
           </tr>
           <tr>
-            <td style="color: #64748b;">SGST @ 9.00%:</td>
+            <td style="color: #64748b;">SGST @ ${(effectiveGstRateNum / 2).toFixed(2)}%:</td>
             <td class="text-right">₹${sgst.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
           </tr>`
               : `
           <tr>
-            <td style="color: #64748b;">IGST @ 18.00%:</td>
+            <td style="color: #64748b;">IGST @ ${effectiveGstRateNum.toFixed(2)}%:</td>
             <td class="text-right">₹${igst.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
           </tr>`
           }

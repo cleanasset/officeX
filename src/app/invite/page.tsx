@@ -413,24 +413,7 @@ function InviteContent() {
     sessionStorage.setItem("officex_user_email", displayEmail);
     document.cookie = `officex_user_email=${encodeURIComponent(displayEmail)}; path=/; max-age=604800; SameSite=Lax`;
 
-    const roleLabelMap: Record<string, string> = {
-      tenant: "Tenant Occupant",
-      facility_manager: "Facility Manager",
-      leasing_manager: "Leasing & Channel Partner",
-      auditor: "Auditor & Compliance",
-      finance_manager: "Finance & AR/AP Controller",
-      property_manager: "Property Manager / Centre Manager",
-    };
-    const roleLabel = actJson?.user?.role || roleLabelMap[resolvedRoleKey] || "Property Manager / Centre Manager";
     const roleKey = resolvedRoleKey;
-
-    localStorage.setItem("officex_user_role", roleLabel);
-    sessionStorage.setItem("officex_user_role", roleLabel);
-    document.cookie = `officex_user_role=${encodeURIComponent(roleLabel)}; path=/; max-age=604800; SameSite=Lax`;
-
-    localStorage.setItem("officex_role_key", roleKey);
-    sessionStorage.setItem("officex_role_key", roleKey);
-    document.cookie = `officex_role_key=${roleKey}; path=/; max-age=604800; SameSite=Lax`;
 
     localStorage.setItem("officex_active_portal", roleKey);
     sessionStorage.setItem("officex_active_portal", roleKey);
@@ -446,10 +429,19 @@ function InviteContent() {
       document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occId)}; path=/; max-age=604800; SameSite=Lax`;
     }
 
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const candidatePropId =
+      (propIdParam && uuidRe.test(propIdParam) ? propIdParam : "") ||
+      (resolvedInvite?.property_id && uuidRe.test(String(resolvedInvite.property_id)) ? String(resolvedInvite.property_id) : "") ||
+      (actJson?.delegated_properties?.[0]?.propertyId && uuidRe.test(String(actJson.delegated_properties[0].propertyId))
+        ? String(actJson.delegated_properties[0].propertyId)
+        : "");
+
     localStorage.setItem("officex_company_name", effectiveOwner);
     localStorage.setItem("officex_brand_name", effectiveOwner);
     localStorage.setItem("officex_active_property", propToAssign);
-    localStorage.setItem("officex_selected_property", propToAssign);
+    localStorage.setItem("officex_selected_property", candidatePropId || "all");
+    localStorage.setItem("officex_selected_property_name", candidatePropId ? propToAssign : "All Properties");
 
     if (!isTenant) {
       localStorage.setItem("officex_has_manager", "true");

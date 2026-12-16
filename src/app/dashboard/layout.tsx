@@ -39,29 +39,43 @@ export default function DashboardLayout({
         localStorage.getItem("officex_user_email") ||
         sessionStorage.getItem("officex_user_email");
 
-      // Clean up invalid or stale admin flags if user is not actually admin@gmail.com
-      const isSuperAdminEmail = email && (email.toLowerCase().trim() === "admin@gmail.com" || email.toLowerCase().trim() === "medistationlifecare@gmail.com");
-      if (!isSuperAdminEmail) {
-        if (localStorage.getItem("officex_admin") === "1" || sessionStorage.getItem("officex_admin") === "1") {
-          localStorage.removeItem("officex_admin");
-          sessionStorage.removeItem("officex_admin");
-          document.cookie = "officex_admin=; path=/; max-age=0; SameSite=Lax";
-        }
+      // Purge any legacy client-stored role/admin flags so authority stays strictly server-side (RR-23)
+      for (const staleKey of ["officex_auth", "officex_admin", "officex_role", "officex_role_key", "officex_user_role"]) {
+        localStorage.removeItem(staleKey);
+        sessionStorage.removeItem(staleKey);
       }
 
-      // Only redirect /dashboard -> /admin when the server-verified session itself holds isAdmin: true.
-      // Google OAuth intentionally grants isSuperAdmin: false so owners can use /dashboard & Rent Roll without bouncing to /admin/login.
-      if (isSuperAdminEmail && pathname === "/dashboard" && (localStorage.getItem("officex_admin") === "1" || sessionStorage.getItem("officex_admin") === "1")) {
-        try {
-          const meRes = await fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" });
-          if (meRes.ok) {
-            const meData = await meRes.json();
-            if (meData?.user?.isAdmin && !cancelled) {
-              router.replace("/admin");
-              return;
+      let isServerAdmin = false;
+      try {
+        const meRes = await fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" });
+        if (meRes.ok && !cancelled) {
+          const meData = await meRes.json();
+          const user = meData?.user;
+          isServerAdmin = Boolean(user?.isAdmin);
+          if (isServerAdmin && pathname === "/dashboard") {
+            router.replace("/admin");
+            return;
+          }
+          if (user && !isServerAdmin && !isWorkspaceHub) {
+            const rawServerRole = user.roleKey || user.dbRole;
+            if (rawServerRole) {
+              const serverRk = normalizeRoleKey(rawServerRole);
+              if (isRestrictedDelegatedRole(serverRk)) {
+                const changed = localStorage.getItem("officex_active_portal") !== serverRk;
+                localStorage.setItem("officex_active_portal", serverRk);
+                if (changed) {
+                  window.dispatchEvent(new Event("officex-role-change"));
+                }
+                if (pathname && !canRoleAccessPath(serverRk, pathname)) {
+                  router.replace(getRoleHomeDashboard(serverRk));
+                  return;
+                }
+              }
             }
           }
-        } catch {}
+        }
+      } catch {
+        // Ignore transient network errors
       }
 
       const sessionActive =
@@ -71,7 +85,6 @@ export default function DashboardLayout({
 
       // If neither email nor active session flag exists, redirect to login
       if (!email && !sessionActive && !isWorkspaceHub) {
-        // Also check if any Supabase token exists before redirecting
         let hasSbToken = false;
         try {
           for (let i = 0; i < localStorage.length; i++) {
@@ -89,62 +102,10 @@ export default function DashboardLayout({
         }
       }
 
-      // Role isolation guard: prevent invited third-party roles from opening other roles' dashboards
-      const rawRoleKey =
-        getAuthCookie("officex_role_key") ||
-        localStorage.getItem("officex_role_key") ||
-        sessionStorage.getItem("officex_role_key") ||
-        localStorage.getItem("officex_active_portal") ||
-        getAuthCookie("officex_user_role") ||
-        localStorage.getItem("officex_user_role") ||
-        "owner";
-      const rk = isSuperAdminEmail ? "super_admin" : normalizeRoleKey(rawRoleKey);
-      if (pathname && !isWorkspaceHub && !canRoleAccessPath(rk, pathname)) {
-        router.replace(getRoleHomeDashboard(rk));
+      const rkHint = normalizeRoleKey(localStorage.getItem("officex_active_portal") || "owner");
+      if (pathname && !isWorkspaceHub && !isServerAdmin && !canRoleAccessPath(rkHint, pathname)) {
+        router.replace(getRoleHomeDashboard(rkHint));
         return;
-      }
-
-      if (!isWorkspaceHub && !isSuperAdminEmail) {
-        try {
-          const res = await fetch("/api/users/me", {
-            headers: getClientAuthHeaders(),
-            cache: "no-store",
-          });
-          if (res.ok && !cancelled) {
-            const data = await res.json();
-            const user = data?.user;
-            if (user && !user.isAdmin) {
-              const rawServerRole = user.roleKey || user.dbRole;
-              if (rawServerRole) {
-                const serverRk = normalizeRoleKey(rawServerRole);
-                if (isRestrictedDelegatedRole(serverRk)) {
-                  const serverLabel = user.currentRole || "Delegated Workspace";
-                  const changed =
-                    getAuthCookie("officex_role_key") !== serverRk ||
-                    localStorage.getItem("officex_role_key") !== serverRk ||
-                    localStorage.getItem("officex_active_portal") !== serverRk;
-
-                  localStorage.setItem("officex_role_key", serverRk);
-                  sessionStorage.setItem("officex_role_key", serverRk);
-                  localStorage.setItem("officex_active_portal", serverRk);
-                  setAuthCookie("officex_role_key", serverRk);
-                  localStorage.setItem("officex_user_role", serverLabel);
-                  sessionStorage.setItem("officex_user_role", serverLabel);
-                  setAuthCookie("officex_user_role", serverLabel);
-                  if (changed) {
-                    window.dispatchEvent(new Event("officex-role-change"));
-                  }
-                  if (pathname && !canRoleAccessPath(serverRk, pathname)) {
-                    router.replace(getRoleHomeDashboard(serverRk));
-                    return;
-                  }
-                }
-              }
-            }
-          }
-        } catch {
-          // Ignore transient network errors; synchronous client check already passed
-        }
       }
 
       if (!cancelled) {

@@ -28,6 +28,7 @@ export async function POST(request: NextRequest) {
     const rawPan = (body.pan || "").trim().toUpperCase();
     const rawGstin = (body.gstin || "").trim().toUpperCase();
     const rawCin = (body.cin || "").trim().toUpperCase();
+    const ownershipType = (body.ownershipType || body.ownership_type || body.companyType || body.company_type || "").trim().toLowerCase();
     const targetType = body.targetType || "organization"; // "organization" | "tenant"
     const authed = isAuthenticated(request);
     const auth = authed ? getAuthContext(request) : null;
@@ -50,10 +51,10 @@ export async function POST(request: NextRequest) {
     }
 
     if (rawCin) {
-      const cinRes = validateCinFormat(rawCin);
+      const cinRes = validateCinFormat(rawCin, { ownershipType });
       if (!cinRes.isValid) {
         return NextResponse.json(
-          { valid: false, field: "cin", error: cinRes.message || "Invalid CIN format." },
+          { valid: false, field: "cin", error: cinRes.message || "Invalid CIN / LLPIN format." },
           { status: 400 }
         );
       }
@@ -216,32 +217,46 @@ export async function POST(request: NextRequest) {
               AND deleted_at IS NULL
               ${excludeOccupantId ? sql`AND id != ${excludeOccupantId}` : sql``}
               AND (${sql.join(dupConditions, sql` OR `)})
-            LIMIT 1
+            LIMIT 10
           `);
           if (existingDups.rows && existingDups.rows.length > 0) {
-            const match = existingDups.rows[0] as any;
-            const matchPhone = (match.phone || "").replace(/\D/g, "").slice(-10);
-            const collidedPhone = cleanPhone && matchPhone === cleanPhone;
+            const rows = existingDups.rows as any[];
+            // RR-35: Allow same corporate tenant (same PAN) to add a distinct state branch GSTIN on another property
+            const isDistinctStateBranch = Boolean(
+              rawGstin &&
+                rawPan &&
+                rows.every(
+                  (r) =>
+                    (!r.gst_number || String(r.gst_number).toUpperCase() !== rawGstin) &&
+                    (!r.pan_number || String(r.pan_number).toUpperCase() === rawPan)
+                )
+            );
 
-            if (collidedPhone) {
+            if (!isDistinctStateBranch) {
+              const match = rows[0];
+              const matchPhone = (match.phone || "").replace(/\D/g, "").slice(-10);
+              const collidedPhone = cleanPhone && matchPhone === cleanPhone;
+
+              if (collidedPhone) {
+                return NextResponse.json(
+                  {
+                    valid: false,
+                    field: "phone",
+                    error: `A tenant with mobile number '${rawPhone}' is already registered in your portfolio: '${match.occupant_name}' (${match.occupant_code}). Duplicate mobile numbers are not permitted across tenants.`
+                  },
+                  { status: 409 }
+                );
+              }
+
               return NextResponse.json(
                 {
                   valid: false,
-                  field: "phone",
-                  error: `A tenant with mobile number '${rawPhone}' is already registered in your portfolio: '${match.occupant_name}' (${match.occupant_code}). Duplicate mobile numbers are not permitted across tenants.`
+                  field: rawPan ? "pan" : "gstin",
+                  error: `A tenant with this ${rawPan ? "PAN" : "GSTIN"} is already recorded in your portfolio: '${match.occupant_name}' (${match.occupant_code}).`
                 },
                 { status: 409 }
               );
             }
-
-            return NextResponse.json(
-              {
-                valid: false,
-                field: rawPan ? "pan" : "gstin",
-                error: `A tenant with this ${rawPan ? "PAN" : "GSTIN"} is already recorded in your portfolio: '${match.occupant_name}' (${match.occupant_code}).`
-              },
-              { status: 409 }
-            );
           }
         } catch (e) {}
       }

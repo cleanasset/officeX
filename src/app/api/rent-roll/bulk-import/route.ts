@@ -6,6 +6,7 @@ import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import { validatePanFormat, validateGstinFormat, validateCinFormat, validatePincodeFormat, validatePhoneFormat } from "@/db/validation";
+import { checkOwnerTenantIdentityOverlap } from "@/lib/rent-roll/counterparty-guard";
 import { addDaysYmd } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { eq, and, sql } from "drizzle-orm";
 
@@ -259,9 +260,11 @@ export async function POST(req: Request) {
           }
         }
         if (row.tenantCin) {
-          const tcRes = validateCinFormat(String(row.tenantCin).trim().toUpperCase());
+          const tcRes = validateCinFormat(String(row.tenantCin).trim().toUpperCase(), {
+            ownershipType: String((row as any).companyType || (row as any).ownershipType || ""),
+          });
           if (!tcRes.isValid) {
-            rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tcRes.message || "Invalid CIN format."}`);
+            rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tcRes.message || "Invalid CIN / LLPIN format."}`);
             continue;
           }
         }
@@ -293,6 +296,23 @@ export async function POST(req: Request) {
         }
         if (row.tenantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.tenantEmail.trim())) {
           rowErrors.push(`Row for '${rowTenantName}' rejected: Invalid tenant email '${row.tenantEmail}'.`);
+          continue;
+        }
+        const identityOverlap = checkOwnerTenantIdentityOverlap(
+          {
+            emails: [auth.userEmail],
+            pans: [row.landlordPan],
+            gstins: [row.landlordGstin],
+          },
+          {
+            email: row.tenantEmail,
+            phone: row.tenantPhone,
+            pan: row.tenantPan,
+            gstin: row.tenantGstin,
+          }
+        );
+        if (identityOverlap.hasConflict) {
+          rowErrors.push(`Row for '${rowTenantName}' rejected: ${identityOverlap.message}`);
           continue;
         }
         const startRes = parseStrictDate(row.startDate, "start_date");
@@ -327,7 +347,7 @@ export async function POST(req: Request) {
           gstin: cleanGstin(row.landlordGstin) || "",
           ownership_type: "pvt_ltd",
           fitout_condition: "Fully Furnished",
-          default_fitout_days: String(row.rentFreeDays || 60),
+          default_fitout_days: String(row.rentFreeDays !== undefined ? row.rentFreeDays : 0),
           floors_count: 1,
           buildings_count: 1,
         });
@@ -418,7 +438,7 @@ export async function POST(req: Request) {
               .where(eq(space.id, spaceId));
           }
         } else {
-          const areaNum = row.areaSqft || 5000;
+          const areaNum = Number(row.areaSqft) > 0 ? Number(row.areaSqft) : 0;
           const spaceCode = `S-${unitNum.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase()}-${Math.floor(10 + Math.random() * 90)}`;
           const [newSpace] = await db
             .insert(space)

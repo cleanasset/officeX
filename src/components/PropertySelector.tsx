@@ -18,10 +18,9 @@ export default function PropertySelector() {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    // 1. Fetch properties strictly scoped for this user/delegation organization
+  const fetchProperties = React.useCallback(() => {
     const authHeaders = getClientAuthHeaders();
-    fetch("/api/rent-roll/properties", { headers: authHeaders })
+    fetch("/api/rent-roll/properties", { headers: authHeaders, cache: "no-store" })
       .then((r) => r.json())
       .catch(() => null)
       .then((rrData) => {
@@ -40,7 +39,6 @@ export default function PropertySelector() {
         const list = Array.from(map.values());
         setProperties(list);
 
-        // Check if property was previously saved
         if (typeof window !== "undefined") {
           const savedId = localStorage.getItem("officex_selected_property") || "all";
           setSelectedPropertyId(savedId);
@@ -49,14 +47,12 @@ export default function PropertySelector() {
             const found = list.find((p: any) => p.id === savedId || p.name.toLowerCase() === savedId.toLowerCase());
             if (found) {
               setSelectedPropertyName(found.name);
-              // Dispatch to sync all pages on load
               window.dispatchEvent(
                 new CustomEvent("officex-property-change", {
                   detail: { propertyId: found.id, propertyName: found.name },
                 })
               );
             } else {
-              // Self-heal: selected property was deleted or not in list - reset to "all" immediately
               setSelectedPropertyId("all");
               setSelectedPropertyName("All Properties");
               localStorage.setItem("officex_selected_property", "all");
@@ -73,6 +69,10 @@ export default function PropertySelector() {
       .catch((err) => {
         console.error("Failed to load properties for selector:", err);
       });
+  }, []);
+
+  useEffect(() => {
+    fetchProperties();
 
     // Close on outside click
     const handleClickOutside = (e: MouseEvent) => {
@@ -84,13 +84,22 @@ export default function PropertySelector() {
       if (e.detail?.propertyId) setSelectedPropertyId(e.detail.propertyId);
       if (e.detail?.propertyName) setSelectedPropertyName(e.detail.propertyName);
     };
+    const handleRefreshList = () => {
+      fetchProperties();
+    };
     window.addEventListener("officex-property-change", handleGlobalUpdate);
+    window.addEventListener("officex-rent-roll-updated", handleRefreshList);
+    window.addEventListener("officex-auth-change", handleRefreshList);
+    window.addEventListener("focus", handleRefreshList);
     document.addEventListener("mousedown", handleClickOutside);
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
       window.removeEventListener("officex-property-change", handleGlobalUpdate);
+      window.removeEventListener("officex-rent-roll-updated", handleRefreshList);
+      window.removeEventListener("officex-auth-change", handleRefreshList);
+      window.removeEventListener("focus", handleRefreshList);
     };
-  }, []);
+  }, [fetchProperties]);
 
   const handleSelect = (id: string, name: string) => {
     setSelectedPropertyId(id);
@@ -115,7 +124,12 @@ export default function PropertySelector() {
     <div className="relative inline-block text-left" ref={dropdownRef}>
       <button
         type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={() =>
+          setIsOpen((prev) => {
+            if (!prev) fetchProperties();
+            return !prev;
+          })
+        }
         className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shadow-2xs transition-colors cursor-pointer max-w-full"
         title="Scope all dashboards and rent roll to selected property"
       >

@@ -60,18 +60,8 @@ export default function OperateLayout({
       return;
     }
     let cancelled = false;
-    const isAdmin =
-      localStorage.getItem("officex_admin") === "1" ||
-      sessionStorage.getItem("officex_admin") === "1";
-    const rawRole =
-      getAuthCookie("officex_role_key") ||
-      localStorage.getItem("officex_role_key") ||
-      sessionStorage.getItem("officex_role_key") ||
-      localStorage.getItem("officex_active_portal") ||
-      getAuthCookie("officex_user_role") ||
-      localStorage.getItem("officex_user_role") ||
-      "owner";
-    const rk = isAdmin ? "super_admin" : normalizeRoleKey(rawRole);
+    const rawRole = localStorage.getItem("officex_active_portal") || "owner";
+    const rk = normalizeRoleKey(rawRole);
     const home = getRoleHomeDashboard(rk);
     setRoleHome(home);
 
@@ -81,7 +71,7 @@ export default function OperateLayout({
       return;
     }
 
-    if (isAdmin || isRestrictedDelegatedRole(rk)) {
+    if (isRestrictedDelegatedRole(rk)) {
       setAccessChecked(true);
     }
 
@@ -105,20 +95,9 @@ export default function OperateLayout({
         if (rawServerRole) {
           const serverRk = normalizeRoleKey(rawServerRole);
           if (isRestrictedDelegatedRole(serverRk)) {
-            const serverLabel = user.currentRole || "Delegated Workspace";
             const serverHome = getRoleHomeDashboard(serverRk);
-            const changed =
-              getAuthCookie("officex_role_key") !== serverRk ||
-              localStorage.getItem("officex_role_key") !== serverRk ||
-              localStorage.getItem("officex_active_portal") !== serverRk;
-
-            localStorage.setItem("officex_role_key", serverRk);
-            sessionStorage.setItem("officex_role_key", serverRk);
+            const changed = localStorage.getItem("officex_active_portal") !== serverRk;
             localStorage.setItem("officex_active_portal", serverRk);
-            setAuthCookie("officex_role_key", serverRk);
-            localStorage.setItem("officex_user_role", serverLabel);
-            sessionStorage.setItem("officex_user_role", serverLabel);
-            setAuthCookie("officex_user_role", serverLabel);
             if (changed) {
               window.dispatchEvent(new Event("officex-role-change"));
             }

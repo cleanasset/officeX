@@ -49,6 +49,8 @@ export async function GET(req: Request) {
     const contractConditions = [
       ...(orgIds ? [inArray(contract.org_id, orgIds)] : []),
       sql`${contract.deleted_at} IS NULL`,
+      sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+      sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
       sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
       ...(hasPropFilter ? [eq(building.property_id, propertyId!)] : []),
     ];
@@ -76,7 +78,7 @@ export async function GET(req: Request) {
         allCharges = await db
           .select()
           .from(contract_charge)
-          .where(inArray(contract_charge.contract_id, activeContractIds));
+          .where(and(inArray(contract_charge.contract_id, activeContractIds), sql`${contract_charge.deleted_at} IS NULL`));
       } catch (e) {}
     }
 
@@ -89,7 +91,7 @@ export async function GET(req: Request) {
         allSteps = await db
           .select()
           .from(rent_step)
-          .where(inArray(rent_step.contract_charge_id, chargeIds));
+          .where(and(inArray(rent_step.contract_charge_id, chargeIds), sql`${rent_step.deleted_at} IS NULL`));
       } catch (e) {}
     }
 
@@ -118,7 +120,8 @@ export async function GET(req: Request) {
 
       cCharges.forEach((ch) => {
         if (ch.is_included) return;
-        const rate = parseFloat(ch.rate || "0") || 0;
+        const rawRate = parseFloat(ch.rate || "0") || 0;
+        const rate = ch.rate_period === "year" ? rawRate / 12 : rawRate;
         let computedMonthly = 0;
         if (ch.calc_basis === "per_sqft" || ch.calc_basis === "per_area") {
           const qty = parseFloat(ch.quantity_basis || String(area || 0)) || 0;

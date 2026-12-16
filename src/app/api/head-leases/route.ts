@@ -1,12 +1,53 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { contract, space, building, property } from "@/db/schema";
-import { invoice } from "@/db/rent-roll-schema";
+import {
+  contract,
+  contractCharge,
+  occupant,
+  rentStep,
+  space,
+  building,
+  property,
+  auditLogs,
+  users,
+} from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, desc, inArray, or } from "drizzle-orm";
+import crypto from "crypto";
 
 export const revalidate = 0;
+
+function parseMeta(raw?: string | null): Record<string, any> {
+  if (!raw || typeof raw !== "string" || !raw.trim().startsWith("{")) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+function calcMonthlyFromCharge(ch: {
+  calc_basis?: string | null;
+  rate?: string | null;
+  rate_period?: string | null;
+  quantity_basis?: string | null;
+  is_included?: boolean | null;
+}, areaSqft: number): number {
+  if (ch.is_included) return 0;
+  const rate = parseFloat(ch.rate || "0") || 0;
+  const basis = (ch.calc_basis || "").toLowerCase();
+  const rawQty = parseFloat(ch.quantity_basis || "0") || 0;
+  let qty = rawQty > 0 ? rawQty : 1;
+  if (basis === "per_area" || basis === "per_sqft") {
+    qty = rawQty > 0 ? rawQty : areaSqft > 0 ? areaSqft : 1;
+  } else if (basis === "fixed" || basis === "lump_sum" || basis === "per_slot" || basis === "per_seat") {
+    qty = rawQty > 0 ? rawQty : 1;
+  }
+  return ch.rate_period === "year" ? (rate * qty) / 12 : rate * qty;
+}
 
 export async function GET(req: Request) {
   try {
@@ -17,176 +58,389 @@ export async function GET(req: Request) {
     if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
-    const period = searchParams.get("period") || "Oct-2026";
-    const centreName = "Cyber City Flex Hub (Tower B)";
-    const rentRatePsf = 95;
-    const camRatePsf = 18;
+    const nowIst = new Date(Date.now() + 330 * 60 * 1000);
+    const currentYyyyMm = nowIst.toISOString().slice(0, 7);
+    const period = searchParams.get("period") || currentYyyyMm;
+    const propertyIdFilter = searchParams.get("property_id") || "";
 
-    // 1. Fetch head lease contracts strictly scoped to auth.orgId
-    let headLeasesList: any[] = [];
-    try {
-      headLeasesList = await db
-        .select({
-          id: contract.id,
-          code: contract.contract_code,
-          status: contract.contract_status,
-          startDate: contract.start_date,
-          endDate: contract.end_date,
-          lockInDays: contract.lock_in_period_days,
-          deposit: contract.deposit_amount_inr,
-          spaceId: contract.space_id,
-        })
-        .from(contract)
-        .where(
-          and(
-            auth.isSuperAdmin ? sql`1=1` : eq(contract.org_id, auth.orgId),
-            sql`${contract.deleted_at} IS NULL`,
-            eq(contract.contract_type, "head_lease" as any),
-            eq(contract.direction, "payable" as any)
-          )
-        );
-    } catch (e) {}
+    const orgScopeFilter = auth.isSuperAdmin
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(property.org_id, scope.authorizedOrgIds)
+        : eq(property.org_id, auth.orgId);
 
-    const hasHeadLeases = headLeasesList.length > 0;
+    // 1. Authorized properties for operator dropdowns & scope
+    const rawProps = await db
+      .select()
+      .from(property)
+      .where(and(orgScopeFilter, sql`${property.deleted_at} IS NULL`))
+      .orderBy(desc(property.created_at));
+
+    const scopedProps = rawProps.filter((p) => {
+      const pMeta = parseMeta(p.source_row_id);
+      if (pMeta.compliance_only === true) return false;
+      return scope.canAccessPropertyRecord({ recordOrgId: p.org_id, propertyId: p.id });
+    });
+
+    const filteredProps =
+      propertyIdFilter && propertyIdFilter !== "all"
+        ? scopedProps.filter((p) => p.id === propertyIdFilter)
+        : scopedProps;
+    const allowedPropIds = new Set(filteredProps.map((p) => p.id));
+
+    // 2. Fetch all spaces under authorized properties for seat capacity & area totals
+    const rawSpaces = await db
+      .select({
+        space,
+        building,
+        property,
+      })
+      .from(space)
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(
+        and(
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(space.org_id, scope.authorizedOrgIds)
+              : eq(space.org_id, auth.orgId),
+          sql`${space.deleted_at} IS NULL`,
+          sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`
+        )
+      );
+
+    const scopedSpaces = rawSpaces.filter(
+      (r) => !r.property?.id || allowedPropIds.has(r.property.id)
+    );
+    let totalSeatCapacity = 0;
+    let totalPortfolioSqft = 0;
+    for (const s of scopedSpaces) {
+      const spMeta = parseMeta(s.space.source_row_id);
+      totalSeatCapacity += Number(spMeta.workstations_count || 0) || 0;
+      totalPortfolioSqft += parseFloat(s.space.chargeable_area_sqft || "0") || 0;
+    }
+
+    // 3. Fetch all non-terminated, non-deleted contracts in org/scope
+    const rawContracts = await db
+      .select({
+        contract,
+        occupant,
+        space,
+        building,
+        property,
+      })
+      .from(contract)
+      .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(
+        and(
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(contract.org_id, scope.authorizedOrgIds)
+              : eq(contract.org_id, auth.orgId),
+          sql`${contract.deleted_at} IS NULL`,
+          sql`${contract.contract_status} != 'terminated'`,
+          sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`
+        )
+      )
+      .orderBy(desc(contract.created_at));
+
+    const scopedContracts = rawContracts.filter((r) => {
+      if (r.property?.id && !allowedPropIds.has(r.property.id)) return false;
+      return scope.canAccessPropertyRecord({
+        recordOrgId: r.contract.org_id,
+        propertyId: r.property?.id,
+        occupantName: r.occupant?.occupant_name,
+        floorName: r.space?.floor_name,
+        spaceName: r.space?.space_name,
+      });
+    });
+
+    const contractIds = scopedContracts.map((r) => r.contract.id);
+    const allCharges =
+      contractIds.length > 0
+        ? await db
+            .select()
+            .from(contractCharge)
+            .where(
+              and(
+                inArray(contractCharge.contract_id, contractIds),
+                sql`${contractCharge.deleted_at} IS NULL`
+              )
+            )
+        : [];
+    const chargesByContract = new Map<string, typeof allCharges>();
+    for (const ch of allCharges) {
+      const list = chargesByContract.get(ch.contract_id) || [];
+      list.push(ch);
+      chargesByContract.set(ch.contract_id, list);
+    }
+
+    const headLeasesRaw = scopedContracts.filter(
+      (r) =>
+        (r.contract.contract_type as string) === "head_lease" ||
+        (r.contract.direction as string) === "payable"
+    );
+    const memberContractsRaw = scopedContracts.filter(
+      (r) =>
+        (r.contract.contract_type as string) !== "head_lease" &&
+        (r.contract.direction as string) !== "payable"
+    );
+
+    // Fetch settled head-lease audit trail
+    const settlementLogs = await db
+      .select()
+      .from(auditLogs)
+      .where(sql`${auditLogs.traceId} LIKE 'HEADLEASE-SETTLED-%'`)
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(200);
+    const settlementByPayableId = new Map<string, { ref: string; paidDate: string }>();
+    for (const log of settlementLogs) {
+      try {
+        const parsed = JSON.parse(log.action);
+        if (parsed.payable_id && !settlementByPayableId.has(parsed.payable_id)) {
+          settlementByPayableId.set(parsed.payable_id, {
+            ref: parsed.payment_reference || "RTGS-SETTLED",
+            paidDate: parsed.paid_date || "",
+          });
+        }
+      } catch {}
+    }
 
     let headLeaseAreaSqft = 0;
     let headLeaseRentPayable = 0;
     let camPayable = 0;
+    const headLeaseItems: any[] = [];
+    const payablesSchedule: any[] = [];
 
-    headLeasesList.forEach((hl) => {
-      const dep = parseFloat(String(hl.deposit || 0));
-      headLeaseRentPayable += dep > 0 ? dep / 6 : 0; // standard 6-month deposit basis
-    });
+    for (const row of headLeasesRaw) {
+      const c = row.contract;
+      const meta = parseMeta(c.source_row_id);
+      const areaSqft =
+        Number(meta.head_lease_area_sqft || 0) ||
+        parseFloat(row.space?.chargeable_area_sqft || "0") ||
+        parseFloat(row.property?.total_leasable_area_sqft || "0") ||
+        0;
+      const charges = chargesByContract.get(c.id) || [];
 
-    // Query member invoices for this flex period
-    let totalMemberRevenue = 0;
-    try {
-      const invs = await db.select({ gross: invoice.gross_total }).from(invoice).where(eq(invoice.org_id, auth.orgId));
-      invs.forEach((i) => { totalMemberRevenue += parseFloat(String(i.gross || 0)); });
-    } catch (e) {}
+      let hlRent = 0;
+      let hlCam = 0;
+      for (const ch of charges) {
+        const monthly = calcMonthlyFromCharge(ch, areaSqft);
+        const comp = (ch.component || "").toLowerCase();
+        const grp = (ch.invoice_group || "").toLowerCase();
+        if (comp === "cam" || grp === "cam") hlCam += monthly;
+        else hlRent += monthly;
+      }
+      if (hlRent === 0 && meta.base_rent_rate) {
+        hlRent = Number(meta.base_rent_rate) || 0;
+      }
 
-    const centreOpex = Math.round(totalMemberRevenue * 0.22); // dynamic 22% opex
-    const centreContribution = totalMemberRevenue - headLeaseRentPayable - camPayable - centreOpex;
-    const contributionMarginPct = totalMemberRevenue > 0 ? parseFloat(((centreContribution / totalMemberRevenue) * 100).toFixed(1)) : 0;
-    const seatCapacity = 240;
-    const occupiedSeats = Math.round(seatCapacity * (totalMemberRevenue > 0 ? 0.84 : 0));
-    const seatOccupancyPct = seatCapacity > 0 ? parseFloat(((occupiedSeats / seatCapacity) * 100).toFixed(1)) : 0;
-    const revpad = seatCapacity > 0 ? Math.round(totalMemberRevenue / seatCapacity) : 0;
+      const hlRentRounded = Math.round(hlRent);
+      const hlCamRounded = Math.round(hlCam);
+      const depHeld = parseFloat(String(c.deposit_amount_inr || 0)) || 0;
+      const masterLandlord =
+        meta.master_landlord_name || row.occupant?.occupant_name || "Master Landlord";
+
+      headLeaseAreaSqft += areaSqft;
+      headLeaseRentPayable += hlRentRounded;
+      camPayable += hlCamRounded;
+
+      headLeaseItems.push({
+        id: c.id,
+        contract_code: c.contract_code,
+        property_id: row.property?.id || "",
+        property_name: row.property?.property_name || "Commercial Centre",
+        space_name: row.space?.space_name || "Entire Premises",
+        master_landlord: masterLandlord,
+        area_sqft: areaSqft,
+        monthly_rent_payable: hlRentRounded,
+        monthly_cam_payable: hlCamRounded,
+        security_deposit_held: depHeld,
+        start_date: c.start_date,
+        end_date: c.end_date,
+        lock_in_end: meta.lock_in_end_date || (c.lock_in_period_days ? `${Math.round(c.lock_in_period_days / 30)} mo lock-in` : "—"),
+        escalation_clause: meta.escalation_pct ? `${meta.escalation_pct}% p.a.` : "Fixed Term",
+        status: c.contract_status,
+      });
+
+      const rentPayableId = `pay-rent-${c.id}-${period}`;
+      const rentSettled = settlementByPayableId.get(rentPayableId);
+      payablesSchedule.push({
+        payable_id: rentPayableId,
+        period,
+        obligation: `Head-Lease Base Rent (${row.property?.property_name || c.contract_code})`,
+        payee: masterLandlord,
+        due_date: `${period}-05`,
+        amount: hlRentRounded,
+        status: rentSettled ? "paid" : "due",
+        payment_reference: rentSettled?.ref || null,
+        paid_date: rentSettled?.paidDate || null,
+      });
+
+      if (hlCamRounded > 0) {
+        const camPayableId = `pay-cam-${c.id}-${period}`;
+        const camSettled = settlementByPayableId.get(camPayableId);
+        payablesSchedule.push({
+          payable_id: camPayableId,
+          period,
+          obligation: `Head-Lease Landlord CAM (${row.property?.property_name || c.contract_code})`,
+          payee: masterLandlord,
+          due_date: `${period}-05`,
+          amount: hlCamRounded,
+          status: camSettled ? "paid" : "due",
+          payment_reference: camSettled?.ref || null,
+          paid_date: camSettled?.paidDate || null,
+        });
+      }
+    }
+
+    // 4. Real receivable sub-lease & member revenues
+    let seatAndBaseRevenue = 0;
+    let camRecoveryRevenue = 0;
+    let parkingAndUtilRevenue = 0;
+    let occupiedSeats = 0;
+    const memberPlansDetail: any[] = [];
+
+    for (const row of memberContractsRaw) {
+      const c = row.contract;
+      const areaSqft = parseFloat(row.space?.chargeable_area_sqft || "0") || 0;
+      const charges = chargesByContract.get(c.id) || [];
+
+      let cBaseRent = 0;
+      let cCam = 0;
+      let cOther = 0;
+      let cSeats = 0;
+      let cSeatRate = 0;
+
+      for (const ch of charges) {
+        const monthly = calcMonthlyFromCharge(ch, areaSqft);
+        const comp = (ch.component || "").toLowerCase();
+        const grp = (ch.invoice_group || "").toLowerCase();
+        const basis = (ch.calc_basis || "").toLowerCase();
+
+        if (comp === "base_rent" || grp === "rent") {
+          cBaseRent += monthly;
+          if (basis === "per_seat") {
+            cSeats += parseFloat(ch.quantity_basis || "0") || 0;
+            cSeatRate = parseFloat(ch.rate || "0") || 0;
+          }
+        } else if (comp === "cam" || grp === "cam") {
+          cCam += monthly;
+        } else {
+          cOther += monthly;
+        }
+      }
+
+      const monthlyAmt = Math.round(cBaseRent + cCam + cOther);
+      seatAndBaseRevenue += Math.round(cBaseRent);
+      camRecoveryRevenue += Math.round(cCam);
+      parkingAndUtilRevenue += Math.round(cOther);
+      occupiedSeats += cSeats;
+
+      memberPlansDetail.push({
+        contract_id: c.id,
+        contract_code: c.contract_code,
+        member_name: row.occupant?.occupant_name || "Commercial Tenant",
+        property_name: row.property?.property_name || "—",
+        space_name: row.space?.space_name || "—",
+        plan: c.billing_model === "seats" ? "Dedicated / Flex Seats" : c.billing_model === "fixed" ? "Fixed Suite" : "Leased Area",
+        billing_basis: c.billing_model === "seats" ? `Per Seat (${cSeats} desks)` : c.billing_model === "fixed" ? "Fixed Lump-Sum" : `${areaSqft.toLocaleString("en-IN")} sq ft`,
+        contracted_seats: cSeats > 0 ? cSeats : null,
+        occupied_seats: cSeats,
+        rate_per_seat: cSeatRate,
+        billable_seats: cSeats,
+        monthly_amount: monthlyAmt,
+      });
+    }
+
+    const totalMemberRevenue = seatAndBaseRevenue + camRecoveryRevenue + parkingAndUtilRevenue;
+    const totalPayables = headLeaseRentPayable + camPayable;
+    const centreContribution = totalMemberRevenue - totalPayables;
+    const contributionMarginPct =
+      totalMemberRevenue > 0
+        ? parseFloat(((centreContribution / totalMemberRevenue) * 100).toFixed(1))
+        : 0;
+    const effectiveSeatCap = Math.max(totalSeatCapacity, occupiedSeats);
+    const seatOccupancyPct =
+      effectiveSeatCap > 0
+        ? parseFloat(((occupiedSeats / effectiveSeatCap) * 100).toFixed(1))
+        : 0;
+    const revpad = effectiveSeatCap > 0 ? Math.round(totalMemberRevenue / effectiveSeatCap) : 0;
     const revPerOccupiedSeat = occupiedSeats > 0 ? Math.round(totalMemberRevenue / occupiedSeats) : 0;
-    const totalFixedCosts = headLeaseRentPayable + camPayable + centreOpex;
-    const breakEvenOccupancyPct = (revPerOccupiedSeat * seatCapacity) > 0
-      ? parseFloat(((totalFixedCosts / (revPerOccupiedSeat * seatCapacity)) * 100).toFixed(1))
-      : 0;
+    const breakEvenOccupancyPct =
+      revPerOccupiedSeat * effectiveSeatCap > 0
+        ? parseFloat(((totalPayables / (revPerOccupiedSeat * effectiveSeatCap)) * 100).toFixed(1))
+        : 0;
 
-    const monthlyPayablesSchedule = headLeasesList.map((hl, idx) => ({
-      payable_id: `pay-${hl.id || idx}`,
-      period: period,
-      obligation: "Base Rent Outflow (Master Landlord)",
-      payee: "Master Landlord",
-      due_date: "05-Oct-2026",
-      amount: headLeaseRentPayable,
-      status: "due",
-      payment_reference: null,
-      paid_date: null,
-    }));
-
-    const memberPlansDetail = [
-      {
-        member_name: "Brightpath Analytics Pvt Ltd",
-        plan: "Enterprise Cabin",
-        billing_basis: "Minimum commitment (80 seats)",
-        contracted_seats: 100,
-        min_seats: 80,
-        occupied_seats: 82,
-        rate_per_seat: 15000,
-        billable_seats: 82,
-        monthly_amount: 1230000,
-      },
-      {
-        member_name: "Nimbus Labs Pvt Ltd",
-        plan: "Premium Dedicated Seat",
-        billing_basis: "Contracted (60 seats)",
-        contracted_seats: 60,
-        min_seats: null,
-        occupied_seats: 55,
-        rate_per_seat: 11500,
-        billable_seats: 60,
-        monthly_amount: 690000,
-      },
-      {
-        member_name: "Hot Desk Pool (14 Members)",
-        plan: "Hot Desk Flex",
-        billing_basis: "Occupied Seats",
-        contracted_seats: null,
-        min_seats: null,
-        occupied_seats: 30,
-        rate_per_seat: 7500,
-        billable_seats: 30,
-        monthly_amount: 225000,
-      },
-      {
-        member_name: "Veritas Legal LLP",
-        plan: "Team Room (Hybrid)",
-        billing_basis: "Base ₹3,00,000 for 25 seats + 10 extra @ ₹12,000",
-        contracted_seats: 35,
-        min_seats: 25,
-        occupied_seats: 35,
-        rate_per_seat: 12000,
-        billable_seats: 35,
-        monthly_amount: 420000,
-      },
-      {
-        member_name: "Virtual Office Clients (30 Nos)",
-        plan: "Virtual Business Address",
-        billing_basis: "Contracted Fixed",
-        contracted_seats: 30,
-        min_seats: null,
-        occupied_seats: 0,
-        rate_per_seat: 2500,
-        billable_seats: 30,
-        monthly_amount: 75000,
-      },
-    ];
+    const primaryHl = headLeaseItems[0] || null;
+    const primaryProp = filteredProps[0] || scopedProps[0] || null;
+    const centreName =
+      primaryHl?.property_name || primaryProp?.property_name || "No Commercial Centre Selected";
+    const effectiveAreaForPsf = headLeaseAreaSqft > 0 ? headLeaseAreaSqft : totalPortfolioSqft;
 
     return NextResponse.json({
       success: true,
+      has_head_leases: headLeaseItems.length > 0,
+      properties: scopedProps.map((p) => ({
+        id: p.id,
+        name: p.property_name,
+        area_sqft: Number(p.total_leasable_area_sqft || 0),
+        property_type: p.property_type,
+      })),
+      head_leases: headLeaseItems,
       data: {
         centre: {
           name: centreName,
-          period: period,
-          seat_capacity: seatCapacity,
+          period,
+          seat_capacity: effectiveSeatCap,
           occupied_seats: occupiedSeats,
-          seat_occupancy_pct: seatOccupancyPct, // Formula F-16
-          head_lease_area_sqft: headLeaseAreaSqft,
-          rent_rate_psf: rentRatePsf,
-          cam_rate_psf: camRatePsf,
+          seat_occupancy_pct: seatOccupancyPct,
+          head_lease_area_sqft: effectiveAreaForPsf,
+          rent_rate_psf: effectiveAreaForPsf > 0 ? Math.round(headLeaseRentPayable / effectiveAreaForPsf) : 0,
+          cam_rate_psf: effectiveAreaForPsf > 0 ? Math.round(camPayable / effectiveAreaForPsf) : 0,
+        },
+        revenue_breakdown: {
+          base_rent_and_seats: seatAndBaseRevenue,
+          cam_recoveries: camRecoveryRevenue,
+          parking_and_utilities: parkingAndUtilRevenue,
         },
         kpis: {
           total_member_revenue: totalMemberRevenue,
           head_lease_rent: headLeaseRentPayable,
           cam_payable: camPayable,
-          centre_opex: centreOpex,
-          centre_contribution: centreContribution, // Formula F-23
+          centre_opex: 0,
+          centre_contribution: centreContribution,
           contribution_margin_pct: contributionMarginPct,
-          revpad_inr: revpad, // Formula F-20 / D-29
+          revpad_inr: revpad,
           rev_per_occupied_seat_inr: revPerOccupiedSeat,
-          break_even_occupancy_pct: breakEvenOccupancyPct, // Formula F-24
+          break_even_occupancy_pct: breakEvenOccupancyPct,
         },
-        head_lease_details: {
-          master_landlord: "DLF Cyber City Real Estate Ltd",
-          contract_code: "HL-DLF-SEC44-01",
-          lock_in_end: "31-Mar-2027",
-          lease_expiry: "31-Mar-2030",
-          security_deposit_held: 10260000, // 6 months rent
-          escalation_clause: "15% every 3 years (Next: Apr-2027)",
-        },
-        payables_schedule: monthlyPayablesSchedule,
+        head_lease_details: primaryHl
+          ? {
+              master_landlord: primaryHl.master_landlord,
+              contract_code: primaryHl.contract_code,
+              lock_in_end: primaryHl.lock_in_end,
+              lease_expiry: primaryHl.end_date,
+              security_deposit_held: primaryHl.security_deposit_held,
+              escalation_clause: primaryHl.escalation_clause,
+            }
+          : null,
+        payables_schedule: payablesSchedule,
         member_plans: memberPlansDetail,
       },
     });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to fetch head leases", message: err.message }, { status: 500 });
+    return NextResponse.json(
+      { error: "Failed to fetch head leases", message: err.message },
+      { status: 500 }
+    );
   }
 }
 
@@ -202,14 +456,232 @@ export async function POST(req: Request) {
     if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
+
+    if (body.action === "create_head_lease") {
+      const propertyId = String(body.property_id || "").trim();
+      const masterLandlord = String(body.master_landlord_name || "").trim();
+      const monthlyRent = Number(body.monthly_rent || 0);
+      const monthlyCam = Number(body.monthly_cam || 0);
+      const areaSqft = Number(body.area_sqft || 0);
+      const securityDeposit = Number(body.security_deposit || 0);
+      const startDate = String(body.start_date || "").trim();
+      const endDate = String(body.end_date || "").trim();
+      const escalationPct = Number(body.escalation_pct || 0);
+
+      if (!propertyId || !masterLandlord || monthlyRent <= 0 || !startDate || !endDate) {
+        return NextResponse.json(
+          { error: "Property, Master Landlord Name, Start/End dates, and positive Monthly Head-Lease Rent are required." },
+          { status: 422 }
+        );
+      }
+
+      const [propRow] = await db
+        .select()
+        .from(property)
+        .where(and(eq(property.id, propertyId), sql`${property.deleted_at} IS NULL`))
+        .limit(1);
+      if (!propRow) {
+        return NextResponse.json({ error: "Property not found" }, { status: 404 });
+      }
+      if (!auth.isSuperAdmin && !scope.canAccessPropertyRecord({ recordOrgId: propRow.org_id, propertyId: propRow.id })) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+
+      const orgId = propRow.org_id;
+      const clientAccountId = propRow.client_account_id;
+      await ensureTenantOrgRecord(orgId, clientAccountId, auth.userEmail);
+
+      // Find or create a building + space anchor for the head lease on this property
+      let [bldg] = await db
+        .select()
+        .from(building)
+        .where(and(eq(building.property_id, propRow.id), sql`${building.deleted_at} IS NULL`))
+        .limit(1);
+      if (!bldg) {
+        [bldg] = await db
+          .insert(building)
+          .values({
+            org_id: orgId,
+            client_account_id: clientAccountId,
+            property_id: propRow.id,
+            building_name: `${propRow.property_name} Main Building`,
+            building_code: `BLD-${propRow.property_code}-01`,
+            total_area_sqft: propRow.total_leasable_area_sqft,
+          })
+          .returning();
+      }
+      let [sp] = await db
+        .select()
+        .from(space)
+        .where(and(eq(space.building_id, bldg.id), sql`${space.deleted_at} IS NULL`))
+        .limit(1);
+      if (!sp) {
+        [sp] = await db
+          .insert(space)
+          .values({
+            org_id: orgId,
+            client_account_id: clientAccountId,
+            building_id: bldg.id,
+            space_name: `${propRow.property_name} Master Premises`,
+            space_code: `SP-${propRow.property_code}-HL`,
+            chargeable_area_sqft: String(areaSqft || propRow.total_leasable_area_sqft || 0),
+            space_type: "entire_building",
+            occupancy_status: "vacant",
+          })
+          .returning();
+      }
+
+      // Create/reuse hidden Master Landlord counterparty row (excluded from active Tenant Directory)
+      const hlCode = `LL-${crypto.createHash("sha1").update(orgId + "|" + masterLandlord.toLowerCase()).digest("hex").slice(0, 8).toUpperCase()}`;
+      let [llOcc] = await db
+        .select()
+        .from(occupant)
+        .where(and(eq(occupant.org_id, orgId), eq(occupant.occupant_code, hlCode)))
+        .limit(1);
+      if (!llOcc) {
+        [llOcc] = await db
+          .insert(occupant)
+          .values({
+            org_id: orgId,
+            client_account_id: clientAccountId,
+            occupant_code: hlCode,
+            occupant_name: masterLandlord,
+            occupant_type: "company",
+            occupant_status: "inactive",
+            source_row_id: JSON.stringify({ is_head_lease_landlord: true, property_id: propRow.id }),
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          })
+          .returning();
+      }
+
+      const hlContractCode = String(body.contract_code || "").trim() || `HL-${Date.now().toString().slice(-5)}`;
+      const hlMeta = {
+        master_landlord_name: masterLandlord,
+        head_lease_area_sqft: areaSqft || Number(propRow.total_leasable_area_sqft || 0),
+        base_rent_rate: monthlyRent,
+        escalation_pct: escalationPct,
+        escalation_frequency: "Annual",
+      };
+
+      const [hlContract] = await db
+        .insert(contract)
+        .values({
+          org_id: orgId,
+          client_account_id: clientAccountId,
+          space_id: sp.id,
+          occupant_id: llOcc.id,
+          contract_code: hlContractCode,
+          contract_type: "head_lease",
+          direction: "payable",
+          billing_model: "fixed",
+          contract_status: "active",
+          approval_status: "approved",
+          start_date: startDate,
+          end_date: endDate,
+          deposit_amount_inr: String(securityDeposit || 0),
+          deposit_status: securityDeposit > 0 ? "received" : "pending",
+          remarks: `Head-Lease Payable to Master Landlord: ${masterLandlord}`,
+          source_row_id: JSON.stringify(hlMeta),
+          created_by: auth.userId,
+          updated_by: auth.userId,
+          version: 1,
+        })
+        .returning();
+
+      const [rentCharge] = await db
+        .insert(contractCharge)
+        .values({
+          org_id: orgId,
+          client_account_id: clientAccountId,
+          contract_id: hlContract.id,
+          component: "base_rent",
+          calc_basis: "fixed",
+          rate: String(monthlyRent),
+          rate_period: "month",
+          quantity_basis: "1",
+          invoice_group: "rent",
+          start_date: startDate,
+          end_date: endDate,
+          created_by: auth.userId,
+          updated_by: auth.userId,
+        })
+        .returning();
+
+      if (escalationPct > 0) {
+        await db.insert(rentStep).values({
+          org_id: orgId,
+          client_account_id: clientAccountId,
+          contract_charge_id: rentCharge.id,
+          step_no: 1,
+          effective_date: startDate,
+          escalation_type: "percentage",
+          rate: String(monthlyRent),
+          escalation_value: String(escalationPct),
+          status: "applied",
+          created_by: auth.userId,
+          updated_by: auth.userId,
+        });
+      }
+
+      if (monthlyCam > 0) {
+        await db.insert(contractCharge).values({
+          org_id: orgId,
+          client_account_id: clientAccountId,
+          contract_id: hlContract.id,
+          component: "cam",
+          calc_basis: "fixed",
+          rate: String(monthlyCam),
+          rate_period: "month",
+          quantity_basis: "1",
+          invoice_group: "cam",
+          start_date: startDate,
+          end_date: endDate,
+          created_by: auth.userId,
+          updated_by: auth.userId,
+        });
+      }
+
+      return NextResponse.json({ success: true, data: hlContract }, { status: 201 });
+    }
+
+    // Mark payable obligation as settled and persist audit trail
     const { payable_id, payment_reference, paid_date } = body;
+    if (!payable_id) {
+      return NextResponse.json({ error: "payable_id or create_head_lease action is required" }, { status: 400 });
+    }
+    let actorId = auth.userId;
+    try {
+      const [uMatch] = await db.select({ id: users.id }).from(users).where(eq(users.id, auth.userId)).limit(1);
+      if (uMatch?.id) {
+        actorId = uMatch.id;
+      } else {
+        const [fallbackUser] = await db.select({ id: users.id }).from(users).limit(1);
+        if (fallbackUser?.id) actorId = fallbackUser.id;
+      }
+    } catch {}
+    await db.insert(auditLogs).values({
+      actorId,
+      traceId: `HEADLEASE-SETTLED-${payable_id}-${Date.now()}`,
+      module: "Head Leases Payable",
+      action: JSON.stringify({
+        payable_id,
+        payment_reference: payment_reference || "RTGS-CONFIRMED",
+        paid_date: paid_date || new Date().toISOString().split("T")[0],
+      }),
+      severity: "info",
+    });
 
     return NextResponse.json({
       success: true,
-      message: `Payable ${payable_id || ""} marked as settled with reference ${payment_reference || "RTGS-REF"}`,
+      message: `Payable ${payable_id} marked as settled with reference ${payment_reference || "RTGS-CONFIRMED"}`,
     });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to mark payable paid", message: err.message }, { status: 500 });
+    return NextResponse.json(
+      { error: "Failed to process head lease request", message: err.message },
+      { status: 500 }
+    );
   }
 }

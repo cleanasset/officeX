@@ -169,6 +169,8 @@ export async function GET(req: Request) {
       contractOrgFilter,
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} != 'terminated'`,
+      sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+      sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
     ];
     if (clientAccountId) contractConditions.push(eq(contract.client_account_id, clientAccountId));
     if (occupantId) contractConditions.push(eq(contract.occupant_id, occupantId));
@@ -284,6 +286,9 @@ export async function GET(req: Request) {
     const contractCamMap: Record<string, number> = {};
     const contractCamRateMap: Record<string, number> = {};
     const contractRateMap: Record<string, number> = {};
+    const contractSeatsMap: Record<string, number> = {};
+    const contractSeatRateMap: Record<string, number> = {};
+    const contractCalcBasisMap: Record<string, string> = {};
 
     for (const ch of allCharges) {
       if (ch.is_included) continue;
@@ -307,7 +312,13 @@ export async function GET(req: Request) {
 
       if (isRentComp) {
         contractBaseRentMap[ch.contract_id] = (contractBaseRentMap[ch.contract_id] || 0) + monthly;
-        if (basis === "per_area" || basis === "per_sqft" || (!ch.calc_basis && rate < 1000)) {
+        if (basis && !contractCalcBasisMap[ch.contract_id]) {
+          contractCalcBasisMap[ch.contract_id] = basis;
+        }
+        if (basis === "per_seat") {
+          contractSeatsMap[ch.contract_id] = (contractSeatsMap[ch.contract_id] || 0) + qty;
+          contractSeatRateMap[ch.contract_id] = rate;
+        } else if (basis === "per_area" || basis === "per_sqft" || (!ch.calc_basis && rate < 1000)) {
           contractRateMap[ch.contract_id] = rate;
         }
       } else if (isCamComp) {
@@ -438,8 +449,21 @@ export async function GET(req: Request) {
           return sum + (spObj?.space.chargeable_area_sqft ? parseFloat(spObj.space.chargeable_area_sqft) : 0);
         }, 0) || primaryArea;
 
+        const billingModelStr = String((c.contract as any)?.billing_model || "").toLowerCase();
+        const rentBasisStr = (contractCalcBasisMap[c.contract.id] || "").toLowerCase();
+        const isFixedOrSeatRent =
+          billingModelStr === "fixed" ||
+          billingModelStr === "seats" ||
+          rentBasisStr === "fixed" ||
+          rentBasisStr === "lump_sum" ||
+          rentBasisStr === "per_seat";
         const monthlyBase = contractBaseRentMap[c.contract.id] || parseFloat((c.contract as any)?.base_rent_rate || "0") || 0;
-        const currentRate = contractRateMap[c.contract.id] || (totalContractArea > 0 ? monthlyBase / totalContractArea : 0);
+        const currentRate =
+          contractRateMap[c.contract.id] !== undefined
+            ? contractRateMap[c.contract.id]
+            : !isFixedOrSeatRent && totalContractArea > 0
+              ? monthlyBase / totalContractArea
+              : 0;
 
         // Exact calendar days to expiry (timezone-safe IST/YYYY-MM-DD)
         const daysToExpiry = end ? (signedDiffDaysYmd(asOfDateStr, end) ?? 0) : 0;
@@ -532,6 +556,15 @@ export async function GET(req: Request) {
               : rawContractCam;
           }
           const grossMonthly = allocatedMonthlyBase + camMonthly;
+          let spMeta: any = {};
+          if (spData?.source_row_id && typeof spData.source_row_id === "string" && spData.source_row_id.startsWith("{")) {
+            try {
+              spMeta = JSON.parse(spData.source_row_id);
+            } catch {}
+          }
+          const leasedSeats = contractSeatsMap[c.contract.id] || 0;
+          const seatRateInr = contractSeatRateMap[c.contract.id] || 0;
+          const totalSpaceDesks = Number(spMeta.workstations_count || 0) || bldgData?.total_seats || 0;
 
           rows.push({
             type: "contract",
@@ -562,7 +595,9 @@ export async function GET(req: Request) {
             is_critical: (c.occupant as any)?.is_critical ?? false,
             area_sqft: areaSqft,
             carpet_area_sqft: carpetAreaSqft,
-            seats: bldgData?.total_seats || 0,
+            seats: leasedSeats || totalSpaceDesks || 0,
+            leased_seats: leasedSeats,
+            workstations_capacity: Number(spMeta.workstations_count || 0),
             billing_model: (c.contract as any)?.billing_model || "area",
             contract_type: (c.contract as any)?.contract_type || "lease_deed",
             start_date: c.contract.start_date,
@@ -586,7 +621,8 @@ export async function GET(req: Request) {
             // FINANCIAL FIELDS — ROLE MASKING APPLIED HERE (§3.3 & §7.3)
             is_financial_masked: isLeasing,
             gstin: isLeasing ? null : (c.occupant as any)?.gst_number || null,
-            current_rate_per_sqft: isLeasing ? null : Math.round(currentRate * 100) / 100,
+            current_rate_per_sqft: isLeasing ? null : currentRate > 0 ? Math.round(currentRate * 100) / 100 : null,
+            rate_per_seat: isLeasing ? null : seatRateInr || null,
             monthly_base_rent: isLeasing ? null : allocatedMonthlyBase,
             cam_monthly_inr: isLeasing ? null : camMonthly,
             gross_monthly_recurring_inr: isLeasing ? null : grossMonthly,

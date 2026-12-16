@@ -153,6 +153,8 @@ export async function GET(req: NextRequest) {
           rate: contract_charge.rate,
           component: contract_charge.component,
           calc_basis: contract_charge.calc_basis,
+          quantity_basis: contract_charge.quantity_basis,
+          rate_period: contract_charge.rate_period,
         })
         .from(contract_charge)
         .where(
@@ -164,12 +166,18 @@ export async function GET(req: NextRequest) {
       monthlyRent = charges
         .filter((c) => c.component === "base_rent" || c.component === "rent")
         .reduce((sum, c) => {
-          const r = Number(c.rate || 0);
-          return sum + (c.calc_basis === "per_area" && spArea > 0 ? r * spArea : r);
+          const rawR = Number(c.rate || 0);
+          const r = c.rate_period === "year" ? rawR / 12 : rawR;
+          const basis = String(c.calc_basis || "").toLowerCase();
+          const qtyBasis = Number(c.quantity_basis || 0);
+          if (basis === "fixed" || basis === "lump_sum") return sum + r;
+          if (basis === "per_seat" || basis === "per_slot") return sum + r * (qtyBasis > 0 ? qtyBasis : 1);
+          if (basis === "per_area" || basis === "per_sqft") return sum + r * (qtyBasis > 0 ? qtyBasis : spArea > 0 ? spArea : 1);
+          return sum + r;
         }, 0);
     }
 
-    const liveOwnerSub = await isOwnerSubscriptionActiveServer();
+    const liveOwnerSub = await isOwnerSubscriptionActiveServer(undefined, occ.org_id);
     const ownerSubscribed = Boolean(tokenOwnerSub || liveOwnerSub);
 
     const locationParts = [resolvedProp?.city, resolvedProp?.state].filter(Boolean);

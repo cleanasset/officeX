@@ -142,10 +142,15 @@ export async function GET(req: Request) {
       conditions.push(eq(invoice.occupant_id, occupantId));
     }
 
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (propertyId && propertyId !== "all") {
-      conditions.push(
-        or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))!
-      );
+      if (UUID_RE.test(propertyId)) {
+        conditions.push(
+          or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))!
+        );
+      } else {
+        conditions.push(ilike(property.property_name, propertyId));
+      }
     }
 
     if (contractId) {
@@ -255,7 +260,9 @@ export async function GET(req: Request) {
             ? eq(invoice.client_account_id, auth.clientAccountId)
             : undefined,
           propertyId && propertyId !== "all"
-            ? or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))
+            ? (UUID_RE.test(propertyId)
+                ? or(eq(invoice.property_id, propertyId), eq(building.property_id, propertyId))
+                : ilike(property.property_name, propertyId))
             : undefined
         )
       );

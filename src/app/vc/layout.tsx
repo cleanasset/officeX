@@ -190,10 +190,7 @@ export default function VisitorComplianceLayout({
         localStorage.getItem("officex_user_name") ||
         sessionStorage.getItem("officex_user_name") ||
         (fallbackEmail ? fallbackEmail.split("@")[0].replace(/[._-]/g, " ") : "Account");
-      const fallbackRole =
-        localStorage.getItem("officex_user_role") ||
-        sessionStorage.getItem("officex_user_role") ||
-        "Property Owner";
+      const fallbackRole = "Commercial Account";
       setUserProfile({ name: fallbackName, email: fallbackEmail, role: fallbackRole });
 
       fetch("/api/users/me", { headers: getClientAuthHeaders() })

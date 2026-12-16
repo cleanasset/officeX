@@ -18,7 +18,21 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
     const todayIst = getTodayYmdIst();
-    const period = searchParams.get("period") || todayIst.slice(0, 7); // e.g. "2026-10"
+    const rawPeriod = searchParams.get("period") || todayIst.slice(0, 7); // e.g. "2026-10" or "Dec-2026"
+    const normalizePeriodYm = (p: string): string => {
+      if (/^\d{4}-\d{2}/.test(p.trim())) return p.trim().slice(0, 7);
+      const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+      const tokens = p.toLowerCase().replace(/[^a-z0-9]/g, " ").trim().split(/\s+/);
+      let y = todayIst.slice(0, 4);
+      let m = todayIst.slice(5, 7);
+      for (const t of tokens) {
+        if (/^\d{4}$/.test(t)) y = t;
+        const idx = mNames.indexOf(t.slice(0, 3));
+        if (idx >= 0) m = String(idx + 1).padStart(2, "0");
+      }
+      return `${y}-${m}`;
+    };
+    const period = normalizePeriodYm(rawPeriod);
 
     // 1. Resolve real property details strictly scoped to auth.orgId
     let propertyName = "All Portfolio Properties";
@@ -46,9 +60,10 @@ export async function GET(req: Request) {
       } catch (e) {}
     }
 
-    // 2. Query real issued invoices (exclude draft/cancelled/void from realized revenue)
+    // 2. Query real issued invoices (exclude draft/cancelled/void and payable head-leases)
     const invoiceConditions = [
       sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+      sql`(${contract.id} IS NULL OR COALESCE(${contract.direction}::text, 'receivable') != 'payable')`,
     ];
     if (auth.orgId) {
       invoiceConditions.push(eq(invoice.org_id, auth.orgId));
@@ -82,6 +97,8 @@ export async function GET(req: Request) {
     let subtotalSum = 0;
 
     invoices.forEach((inv) => {
+      const invYm = String(inv.periodStart || inv.invoiceDate || "").slice(0, 7);
+      if (invYm && invYm !== period) return;
       const base = parseFloat(String(inv.baseRent || "0"));
       const cam = parseFloat(String(inv.camCharges || "0"));
       const util = parseFloat(String(inv.utilityCharges || "0"));
@@ -131,9 +148,11 @@ export async function GET(req: Request) {
         );
     } catch (e) {}
 
-    // Group real expenses by category
+    // Group real expenses for the selected period by category
     const categoryMap = new Map<string, number>();
     realExpenses.forEach((exp) => {
+      const expYm = exp.expenseDate ? String(exp.expenseDate).slice(0, 7) : "";
+      if (expYm && expYm !== period) return;
       const cat = exp.expenseCategory || exp.description || "General Operations";
       const amt = parseFloat(String(exp.totalAmount || exp.amount || "0"));
       categoryMap.set(cat, (categoryMap.get(cat) || 0) + amt);

@@ -30,7 +30,7 @@ import {
   Lock,
 } from "lucide-react";
 import AgreementEditorModal from "@/components/rent-roll/AgreementEditorModal";
-import { getClientAuthHeaders, isClientSuperAdminSync } from "@/lib/auth-storage";
+import { getClientAuthHeaders, isClientSuperAdminSync, isUserSubscribedSync } from "@/lib/auth-storage";
 import { copyAsyncTextToClipboard } from "@/lib/clipboard";
 
 interface ContractDetailDrawerProps {
@@ -594,27 +594,18 @@ export default function ContractDetailDrawer({
               <div className="mt-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-bold text-slate-700">Share Tenant Portal Access</span>
-                  {(() => {
-                    const email = (typeof window !== "undefined" ? localStorage.getItem("officex_user_email") || "" : "").toLowerCase().trim();
-                    const isAdmin = email === "admin@gmail.com" || email === "medistationlifecare@gmail.com" || (typeof window !== "undefined" && (localStorage.getItem("officex_admin") === "1" || localStorage.getItem("officex_user_role") === "super_admin"));
-                    const userSub = typeof window !== "undefined" ? localStorage.getItem(`officex_sub_${email}`) : null;
-                    const isSub = isAdmin || userSub === "active" || (typeof window !== "undefined" && localStorage.getItem("officex_subscription") === "active");
-                    return isSub ? (
-                      <span className="text-[10px] text-teal-800 font-semibold bg-teal-50 px-2 py-0.5 rounded border border-teal-200">1-Click Dispatch</span>
-                    ) : (
-                      <span className="text-[10px] text-amber-800 font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200 flex items-center gap-1">
-                        <Lock size={10} className="text-amber-700" />
-                        <span>Pro Locked</span>
-                      </span>
-                    );
-                  })()}
+                  {isClientSuperAdminSync() || isUserSubscribedSync() ? (
+                    <span className="text-[10px] text-teal-800 font-semibold bg-teal-50 px-2 py-0.5 rounded border border-teal-200">1-Click Dispatch</span>
+                  ) : (
+                    <span className="text-[10px] text-amber-800 font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200 flex items-center gap-1">
+                      <Lock size={10} className="text-amber-700" />
+                      <span>Pro Locked</span>
+                    </span>
+                  )}
                 </div>
 
                 {(() => {
-                  const email = (typeof window !== "undefined" ? localStorage.getItem("officex_user_email") || "" : "").toLowerCase().trim();
-                  const isAdmin = email === "admin@gmail.com" || email === "medistationlifecare@gmail.com" || (typeof window !== "undefined" && (localStorage.getItem("officex_admin") === "1" || localStorage.getItem("officex_user_role") === "super_admin"));
-                  const userSub = typeof window !== "undefined" ? localStorage.getItem(`officex_sub_${email}`) : null;
-                  const isSub = isAdmin || userSub === "active" || (typeof window !== "undefined" && localStorage.getItem("officex_subscription") === "active");
+                  const isSub = isClientSuperAdminSync() || isUserSubscribedSync();
 
                   if (!isSub) {
                     return (

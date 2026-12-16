@@ -46,6 +46,10 @@ export async function GET(
     }
 
     const { id } = await params;
+    const isValidUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id || "");
+    if (!isValidUuid) {
+      return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
     const url = new URL(req.url);
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -126,31 +130,13 @@ export async function GET(
       }
     }
 
-    // Subscription gate check (cookies/headers -> contract landlord org -> global user_subscriptions/kv -> caller org)
-    const subHeader = req.headers.get("x-subscription-status") || req.headers.get("x-owner-subscribed");
-    const cookieHeader = req.headers.get("cookie") || "";
-    const isSubCookie =
-      cookieHeader.includes("officex_owner_subscribed=true") ||
-      cookieHeader.includes("officex_subscription_status=active") ||
-      cookieHeader.includes("officex_subscription=active");
-
-    const isAdminRequest =
-      url.searchParams.get("admin") === "1" ||
-      Boolean(auth?.isSuperAdmin) ||
-      cookieHeader.includes("officex_role_key=super_admin") ||
-      cookieHeader.includes("officex_role_key=org_admin") ||
-      cookieHeader.includes("officex_user_role=super_admin") ||
-      cookieHeader.includes("officex_user_role=admin");
-
-    let isSubscribed: boolean =
-      isAdminRequest ||
-      subHeader === "active" ||
-      subHeader === "true" ||
-      isSubCookie ||
-      org?.subscription_status === "active";
+    // Subscription gate check: verify strictly via Super Admin session, landlord org status, or server subscription lookup
+    let isSubscribed: boolean = Boolean(
+      auth?.isSuperAdmin || org?.subscription_status === "active"
+    );
 
     if (!isSubscribed) {
-      isSubscribed = await isOwnerSubscriptionActiveServer(req);
+      isSubscribed = await isOwnerSubscriptionActiveServer(req, c.org_id);
     }
 
     if (!isSubscribed && auth?.orgId && auth.orgId !== c.org_id) {

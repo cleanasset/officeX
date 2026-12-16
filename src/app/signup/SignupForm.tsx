@@ -406,8 +406,6 @@ export default function SignupForm({ initialRole, initialIntent, initialModule, 
             sessionStorage.setItem("officex_user_email", email.trim().toLowerCase());
             localStorage.setItem("officex_session_active", "1");
             sessionStorage.setItem("officex_session_active", "1");
-            localStorage.setItem("officex_user_role", selectedRole);
-            sessionStorage.setItem("officex_user_role", selectedRole);
             localStorage.setItem("officex_kyc_stage", "K0_CONTACT_VERIFIED");
             sessionStorage.setItem("officex_kyc_stage", "K0_CONTACT_VERIFIED");
             document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
@@ -533,14 +531,12 @@ export default function SignupForm({ initialRole, initialIntent, initialModule, 
       if (typeof window !== "undefined") {
         sessionStorage.setItem("officex_session_active", "1");
         sessionStorage.setItem("officex_kyc_stage", "K0_CONTACT_VERIFIED");
-        sessionStorage.setItem("officex_user_role", selectedRole);
         sessionStorage.setItem("officex_user_email", email.trim().toLowerCase());
         sessionStorage.setItem("officex_user_mobile", cleanMobile);
         sessionStorage.setItem("officex_user_name", fullName.trim());
 
         localStorage.setItem("officex_session_active", "1");
         localStorage.setItem("officex_kyc_stage", "K0_CONTACT_VERIFIED");
-        localStorage.setItem("officex_user_role", selectedRole);
         localStorage.setItem("officex_user_email", email.trim().toLowerCase());
         localStorage.setItem("officex_user_mobile", cleanMobile);
         localStorage.setItem("officex_user_name", fullName.trim());
@@ -550,7 +546,6 @@ export default function SignupForm({ initialRole, initialIntent, initialModule, 
         localStorage.setItem("officex_onboarding_completed", "0");
         sessionStorage.setItem("officex_onboarding_completed", "0");
         document.cookie = "officex_onboarding_completed=0; path=/; max-age=86400; SameSite=Lax";
-        document.cookie = "officex_auth=1; path=/; max-age=86400; SameSite=Lax";
         document.cookie = "officex_session_active=1; path=/; max-age=86400; SameSite=Lax";
         document.cookie = `officex_user_email=${encodeURIComponent(email.trim().toLowerCase())}; path=/; max-age=86400; SameSite=Lax`;
       }
@@ -704,16 +699,6 @@ export default function SignupForm({ initialRole, initialIntent, initialModule, 
       createdAt: new Date().toISOString()
     };
 
-    const roleTitle = selectedRole === "owner" 
-      ? (isMarketplace ? "Commercial Property Owner & Lister" : "Property Owner & Asset Manager")
-      : selectedRole === "broker" 
-      ? "Broker / Channel Partner" 
-      : selectedRole === "vendor" 
-      ? "Facility / Service Vendor" 
-      : selectedRole === "pm" 
-      ? "Property / Facility Manager" 
-      : (isMarketplace ? "Space Seeker / Corporate Occupier" : "Tenant / Occupier");
-
     const workspaceUrl = isRentRoll 
       ? "/properties/rent-roll" 
       : selectedRole === "owner" 
@@ -732,7 +717,6 @@ export default function SignupForm({ initialRole, initialIntent, initialModule, 
       localStorage.setItem("officex_property_name", effectivePropName);
       localStorage.setItem("officex_property_city", effectiveCity);
       localStorage.setItem("officex_leasable_area", String(effectiveArea));
-      localStorage.setItem("officex_user_role", roleTitle);
       localStorage.setItem("officex_dashboard", workspaceUrl);
       localStorage.setItem("officex_onboarding_completed", "0");
       sessionStorage.setItem("officex_onboarding_completed", "0");
@@ -742,8 +726,7 @@ export default function SignupForm({ initialRole, initialIntent, initialModule, 
       localStorage.setItem("officex_active_leases", "[]");
       localStorage.removeItem("officex_property_name");
 
-      // Free workspace on signup - subscription is purchased separately for Rent Roll
-      document.cookie = `officex_user_role=${encodeURIComponent(roleTitle)}; path=/; max-age=86400; SameSite=Lax`;
+      // Authoritative role/admin cookies are issued HttpOnly by server auth endpoints (RR-23)
       document.cookie = `officex_dashboard=${encodeURIComponent(workspaceUrl)}; path=/; max-age=86400; SameSite=Lax`;
     }
 

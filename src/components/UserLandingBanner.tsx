@@ -33,8 +33,7 @@ export default function UserLandingBanner({
       const sessionActive =
         sessionStorage.getItem("officex_session_active") === "1" ||
         localStorage.getItem("officex_session_active") === "1" ||
-        document.cookie.includes("officex_session_active=1") ||
-        document.cookie.includes("officex_auth=1");
+        document.cookie.includes("officex_session_active=1");
       const name = localStorage.getItem("officex_user_name") || sessionStorage.getItem("officex_user_name") || "Member";
 
       setIsLoggedIn(!!email && sessionActive);

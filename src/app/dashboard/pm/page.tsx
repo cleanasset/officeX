@@ -414,8 +414,6 @@ export default function PropertyManagerDashboardPage() {
         sessionStorage.setItem("officex_user_name", mgrParam);
         localStorage.setItem("officex_subscription", "active");
         sessionStorage.setItem("officex_subscription", "active");
-        localStorage.setItem("officex_role_key", "property_manager");
-        localStorage.setItem("officex_user_role", "Property Manager / Centre Manager");
       }
       const savedScope =
         propParam ||

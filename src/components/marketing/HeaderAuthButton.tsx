@@ -57,11 +57,7 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
     setMounted(true);
     const checkAuth = (authUser?: any) => {
       if (typeof window !== "undefined") {
-        const hasAuthCookie =
-          document.cookie.includes("officex_session_active=1") ||
-          document.cookie.includes("officex_auth=1") ||
-          document.cookie.includes("officex_auth=true") ||
-          getAuthCookie("officex_auth") === "1";
+        const hasAuthCookie = document.cookie.includes("officex_session_active=1");
         const sessionActive =
           sessionStorage.getItem("officex_session_active") === "1" ||
           localStorage.getItem("officex_session_active") === "1";
@@ -114,23 +110,10 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
           if (data?.user?.roleKey) {
             setRoleKey(data.user.roleKey);
           }
-          if (data?.user?.currentRole) {
+          if (data?.user?.isAdmin) {
+            setUserRole("Super Administrator");
+          } else if (data?.user?.currentRole) {
             setUserRole(data.user.currentRole);
-            if (typeof window !== "undefined") {
-              if (!data.tenant_access?.is_tenant && localStorage.getItem("officex_role_key") === "tenant") {
-                const safeKey = data.user.roleKey || "owner";
-                localStorage.setItem("officex_role_key", safeKey);
-                sessionStorage.setItem("officex_role_key", safeKey);
-                document.cookie = `officex_role_key=${encodeURIComponent(safeKey)}; path=/; max-age=604800; SameSite=Lax`;
-              }
-              if (
-                !data.tenant_access?.is_tenant ||
-                data.tenant_access?.is_pure_tenant
-              ) {
-                localStorage.setItem("officex_user_role", data.user.currentRole);
-                sessionStorage.setItem("officex_user_role", data.user.currentRole);
-              }
-            }
           }
           if (data?.user?.fullName) {
             const dbName = data.user.fullName.trim();
@@ -195,14 +178,10 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
 
         const rawRole =
           authUser?.user_metadata?.role ||
-          sessionStorage.getItem("officex_user_role") ||
-          localStorage.getItem("officex_user_role") ||
           "Property Owner & Asset Manager";
 
         let role = "Property Owner & Asset Manager";
-        if (rawRole === "super_admin" || rawRole === "Super Administrator" || email === "admin@gmail.com" || email === "medistationlifecare@gmail.com") {
-          role = "Super Administrator";
-        } else if (rawRole === "tenant" || rawRole === "tenant_admin" || rawRole === "Tenant Occupant") {
+        if (rawRole === "tenant" || rawRole === "tenant_admin" || rawRole === "Tenant Occupant") {
           role = "Tenant Occupant";
         } else if (rawRole === "property_manager" || rawRole === "Property Manager") {
           role = "Property Manager";
@@ -304,7 +283,6 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
 
   const resolvedRoleKey = normalizeRoleKey(
     roleKey ||
-    (typeof window !== "undefined" ? localStorage.getItem("officex_role_key") : "") ||
     userRole
   );
   const managedNames = delegatedAccess?.properties?.map((p) => p.name).filter(Boolean) || [];
@@ -369,10 +347,6 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
       (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") : null);
     const targetUrl = occId ? `/portal?occupant_id=${encodeURIComponent(occId)}` : "/portal";
     if (typeof window !== "undefined") {
-      localStorage.setItem("officex_role_key", "tenant");
-      sessionStorage.setItem("officex_role_key", "tenant");
-      localStorage.setItem("officex_user_role", "Tenant Occupant");
-      document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
       if (occId) {
         localStorage.setItem("officex_tenant_occupant_id", occId);
         document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occId)}; path=/; max-age=604800; SameSite=Lax`;

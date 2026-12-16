@@ -165,9 +165,7 @@ export default function OwnerDashboardPage() {
       const uEmail = (localStorage.getItem("officex_user_email") || "").toLowerCase().trim();
       const isOwnerAdmin =
         uEmail === "admin@gmail.com" ||
-        uEmail === "medistationlifecare@gmail.com" ||
-        localStorage.getItem("officex_admin") === "1" ||
-        localStorage.getItem("officex_role") === "super_admin";
+        uEmail === "medistationlifecare@gmail.com";
 
       if (isOwnerAdmin) {
         setIsRentRollSubscribed(true);
@@ -631,7 +629,6 @@ export default function OwnerDashboardPage() {
   const handleOnboardingComplete = async (data: any) => {
     if (typeof window !== "undefined") {
       localStorage.setItem("officex_rentroll_onboarded", "true");
-      localStorage.setItem("officex_role_key", data.role);
       localStorage.setItem("officex_active_property", data.propertyName);
       if (data.spvName) localStorage.setItem("officex_property_spv", data.spvName);
       if (data.bankAccount) localStorage.setItem("officex_bank_account", data.bankAccount);

@@ -102,10 +102,6 @@ function OnboardingContent() {
           document.cookie = `officex_client_account_id=${resData.clientAccountId}; path=/; max-age=2592000; SameSite=Lax`;
         }
 
-        localStorage.setItem("officex_role_key", data.role);
-        sessionStorage.setItem("officex_role_key", data.role);
-        document.cookie = `officex_role_key=${encodeURIComponent(data.role)}; path=/; max-age=2592000; SameSite=Lax`;
-
         localStorage.setItem("officex_company_name", data.companyName);
         localStorage.setItem("officex_brand_name", data.brandName);
 

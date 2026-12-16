@@ -661,14 +661,33 @@ export function validatePanFormat(pan: string): { isValid: boolean; message?: st
   return { isValid: true };
 }
 
-export function validateCinFormat(cin: string): { isValid: boolean; message?: string } {
+export function validateCinFormat(
+  cin: string,
+  options?: { allowLlpin?: boolean; ownershipType?: string }
+): { isValid: boolean; message?: string } {
   if (!cin) return { isValid: true };
   const clean = cin.trim().toUpperCase();
+  const ownership = (options?.ownershipType || "").toLowerCase();
+  const isLlp = Boolean(options?.allowLlpin) || ownership === "llp";
+  const llpinRegex = /^[A-Z]{3}-?[0-9]{4}$/;
   const cinRegex = /^[UL][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}$/;
+
+  if (llpinRegex.test(clean)) {
+    if (ownership && ownership !== "llp" && ownership !== "partnership") {
+      return {
+        isValid: false,
+        message: `Invalid CIN format '${cin}'. An LLPIN (${clean}) is only permitted for LLP entities.`,
+      };
+    }
+    return { isValid: true };
+  }
+
   if (!cinRegex.test(clean)) {
     return {
       isValid: false,
-      message: `Invalid CIN format '${cin}'. Corporate Identity Number must follow: U/L + 5 digits + 2 letters + 4 digits + 3 letters + 6 digits (21 characters, e.g. U72200MH2020PTC123456).`,
+      message: isLlp
+        ? `Invalid LLPIN format '${cin}'. LLP Identification Number must be 7 alphanumeric characters (e.g. AAA-1234 or AAB1201).`
+        : `Invalid CIN format '${cin}'. Corporate Identity Number must follow: U/L + 5 digits + 2 letters + 4 digits + 3 letters + 6 digits (21 characters, e.g. U72200MH2020PTC123456), or 7-char LLPIN (e.g. AAA-1234) for LLPs.`,
     };
   }
   return { isValid: true };

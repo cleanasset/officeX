@@ -38,8 +38,9 @@ export async function GET(req: Request) {
       sql`${property.deleted_at} IS NULL`,
     ];
     if (propertyType) conditions.push(eq(property.property_type, propertyType as any));
-    if (!scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId) {
-      conditions.push(eq(property.client_account_id, auth.clientAccountId));
+    const clientAccountFilter = searchParams.get("client_account_id");
+    if (clientAccountFilter) {
+      conditions.push(eq(property.client_account_id, clientAccountFilter));
     }
     if (query) {
       conditions.push(
@@ -142,7 +143,7 @@ export async function GET(req: Request) {
           primary_contact_name: meta.contact_name || null,
           primary_contact_phone: meta.contact_phone || null,
           fitout_condition: meta.fitout_condition || "Warm Shell",
-          default_fitout_days: meta.default_fitout_days || "60",
+          default_fitout_days: meta.default_fitout_days ?? "",
           workstations_count: meta.workstations_count || null,
           cabins_count: meta.cabins_count || null,
           is_delegated: p.org_id !== auth.orgId,
@@ -346,9 +347,9 @@ export async function POST(req: Request) {
     }
 
     if (rawCin) {
-      const cinRes = validateCinFormat(rawCin);
+      const cinRes = validateCinFormat(rawCin, { ownershipType: body.ownership_type });
       if (!cinRes.isValid) {
-        return NextResponse.json({ error: cinRes.message || "Invalid CIN format." }, { status: 400 });
+        return NextResponse.json({ error: cinRes.message || "Invalid CIN / LLPIN format." }, { status: 400 });
       }
     }
 
@@ -435,7 +436,10 @@ export async function POST(req: Request) {
       meta.contact_name = body.primary_contact_name || body.contact_name || meta.contact_name || null;
       meta.contact_phone = body.primary_contact_phone || body.contact_phone || meta.contact_phone || null;
       meta.fitout_condition = body.fitout_condition || meta.fitout_condition || "Warm Shell";
-      meta.default_fitout_days = body.default_fitout_days || meta.default_fitout_days || "60";
+      meta.default_fitout_days =
+        body.default_fitout_days !== undefined
+          ? (body.default_fitout_days || "")
+          : (meta.default_fitout_days ?? "");
       if (body.workstations_count !== undefined) meta.workstations_count = body.workstations_count;
       if (body.cabins_count !== undefined) meta.cabins_count = body.cabins_count;
       meta = mergePropertyDelegationMeta(JSON.stringify(meta), {
@@ -526,7 +530,7 @@ export async function POST(req: Request) {
         contact_name: body.primary_contact_name || body.contact_name || null,
         contact_phone: body.primary_contact_phone || body.contact_phone || null,
         fitout_condition: body.fitout_condition || "Warm Shell",
-        default_fitout_days: body.default_fitout_days || "60",
+        default_fitout_days: body.default_fitout_days ? String(body.default_fitout_days) : "",
         workstations_count: body.workstations_count || null,
         cabins_count: body.cabins_count || null,
       }),
@@ -587,6 +591,8 @@ export async function POST(req: Request) {
     // Auto-provision building and space so Property/Space Registry and Rent Roll matrix are populated immediately
     // RR-21: Do NOT auto-provision phantom Tower 1 if property has multiple buildings (campus) or if towers/buildings are configured!
     const isCampusOrMulti = Boolean(
+      body.is_campus ||
+      body.isCampus ||
       body.has_multiple_buildings ||
       body.hasMultipleBuildings ||
       (Number(body.buildings_count) || 1) > 1 ||

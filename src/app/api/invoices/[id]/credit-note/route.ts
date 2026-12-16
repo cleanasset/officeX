@@ -46,8 +46,43 @@ export async function POST(
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
     }
 
+    if (["draft", "cancelled"].includes(String(origInvoice.status || "").toLowerCase())) {
+      return NextResponse.json(
+        { error: `Cannot issue a credit note against an invoice with status '${origInvoice.status}'.` },
+        { status: 400 }
+      );
+    }
+
     const currentBalance = parseFloat(origInvoice.balance_due || "0");
-    const creditNoteNumber = `CN-${origInvoice.invoice_number.replace(/^INV-/, "")}`;
+    const origGross = parseFloat(origInvoice.gross_total || "0");
+    if (origGross <= 0 || String(origInvoice.invoice_number || "").startsWith("CN-")) {
+      return NextResponse.json(
+        { error: "Cannot issue a credit note against another credit note or zero-value invoice." },
+        { status: 400 }
+      );
+    }
+    const maxCreditAllowed = currentBalance > 0 ? currentBalance : origGross;
+    if (creditAmount > maxCreditAllowed + 0.01) {
+      return NextResponse.json(
+        {
+          error: `Credit amount (₹${creditAmount.toLocaleString("en-IN")}) exceeds open balance / invoice value (₹${maxCreditAllowed.toLocaleString("en-IN")}).`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const baseCnPrefix = `CN-${origInvoice.invoice_number.replace(/^INV-/, "")}`;
+    const existingCns = await db
+      .select({ id: invoice.id, invoice_number: invoice.invoice_number })
+      .from(invoice)
+      .where(
+        and(
+          eq(invoice.org_id, auth.orgId),
+          sql`${invoice.invoice_number} LIKE ${baseCnPrefix + "%"}`
+        )
+      );
+    const creditNoteNumber =
+      existingCns.length === 0 ? baseCnPrefix : `${baseCnPrefix}-${existingCns.length + 1}`;
 
     // 2. Create Credit Note record (status = 'issued', negative amounts with proper taxable base vs GST split)
     const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
@@ -55,7 +90,6 @@ export async function POST(
     const roundedGrossCredit = Math.round(creditAmount * 100) / 100;
     const absTaxAmount = Math.round(((roundedGrossCredit * taxRate) / (100 + taxRate)) * 100) / 100;
     const absBaseCredit = Math.round((roundedGrossCredit - absTaxAmount) * 100) / 100;
-    const origGross = parseFloat(origInvoice.gross_total || "0");
     const origTds = parseFloat(origInvoice.tds_deducted || "0");
     const origSubtotal = parseFloat(origInvoice.subtotal || "0");
     const absTdsCredit = origGross > 0 && origTds > 0 && origSubtotal > 0

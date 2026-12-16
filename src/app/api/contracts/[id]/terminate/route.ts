@@ -129,17 +129,39 @@ export async function POST(
       .where(eq(contract.id, id))
       .returning();
 
-    // 2. Free demised space back to vacant status
-    if (existing.space_id) {
-      await db
-        .update(space)
-        .set({ occupancy_status: "vacant" })
-        .where(eq(space.id, existing.space_id));
+    // 2. Free demised space back to vacant ONLY when this is not a payable head-lease and no other active/future receivable leases share the space (UC4/UC5)
+    let spaceReleased = false;
+    if (existing.space_id && existing.direction !== "payable" && existing.contract_type !== "head_lease") {
+      const remainingActive = await db
+        .select({ id: contract.id })
+        .from(contract)
+        .where(
+          and(
+            eq(contract.space_id, existing.space_id),
+            sql`${contract.id} != ${id}`,
+            sql`${contract.deleted_at} IS NULL`,
+            sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+            sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
+            sql`${contract.contract_status} IN ('active', 'future', 'notice_served', 'holding_over')`
+          )
+        )
+        .limit(1);
+
+      if (remainingActive.length === 0) {
+        await db
+          .update(space)
+          .set({ occupancy_status: "vacant" })
+          .where(eq(space.id, existing.space_id));
+        spaceReleased = true;
+      }
     }
 
     return NextResponse.json({
       success: true,
-      message: `Contract ${existing.contract_code} terminated and demised space released back to 'vacant'.`,
+      space_released: spaceReleased,
+      message: spaceReleased
+        ? `Contract ${existing.contract_code} terminated and demised space released back to 'vacant'.`
+        : `Contract ${existing.contract_code} terminated; demised space remains occupied by active co-working/member lease(s).`,
       contract: updated,
     });
   } catch (error: any) {

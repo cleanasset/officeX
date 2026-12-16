@@ -107,11 +107,11 @@ export async function GET(
     }
     const enrichedProperty = propRecord ? {
       ...propRecord,
-      spv_name: propMeta.spv_name || `${propRecord.property_name} Operations SPV`,
-      pan: propMeta.pan || (propRecord as any).pan || "AAACP1234F",
-      gstin: propMeta.gstin || (propRecord as any).gstin || "24AAACP1234F1Z5",
-      cin: propMeta.cin || "U70109GJ2018PTC123456",
-      ownership_type: propMeta.ownership_type || "Direct Institutional SPV",
+      spv_name: propMeta.spv_name || propRecord.property_name,
+      pan: propMeta.pan || (propRecord as any).pan || "",
+      gstin: propMeta.gstin || (propRecord as any).gstin || "",
+      cin: propMeta.cin || "",
+      ownership_type: propMeta.ownership_type || "",
       contact_name: propMeta.contact_name || "",
       contact_phone: propMeta.contact_phone || "",
     } : null;
@@ -123,8 +123,8 @@ export async function GET(
     }
     const enrichedOccupant = existing.occupant ? {
       ...existing.occupant,
-      gst_number: existing.occupant.gst_number || occMeta.gst_number || occMeta.gstin || "27AAACP4455K1Z2",
-      pan_number: existing.occupant.pan_number || occMeta.pan_number || occMeta.pan || "AAACP4455K",
+      gst_number: existing.occupant.gst_number || occMeta.gst_number || occMeta.gstin || "",
+      pan_number: existing.occupant.pan_number || occMeta.pan_number || occMeta.pan || "",
     } : null;
 
     // 2. Fetch Line Items from canonical invoice_line table

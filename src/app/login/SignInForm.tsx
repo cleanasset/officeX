@@ -861,10 +861,13 @@ export default function SignInForm({
       sessionStorage.setItem("officex_session_active", "1");
       localStorage.setItem("officex_session_active", "1");
 
-      // Purge any legacy browser-readable role or admin keys (RR-23)
-      for (const staleKey of ["officex_user_role", "officex_role_key", "officex_role", "officex_admin"]) {
+      // Purge any legacy browser-readable auth, role, or admin keys (RR-23)
+      for (const staleKey of ["officex_auth", "officex_user_role", "officex_role_key", "officex_role", "officex_admin"]) {
         localStorage.removeItem(staleKey);
         sessionStorage.removeItem(staleKey);
+        if (document.cookie.includes(`${staleKey}=`)) {
+          clearAuthCookie(staleKey);
+        }
       }
 
       // Clear any stale delegated/cross-org override from previous sessions
@@ -912,13 +915,7 @@ export default function SignInForm({
       roleName.toLowerCase().includes("super_admin");
 
     if (isStrictSuperAdmin) {
-      if (typeof window !== "undefined") {
-        localStorage.setItem("officex_admin", "1");
-        localStorage.setItem("officex_role", "super_admin");
-        sessionStorage.setItem("officex_admin", "1");
-        document.cookie = "officex_admin=1; path=/; max-age=604800; SameSite=Lax";
-        document.cookie = "officex_role=super_admin; path=/; max-age=604800; SameSite=Lax";
-      }
+      // Server sets HttpOnly signed officex_session_token + officex_admin/officex_role (RR-23); do not store role/admin flags in JS storage or non-HttpOnly cookies.
       setStep("signed_in_success");
       setTimeout(() => {
         window.location.href = "/admin";
@@ -926,14 +923,16 @@ export default function SignInForm({
       return;
     }
 
-    // Standard commercial users (including Google sign-in): clear any leftover admin flags
+    // Standard commercial users (including Google sign-in): clear any legacy admin flags
     if (typeof window !== "undefined") {
       localStorage.removeItem("officex_admin");
       sessionStorage.removeItem("officex_admin");
       if (localStorage.getItem("officex_role") === "super_admin") {
         localStorage.removeItem("officex_role");
       }
-      document.cookie = "officex_admin=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT";
+      if (document.cookie.includes("officex_admin=")) {
+        clearAuthCookie("officex_admin");
+      }
     }
 
     // Authoritative Subscription & Quota Check BEFORE redirect

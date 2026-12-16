@@ -20,19 +20,9 @@ export function usePermission() {
 
     const syncFromClient = () => {
       const storedKey = normalizeRoleKey(
-        localStorage.getItem("officex_role_key") ||
-          sessionStorage.getItem("officex_role_key") ||
-          localStorage.getItem("officex_active_portal") ||
-          localStorage.getItem("officex_user_role") ||
-          sessionStorage.getItem("officex_user_role") ||
-          "owner"
+        localStorage.getItem("officex_active_portal") || "owner"
       );
-      const storedLabel =
-        localStorage.getItem("officex_user_role") ||
-        sessionStorage.getItem("officex_user_role") ||
-        "Owner / Client Principal";
       setRoleKey(storedKey);
-      setRoleLabel(storedLabel);
     };
 
     syncFromClient();
@@ -48,11 +38,13 @@ export function usePermission() {
         const user = data?.user;
         if (!user) return;
 
+        // Purge any legacy JS-stored role/admin keys (RR-23)
+        for (const k of ["officex_auth", "officex_admin", "officex_role", "officex_role_key", "officex_user_role"]) {
+          localStorage.removeItem(k);
+          sessionStorage.removeItem(k);
+        }
+
         if (user.isAdmin) {
-          localStorage.setItem("officex_role_key", "super_admin");
-          sessionStorage.setItem("officex_role_key", "super_admin");
-          localStorage.setItem("officex_user_role", "Super Admin");
-          sessionStorage.setItem("officex_user_role", "Super Admin");
           if (!cancelled) {
             setRoleKey("super_admin");
             setRoleLabel("Super Admin");
@@ -65,17 +57,8 @@ export function usePermission() {
 
         const serverRk = normalizeRoleKey(rawServerRole);
         const serverLabel = user.currentRole || "Owner / Client Principal";
-        const needsSync =
-          localStorage.getItem("officex_role_key") !== serverRk ||
-          localStorage.getItem("officex_active_portal") !== serverRk;
-
-        localStorage.setItem("officex_role_key", serverRk);
-        sessionStorage.setItem("officex_role_key", serverRk);
+        const needsSync = localStorage.getItem("officex_active_portal") !== serverRk;
         localStorage.setItem("officex_active_portal", serverRk);
-        localStorage.setItem("officex_user_role", serverLabel);
-        sessionStorage.setItem("officex_user_role", serverLabel);
-        localStorage.removeItem("officex_admin");
-        sessionStorage.removeItem("officex_admin");
 
         if (!cancelled) {
           setRoleKey(serverRk);
@@ -85,7 +68,7 @@ export function usePermission() {
           window.dispatchEvent(new Event("officex-role-change"));
         }
       } catch {
-        // Non-fatal offline or unauthenticated fetch; keep client storage state
+        // Non-fatal offline or unauthenticated fetch
       }
     };
 

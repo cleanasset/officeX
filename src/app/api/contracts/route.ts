@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 import { db } from "@/db";
 import {
   contract,
@@ -120,6 +121,8 @@ export async function POST(req: Request) {
             and(
               eq(contract.space_id, spc.spaceId),
               sql`${contract.contract_status} IN ('active', 'draft', 'future', 'notice_served', 'holding_over')`,
+              sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+              sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
               sql`${contract.deleted_at} IS NULL`
             )
           );
@@ -151,6 +154,8 @@ export async function POST(req: Request) {
               and(
                 eq(contract.space_id, spc.spaceId),
                 sql`${contract.deleted_at} IS NULL`,
+                sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+                sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
                 sql`${contract.contract_status} IN ('active', 'draft', 'future', 'notice_served', 'holding_over')`
               )
             );
@@ -264,10 +269,55 @@ export async function POST(req: Request) {
       );
     }
 
-    const finalOccupantId = body.occupant_id;
+    const isHeadLeasePayable =
+      String(body.contract_type || "").toLowerCase() === "head_lease" ||
+      String(body.direction || "").toLowerCase() === "payable";
+    const masterLandlordName = String(body.master_landlord_name || "").trim();
+
+    let finalOccupantId = body.occupant_id;
+    if (!finalOccupantId && isHeadLeasePayable && masterLandlordName) {
+      const targetOrgForLl = body.org_id || orgId;
+      const hlOccCode = `LL-${crypto
+        .createHash("sha1")
+        .update(`${targetOrgForLl}|${masterLandlordName.toLowerCase()}`)
+        .digest("hex")
+        .slice(0, 8)
+        .toUpperCase()}`;
+      const [existingLl] = await db
+        .select({ id: occupant.id })
+        .from(occupant)
+        .where(and(eq(occupant.org_id, targetOrgForLl), eq(occupant.occupant_code, hlOccCode)))
+        .limit(1);
+      if (existingLl) {
+        finalOccupantId = existingLl.id;
+      } else {
+        const [newLl] = await db
+          .insert(occupant)
+          .values({
+            org_id: targetOrgForLl,
+            client_account_id: clientAccountId,
+            occupant_code: hlOccCode,
+            occupant_name: masterLandlordName,
+            occupant_type: "company",
+            occupant_status: "inactive",
+            source_row_id: JSON.stringify({
+              is_head_lease_landlord: true,
+              property_id: body.property_id || null,
+            }),
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          })
+          .returning({ id: occupant.id });
+        finalOccupantId = newLl.id;
+      }
+    }
     if (!finalOccupantId) {
       return NextResponse.json(
-        { error: "Validation failed: A valid tenant occupant must be selected for this lease contract." },
+        {
+          error: isHeadLeasePayable
+            ? "Validation failed: Please enter the Master Landlord / Lessor name for this head lease."
+            : "Validation failed: A valid tenant occupant must be selected for this lease contract.",
+        },
         { status: 422 }
       );
     }
@@ -431,8 +481,80 @@ export async function POST(req: Request) {
       }
     }
 
-    // 4. Overlap check on space (RR-CONT-24)
-    if (payload.space_id) {
+    // 4. Overlap & Seat Capacity Check on Space (RR-CONT-24, RR-33, RR-38)
+    // Master Head-Leases (direction=payable) sit above member sub-leases and never block sub-leasing
+    let spaceWorkstationsCap = 0;
+    let existingAllocatedSeatsOnSpace = 0;
+    let requestedSeatsCount = 0;
+
+    if (payload.space_id && !isHeadLeasePayable) {
+      const [targetSpaceRow] = await db
+        .select({
+          id: space.id,
+          space_name: space.space_name,
+          space_type: space.space_type,
+          source_row_id: space.source_row_id,
+        })
+        .from(space)
+        .where(eq(space.id, payload.space_id))
+        .limit(1);
+
+      if (targetSpaceRow?.source_row_id && targetSpaceRow.source_row_id.startsWith("{")) {
+        try {
+          const spMeta = JSON.parse(targetSpaceRow.source_row_id);
+          spaceWorkstationsCap = Number(spMeta.workstations_count || spMeta.total_seats || 0) || 0;
+        } catch {}
+      }
+
+      const requestedSeatCharge = Array.isArray(body.charges)
+        ? body.charges.find(
+            (ch: any) =>
+              String(ch.calc_basis || "").toLowerCase() === "per_seat" ||
+              ch.component === "base_rent"
+          )
+        : null;
+      requestedSeatsCount =
+        normalizedBillingModel === "seats"
+          ? Number(
+              requestedSeatCharge?.quantity_basis ||
+                body.seat_count ||
+                body.seats ||
+                body.allocated_seats ||
+                0
+            ) || 0
+          : 0;
+
+      if (normalizedBillingModel === "seats") {
+        if (requestedSeatsCount <= 0) {
+          return NextResponse.json(
+            {
+              error: "Validation failed",
+              details: [
+                {
+                  field: "seat_count",
+                  message: "Seat-based lease requires a positive seat allocation (> 0).",
+                },
+              ],
+            },
+            { status: 422 }
+          );
+        }
+        if (spaceWorkstationsCap > 0 && requestedSeatsCount > spaceWorkstationsCap) {
+          return NextResponse.json(
+            {
+              error: `Seat capacity exceeded: Requested ${requestedSeatsCount} seats exceeds workstation capacity of ${spaceWorkstationsCap} desks on '${targetSpaceRow?.space_name || "Space"}'.`,
+              details: [
+                {
+                  field: "seat_count",
+                  message: `Seat allocation (${requestedSeatsCount}) cannot exceed max workstation capacity (${spaceWorkstationsCap}).`,
+                },
+              ],
+            },
+            { status: 422 }
+          );
+        }
+      }
+
       const existingContracts = await db
         .select({
           id: contract.id,
@@ -440,6 +562,7 @@ export async function POST(req: Request) {
           start_date: contract.start_date,
           end_date: contract.end_date,
           contract_status: contract.contract_status,
+          billing_model: contract.billing_model,
         })
         .from(contract)
         .where(
@@ -447,20 +570,86 @@ export async function POST(req: Request) {
             eq(contract.org_id, orgId),
             eq(contract.space_id, payload.space_id),
             sql`${contract.deleted_at} IS NULL`,
+            sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+            sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
             ne(contract.contract_status, "terminated")
           )
         );
 
-      const overlapCheck = validateSpaceOverlap(existingContracts, {
-        start_date: payload.start_date,
-        end_date: payload.end_date,
+      const newStartDate = new Date(payload.start_date);
+      const newEndDate = new Date(payload.end_date);
+      const overlappingContracts = existingContracts.filter((ex) => {
+        if (["terminated", "expired"].includes(ex.contract_status)) return false;
+        const exStart = new Date(ex.start_date);
+        const exEnd = new Date(ex.end_date);
+        return newStartDate <= exEnd && exStart <= newEndDate;
       });
 
-      if (!overlapCheck.isValid) {
-        return NextResponse.json(
-          { error: "Space conflict", details: overlapCheck.errors },
-          { status: 409 }
-        );
+      const allExistingAreSeats =
+        overlappingContracts.length > 0 &&
+        overlappingContracts.every((ex) => String(ex.billing_model || "").toLowerCase() === "seats");
+
+      if (normalizedBillingModel === "seats" && (overlappingContracts.length === 0 || allExistingAreSeats)) {
+        if (overlappingContracts.length > 0) {
+          if (spaceWorkstationsCap <= 0) {
+            const overlapCheck = validateSpaceOverlap(existingContracts, {
+              start_date: payload.start_date,
+              end_date: payload.end_date,
+            });
+            return NextResponse.json(
+              { error: "Space conflict", details: overlapCheck.errors },
+              { status: 409 }
+            );
+          }
+
+          const overlapIds = overlappingContracts.map((ex) => ex.id);
+          const existingSeatCharges = await db
+            .select({
+              contract_id: contractCharge.contract_id,
+              quantity_basis: contractCharge.quantity_basis,
+              calc_basis: contractCharge.calc_basis,
+            })
+            .from(contractCharge)
+            .where(
+              and(
+                inArray(contractCharge.contract_id, overlapIds),
+                eq(contractCharge.calc_basis, "per_seat"),
+                sql`${contractCharge.deleted_at} IS NULL`
+              )
+            );
+
+          for (const sc of existingSeatCharges) {
+            existingAllocatedSeatsOnSpace += Number(sc.quantity_basis || 0) || 0;
+          }
+
+          if (existingAllocatedSeatsOnSpace + requestedSeatsCount > spaceWorkstationsCap) {
+            const availableSeats = Math.max(0, spaceWorkstationsCap - existingAllocatedSeatsOnSpace);
+            return NextResponse.json(
+              {
+                error: `Desk capacity exceeded on '${targetSpaceRow?.space_name || "Desk Zone"}': Requesting ${requestedSeatsCount} seats, ${existingAllocatedSeatsOnSpace} already allocated (${availableSeats} of ${spaceWorkstationsCap} available).`,
+                details: [
+                  {
+                    field: "seat_count",
+                    message: `Requested ${requestedSeatsCount} seats exceeds ${availableSeats} available desks out of ${spaceWorkstationsCap}.`,
+                  },
+                ],
+              },
+              { status: 422 }
+            );
+          }
+        }
+      } else {
+        const overlapCheck = validateSpaceOverlap(existingContracts, {
+          start_date: payload.start_date,
+          end_date: payload.end_date,
+        });
+
+        if (!overlapCheck.isValid) {
+          return NextResponse.json(
+            { error: "Space conflict", details: overlapCheck.errors },
+            { status: 409 }
+          );
+        }
       }
     }
 
@@ -508,6 +697,9 @@ export async function POST(req: Request) {
       escalation_frequency: body.escalation_frequency || "Annual",
       lock_in_months: body.lock_in_months ?? null,
       lock_in_end_date: body.lock_in_end_date || null,
+      master_landlord_name: masterLandlordName || null,
+      head_lease_area_sqft: isHeadLeasePayable ? Number(body.area_sqft || body.head_lease_area_sqft || 0) || null : null,
+      base_rent_rate: body.base_rent_rate !== undefined ? Number(body.base_rent_rate) || 0 : undefined,
     };
 
     // Build statutory metadata remarks if provided
@@ -582,7 +774,14 @@ export async function POST(req: Request) {
       }
 
       const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
-      if (payload.start_date <= todayStr) {
+      const totalSeatsAllocatedAfterThis = existingAllocatedSeatsOnSpace + requestedSeatsCount;
+      const shouldKeepSharedDeskAvailable =
+        normalizedBillingModel === "seats" &&
+        spId === payload.space_id &&
+        spaceWorkstationsCap > 0 &&
+        totalSeatsAllocatedAfterThis < spaceWorkstationsCap;
+
+      if (!isHeadLeasePayable && payload.start_date <= todayStr && !shouldKeepSharedDeskAvailable) {
         await db
           .update(space)
           .set({ occupancy_status: "occupied" })
@@ -626,13 +825,21 @@ export async function POST(req: Request) {
           .returning();
 
         let stepNo = 1;
-        if (Array.isArray(ch.rent_steps) && ch.rent_steps.length > 0) {
-          for (const st of ch.rent_steps) {
+        const chargeSteps =
+          Array.isArray(ch.rent_steps) && ch.rent_steps.length > 0
+            ? ch.rent_steps
+            : (ch.component === "base_rent" || ch.invoice_group === "rent") &&
+                Array.isArray(body.rent_steps) &&
+                body.rent_steps.length > 0
+              ? body.rent_steps
+              : null;
+        if (chargeSteps) {
+          for (const st of chargeSteps) {
             await db.insert(rentStep).values({
               org_id: orgId,
               client_account_id: clientAccountId,
               contract_charge_id: insertedCharge.id,
-              step_no: stepNo++,
+              step_no: st.step_no || stepNo++,
               effective_date: st.effective_date,
               escalation_type: st.escalation_type || "percentage",
               rate: String(st.rate),
@@ -645,10 +852,10 @@ export async function POST(req: Request) {
           }
         } else if (
           (ch.component === "base_rent" || ch.invoice_group === "rent") &&
-          (Number(body.escalation_value || payload.escalation_value || 0) > 0 || body.has_escalation)
+          (Number(body.escalation_value || payload.escalation_value || body.escalation_pct || 0) > 0 || body.has_escalation)
         ) {
           // RR-01: Auto-generate full rentStep schedule across the entire lease term
-          const escPct = Number(body.escalation_value || payload.escalation_value || 5);
+          const escPct = Number(body.escalation_value || payload.escalation_value || body.escalation_pct || 5);
           const initialRate = parseFloat(ch.rate || "0");
           const cycleMonths =
             body.escalation_frequency === "Quarterly" ? 3 :
@@ -732,7 +939,7 @@ export async function POST(req: Request) {
         .returning();
 
       // If escalation specified, provision full rentStep schedule for Escalation Calendar & Billing engines
-      const escPct = Number(body.escalation_value || payload.escalation_value || 0);
+      const escPct = Number(body.escalation_value || payload.escalation_value || body.escalation_pct || 0);
       if (escPct > 0) {
         let stepNo = 1;
         const cycleMonths =

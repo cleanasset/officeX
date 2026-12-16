@@ -91,7 +91,7 @@ export async function POST(req: NextRequest) {
       }
 
       occRecord = occ;
-      const liveSub = await isOwnerSubscriptionActiveServer(req);
+      const liveSub = await isOwnerSubscriptionActiveServer(req, occ.org_id);
       ownerSubscribed = Boolean(parsed.ownerSubscribed || liveSub);
       if (!ownerSubscribed) {
         return NextResponse.json(

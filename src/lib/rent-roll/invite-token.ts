@@ -1,5 +1,10 @@
 import crypto from "node:crypto";
 import { supabase } from "@/lib/supabase";
+import { db } from "@/db";
+import { organization } from "@/db/rent-roll-schema";
+import { extractVerifiedSession } from "@/lib/auth-server";
+import { getDeterministicOrgId } from "@/lib/rent-roll/ensure-org";
+import { eq } from "drizzle-orm";
 
 const TOKEN_VERSION = 0x01;
 const FLAG_OWNER_SUBSCRIBED = 0x01;
@@ -170,41 +175,78 @@ export function parseDelegationInviteToken(token: string): DelegationInvitePaylo
 }
 
 /**
- * Checks whether the property owner subscription is active from request headers/cookies or Supabase.
+ * Checks whether the property owner subscription is strictly active via signed session,
+ * target organization DB status, or scoped user_subscriptions records.
+ * Never trusts spoofable headers (`x-subscription-plan`) or unsigned admin/sub cookies.
  */
-export async function isOwnerSubscriptionActiveServer(req?: Request): Promise<boolean> {
+export async function isOwnerSubscriptionActiveServer(req?: Request, targetOrgId?: string): Promise<boolean> {
+  let verifiedEmail: string | null = null;
+  let verifiedOrgId: string | null = targetOrgId || null;
+
   if (req) {
-    const cookieHeader = req.headers.get("cookie") || "";
-    const hasSubCookie =
-      cookieHeader.includes("officex_subscription=active") ||
-      cookieHeader.includes("officex_owner_subscribed=true") ||
-      cookieHeader.includes("officex_rentroll_subscribed=true") ||
-      cookieHeader.includes("officex_admin=1");
-    const planHeader = req.headers.get("x-subscription-plan") || "";
-    if (hasSubCookie || planHeader) return true;
+    const verified = extractVerifiedSession(req);
+    if (verified?.isSuperAdmin) return true;
+    if (verified?.email) {
+      verifiedEmail = verified.email.trim().toLowerCase();
+      if (!verifiedOrgId) {
+        verifiedOrgId = getDeterministicOrgId(verifiedEmail);
+      }
+    }
+  }
+
+  if (verifiedOrgId) {
+    try {
+      const [orgRow] = await db
+        .select({ status: organization.subscription_status })
+        .from(organization)
+        .where(eq(organization.id, verifiedOrgId))
+        .limit(1);
+      if (orgRow?.status === "active") return true;
+    } catch {}
   }
 
   try {
     const nowIso = new Date().toISOString();
-    const { data: subData } = await supabase
-      .from("user_subscriptions")
-      .select("id, status, ends_at")
-      .eq("status", "active")
-      .gt("ends_at", nowIso)
-      .limit(1);
+    if (verifiedEmail) {
+      const { data: subData } = await supabase
+        .from("user_subscriptions")
+        .select("id, status, ends_at, user_email")
+        .eq("status", "active")
+        .eq("user_email", verifiedEmail)
+        .gt("ends_at", nowIso)
+        .limit(1);
 
-    if (subData && subData.length > 0) {
-      return true;
+      if (subData && subData.length > 0) {
+        return true;
+      }
+
+      const { data: kvData } = await supabase
+        .from("system_kv_store")
+        .select("data")
+        .eq("key", "officex_user_subscriptions")
+        .maybeSingle();
+
+      const subsMap = (kvData?.data as Record<string, any>) || {};
+      const entry = subsMap[verifiedEmail];
+      if (entry?.status === "active") return true;
     }
 
-    const { data: kvData } = await supabase
-      .from("system_kv_store")
-      .select("data")
-      .eq("key", "officex_user_subscriptions")
-      .maybeSingle();
+    if (verifiedOrgId) {
+      const { data: kvData } = await supabase
+        .from("system_kv_store")
+        .select("data")
+        .eq("key", "officex_user_subscriptions")
+        .maybeSingle();
 
-    const subsMap = (kvData?.data as Record<string, any>) || {};
-    return Object.values(subsMap).some((s: any) => s?.status === "active");
+      const subsMap = (kvData?.data as Record<string, any>) || {};
+      const orgMatched = Object.entries(subsMap).some(([emailKey, subVal]: [string, any]) => {
+        if (subVal?.status !== "active") return false;
+        if (subVal?.org_id === verifiedOrgId || subVal?.orgId === verifiedOrgId) return true;
+        return emailKey.includes("@") && getDeterministicOrgId(emailKey) === verifiedOrgId;
+      });
+      if (orgMatched) return true;
+    }
+    return false;
   } catch {
     return false;
   }

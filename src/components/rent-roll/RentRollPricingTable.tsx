@@ -58,6 +58,7 @@ export default function RentRollPricingTable({
   const [userEmail, setUserEmail] = useState("");
   const [userName, setUserName] = useState("");
   const [userRole, setUserRole] = useState("owner");
+  const [serverRoleKey, setServerRoleKey] = useState("");
   const [isAuthLoaded, setIsAuthLoaded] = useState(false);
   const [subStatus, setSubStatus] = useState<any>(null);
   const [checkingSub, setCheckingSub] = useState(true);
@@ -76,11 +77,6 @@ export default function RentRollPricingTable({
           sessionStorage.getItem("officex_user_name") ||
           getCookie("officex_user_name") ||
           "";
-        const storedRole =
-          localStorage.getItem("officex_user_role") ||
-          sessionStorage.getItem("officex_user_role") ||
-          getCookie("officex_user_role") ||
-          "owner";
 
         try {
           const { data: { session } } = await supabase.auth.getSession();
@@ -95,6 +91,15 @@ export default function RentRollPricingTable({
           // Non-blocking
         }
 
+        try {
+          const meRes = await fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" });
+          if (meRes.ok) {
+            const meData = await meRes.json();
+            if (meData?.user?.roleKey) setServerRoleKey(meData.user.roleKey);
+            if (meData?.user?.currentRole) setUserRole(meData.user.currentRole);
+          }
+        } catch {}
+
         // Never prefill generic or dummy values
         if (!storedName || storedName.toLowerCase().includes("commercial account") || storedName.toLowerCase().includes("subscriber")) {
           storedName = "";
@@ -107,7 +112,6 @@ export default function RentRollPricingTable({
 
         setUserEmail(storedEmail);
         setUserName(storedName);
-        if (storedRole) setUserRole(storedRole);
         setIsAuthLoaded(true);
 
         if (storedEmail) {
@@ -502,9 +506,7 @@ export default function RentRollPricingTable({
       return;
     }
 
-    const userRoleKey = typeof window !== "undefined"
-      ? (localStorage.getItem("officex_role_key") || sessionStorage.getItem("officex_role_key") || "")
-      : "";
+    const userRoleKey = serverRoleKey;
     const roleDashboards: Record<string, string> = {
       owner: "/dashboard/owner",
       property_manager: "/dashboard/pm",

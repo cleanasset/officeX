@@ -34,6 +34,8 @@ export async function GET(req: Request) {
         ? sql`1=1`
         : inArray(contract.org_id, scope.authorizedOrgIds),
       sql`${contract.deleted_at} IS NULL`,
+      sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+      sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
       sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
     ];
 
@@ -77,17 +79,17 @@ export async function GET(req: Request) {
       const chargeRows = await db
         .select()
         .from(contract_charge)
-        .where(inArray(contract_charge.contract_id, contractIds));
+        .where(and(inArray(contract_charge.contract_id, contractIds), sql`${contract_charge.deleted_at} IS NULL`));
       for (const ch of chargeRows) {
         if (ch.is_included) continue;
-        const rate = parseFloat(String(ch.rate || "0"));
-        const qty = parseFloat(String(ch.quantity_basis || "1"));
+        const rawRate = parseFloat(String(ch.rate || "0"));
+        const rate = ch.rate_period === "year" ? rawRate / 12 : rawRate;
+        const qty = parseFloat(String(ch.quantity_basis || "1")) || 1;
+        const basis = String(ch.calc_basis || "").toLowerCase();
         const amt =
-          ch.calc_basis === "fixed"
+          basis === "fixed" || basis === "lump_sum"
             ? rate
-            : ch.calc_basis === "per_area"
-            ? rate * qty
-            : ch.calc_basis === "per_seat"
+            : basis === "per_area" || basis === "per_sqft" || basis === "per_seat" || basis === "per_slot"
             ? rate * qty
             : rate;
         chargesByContract.set(ch.contract_id, (chargesByContract.get(ch.contract_id) || 0) + amt);

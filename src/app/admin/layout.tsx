@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import MobileBottomNav from "@/components/MobileBottomNav";
-import { getClientUserEmail, getAuthCookie } from "@/lib/auth-storage";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 function PortalLayoutContent({
   children,
@@ -19,31 +19,40 @@ function PortalLayoutContent({
 
   useEffect(() => {
     if (isLoginPage) return;
+    let cancelled = false;
 
-    if (typeof window !== "undefined") {
-      const email = (
-        getClientUserEmail() ||
-        getAuthCookie("officex_user_email") ||
-        localStorage.getItem("officex_user_email") ||
-        sessionStorage.getItem("officex_user_email") ||
-        ""
-      ).toLowerCase().trim();
-
-      const isAuthActive = getAuthCookie("officex_session_active") === "1" || getAuthCookie("officex_auth") === "1";
-      const isAdminCookie = getAuthCookie("officex_admin") === "1";
-      const isSuperAdminRole = getAuthCookie("officex_role") === "super_admin";
-
-      const isPermittedAdminEmail =
-        email === "admin@gmail.com" ||
-        email === "medistationlifecare@gmail.com";
-
-      if (isAuthActive && (isAdminCookie || isSuperAdminRole) && isPermittedAdminEmail) {
-        setIsAuthorized(true);
-      } else {
-        setIsAuthorized(false);
-        router.replace(`/admin/login?redirect=${encodeURIComponent(pathname)}`);
+    const verifyAdmin = async () => {
+      try {
+        const res = await fetch("/api/users/me", {
+          headers: getClientAuthHeaders(),
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          if (!cancelled) {
+            setIsAuthorized(false);
+            router.replace(`/admin/login?redirect=${encodeURIComponent(pathname)}`);
+          }
+          return;
+        }
+        const data = await res.json();
+        if (data?.user?.isAdmin) {
+          if (!cancelled) setIsAuthorized(true);
+        } else if (!cancelled) {
+          setIsAuthorized(false);
+          router.replace(`/admin/login?redirect=${encodeURIComponent(pathname)}`);
+        }
+      } catch {
+        if (!cancelled) {
+          setIsAuthorized(false);
+          router.replace(`/admin/login?redirect=${encodeURIComponent(pathname)}`);
+        }
       }
-    }
+    };
+
+    void verifyAdmin();
+    return () => {
+      cancelled = true;
+    };
   }, [pathname, isLoginPage, router]);
 
   if (isLoginPage) {

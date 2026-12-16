@@ -32,6 +32,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const query = searchParams.get("query");
     const propertyId = searchParams.get("property_id");
+    const includeOrgDirectory = searchParams.get("include_org_directory") === "1";
     if (propertyId === "none") {
       return NextResponse.json({ success: true, data: [] });
     }
@@ -263,7 +264,7 @@ export async function GET(req: Request) {
         associatedPropName = "Unassigned";
       }
 
-      if (propertyId && propertyId !== "all") {
+      if (!includeOrgDirectory && propertyId && propertyId !== "all") {
         if (associatedPropId !== propertyId && associatedPropName !== propertyId) {
           continue;
         }
@@ -504,9 +505,11 @@ export async function POST(req: Request) {
 
     const cinToTest = (body.cin_number || body.cin || "").trim().toUpperCase();
     if (cinToTest) {
-      const cinRes = validateCinFormat(cinToTest);
+      const cinRes = validateCinFormat(cinToTest, {
+        ownershipType: body.company_type || body.ownership_type,
+      });
       if (!cinRes.isValid) {
-        return NextResponse.json({ error: cinRes.message || "Invalid CIN format." }, { status: 400 });
+        return NextResponse.json({ error: cinRes.message || "Invalid CIN / LLPIN format." }, { status: 400 });
       }
     }
 
@@ -652,35 +655,46 @@ export async function POST(req: Request) {
 
       if (existingDups.length > 0) {
         const dup = existingDups[0];
-        const dupPhoneClean = (dup.phone || "").replace(/\D/g, "").slice(-10);
-        const dupSourcePhoneMatches = Boolean(cleanPhone && (dup.sourceRowId || "").includes(cleanPhone));
-        const collidedOnPhone = Boolean(cleanPhone && (dupPhoneClean === cleanPhone || dupSourcePhoneMatches));
-        const collidedOnGst = Boolean(gstToTest && dup.gst === gstToTest);
-        const collidedOnPan = Boolean(panToTest && dup.pan === panToTest);
+        // RR-35: Allow an existing corporate tenant (same PAN) to register a distinct state branch GSTIN on another property
+        const isDistinctStateBranch = Boolean(
+          gstToTest &&
+            panToTest &&
+            existingDups.every(
+              (d) => (!d.gst || d.gst !== gstToTest) && (!d.pan || d.pan === panToTest)
+            )
+        );
 
-        if (collidedOnPhone && !collidedOnGst && !collidedOnPan) {
+        if (!isDistinctStateBranch) {
+          const dupPhoneClean = (dup.phone || "").replace(/\D/g, "").slice(-10);
+          const dupSourcePhoneMatches = Boolean(cleanPhone && (dup.sourceRowId || "").includes(cleanPhone));
+          const collidedOnPhone = Boolean(cleanPhone && (dupPhoneClean === cleanPhone || dupSourcePhoneMatches));
+          const collidedOnGst = Boolean(gstToTest && dup.gst === gstToTest);
+          const collidedOnPan = Boolean(panToTest && dup.pan === panToTest);
+
+          if (collidedOnPhone && !collidedOnGst && !collidedOnPan) {
+            return NextResponse.json(
+              {
+                error: `A tenant with mobile number '${phoneToTest}' is already registered: '${dup.name}' (${dup.code}). Duplicate mobile numbers are not permitted across tenants.`,
+                existingTenant: dup,
+              },
+              { status: 409 }
+            );
+          }
+
+          const collisionParts: string[] = [];
+          if (collidedOnPhone) collisionParts.push(`Mobile (${phoneToTest})`);
+          if (collidedOnPan) collisionParts.push(`PAN (${panToTest})`);
+          if (collidedOnGst) collisionParts.push(`GSTIN (${gstToTest})`);
+          const collisionLabel = collisionParts.join(" & ");
+
           return NextResponse.json(
             {
-              error: `A tenant with mobile number '${phoneToTest}' is already registered: '${dup.name}' (${dup.code}). Duplicate mobile numbers are not permitted across tenants.`,
+              error: `A tenant with the same ${collisionLabel} already exists: '${dup.name}' (${dup.code}). Select this tenant from Existing Tenant to link another lease, or provide a state-specific branch GSTIN.`,
               existingTenant: dup,
             },
             { status: 409 }
           );
         }
-
-        const collisionParts: string[] = [];
-        if (collidedOnPhone) collisionParts.push(`Mobile (${phoneToTest})`);
-        if (collidedOnPan) collisionParts.push(`PAN (${panToTest})`);
-        if (collidedOnGst) collisionParts.push(`GSTIN (${gstToTest})`);
-        const collisionLabel = collisionParts.join(" & ");
-
-        return NextResponse.json(
-          {
-            error: `A tenant with the same ${collisionLabel} already exists: '${dup.name}' (${dup.code}). Duplicate corporate contact or tax identifiers are not permitted.`,
-            existingTenant: dup,
-          },
-          { status: 409 }
-        );
       }
     }
 

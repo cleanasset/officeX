@@ -89,7 +89,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const ownerSubActive = auth.isSuperAdmin || (await isOwnerSubscriptionActiveServer(req));
+    const ownerSubActive = auth.isSuperAdmin || (await isOwnerSubscriptionActiveServer(req, rec.occupant.org_id));
     const inviteToken = createTenantInviteToken(rec.occupant.id, ownerSubActive);
     const origin =
       process.env.NEXT_PUBLIC_APP_URL ||

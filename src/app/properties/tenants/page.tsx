@@ -38,7 +38,7 @@ import PropertyHierarchyModal, {
   HierarchyTab,
 } from "@/components/rent-roll/PropertyHierarchyModal";
 import { useWizardDraftResume } from "@/lib/rent-roll/wizard-draft";
-import { getClientAuthHeaders } from "@/lib/auth-storage";
+import { getClientAuthHeaders, isUserSubscribedSync } from "@/lib/auth-storage";
 import { copyAsyncTextToClipboard } from "@/lib/clipboard";
 
 function formatINR(val: number) {
@@ -98,43 +98,38 @@ export default function TenantDirectoryPage() {
   const [copySuccessToast, setCopySuccessToast] = useState<string | null>(null);
   const [subscriptionGateModalOpen, setSubscriptionGateModalOpen] = useState(false);
 
-  const checkIsSubscribed = (): boolean => {
-    if (typeof window !== "undefined") {
-      const email = (localStorage.getItem("officex_user_email") || "").toLowerCase().trim();
-      const isAdmin =
-        email === "admin@gmail.com" ||
-        email === "medistationlifecare@gmail.com" ||
-        localStorage.getItem("officex_admin") === "1" ||
-        localStorage.getItem("officex_role") === "super_admin" ||
-        localStorage.getItem("officex_user_role") === "super_admin";
-      if (isAdmin) return true;
-      if (!email) return false;
-
-      const userSub = localStorage.getItem(`officex_sub_${email}`);
-      if (userSub === "inactive" || userSub === "false" || userSub === "none") {
-        return false;
-      }
-      if (userSub === "active") {
-        return true;
-      }
-
-      const ownerSub = localStorage.getItem("officex_owner_subscribed");
-      const rentrollSub = localStorage.getItem("officex_rentroll_subscribed");
-      const sub = localStorage.getItem("officex_subscription");
-      const subStatus = localStorage.getItem("officex_subscription_status");
-      return (
-        sub === "active" &&
-        (subStatus === "active" || ownerSub === "true" || rentrollSub === "true")
-      );
-    }
-    return false;
-  };
-
-  const [isSubscribed, setIsSubscribed] = useState<boolean>(() => checkIsSubscribed());
+  const [isSubscribed, setIsSubscribed] = useState<boolean>(() => isUserSubscribedSync());
 
   useEffect(() => {
-    const updateSub = () => setIsSubscribed(checkIsSubscribed());
-    updateSub();
+    const verifyServerSubscription = async () => {
+      if (isUserSubscribedSync()) {
+        setIsSubscribed(true);
+      }
+      try {
+        const headers = getClientAuthHeaders();
+        const meRes = await fetch("/api/users/me", { headers, cache: "no-store" });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          if (meData?.user?.isAdmin) {
+            setIsSubscribed(true);
+            return;
+          }
+          const email = (meData?.user?.email || localStorage.getItem("officex_user_email") || "").toLowerCase().trim();
+          if (email) {
+            const subRes = await fetch(`/api/subscription/status?email=${encodeURIComponent(email)}`, { headers, cache: "no-store" });
+            if (subRes.ok) {
+              const subJson = await subRes.json();
+              if (subJson?.subscribed && subJson.plan !== "none" && subJson.plan !== "free") {
+                setIsSubscribed(true);
+                return;
+              }
+            }
+          }
+        }
+      } catch {}
+    };
+    verifyServerSubscription();
+    const updateSub = () => setIsSubscribed(isUserSubscribedSync());
     if (typeof window !== "undefined") {
       window.addEventListener("focus", updateSub);
       window.addEventListener("storage", updateSub);

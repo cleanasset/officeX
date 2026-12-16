@@ -65,8 +65,9 @@ export async function GET(req: NextRequest) {
     if (isMatched !== null && isMatched !== undefined) {
       conditions.push(eq(payment.is_matched, isMatched === "true"));
     }
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (propertyId && propertyId !== "all") {
-      conditions.push(eq(building.property_id, propertyId));
+      conditions.push(UUID_RE.test(propertyId) ? eq(building.property_id, propertyId) : sql`FALSE`);
     }
 
     const fetchedPayments = await db

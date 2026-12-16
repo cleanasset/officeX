@@ -114,7 +114,7 @@ function WorkspaceHubContent() {
           if (!name) {
             name = localStorage.getItem("officex_user_name") || sessionStorage.getItem("officex_user_name") || "";
           }
-          role = localStorage.getItem("officex_user_role") || sessionStorage.getItem("officex_user_role") || "Property Owner & Landlord";
+          role = "Commercial Partner";
         }
 
         if (!name && email) {
@@ -128,17 +128,28 @@ function WorkspaceHubContent() {
           setUserRole(role);
         }
 
-        // Super Admin bypass: Admin should NEVER be asked to select user workspaces
-        const isAdmin =
-          (email.toLowerCase().trim() === "admin@gmail.com" ||
-          email.toLowerCase().trim() === "medistationlifecare@gmail.com") &&
-          (role === "super_admin" ||
-          (typeof window !== "undefined" && (
-            localStorage.getItem("officex_admin") === "1" ||
-            sessionStorage.getItem("officex_admin") === "1" ||
-            localStorage.getItem("officex_role") === "super_admin" ||
-            document.cookie.includes("officex_admin=1")
-          )));
+        // Super Admin bypass & role identity: verify strictly from /api/users/me (server HttpOnly session, RR-23)
+        let isAdmin = false;
+        try {
+          const meRes = await fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" });
+          if (meRes.ok) {
+            const meData = await meRes.json();
+            if (meData?.user?.email && !email) {
+              email = String(meData.user.email).toLowerCase().trim();
+              setIsLoggedIn(true);
+              setUserEmail(email);
+            }
+            if (meData?.user?.fullName) {
+              setUserName(meData.user.fullName);
+            }
+            if (meData?.user?.isAdmin) {
+              isAdmin = true;
+            }
+            if (meData?.user?.currentRole) {
+              setUserRole(meData.user.currentRole);
+            }
+          }
+        } catch {}
 
         if (isAdmin) {
           setIsSuperAdmin(true);
@@ -576,10 +587,6 @@ function WorkspaceHubContent() {
                 const occId = tenantAccess.primary_occupant_id;
                 const portalUrl = occId ? `/portal?occupant_id=${encodeURIComponent(occId)}` : "/portal";
                 if (typeof window !== "undefined") {
-                  localStorage.setItem("officex_role_key", "tenant");
-                  sessionStorage.setItem("officex_role_key", "tenant");
-                  localStorage.setItem("officex_user_role", "Tenant Occupant");
-                  document.cookie = "officex_role_key=tenant; path=/; max-age=604800; SameSite=Lax";
                   if (occId) {
                     localStorage.setItem("officex_tenant_occupant_id", occId);
                     document.cookie = `officex_tenant_occupant_id=${encodeURIComponent(occId)}; path=/; max-age=604800; SameSite=Lax`;

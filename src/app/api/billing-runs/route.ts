@@ -435,6 +435,8 @@ export async function GET(req: Request) {
     const contractWhere = [
       orgFilter(contract.org_id),
       sql`${contract.deleted_at} IS NULL`,
+      sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+      sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
       sql`${contract.start_date} <= ${pEnd}`,
       or(sql`${contract.end_date} IS NULL`, sql`${contract.end_date} >= ${pStart}`),
       or(
@@ -559,9 +561,57 @@ export async function GET(req: Request) {
     let utilTaxable = 0;
     let utilGst = 0;
 
-    if (existingInvoices.length > 0) {
+    // Derive group totals across ALL active billable leases so header summary always reconciles with breakdown
+    const billableLeases = tenantBillings.filter(
+      (tb) => tb.has_invoice || tb.taxable_total > 0 || !tb.fitout_waived
+    );
+    const invCountByGroup = new Map<string, { rent: number; cam: number; util: number }>();
+    existingInvoices.forEach((inv) => {
+      if (!inv.contract_id) return;
+      const cur = invCountByGroup.get(inv.contract_id) || { rent: 0, cam: 0, util: 0 };
+      if (inv.invoice_number.includes("-CAM-")) cur.cam += Number(inv.subtotal) || 0;
+      else if (inv.invoice_number.includes("-UTIL-")) cur.util += Number(inv.subtotal) || 0;
+      else cur.rent += Number(inv.subtotal) || 0;
+      invCountByGroup.set(inv.contract_id, cur);
+    });
+
+    if (billableLeases.length > 0) {
+      billableLeases.forEach((tb) => {
+        const rentAmt = Number(tb.contract_rent || 0);
+        const camAmt = Number(tb.contract_cam || 0);
+        const utilAmt = Number(tb.contract_utility || 0);
+        const targetSub = Number(tb.taxable_total || 0);
+        const targetGst = Number(tb.gst_total || 0);
+
+        if (rentAmt > 0 || !tb.has_invoice) {
+          rentInvoicesCount++;
+          rentTaxable += rentAmt;
+          rentGst += Math.round(rentAmt * 0.18 * 100) / 100;
+        }
+        if (camAmt > 0) {
+          camInvoicesCount++;
+          camTaxable += camAmt;
+          camGst += Math.round(camAmt * 0.18 * 100) / 100;
+        }
+        if (utilAmt > 0) {
+          utilInvoicesCount++;
+          utilTaxable += utilAmt;
+          utilGst += Math.round(utilAmt * 0.18 * 100) / 100;
+        }
+        // Preserve exact existing invoice rounding delta if group sum differs slightly from invoice header
+        const groupSum = Math.round((rentAmt + camAmt + utilAmt) * 100) / 100;
+        const deltaSub = Math.round((targetSub - groupSum) * 100) / 100;
+        if (Math.abs(deltaSub) > 0.001) {
+          rentTaxable += deltaSub;
+        }
+        const groupGstSum = Math.round((rentAmt * 0.18 + camAmt * 0.18 + utilAmt * 0.18) * 100) / 100;
+        const deltaGst = Math.round((targetGst - groupGstSum) * 100) / 100;
+        if (Math.abs(deltaGst) > 0.001) {
+          rentGst += deltaGst;
+        }
+      });
+    } else if (existingInvoices.length > 0) {
       existingInvoices.forEach((inv) => {
-        const gross = Number(inv.gross_total) || 0;
         const sub = Number(inv.subtotal) || 0;
         const gst = Number(inv.gst_amount) || 0;
 
@@ -579,26 +629,21 @@ export async function GET(req: Request) {
           rentGst += gst;
         }
       });
-    } else {
-      // Derive planned group breakdown from active contracts
-      tenantBillings.forEach((tb) => {
-        rentInvoicesCount++;
-        rentTaxable += tb.contract_rent;
-        rentGst += Math.round(tb.contract_rent * 0.18);
-
-        camInvoicesCount++;
-        camTaxable += tb.contract_cam;
-        camGst += Math.round(tb.contract_cam * 0.18);
-
-        utilInvoicesCount++;
-        utilTaxable += tb.contract_utility;
-        utilGst += Math.round(tb.contract_utility * 0.18);
-      });
     }
 
-    const totalTaxable = existingInvoices.length > 0 ? (rentTaxable + camTaxable + utilTaxable) : calculatedTaxable;
-    const totalGst = existingInvoices.length > 0 ? (rentGst + camGst + utilGst) : calculatedGst;
-    const totalGross = existingInvoices.length > 0 ? (totalTaxable + totalGst) : calculatedGross;
+    const totalTaxable =
+      billableLeases.length > 0
+        ? Math.round(calculatedTaxable * 100) / 100
+        : Math.round((rentTaxable + camTaxable + utilTaxable) * 100) / 100;
+    const totalGst =
+      billableLeases.length > 0
+        ? Math.round(calculatedGst * 100) / 100
+        : Math.round((rentGst + camGst + utilGst) * 100) / 100;
+    const totalGross =
+      billableLeases.length > 0
+        ? Math.round(calculatedGross * 100) / 100
+        : Math.round((totalTaxable + totalGst) * 100) / 100;
+    const summaryInvoiceCount = billableLeases.length > 0 ? billableLeases.length : existingInvoices.length;
 
     return NextResponse.json({
       success: true,
@@ -646,7 +691,8 @@ export async function GET(req: Request) {
         },
       ],
       summary: {
-        total_invoices: existingInvoices.length,
+        total_invoices: summaryInvoiceCount,
+        generated_invoices_count: existingInvoices.length,
         total_taxable: totalTaxable,
         total_gst: totalGst,
         total_gross: totalGross,
@@ -971,6 +1017,8 @@ export async function POST(req: Request) {
         and(
           orgFilter(contract.org_id),
           sql`${contract.deleted_at} IS NULL`,
+          sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+          sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
           sql`${contract.start_date} <= ${pEnd}`,
           or(sql`${contract.end_date} IS NULL`, sql`${contract.end_date} >= ${pStart}`),
           or(
@@ -981,7 +1029,7 @@ export async function POST(req: Request) {
           reqPropertyId ? eq(property.id, reqPropertyId) : undefined
         )
       )
-      .limit(50);
+      .limit(1000);
 
     const scopedContracts = rawPostContracts.filter((c) =>
       scope.canAccessPropertyRecord({

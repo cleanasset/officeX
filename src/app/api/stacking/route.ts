@@ -158,11 +158,15 @@ export async function GET(req: Request) {
         contract_id: contract.id,
         contract_code: contract.contract_code,
         contract_status: contract.contract_status,
+        billing_model: contract.billing_model,
         start_date: contract.start_date,
         end_date: contract.end_date,
         occupant_id: contract.occupant_id,
         occupant_name: occupant.occupant_name,
         base_rate: contractCharge.rate,
+        base_calc_basis: contractCharge.calc_basis,
+        base_quantity_basis: contractCharge.quantity_basis,
+        base_rate_period: contractCharge.rate_period,
       })
       .from(space)
       .leftJoin(building, eq(space.building_id, building.id))
@@ -170,6 +174,9 @@ export async function GET(req: Request) {
         contract,
         and(
           eq(contract.space_id, space.id),
+          sql`${contract.deleted_at} IS NULL`,
+          sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+          sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
           sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`
         )
       )
@@ -185,8 +192,40 @@ export async function GET(req: Request) {
       .where(and(...spaceConditions))
       .orderBy(desc(space.floor_name), asc(space.space_code));
 
-    // Direct database spaces
-    const spacesData = rawSpaces;
+    // Group shared spaces so multi-member co-working suites never double-count floor/building area
+    const dedupedBySpace = new Map<string, (typeof rawSpaces)[0] & { occupantNames: string[]; combinedMonthlyRent: number }>();
+    for (const row of rawSpaces) {
+      const area = parseFloat(row.chargeable_area_sqft || "0") || 0;
+      const rawRate = parseFloat(row.base_rate || "0") || 0;
+      const monthlyRate = row.base_rate_period === "year" ? rawRate / 12 : rawRate;
+      const basis = String(row.base_calc_basis || "").toLowerCase();
+      const qtyBasis = parseFloat(row.base_quantity_basis || "0") || 0;
+      let rowRent = 0;
+      if (row.contract_id && monthlyRate > 0) {
+        if (basis === "fixed" || basis === "lump_sum") {
+          rowRent = monthlyRate;
+        } else if (basis === "per_seat" || basis === "per_slot" || row.billing_model === "seats") {
+          rowRent = monthlyRate * (qtyBasis > 0 ? qtyBasis : 1);
+        } else {
+          rowRent = monthlyRate * (qtyBasis > 0 ? qtyBasis : area);
+        }
+      }
+
+      const existingEntry = dedupedBySpace.get(row.space_id);
+      if (!existingEntry) {
+        dedupedBySpace.set(row.space_id, {
+          ...row,
+          occupantNames: row.occupant_name ? [row.occupant_name] : [],
+          combinedMonthlyRent: rowRent,
+        });
+      } else {
+        if (row.occupant_name && !existingEntry.occupantNames.includes(row.occupant_name)) {
+          existingEntry.occupantNames.push(row.occupant_name);
+        }
+        existingEntry.combinedMonthlyRent += rowRent;
+      }
+    }
+    const spacesData = Array.from(dedupedBySpace.values());
 
     // 3. Group spaces by floor
     const floorGroupsMap = new Map<string, typeof spacesData>();
@@ -204,6 +243,9 @@ export async function GET(req: Request) {
     let totalUnderNoticeArea = 0;
     let totalFittingOutArea = 0;
     let totalMonthlyRentRoll = 0;
+    let waleWeightedSum = 0;
+    let waleRentBase = 0;
+    const nowMs = Date.now();
 
     const floors = Array.from(floorGroupsMap.entries()).map(([floorName, units]) => {
       let floorTotalArea = 0;
@@ -214,11 +256,22 @@ export async function GET(req: Request) {
         floorTotalArea += area;
         totalBuildingArea += area;
 
-        const ratePsf = u.base_rate ? parseFloat(u.base_rate) : (u.occupant_name ? 200 : 0);
-        const monthlyRent = ratePsf * area;
+        const monthlyRent = u.combinedMonthlyRent || 0;
+        const ratePsf = area > 0 && monthlyRent > 0 ? Math.round((monthlyRent / area) * 100) / 100 : 0;
 
         let statusKey: string = String(u.occupancy_status || "vacant");
-        if (u.contract_status === "notice_served") statusKey = "under_notice";
+        if (u.contract_status === "notice_served") {
+          statusKey = "under_notice";
+        } else if (u.contract_id && statusKey === "vacant") {
+          statusKey = "occupied";
+        }
+
+        if ((statusKey === "occupied" || statusKey === "under_notice") && monthlyRent > 0 && u.end_date) {
+          const endMs = new Date(`${String(u.end_date).slice(0, 10)}T00:00:00Z`).getTime();
+          const remYears = Math.max(0, (endMs - nowMs) / (365.25 * 86400000));
+          waleWeightedSum += monthlyRent * remYears;
+          waleRentBase += monthlyRent;
+        }
 
         if (statusKey === "occupied") {
           floorOccupiedArea += area;
@@ -242,7 +295,7 @@ export async function GET(req: Request) {
           area_sqft: area,
           carpet_sqft: parseFloat(u.carpet_area_sqft || "0"),
           status: statusKey,
-          occupant_name: u.occupant_name || null,
+          occupant_name: u.occupantNames.length > 0 ? u.occupantNames.join(", ") : null,
           contract_code: u.contract_code || null,
           contract_id: u.contract_id || null,
           rate_psf: ratePsf,
@@ -281,7 +334,7 @@ export async function GET(req: Request) {
           fitting_out_area_sqft: totalFittingOutArea,
           occupancy_rate_pct: parseFloat(buildingOccPct.toFixed(1)),
           monthly_rent_roll: Math.round(totalMonthlyRentRoll),
-          wale_years: 3.8,
+          wale_years: waleRentBase > 0 ? parseFloat((waleWeightedSum / waleRentBase).toFixed(1)) : 0,
         },
         floors,
       },

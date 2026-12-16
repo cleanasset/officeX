@@ -47,13 +47,15 @@ export default function AdminLoginPage() {
         throw new Error(data.error || "Invalid Super Admin credentials");
       }
 
-      // Server sets HttpOnly signed officex_session_token; client only stores display hints.
+      // Server sets HttpOnly signed officex_session_token; purge any legacy JS-accessible auth/role/admin keys (RR-23).
       if (typeof window !== "undefined") {
-        localStorage.setItem("officex_admin", "1");
-        localStorage.setItem("officex_role", "super_admin");
+        for (const k of ["officex_auth", "officex_admin", "officex_role", "officex_role_key", "officex_user_role"]) {
+          localStorage.removeItem(k);
+          sessionStorage.removeItem(k);
+          document.cookie = `${k}=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT; SameSite=Lax`;
+        }
         localStorage.setItem("officex_user_email", email.trim().toLowerCase());
         localStorage.setItem("officex_user_name", data.user?.fullName || "OfficeX Super Administrator");
-        sessionStorage.setItem("officex_admin", "1");
       }
 
       router.push("/admin");
