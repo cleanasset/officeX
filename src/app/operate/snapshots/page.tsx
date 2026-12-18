@@ -2,6 +2,10 @@
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
+import {
+  getCurrentBillingPeriodLabelIst,
+  getTodayYmdIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
@@ -22,10 +26,11 @@ import {
 
 export default function SnapshotsPage() {
   const { propertyId, isAll, scopeReady } = usePropertyScope();
+  const currentPeriodLabel = getCurrentBillingPeriodLabelIst();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [locking, setLocking] = useState(false);
-  const [period, setPeriod] = useState("2026-10-01");
+  const [period, setPeriod] = useState(() => `${getTodayYmdIst().slice(0, 7)}-01`);
 
   const fetchSnapshots = async () => {
     setLoading(true);
@@ -123,7 +128,7 @@ export default function SnapshotsPage() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm sm:text-base font-bold text-slate-900">
-                Period Lock Status &middot; Oct-2026
+                Period Lock Status &middot; {lockStatus?.period || currentPeriodLabel}
               </span>
               {lockStatus?.is_locked ? (
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1">

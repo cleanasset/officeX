@@ -2,6 +2,10 @@
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
+import {
+  getBillingPeriodOptionsIst,
+  getCurrentBillingPeriodLabelIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
@@ -86,12 +90,14 @@ export default function OwnerStatementsPage() {
   const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [data, setData] = useState<StatementData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedPeriod, setSelectedPeriod] = useState("Oct-2026");
+  const periodOptions = getBillingPeriodOptionsIst(4, 2);
+  const [selectedPeriod, setSelectedPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
   const [selectedClientId, setSelectedClientId] = useState("");
   const [isIssuing, setIsIssuing] = useState(false);
   const [showUtrModal, setShowUtrModal] = useState(false);
-  const [utrNumber, setUtrNumber] = useState("HDFCR20261010009182");
+  const [utrNumber, setUtrNumber] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!scopeReady) return;
@@ -100,21 +106,27 @@ export default function OwnerStatementsPage() {
 
   const fetchStatement = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const params = new URLSearchParams({ period: selectedPeriod });
       if (selectedClientId) params.set("client_account_id", selectedClientId);
       if (!isAll && propertyId) params.set("property_id", propertyId);
       const url = `/api/owner-statements?${params.toString()}`;
       const res = await fetch(url, { headers: getClientAuthHeaders() });
-      const json = await res.json();
-      if (json.success && json.data) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success && json.data) {
         setData(json.data);
         if (!selectedClientId && json.data.client_account_id) {
           setSelectedClientId(json.data.client_account_id);
         }
+      } else {
+        setData(null);
+        setErrorMsg(json.error || `Unable to load owner statement (HTTP ${res.status}).`);
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setData(null);
+      setErrorMsg(e?.message || "Network error while computing owner statement.");
     } finally {
       setLoading(false);
     }
@@ -132,13 +144,16 @@ export default function OwnerStatementsPage() {
           period_month: selectedPeriod,
         }),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
         setMessage("Statement issued and frozen successfully.");
         fetchStatement();
+      } else {
+        setErrorMsg(json.error || "Failed to approve & freeze statement.");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setErrorMsg(e?.message || "Failed to approve & freeze statement.");
     } finally {
       setIsIssuing(false);
     }
@@ -146,24 +161,31 @@ export default function OwnerStatementsPage() {
 
   const handleSaveUtr = async () => {
     if (!data) return;
+    if (!utrNumber.trim()) {
+      setErrorMsg("Please enter a valid bank UTR / NEFT / RTGS reference.");
+      return;
+    }
     try {
       const res = await fetch("/api/owner-statements", {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           statement_id: data.statement_id,
-          remittance_utr: utrNumber,
+          remittance_utr: utrNumber.trim(),
           remittance_date: new Date().toISOString().split("T")[0],
         }),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
         setShowUtrModal(false);
         setMessage("Remittance UTR saved. Owner statement status updated.");
         fetchStatement();
+      } else {
+        setErrorMsg(json.error || "Failed to save remittance UTR. Ensure the statement is approved & frozen first.");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setErrorMsg(e?.message || "Failed to save remittance UTR.");
     }
   };
 
@@ -206,13 +228,13 @@ export default function OwnerStatementsPage() {
               onChange={(e) => setSelectedPeriod(e.target.value)}
               className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white shadow-sm font-medium text-slate-700"
             >
-              <option value="Oct-2026">October 2026</option>
-              <option value="Sep-2026">September 2026</option>
-              <option value="Aug-2026">August 2026</option>
+              {periodOptions.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
             </select>
 
             <a
-              href={`/api/owner-statements/default/pdf?period=${selectedPeriod}`}
+              href={`/api/owner-statements/${encodeURIComponent(data?.statement_id || "default")}/pdf?period=${encodeURIComponent(selectedPeriod)}${selectedClientId ? `&client_account_id=${encodeURIComponent(selectedClientId)}` : ""}`}
               target="_blank"
               rel="noreferrer"
               className="px-4 py-2 text-sm font-medium text-white bg-[#0D7B6C] hover:bg-[#09574C] rounded-lg shadow-sm flex items-center gap-2"
@@ -229,6 +251,18 @@ export default function OwnerStatementsPage() {
               <span>{message}</span>
             </div>
             <button onClick={() => setMessage(null)} className="text-emerald-700 font-bold hover:underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="p-4 bg-rose-50 border border-rose-200 text-rose-900 rounded-xl text-sm flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <AlertCircle size={18} className="text-rose-600" />
+              <span>{errorMsg}</span>
+            </div>
+            <button onClick={() => setErrorMsg(null)} className="text-rose-700 font-bold hover:underline">
               Dismiss
             </button>
           </div>
@@ -310,7 +344,7 @@ export default function OwnerStatementsPage() {
                 <div className="text-xl font-bold text-amber-700 mt-1">
                   -₹{(data.financials.operator_management_fee / 1000).toFixed(1)}k
                 </div>
-                <div className="text-xs text-slate-400 mt-0.5">4.0% of collections</div>
+                <div className="text-xs text-slate-400 mt-0.5">{(data.financials.mgmt_fee_rate_pct ?? 4).toFixed(1)}% of collections</div>
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
@@ -350,7 +384,7 @@ export default function OwnerStatementsPage() {
                   </p>
                 </div>
                 <div className="text-xs font-mono font-medium text-slate-500">
-                  Cut-off: 07-Oct-2026 • Remittance: 10-Oct-2026
+                  Period: {selectedPeriod} • Status: {data.remittance.status.toUpperCase()}
                 </div>
               </div>
 
@@ -382,7 +416,7 @@ export default function OwnerStatementsPage() {
                 <div className="px-6 py-3.5 flex justify-between items-center hover:bg-slate-50 bg-red-50/20">
                   <div className="space-y-0.5">
                     <span className="font-semibold text-slate-800">4. Operator Management Fee</span>
-                    <p className="text-xs text-slate-500">4.00% applied on collections</p>
+                    <p className="text-xs text-slate-500">{(data.financials.mgmt_fee_rate_pct ?? 4).toFixed(2)}% applied on collections</p>
                   </div>
                   <span className="font-bold text-red-600">-₹{data.financials.operator_management_fee.toLocaleString("en-IN")}</span>
                 </div>
@@ -410,7 +444,7 @@ export default function OwnerStatementsPage() {
                       Net Remittance to Owner
                     </span>
                     <p className="text-xs text-emerald-700 mt-0.5">
-                      Bank Transfer to HDFC Bank A/c {data.bank_account.account_number} (IFSC: {data.bank_account.ifsc_code})
+                      Bank Transfer to {data.bank_account.bank_name} A/c {data.bank_account.account_number} (IFSC: {data.bank_account.ifsc_code})
                     </p>
                   </div>
                   <div className="text-right">
@@ -418,7 +452,7 @@ export default function OwnerStatementsPage() {
                       ₹{data.financials.net_remittance_to_owner.toLocaleString("en-IN")}
                     </div>
                     <span className="text-xs font-bold text-emerald-800">
-                      UTR: {data.remittance.utr_number || "Pending Execution (10-Oct)"}
+                      UTR: {data.remittance.utr_number || "Pending Execution"}
                     </span>
                   </div>
                 </div>
@@ -480,7 +514,7 @@ export default function OwnerStatementsPage() {
                       type="text"
                       value={utrNumber}
                       onChange={(e) => setUtrNumber(e.target.value)}
-                      placeholder="e.g. HDFCR20261010009182"
+                      placeholder="Enter NEFT / RTGS UTR reference"
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7B6C] font-mono"
                     />
                   </div>
@@ -502,7 +536,15 @@ export default function OwnerStatementsPage() {
               </div>
             )}
           </>
-        ) : null}
+        ) : (
+          <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+            <AlertCircle size={28} className="text-rose-500 mx-auto" />
+            <h3 className="text-sm font-bold text-slate-900">Owner Statement Unavailable</h3>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              {errorMsg || "No statement data could be loaded for your selected account and period."}
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

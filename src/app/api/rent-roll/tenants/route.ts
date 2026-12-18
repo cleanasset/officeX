@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { occupant, contract, space, building, property, contractCharge, rentStep, organization, billingEntity } from "@/db/schema";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { validatePanFormat, validateGstinFormat, validateCinFormat, validatePincodeFormat, validatePhoneFormat } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
@@ -785,6 +786,22 @@ export async function POST(req: Request) {
     }
 
     const ownerSubActive = auth.isSuperAdmin || (await isOwnerSubscriptionActiveServer(req));
+
+    try {
+      await writeRentRollAuditLog({
+        orgId: auth.orgId,
+        actorEmail: auth.userEmail,
+        actorRole: auth.role,
+        entityName: `Tenant: ${inserted.occupant_name}`,
+        action: "TENANT_CREATED",
+        newValues: {
+          occupantId: inserted.id,
+          pan: inserted.pan_number,
+          gstin: inserted.gst_number,
+          source: "UI Wizard",
+        },
+      });
+    } catch {}
 
     return NextResponse.json(
       {

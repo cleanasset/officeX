@@ -1,6 +1,10 @@
 "use client";
 
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import {
+  getBillingPeriodOptionsIst,
+  getCurrentBillingPeriodLabelIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
@@ -20,7 +24,8 @@ import {
 } from "lucide-react";
 
 export default function TallySyncPage() {
-  const [period, setPeriod] = useState("Oct-2026");
+  const periodOptions = getBillingPeriodOptionsIst(4, 2);
+  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
   const [voucherType, setVoucherType] = useState("all");
   const [vouchers, setVouchers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -101,8 +106,9 @@ export default function TallySyncPage() {
               onChange={(e) => setPeriod(e.target.value)}
               className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white shadow-sm font-medium text-slate-700"
             >
-              <option value="Oct-2026">October 2026</option>
-              <option value="Sep-2026">September 2026</option>
+              {periodOptions.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
             </select>
 
             <select

@@ -14,7 +14,12 @@ import {
 } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { desc, eq, and, sql, or } from "drizzle-orm";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import {
+  getCurrentBillingPeriodLabelIst,
+  getTodayYmdIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+import { desc, eq, and, sql, or, inArray } from "drizzle-orm";
 
 export async function GET(req: Request) {
   try {
@@ -25,11 +30,24 @@ export async function GET(req: Request) {
     if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
-    const period = searchParams.get("period") || "2026-10-01";
+    const currentYmPrefix = getTodayYmdIst().slice(0, 7);
+    const currentPeriodLabel = getCurrentBillingPeriodLabelIst();
+    const period = searchParams.get("period") || `${currentYmPrefix}-01`;
+    const periodPrefix = period.slice(0, 7);
     const propertyId = searchParams.get("property_id");
     const hasPropFilter = Boolean(propertyId && propertyId !== "all");
-    const orgScope = auth.isSuperAdmin ? sql`1=1` : eq(rentRollSnapshots.orgId, auth.orgId);
+    const allOrgs = searchParams.get("all_orgs") === "1";
+
+    const buildOrgFilter = <T,>(col: T) =>
+      auth.isSuperAdmin && (allOrgs || !auth.orgId)
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(col as any, scope.authorizedOrgIds)
+          : eq(col as any, auth.orgId);
+
+    const orgScope = buildOrgFilter(rentRollSnapshots.orgId);
 
     const snapshots = await db
       .select()
@@ -46,7 +64,7 @@ export async function GET(req: Request) {
       .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
-          auth.isSuperAdmin ? sql`1=1` : eq(invoice.org_id, auth.orgId),
+          buildOrgFilter(invoice.org_id),
           sql`${invoice.status} = 'issued'`,
           hasPropFilter ? or(eq(invoice.property_id, propertyId!), eq(building.property_id, propertyId!)) : undefined
         )
@@ -60,7 +78,7 @@ export async function GET(req: Request) {
       .leftJoin(building, eq(space.building_id, building.id))
       .where(
         and(
-          auth.isSuperAdmin ? sql`1=1` : eq(payment.org_id, auth.orgId),
+          buildOrgFilter(payment.org_id),
           sql`${payment.deleted_at} IS NULL`,
           eq(payment.is_matched, false),
           sql`${payment.payment_date} < CURRENT_DATE - INTERVAL '7 days'`,
@@ -69,11 +87,11 @@ export async function GET(req: Request) {
       );
 
     const isLocked = snapshots.some(
-      (s) => s.snapshotMonth === period || String(s.snapshotMonth).startsWith("2026-10")
+      (s) => s.snapshotMonth === period || String(s.snapshotMonth).startsWith(periodPrefix)
     );
 
     const lockReadiness = {
-      period: "Oct-2026",
+      period: currentPeriodLabel,
       is_locked: isLocked,
       criteria: [
         {
@@ -126,7 +144,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can lock financial snapshots" }, { status: 403 });
     }
     const body = await req.json().catch(() => ({}));
-    const monthStr = body.snapshot_month || "2026-10-01";
+    const monthStr = body.snapshot_month || `${getTodayYmdIst().slice(0, 7)}-01`;
     const orgId = auth.orgId;
 
     // 1. Gather current live metrics strictly scoped to this organization

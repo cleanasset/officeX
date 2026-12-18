@@ -1,10 +1,33 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { ownerStatements, clientAccounts, expenses, invoice, occupant } from "@/db/schema";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { ownerStatements, clientAccounts, expenses, invoice, occupant, organizations, contract } from "@/db/schema";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { getCurrentBillingPeriodLabelIst, getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+
+function escHtml(v: unknown): string {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function resolvePeriodYm(p: string): string {
+  if (/^\d{4}-\d{2}/.test(p.trim())) return p.trim().slice(0, 7);
+  const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const tokens = p.toLowerCase().replace(/[^a-z0-9]/g, " ").trim().split(/\s+/);
+  const nowYm = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 7);
+  let y = nowYm.slice(0, 4);
+  let m = nowYm.slice(5, 7);
+  for (const t of tokens) {
+    if (/^\d{4}$/.test(t)) y = t;
+    const idx = mNames.indexOf(t.slice(0, 3));
+    if (idx >= 0) m = String(idx + 1).padStart(2, "0");
+  }
+  return `${y}-${m}`;
+}
 
 export async function GET(
   req: Request,
@@ -20,25 +43,55 @@ export async function GET(
   const { id } = await params;
   const { searchParams } = new URL(req.url);
   const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
+  const periodYm = resolvePeriodYm(period);
+  const reqClientId = searchParams.get("client_account_id");
 
   // Fetch statement from DB if available, enforcing strict org isolation
   let statementRecord: any = null;
   let clientRecord: any = null;
   try {
-    const stmts = await db.select().from(ownerStatements).where(eq(ownerStatements.id, id)).limit(1);
-    if (stmts.length > 0) {
-      statementRecord = stmts[0];
-      if (!auth.isSuperAdmin && statementRecord.orgId && !allowedOrgIds.includes(statementRecord.orgId)) {
-        return NextResponse.json({ error: "Forbidden: Cross-organization statement access denied." }, { status: 403 });
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id || "");
+    if (isUuid) {
+      const stmts = await db.select().from(ownerStatements).where(eq(ownerStatements.id, id)).limit(1);
+      if (stmts.length > 0) {
+        statementRecord = stmts[0];
+        if (!auth.isSuperAdmin && statementRecord.orgId && !allowedOrgIds.includes(statementRecord.orgId)) {
+          return NextResponse.json({ error: "Forbidden: Cross-organization statement access denied." }, { status: 403 });
+        }
       }
-      if (statementRecord.clientAccountId) {
-        const cl = await db.select().from(clientAccounts).where(eq(clientAccounts.id, statementRecord.clientAccountId)).limit(1);
-        if (cl.length > 0) clientRecord = cl[0];
-      }
+    } else if (id === "default" && allowedOrgIds.length > 0) {
+      const stmts = await db
+        .select()
+        .from(ownerStatements)
+        .where(
+          and(
+            inArray(ownerStatements.orgId, allowedOrgIds),
+            or(eq(ownerStatements.periodMonth, periodYm), eq(ownerStatements.periodMonth, period))
+          )
+        )
+        .limit(1);
+      if (stmts.length > 0) statementRecord = stmts[0];
+    }
+
+    const effectiveClientId = statementRecord?.clientAccountId || reqClientId;
+    if (effectiveClientId) {
+      const cl = await db
+        .select()
+        .from(clientAccounts)
+        .where(
+          and(
+            eq(clientAccounts.id, effectiveClientId),
+            !auth.isSuperAdmin && allowedOrgIds.length > 0
+              ? inArray(clientAccounts.orgId, allowedOrgIds)
+              : sql`1=1`
+          )
+        )
+        .limit(1);
+      if (cl.length > 0) clientRecord = cl[0];
     }
   } catch (e) {}
 
-  // Fetch real invoices strictly scoped to caller org(s)
+  // Fetch real invoices strictly scoped to caller org(s) and selected period
   let realInvoices: any[] = [];
   try {
     const targetOrgIds = statementRecord?.orgId ? [statementRecord.orgId] : allowedOrgIds;
@@ -54,15 +107,17 @@ export async function GET(
       })
       .from(invoice)
       .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
       .where(
         and(
-          sql`${invoice.status} IS NOT NULL`,
-          auth.isSuperAdmin && !statementRecord?.orgId
-            ? undefined
-            : inArray(invoice.org_id, targetOrgIds)
+          sql`${invoice.status} IS NOT NULL AND ${invoice.status} NOT IN ('cancelled', 'draft')`,
+          sql`(${contract.id} IS NULL OR COALESCE(${contract.direction}::text, 'receivable') != 'payable')`,
+          sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${periodYm}`,
+          targetOrgIds.length > 0 ? inArray(invoice.org_id, targetOrgIds) : sql`FALSE`,
+          clientRecord?.id ? eq(invoice.client_account_id, clientRecord.id) : undefined
         )
       )
-      .limit(50);
+      .limit(100);
   } catch (e) {}
 
   let totalGross = 0;
@@ -91,9 +146,31 @@ export async function GET(
     ) / 100;
   } catch {}
 
-  const mgmtFee = Math.round(totalCollected * 0.04);
+  let orgName = "OFFICEX Workspace Operator";
+  try {
+    const orgTarget = statementRecord?.orgId || auth.orgId;
+    if (orgTarget) {
+      const [orgRow] = await db.select({ name: organizations.name }).from(organizations).where(eq(organizations.id, orgTarget)).limit(1);
+      if (orgRow?.name) orgName = orgRow.name;
+    }
+  } catch {}
+
+  const delegatedRates = scope.delegatedProperties
+    .map((d) => d.feeRatePct)
+    .filter((r): r is number => typeof r === "number" && Number.isFinite(r) && r >= 0);
+  const feeRatePct = clientRecord?.mgmtFeePercent
+    ? parseFloat(String(clientRecord.mgmtFeePercent))
+    : delegatedRates.length > 0
+      ? Number((delegatedRates.reduce((a, b) => a + b, 0) / delegatedRates.length).toFixed(2))
+      : 4.0;
+
+  const mgmtFee = statementRecord?.operatorManagementFee
+    ? parseFloat(String(statementRecord.operatorManagementFee))
+    : Math.round(totalCollected * (feeRatePct / 100));
   const gstOnFee = Math.round(mgmtFee * 0.18);
-  const netRemittance = Math.max(0, Math.round((totalCollected - mgmtFee - gstOnFee - expensesPaid) * 100) / 100);
+  const netRemittance = statementRecord?.netRemittanceAmount
+    ? parseFloat(String(statementRecord.netRemittanceAmount))
+    : Math.max(0, Math.round((totalCollected - mgmtFee - gstOnFee - expensesPaid) * 100) / 100);
 
   const clientName = clientRecord?.name || statementRecord?.clientName || "Managed Portfolio Account";
   const stmtNumber = statementRecord?.statementNumber || `STMT-${period}-001`;
@@ -163,8 +240,8 @@ export async function GET(
     </div>
     <div class="card">
       <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Managing Operator</div>
-      <div style="font-weight: 700; font-size: 15px; margin-top: 4px; color: #0f172a;">OFFICEX Operator Management Services Ltd</div>
-      <div style="color: #475569; margin-top: 3px;">Fee Terms: 4.0% of Gross Collections + 18% GST</div>
+      <div style="font-weight: 700; font-size: 15px; margin-top: 4px; color: #0f172a;">${escHtml(orgName)}</div>
+      <div style="color: #475569; margin-top: 3px;">Fee Terms: ${feeRatePct.toFixed(1)}% of Gross Collections + 18% GST</div>
     </div>
   </div>
 
@@ -200,7 +277,7 @@ export async function GET(
       <tr>
         <td>Operator Management Fee</td>
         <td>Management Fee</td>
-        <td>4.00% × ₹${totalCollected.toLocaleString("en-IN")} (Collections)</td>
+        <td>${feeRatePct.toFixed(2)}% × ₹${totalCollected.toLocaleString("en-IN")} (Collections)</td>
         <td style="text-align: right; color: #b91c1c;">(₹${mgmtFee.toLocaleString("en-IN", { minimumFractionDigits: 2 })})</td>
       </tr>
       <tr>

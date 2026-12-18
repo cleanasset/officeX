@@ -14,6 +14,7 @@ import {
 } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { eq, and, sql, desc } from "drizzle-orm";
 
 /**
@@ -31,7 +32,7 @@ export async function GET(req: Request) {
     }
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
-    const period = searchParams.get("period") || "Oct-2026";
+    const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
 
     // 1. Fetch flex properties
     const propertiesList = await db
@@ -198,7 +199,7 @@ export async function POST(req: Request) {
 
     const {
       property_id,
-      period = "Oct-2026",
+      period = getCurrentBillingPeriodLabelIst(),
       action = "save", // "save" | "submit_for_approval" | "approve"
       rows = [],
     } = body;

@@ -1,5 +1,6 @@
 import { db } from "@/db";
 import { property, contract, space, building, occupant } from "@/db/rent-roll-schema";
+import { users, organizationMemberships } from "@/db/schema";
 import type { RentRollAuthContext } from "@/lib/rent-roll/auth-context";
 import { and, ilike, sql, eq, inArray } from "drizzle-orm";
 
@@ -429,6 +430,70 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
           rightsConfig: meta.rights_config,
         });
       }
+
+      // Also include Settings > Team & Roles organizationMemberships scoped by assigned_property_ids
+      const memberships = await db
+        .select({
+          orgId: organizationMemberships.organizationId,
+          role: organizationMemberships.role,
+          designation: organizationMemberships.designation,
+          fullName: users.fullName,
+        })
+        .from(organizationMemberships)
+        .innerJoin(users, eq(organizationMemberships.userId, users.id))
+        .where(eq(users.email, cleanEmail));
+
+      for (const mem of memberships) {
+        let mMeta: any = {};
+        if (mem.designation && mem.designation.startsWith("{")) {
+          try { mMeta = JSON.parse(mem.designation); } catch {}
+        }
+        const propIds: string[] = Array.isArray(mMeta.assigned_property_ids) ? mMeta.assigned_property_ids : [];
+        const scopeProps = await db
+          .select({
+            id: property.id,
+            property_name: property.property_name,
+            property_code: property.property_code,
+            org_id: property.org_id,
+            client_account_id: property.client_account_id,
+            city: property.city,
+            state: property.state,
+            total_leasable_area_sqft: property.total_leasable_area_sqft,
+          })
+          .from(property)
+          .where(
+            and(
+              eq(property.org_id, mem.orgId),
+              sql`${property.deleted_at} IS NULL`,
+              propIds.length > 0 ? inArray(property.id, propIds) : sql`1=1`
+            )
+          );
+        for (const p of scopeProps) {
+          if (delegatedProperties.some((d) => d.propertyId === p.id)) continue;
+          delegatedProperties.push({
+            propertyId: p.id,
+            propertyName: p.property_name,
+            propertyCode: p.property_code,
+            ownerOrgId: p.org_id,
+            clientAccountId: p.client_account_id,
+            city: p.city,
+            state: p.state,
+            totalLeasableAreaSqft: Number(p.total_leasable_area_sqft || 0),
+            delegationScope: "whole_property",
+            managedTenantNames: [],
+            managedFloors: [],
+            managerName: mem.fullName || cleanEmail,
+            managerEmail: cleanEmail,
+            managerPhone: null,
+            managerType: mem.role,
+            managerRights: mem.role,
+            spvName: null,
+            settlementType: "direct_to_owner",
+            feeRatePct: null,
+            rightsConfig: DEFAULT_DELEGATION_RIGHTS,
+          });
+        }
+      }
     } catch (err) {
       console.warn("[delegation-access] DB delegation lookup notice:", err);
     }
@@ -618,6 +683,14 @@ export async function markDelegatedManagerActiveByEmail(email?: string | null): 
         })
         .where(eq(property.id, row.id));
       updatedCount++;
+    }
+
+    const [uRow] = await db.select({ id: users.id }).from(users).where(eq(users.email, cleanEmail)).limit(1);
+    if (uRow) {
+      await db
+        .update(organizationMemberships)
+        .set({ status: "active", updatedAt: new Date() })
+        .where(eq(organizationMemberships.userId, uRow.id));
     }
 
     return updatedCount;

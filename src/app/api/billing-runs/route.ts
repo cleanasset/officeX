@@ -30,6 +30,7 @@ import {
   addDaysYmd,
   addMonthsYmd,
   computeInvoiceDueDateYmd,
+  getCurrentBillingPeriodLabelIst,
   getTodayYmdIst,
   normalizeTdsPolicy,
   parseContractFinancialMeta,
@@ -259,7 +260,7 @@ export async function GET(req: Request) {
           : eq(col as any, auth.orgId);
 
     const { searchParams } = new URL(req.url);
-    const period = searchParams.get("period") || "Oct-2026";
+    const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
     const propertyId = searchParams.get("property_id");
     const { yyyyMm, pStart, pEnd, daysInMonth } = parsePeriodDates(period);
 
@@ -435,6 +436,7 @@ export async function GET(req: Request) {
     const contractWhere = [
       orgFilter(contract.org_id),
       sql`${contract.deleted_at} IS NULL`,
+      sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
       sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
       sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
       sql`${contract.start_date} <= ${pEnd}`,
@@ -809,7 +811,7 @@ export async function POST(req: Request) {
     const body = await req.json();
 
     const {
-      period = "Oct-2026",
+      period = getCurrentBillingPeriodLabelIst(),
       property_id: bodyPropertyId,
       billing_entity_ids = [],
       invoice_date = getTodayYmdIst(),
@@ -1017,6 +1019,7 @@ export async function POST(req: Request) {
         and(
           orgFilter(contract.org_id),
           sql`${contract.deleted_at} IS NULL`,
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
           sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
           sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
           sql`${contract.start_date} <= ${pEnd}`,

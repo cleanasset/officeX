@@ -109,7 +109,8 @@ export async function GET(req: Request) {
 
     // Role-based financial masking (§3.3 & §7.3)
     const isLeasing = auth.role === "leasing_manager" || (auth.role as string) === "leasing";
-    const orgFilter = auth.isSuperAdmin
+    const includeAllOrgs = searchParams.get("all_orgs") === "1" && auth.isSuperAdmin;
+    const orgFilter = includeAllOrgs
       ? sql`1=1`
       : scope.authorizedOrgIds.length > 0
         ? inArray(space.org_id, scope.authorizedOrgIds)
@@ -160,7 +161,7 @@ export async function GET(req: Request) {
       });
 
     // 2. Fetch contracts covering owned org + DB-delegated third-party properties
-    const contractOrgFilter = auth.isSuperAdmin
+    const contractOrgFilter = includeAllOrgs
       ? sql`1=1`
       : scope.authorizedOrgIds.length > 0
         ? inArray(contract.org_id, scope.authorizedOrgIds)
@@ -215,7 +216,7 @@ export async function GET(req: Request) {
       })
       .from(contractSpace)
       .where(
-        auth.isSuperAdmin
+        includeAllOrgs
           ? sql`1=1`
           : scope.authorizedOrgIds.length > 0
             ? inArray(contractSpace.org_id, scope.authorizedOrgIds)
@@ -247,7 +248,7 @@ export async function GET(req: Request) {
     }
 
     // 3. Fetch steps to apply active escalations as-of date AND upcoming escalations
-    const stepOrgFilter = auth.isSuperAdmin
+    const stepOrgFilter = includeAllOrgs
       ? sql`1=1`
       : scope.authorizedOrgIds.length > 0
         ? inArray(rent_step.org_id, scope.authorizedOrgIds)
@@ -272,7 +273,7 @@ export async function GET(req: Request) {
     }
 
     // 4. Fetch active charges for contracts (Base Rent vs CAM vs Utilities)
-    const chargeOrgFilter = auth.isSuperAdmin
+    const chargeOrgFilter = includeAllOrgs
       ? sql`1=1`
       : scope.authorizedOrgIds.length > 0
         ? inArray(contractCharge.org_id, scope.authorizedOrgIds)
@@ -289,6 +290,7 @@ export async function GET(req: Request) {
     const contractSeatsMap: Record<string, number> = {};
     const contractSeatRateMap: Record<string, number> = {};
     const contractCalcBasisMap: Record<string, string> = {};
+    const chargeMonthlyMetaMap: Record<string, { contractId: string; monthly: number; curRate: number; qty: number; ratePeriod: string }> = {};
 
     for (const ch of allCharges) {
       if (ch.is_included) continue;
@@ -309,6 +311,13 @@ export async function GET(req: Request) {
       }
 
       const monthly = ch.rate_period === "year" ? (rate * qty) / 12 : rate * qty;
+      chargeMonthlyMetaMap[ch.id] = {
+        contractId: ch.contract_id,
+        monthly,
+        curRate: rate,
+        qty,
+        ratePeriod: ch.rate_period || "month",
+      };
 
       if (isRentComp) {
         contractBaseRentMap[ch.contract_id] = (contractBaseRentMap[ch.contract_id] || 0) + monthly;
@@ -330,7 +339,7 @@ export async function GET(req: Request) {
     }
 
     // 4. Fetch Outstanding Invoices & Arrears (Exclude cancelled, terminated, and deleted property invoices)
-    const invOrgFilter = auth.isSuperAdmin
+    const invOrgFilter = includeAllOrgs
       ? sql`1=1`
       : scope.authorizedOrgIds.length > 0
         ? inArray(invoice.org_id, scope.authorizedOrgIds)
@@ -381,19 +390,38 @@ export async function GET(req: Request) {
 
     const contractNextEscalationMap: Record<string, { date: string; summary: string; uplift: number }> = {};
     for (const step of stepsList) {
-      const uplift = parseFloat(step.escalation_value || "0") || 0;
-      if (uplift <= 0) continue; // Ignore Step 1 initial-rate row (0% increase)
+      const escValue = parseFloat(step.escalation_value || "0") || 0;
+      const chMeta = chargeMonthlyMetaMap[step.contract_charge_id];
       const contractId = chargeContractMap[step.contract_charge_id];
       if (!contractId) continue;
+
+      const stepRate = parseFloat(step.rate || "0") || 0;
+      const curRate = chMeta?.curRate || 0;
+      const curMonthly = chMeta?.monthly || 0;
+      const stepEscType = String(step.escalation_type || "");
+      const isPctType =
+        stepEscType === "percentage" || stepEscType === "fixed_percentage";
+
+      let upliftInr = 0;
+      if (stepRate > curRate && curRate > 0 && curMonthly > 0) {
+        upliftInr = curMonthly * ((stepRate - curRate) / curRate);
+      } else if (isPctType && escValue > 0 && curMonthly > 0) {
+        upliftInr = (curMonthly * escValue) / 100;
+      } else if (escValue > 0) {
+        const qty = chMeta?.qty || 1;
+        upliftInr = chMeta?.ratePeriod === "year" ? (escValue * qty) / 12 : escValue * qty;
+      }
+      if (escValue <= 0 && upliftInr <= 0) continue; // Ignore Step 1 initial-rate baseline rows
+
       const stepDate = step.effective_date;
       if (stepDate && stepDate >= asOfDateStr) {
         if (!contractNextEscalationMap[contractId] || stepDate < contractNextEscalationMap[contractId].date) {
-          const type = step.escalation_type === "percentage" ? `${uplift}%` : `₹${uplift}/sqft`;
+          const typeLabel = isPctType ? `${escValue}%` : `₹${escValue}`;
           const cycle = step.cycle_months ? `${step.cycle_months}m` : "12m";
           contractNextEscalationMap[contractId] = {
             date: stepDate,
-            summary: `${type} / ${cycle}`,
-            uplift,
+            summary: `${typeLabel} / ${cycle}`,
+            uplift: Math.round(upliftInr * 100) / 100,
           };
         }
       }
@@ -537,6 +565,20 @@ export async function GET(req: Request) {
               continue;
             }
           }
+          if (buildingId && spData?.building_id !== buildingId) {
+            continue;
+          }
+          if (spaceType && String((spData as any)?.space_type || "").toLowerCase() !== spaceType.toLowerCase()) {
+            continue;
+          }
+
+          let occMeta: any = {};
+          const rawOccMeta = (c.occupant as any)?.source_row_id;
+          if (rawOccMeta && typeof rawOccMeta === "string" && rawOccMeta.startsWith("{")) {
+            try {
+              occMeta = JSON.parse(rawOccMeta);
+            } catch {}
+          }
 
           const areaSqft = spData?.chargeable_area_sqft ? parseFloat(spData.chargeable_area_sqft) : primaryArea;
           // RR-32: Only show real carpet area if saved, never invent 75%
@@ -566,6 +608,16 @@ export async function GET(req: Request) {
           const seatRateInr = contractSeatRateMap[c.contract.id] || 0;
           const totalSpaceDesks = Number(spMeta.workstations_count || 0) || bldgData?.total_seats || 0;
 
+          const approvalStr = String(c.contract.approval_status || "");
+          const rowStatusQuality =
+            approvalStr === "submitted" || approvalStr === "pending"
+              ? "pending_approval"
+              : approvalStr === "rejected"
+              ? "rejected"
+              : (allocatedMonthlyBase <= 0 && fitoutDays <= 0 && effectiveStatus === "active") || !c.contract.start_date || !c.contract.end_date || areaSqft <= 0
+              ? "review_required"
+              : "verified";
+
           rows.push({
             type: "contract",
             row_class:
@@ -590,8 +642,8 @@ export async function GET(req: Request) {
             occupant_id: c.contract.occupant_id,
             occupant_name: c.occupant?.occupant_name || "—",
             occupant_code: c.occupant?.occupant_code || "—",
-            occupant_trade_name: (c.occupant as any)?.trade_name || c.occupant?.occupant_name || "—",
-            industry: (c.occupant as any)?.industry || "—",
+            occupant_trade_name: occMeta.trade_name || (c.occupant as any)?.trade_name || c.occupant?.occupant_name || "—",
+            industry: occMeta.industry || (c.occupant as any)?.industry || "—",
             is_critical: (c.occupant as any)?.is_critical ?? false,
             area_sqft: areaSqft,
             carpet_area_sqft: carpetAreaSqft,
@@ -615,7 +667,7 @@ export async function GET(req: Request) {
             escalation_summary: escData?.summary || "—",
             next_escalation_date: escData?.date || null,
             next_escalation_uplift_inr: escData?.uplift || 0,
-            data_quality_status: (c.contract as any)?.data_quality_status || "verified",
+            data_quality_status: rowStatusQuality,
             renewal_stage: (c.contract as any)?.renewal_stage || (daysToExpiry < 90 ? "Discussion" : "—"),
 
             // FINANCIAL FIELDS — ROLE MASKING APPLIED HERE (§3.3 & §7.3)
@@ -623,14 +675,14 @@ export async function GET(req: Request) {
             gstin: isLeasing ? null : (c.occupant as any)?.gst_number || null,
             current_rate_per_sqft: isLeasing ? null : currentRate > 0 ? Math.round(currentRate * 100) / 100 : null,
             rate_per_seat: isLeasing ? null : seatRateInr || null,
-            monthly_base_rent: isLeasing ? null : allocatedMonthlyBase,
-            cam_monthly_inr: isLeasing ? null : camMonthly,
-            gross_monthly_recurring_inr: isLeasing ? null : grossMonthly,
-            deposit_required_amount: isLeasing ? null : depRequired,
-            deposit_held_amount: isLeasing ? null : depHeld,
-            deposit_shortfall: isLeasing ? null : depShortfall,
+            monthly_base_rent: isLeasing ? null : Math.round(allocatedMonthlyBase * 100) / 100,
+            cam_monthly_inr: isLeasing ? null : Math.round(camMonthly * 100) / 100,
+            gross_monthly_recurring_inr: isLeasing ? null : Math.round(grossMonthly * 100) / 100,
+            deposit_required_amount: isLeasing ? null : Math.round(depRequired * 100) / 100,
+            deposit_held_amount: isLeasing ? null : Math.round(depHeld * 100) / 100,
+            deposit_shortfall: isLeasing ? null : Math.round(depShortfall * 100) / 100,
             deposit_status: c.contract.deposit_status || "held",
-            outstanding_amount_inr: isLeasing ? null : rawArrears,
+            outstanding_amount_inr: isLeasing ? null : Math.round(rawArrears * 100) / 100,
             has_arrears: hasArrears,
             arrears_status: hasArrears ? "Yes" : "No", // Leasing sees ONLY this boolean indicator
             aging_bucket: isLeasing ? null : agingBucket,
@@ -782,13 +834,24 @@ export async function GET(req: Request) {
     const vacantRows = rows.filter((r) => r.type === "vacant_space");
     const dealRows = rows.filter((r) => r.type === "forecast_deal");
 
-    // Strictly contracts & occupied spaces for base rent (§S-10)
-    const totalMonthlyBaseRent = contractRows.reduce((sum, r) => sum + (r.monthly_base_rent || 0), 0);
-    const totalOccupiedArea = contractRows.reduce((sum, r) => sum + (r.area_sqft || 0), 0);
-    const totalVacantArea = vacantRows.reduce((sum, r) => sum + (r.area_sqft || 0), 0);
-    const totalLeasableArea = totalOccupiedArea + totalVacantArea;
+    // Deduplicate occupied area across shared/duplicate leases on the same unit so occupied area never exceeds building area
+    const seenOccupiedSpaceIds = new Set<string>();
+    let rawOccupiedArea = 0;
+    for (const r of contractRows) {
+      if (r.space_id) {
+        if (seenOccupiedSpaceIds.has(r.space_id)) continue;
+        seenOccupiedSpaceIds.add(r.space_id);
+      }
+      rawOccupiedArea += r.area_sqft || 0;
+    }
+
+    // Strictly contracts & occupied spaces for base rent (§S-10), rounded cleanly against float noise (RR-68)
+    const totalMonthlyBaseRent = Math.round(contractRows.reduce((sum, r) => sum + (r.monthly_base_rent || 0), 0) * 100) / 100;
+    const totalOccupiedArea = Math.round(rawOccupiedArea * 100) / 100;
+    const totalVacantArea = Math.round(vacantRows.reduce((sum, r) => sum + (r.area_sqft || 0), 0) * 100) / 100;
+    const totalLeasableArea = Math.round((totalOccupiedArea + totalVacantArea) * 100) / 100;
     const vacancyRatePercent = totalLeasableArea > 0 ? (totalVacantArea / totalLeasableArea) * 100 : 0;
-    const totalArrears = contractRows.reduce((sum, r) => sum + (r.outstanding_amount_inr || 0), 0);
+    const totalArrears = Math.round(contractRows.reduce((sum, r) => sum + (r.outstanding_amount_inr || 0), 0) * 100) / 100;
 
     // Formula F-24: WALE (Weighted Average Lease Expiry in years, RR-09)
     let waleNumerator = 0;

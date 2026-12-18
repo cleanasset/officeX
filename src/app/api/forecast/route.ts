@@ -33,14 +33,15 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Forbidden: Portfolio forecast restricted to owner/finance/leasing" }, { status: 403 });
     }
 
+    const { searchParams } = new URL(req.url);
+    const includeAllOrgs = searchParams.get("all_orgs") === "1" && auth.isSuperAdmin;
     const scope = await resolveWorkspaceDelegationScope(auth);
-    const orgIds = auth.isSuperAdmin
+    const orgIds = includeAllOrgs
       ? null
       : scope.authorizedOrgIds.length > 0
         ? scope.authorizedOrgIds
         : [auth.orgId];
 
-    const { searchParams } = new URL(req.url);
     const renewalPct = parseFloat(searchParams.get("renewal_pct") || "70") / 100;
     const propertyId = searchParams.get("property_id");
     const hasPropFilter = Boolean(propertyId && propertyId !== "all");

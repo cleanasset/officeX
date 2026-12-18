@@ -151,7 +151,7 @@ export default function OwnerDashboardPage() {
   const [selectedNewManagerName, setSelectedNewManagerName] = useState("");
   const [selectedNewManagerEmail, setSelectedNewManagerEmail] = useState("");
   const [showManagerActivationBanner, setShowManagerActivationBanner] = useState(true);
-  const [showBankingBanner, setShowBankingBanner] = useState(true);
+  const [showBankingBanner, setShowBankingBanner] = useState(false);
   const [showSettingsBanner, setShowSettingsBanner] = useState(false);
   const [isActionsMenuOpen, setIsActionsMenuOpen] = useState(false);
   const [isRentRollSubscribed, setIsRentRollSubscribed] = useState<boolean>(() => isUserSubscribedSync());
@@ -213,17 +213,31 @@ export default function OwnerDashboardPage() {
       const isDismissed = localStorage.getItem("officex_dismiss_manager_banner") === "true";
       setShowManagerActivationBanner(!isDismissed);
       const isBankingDismissed = localStorage.getItem("officex_dismiss_banking_banner") === "true";
-      setShowBankingBanner(!isBankingDismissed);
       const isSettingsDismissed = localStorage.getItem("officex_dismiss_settings_banner") === "true";
-      if (!isSettingsDismissed) {
-        fetch("/api/settings")
-          .then((r) => r.json())
-          .then((res) => {
-            if (res.success && (!res.data?.organisation?.name || res.data.organisation.name.trim() === "")) {
+      const authHeaders = getClientAuthHeaders();
+      fetch("/api/settings", { headers: authHeaders })
+        .then((r) => r.json())
+        .then((res) => {
+          if (res.success) {
+            if (!isSettingsDismissed && (!res.data?.organisation?.name || res.data.organisation.name.trim() === "")) {
               setShowSettingsBanner(true);
             }
+          }
+        })
+        .catch(() => {});
+      if (!isBankingDismissed) {
+        fetch("/api/settings/billing-entities", { headers: authHeaders })
+          .then((r) => r.json())
+          .then((res) => {
+            const entities = Array.isArray(res.data) ? res.data : [];
+            const hasConfiguredBank = entities.some(
+              (b: any) => Boolean(b.bank_account_number && b.bank_ifsc)
+            );
+            setShowBankingBanner(hasConfiguredBank);
           })
-          .catch(() => {});
+          .catch(() => setShowBankingBanner(false));
+      } else {
+        setShowBankingBanner(false);
       }
 
       try {
@@ -404,10 +418,14 @@ export default function OwnerDashboardPage() {
         const json = await propRes.json();
         if (Array.isArray(json.data) && json.data.length > 0) {
           setIsOnboarded(true);
-          const storedAssignments =
-            typeof window !== "undefined"
-              ? JSON.parse(localStorage.getItem("officex_property_assignments") || "{}")
-              : {};
+          let storedAssignments: Record<string, any> = {};
+          if (typeof window !== "undefined") {
+            try {
+              storedAssignments = JSON.parse(localStorage.getItem("officex_property_assignments") || "{}");
+            } catch {
+              storedAssignments = {};
+            }
+          }
           const hasMgr = typeof window !== "undefined" && localStorage.getItem("officex_has_manager") === "true";
           const mgrName = typeof window !== "undefined" ? localStorage.getItem("officex_manager_name") || "" : "";
           const mgrEmail = typeof window !== "undefined" ? localStorage.getItem("officex_manager_email") || "" : "";
@@ -437,10 +455,14 @@ export default function OwnerDashboardPage() {
               (sum: number, r: any) => sum + Number(r.monthly_base_rent || 0),
               0
             );
-            const propOccArea = propContractRows.reduce(
-              (sum: number, r: any) => sum + Number(r.area_sqft || 0),
-              0
-            );
+            const seenPropOccSpaces = new Set<string>();
+            const propOccArea = propContractRows.reduce((sum: number, r: any) => {
+              if (r.space_id) {
+                if (seenPropOccSpaces.has(r.space_id)) return sum;
+                seenPropOccSpaces.add(r.space_id);
+              }
+              return sum + Number(r.area_sqft || 0);
+            }, 0);
             const occArea = propOccArea > 0 ? propOccArea : parseFloat(p.occupied_area_sqft || 0);
             const occPct = totalArea > 0 ? Math.min(100, Math.round((occArea / totalArea) * 100)) : 0;
 
@@ -1274,7 +1296,7 @@ export default function OwnerDashboardPage() {
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Billing &amp; Cash Flow</h3>
-              <p className="text-xs text-slate-500">October 2026 Billing Run &amp; Collections</p>
+              <p className="text-xs text-slate-500">{period} Billing Run &amp; Collections</p>
             </div>
             <Link
               href="/operate/billing-runs"

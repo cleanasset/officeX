@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { occupant, contract, space } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import { eq, and, sql } from "drizzle-orm";
 
@@ -40,7 +41,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
-    const period = searchParams.get("period") || "Oct-2026";
+    const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
     const orgKey = auth.orgId || (auth.isSuperAdmin ? (searchParams.get("orgId") || "platform") : "");
     if (!orgKey) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
@@ -122,7 +123,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const body = await req.json();
-    const { period = "Oct-2026", records = [] } = body;
+    const { period = getCurrentBillingPeriodLabelIst(), records = [] } = body;
     const orgKey = auth.orgId || (auth.isSuperAdmin ? (body?.orgId || "platform") : "");
     if (!orgKey) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });

@@ -304,7 +304,7 @@ export default function InvoiceViewModal({ invoice, onClose }: InvoiceViewModalP
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-700 space-y-1">
               <span className="font-bold text-slate-900 block">Bank Wire Remittance Coordinates</span>
               <p>
-                <strong>Bank:</strong> {invoice.bank_name || invoice.property_bank_name || (typeof window !== "undefined" ? localStorage.getItem("officex_bank_name") : "") || "Commercial Escrow Bank"}
+                <strong>Bank:</strong> {invoice.bank_name || invoice.property_bank_name || (typeof window !== "undefined" ? localStorage.getItem("officex_bank_name") : "") || "—"}
               </p>
               <p>
                 <strong>A/C No:</strong> {invoice.bank_account_number || invoice.property_bank_acc || (typeof window !== "undefined" ? localStorage.getItem("officex_bank_account") : "") || "—"}

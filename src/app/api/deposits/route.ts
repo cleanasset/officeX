@@ -21,18 +21,31 @@ import { eq, and, inArray, sql, desc } from "drizzle-orm";
  */
 export async function GET(req: Request) {
   try {
-    const { isAuthenticated } = await import("@/lib/rent-roll/auth-context");
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden: Tenants cannot access security deposit register" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
     const contractId = searchParams.get("contract_id");
+    const allOrgs = searchParams.get("all_orgs") === "1";
 
-    const whereClauses = [sql`${contract.deleted_at} IS NULL`];
-    if (auth.orgId) {
-      whereClauses.push(eq(contract.org_id, auth.orgId));
+    const whereClauses = [
+      sql`${contract.deleted_at} IS NULL`,
+      sql`COALESCE(${contract.contract_status}::text, 'active') IN ('active', 'notice_served', 'holding_over')`,
+    ];
+    if (!(auth.isSuperAdmin && allOrgs)) {
+      if (scope.authorizedOrgIds.length > 0) {
+        whereClauses.push(inArray(contract.org_id, scope.authorizedOrgIds));
+      } else if (auth.orgId) {
+        whereClauses.push(eq(contract.org_id, auth.orgId));
+      } else {
+        whereClauses.push(sql`FALSE`);
+      }
     }
     if (contractId) {
       whereClauses.push(eq(contract.id, contractId));
@@ -42,17 +55,20 @@ export async function GET(req: Request) {
     }
 
     // 1. Fetch contracts joined with space, building, property & occupant
-    const contractsList = await db
+    const rawContractsList = await db
       .select({
         id: contract.id,
         contract_code: contract.contract_code,
         org_id: contract.org_id,
         property_id: building.property_id,
         property_name: property.property_name,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
         occupant_id: contract.occupant_id,
         occupant_name: occupant.occupant_name,
         deposit_amount_inr: contract.deposit_amount_inr,
         contract_status: contract.contract_status,
+        remarks: contract.remarks,
         space_area: space.chargeable_area_sqft,
       })
       .from(contract)
@@ -62,6 +78,18 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .where(and(...whereClauses))
       .orderBy(desc(contract.created_at));
+
+    const contractsList = rawContractsList.filter((c) =>
+      auth.isSuperAdmin
+        ? true
+        : scope.canAccessPropertyRecord({
+            recordOrgId: c.org_id,
+            propertyId: c.property_id,
+            occupantName: c.occupant_name,
+            floorName: c.floor_name,
+            spaceName: c.space_name,
+          })
+    );
 
     const contractIds = contractsList.map((c) => c.id);
     const allCharges = contractIds.length > 0
@@ -93,16 +121,14 @@ export async function GET(req: Request) {
       monthlyRentByContract.set(c.id, Math.round(rent * 100) / 100);
     }
 
-    // 2. Fetch all deposit transactions
-    const txWhereClauses = [];
-    if (auth.orgId) {
-      txWhereClauses.push(eq(depositTransactions.orgId, auth.orgId));
-    }
-    const allTx = await db
-      .select()
-      .from(depositTransactions)
-      .where(txWhereClauses.length > 0 ? and(...txWhereClauses) : undefined)
-      .orderBy(desc(depositTransactions.createdAt));
+    // 2. Fetch all deposit transactions strictly for the authorized visible contracts
+    const allTx = contractIds.length > 0
+      ? await db
+          .select()
+          .from(depositTransactions)
+          .where(inArray(depositTransactions.contractId, contractIds))
+          .orderBy(desc(depositTransactions.createdAt))
+      : [];
 
     // Group transactions by contract
     const txByContract = new Map<string, typeof allTx>();
@@ -170,15 +196,30 @@ export async function GET(req: Request) {
       }
 
       const totalHeldForContract = Math.round((cashHeld + bgHeld) * 100) / 100;
-      const depositMonths = 6; // Standard commercial lease baseline (6 months)
       const contractMonthlyRent = monthlyRentByContract.get(c.id) || 0;
       const contractualRequired = Number(c.deposit_amount_inr) || 0;
+      let parsedMonths = 0;
+      if (c.remarks && typeof c.remarks === "string" && c.remarks.trim().startsWith("{")) {
+        try {
+          const meta = JSON.parse(c.remarks);
+          const m = Number(meta.deposit_months ?? meta.security_deposit_months ?? 0);
+          if (Number.isFinite(m) && m > 0) parsedMonths = m;
+        } catch {}
+      }
+      const depositMonths =
+        parsedMonths > 0
+          ? parsedMonths
+          : contractualRequired > 0 && contractMonthlyRent > 0
+            ? Number((contractualRequired / contractMonthlyRent).toFixed(1))
+            : 0;
       const monthlyRent = contractMonthlyRent > 0
         ? contractMonthlyRent
-        : (contractualRequired > 0 ? Math.round((contractualRequired / depositMonths) * 100) / 100 : 0);
-      const requiredAmount = contractMonthlyRent > 0
-        ? Math.max(contractualRequired, Math.round(depositMonths * contractMonthlyRent * 100) / 100)
-        : contractualRequired;
+        : (contractualRequired > 0 && depositMonths > 0 ? Math.round((contractualRequired / depositMonths) * 100) / 100 : 0);
+      const requiredAmount = contractualRequired > 0
+        ? contractualRequired
+        : depositMonths > 0 && contractMonthlyRent > 0
+          ? Math.round(depositMonths * contractMonthlyRent * 100) / 100
+          : 0;
       const shortfallAmount = Math.max(0, Math.round((requiredAmount - totalHeldForContract) * 100) / 100);
       const coverMonths = monthlyRent > 0 ? Number((totalHeldForContract / monthlyRent).toFixed(1)) : 0;
 

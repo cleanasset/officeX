@@ -51,6 +51,22 @@ export default function RevenueForecastPage() {
   }, [renewalPct, propertyId, scopeReady]);
 
   const timeline = data?.monthly_timeline || [];
+  const kpis = data?.kpis || {};
+  const k15Total = kpis.k15_12m_forecast_total_inr ?? data?.k15_twelve_month_forecast_total_inr ?? 0;
+  const avgMonthlyRunRate = kpis.average_monthly_run_rate_inr ?? data?.average_monthly_run_rate_inr ?? 0;
+  const contractedSharePct = kpis.contracted_share_pct ?? data?.contracted_share_pct ?? 0;
+  const pipelineUpsideInr = timeline.reduce(
+    (sum: number, m: any) => sum + (Number(m?.pipeline_weighted) || 0),
+    0
+  );
+  const maxRev = Math.max(
+    1,
+    ...timeline.map((m: any) => Number(m?.total_projected_revenue) || 0)
+  );
+  const periodLabel =
+    data?.period_start && data?.period_end
+      ? `${data.period_start} — ${data.period_end}`
+      : "Next 12 Months";
 
   return (
     <div className="min-h-screen bg-slate-50/50 p-3.5 sm:p-6 pb-28 md:pb-16 space-y-4 sm:space-y-6">
@@ -113,10 +129,10 @@ export default function RevenueForecastPage() {
             </span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-white">
-            ₹{(data?.k15_twelve_month_forecast_total_inr || 0).toLocaleString("en-IN")}
+            ₹{Number(k15Total || 0).toLocaleString("en-IN")}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            Oct-2026 to Sep-2027 run-rate
+            {periodLabel} run-rate
           </div>
         </div>
 
@@ -131,7 +147,7 @@ export default function RevenueForecastPage() {
             </span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-slate-900">
-            ₹{(data?.average_monthly_run_rate_inr || 0).toLocaleString("en-IN")}
+            ₹{Number(avgMonthlyRunRate || 0).toLocaleString("en-IN")}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             Normalized monthly cash inflow
@@ -149,7 +165,7 @@ export default function RevenueForecastPage() {
             </span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-indigo-600">
-            {data?.contracted_share_pct || 0}%
+            {contractedSharePct}%
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             Deterministic under locked leases
@@ -167,7 +183,7 @@ export default function RevenueForecastPage() {
             </span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-amber-600">
-            ₹{(data?.pipeline_upside_inr || 0).toLocaleString("en-IN")}
+            ₹{Number(pipelineUpsideInr || 0).toLocaleString("en-IN")}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             Probability-weighted deals
@@ -179,7 +195,7 @@ export default function RevenueForecastPage() {
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h3 className="text-sm sm:text-base font-bold text-slate-900">
-            12-Month Layered Revenue Progression (Oct-2026 &mdash; Sep-2027)
+            12-Month Layered Revenue Progression ({periodLabel})
           </h3>
           <div className="flex items-center gap-3 sm:gap-4 text-[10px] sm:text-xs flex-wrap">
             <div className="flex items-center gap-1.5">
@@ -205,8 +221,10 @@ export default function RevenueForecastPage() {
         <div className="overflow-x-auto pb-2">
           <div className="grid grid-cols-12 gap-2 pt-4 border-t border-slate-100 min-w-[500px]">
             {timeline.map((m: any, i: number) => {
-              const maxRev = 13000000;
-              const hPct = maxRev > 0 ? Math.min(100, Math.round((m.total_projected_revenue / maxRev) * 100)) : 0;
+              const hPct =
+                maxRev > 0
+                  ? Math.min(100, Math.round(((Number(m.total_projected_revenue) || 0) / maxRev) * 100))
+                  : 0;
               return (
                 <div key={i} className="flex flex-col items-center gap-2 group">
                   <div className="text-[10px] font-bold text-slate-500 opacity-0 group-hover:opacity-100 transition">

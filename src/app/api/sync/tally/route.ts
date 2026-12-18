@@ -1,12 +1,39 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { invoice, payment, occupant } from "@/db/rent-roll-schema";
-import { adjustmentNotes } from "@/db/schema";
+import { invoice, payment, occupant, contract } from "@/db/rent-roll-schema";
+import { adjustmentNotes, billingEntities } from "@/db/schema";
 import { sql, eq, and, inArray } from "drizzle-orm";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { validateCsrf } from "@/lib/csrf";
-import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+import {
+  getCurrentBillingPeriodLabelIst,
+  getTodayYmdIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+
+function escXml(val: unknown): string {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function resolvePeriodYm(p: string): string | null {
+  if (!p || p.toLowerCase() === "all") return null;
+  if (/^\d{4}-\d{2}/.test(p.trim())) return p.trim().slice(0, 7);
+  const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const tokens = p.toLowerCase().replace(/[^a-z0-9]/g, " ").trim().split(/\s+/);
+  let y = "";
+  let m = "";
+  for (const t of tokens) {
+    if (/^\d{4}$/.test(t)) y = t;
+    const idx = mNames.indexOf(t.slice(0, 3));
+    if (idx >= 0) m = String(idx + 1).padStart(2, "0");
+  }
+  return y && m ? `${y}-${m}` : null;
+}
 
 export const revalidate = 0;
 
@@ -16,16 +43,33 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (auth.role === "occupant" || auth.role === "tenant") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
-    const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
+    const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : (auth.orgId ? [auth.orgId] : []);
 
     const { searchParams } = new URL(req.url);
     const voucherType = searchParams.get("type") || "all"; // sales, receipts, credit_notes, all
     const format = searchParams.get("format") || "json"; // xml, csv, json
-    const period = searchParams.get("period") || "Oct-2026";
+    const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
+    const periodYm = resolvePeriodYm(period);
     const todayIst = getTodayYmdIst();
 
-    // 1. Fetch live Sales Invoices (scoped strictly to authorized orgs)
+    let bankLedgerName = "Operating Bank A/c";
+    try {
+      if (allowedOrgIds.length > 0) {
+        const [bRow] = await db
+          .select({ bankName: billingEntities.bankName, entityName: billingEntities.legalName })
+          .from(billingEntities)
+          .where(inArray(billingEntities.orgId, allowedOrgIds))
+          .limit(1);
+        if (bRow?.bankName) bankLedgerName = `${bRow.bankName} Operating A/c`;
+        else if (bRow?.entityName) bankLedgerName = `${bRow.entityName} Operating A/c`;
+      }
+    } catch {}
+
+    // 1. Fetch live Sales Invoices (scoped strictly to authorized orgs & selected period)
     const salesVouchers: any[] = [];
     if (voucherType === "sales" || voucherType === "all") {
       try {
@@ -40,13 +84,16 @@ export async function GET(req: Request) {
           })
           .from(invoice)
           .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+          .leftJoin(contract, eq(invoice.contract_id, contract.id))
           .where(
             and(
-              sql`${invoice.status} IS NOT NULL`,
-              auth.isSuperAdmin ? undefined : inArray(invoice.org_id, allowedOrgIds)
+              sql`${invoice.status} IS NOT NULL AND ${invoice.status} NOT IN ('cancelled', 'draft')`,
+              sql`(${contract.id} IS NULL OR COALESCE(${contract.direction}::text, 'receivable') != 'payable')`,
+              periodYm ? sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${periodYm}` : undefined,
+              allowedOrgIds.length > 0 ? inArray(invoice.org_id, allowedOrgIds) : (auth.isSuperAdmin ? undefined : sql`FALSE`)
             )
           )
-          .limit(100);
+          .limit(200);
 
         invoices.forEach((inv) => {
           const gross = parseFloat(String(inv.grossTotal || 0));
@@ -87,10 +134,11 @@ export async function GET(req: Request) {
           .where(
             and(
               sql`${payment.deleted_at} IS NULL`,
-              auth.isSuperAdmin ? undefined : inArray(payment.org_id, allowedOrgIds)
+              periodYm ? sql`to_char(${payment.payment_date}, 'YYYY-MM') = ${periodYm}` : undefined,
+              allowedOrgIds.length > 0 ? inArray(payment.org_id, allowedOrgIds) : (auth.isSuperAdmin ? undefined : sql`FALSE`)
             )
           )
-          .limit(100);
+          .limit(200);
 
         payments.forEach((p, idx) => {
           const amt = parseFloat(String(p.amount || 0));
@@ -102,7 +150,7 @@ export async function GET(req: Request) {
             total_amount: amt,
             narration: `Settlement via UTR ${p.utr || "Direct Bank Credit"}`,
             entries: [
-              { ledger: "HDFC Bank Operating A/c", debit: amt, credit: 0 },
+              { ledger: bankLedgerName, debit: amt, credit: 0 },
               { ledger: `${party} (Sundry Debtors)`, debit: 0, credit: amt },
             ],
           });
@@ -126,8 +174,13 @@ export async function GET(req: Request) {
           .from(adjustmentNotes)
           .leftJoin(invoice, eq(adjustmentNotes.invoiceId, invoice.id))
           .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
-          .where(auth.isSuperAdmin ? undefined : inArray(adjustmentNotes.orgId, allowedOrgIds))
-          .limit(100);
+          .where(
+            and(
+              periodYm ? sql`to_char(${adjustmentNotes.issuedDate}::date, 'YYYY-MM') = ${periodYm}` : sql`1=1`,
+              allowedOrgIds.length > 0 ? inArray(adjustmentNotes.orgId, allowedOrgIds) : (auth.isSuperAdmin ? undefined : sql`FALSE`)
+            )
+          )
+          .limit(200);
 
         notes.forEach((n) => {
           const tot = parseFloat(String(n.amount || 0));
@@ -170,7 +223,7 @@ export async function GET(req: Request) {
             .map(
               (e: any) => `
             <ALLLEDGERENTRIES.LIST>
-              <LEDGERNAME>${e.ledger}</LEDGERNAME>
+              <LEDGERNAME>${escXml(e.ledger)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>${e.debit > 0 ? "Yes" : "No"}</ISDEEMEDPOSITIVE>
               <AMOUNT>${e.debit > 0 ? -e.debit : e.credit}</AMOUNT>
             </ALLLEDGERENTRIES.LIST>`
@@ -181,9 +234,9 @@ export async function GET(req: Request) {
         <VOUCHER VCHTYPE="${tallyType}" ACTION="Create">
           <DATE>${(v.date || "").replace(/-/g, "")}</DATE>
           <VOUCHERTYPENAME>${tallyType}</VOUCHERTYPENAME>
-          <VOUCHERNUMBER>${v.voucher_number}</VOUCHERNUMBER>
-          <PARTYLEDGERNAME>${v.party_ledger}</PARTYLEDGERNAME>
-          <NARRATION>${v.narration}</NARRATION>${ledgerEntries}
+          <VOUCHERNUMBER>${escXml(v.voucher_number)}</VOUCHERNUMBER>
+          <PARTYLEDGERNAME>${escXml(v.party_ledger)}</PARTYLEDGERNAME>
+          <NARRATION>${escXml(v.narration)}</NARRATION>${ledgerEntries}
         </VOUCHER>`;
         })
         .join("");

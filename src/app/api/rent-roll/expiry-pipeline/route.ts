@@ -26,13 +26,21 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const windowFilter = searchParams.get("window"); // 1 | 3 | 6 | 12 | all
     const propertyId = searchParams.get("property_id");
+    const allOrgs = searchParams.get("all_orgs") === "1";
 
     const today = new Date();
 
-    const conditions = [
-      auth.isSuperAdmin
+    const orgScopeClause =
+      auth.isSuperAdmin && allOrgs
         ? sql`1=1`
-        : inArray(contract.org_id, scope.authorizedOrgIds),
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(contract.org_id, scope.authorizedOrgIds)
+          : auth.orgId
+            ? eq(contract.org_id, auth.orgId)
+            : sql`FALSE`;
+
+    const conditions = [
+      orgScopeClause,
       sql`${contract.deleted_at} IS NULL`,
       sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
       sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
@@ -227,7 +235,13 @@ export async function POST(req: Request) {
       .where(
         and(
           eq(contract.id, contract_id),
-          auth.isSuperAdmin ? sql`1=1` : inArray(contract.org_id, scope.authorizedOrgIds),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(contract.org_id, scope.authorizedOrgIds)
+              : auth.orgId
+                ? eq(contract.org_id, auth.orgId)
+                : sql`FALSE`,
           sql`${contract.deleted_at} IS NULL`
         )
       );

@@ -3,6 +3,10 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
+  getBillingPeriodOptionsIst,
+  getCurrentBillingPeriodLabelIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+import {
   Users,
   Building2,
   Calendar,
@@ -43,9 +47,10 @@ interface MemberSeatRow {
 }
 
 export default function SeatCountsPage() {
+  const periodOptions: string[] = getBillingPeriodOptionsIst(4, 2);
   const [loading, setLoading] = useState(true);
   const [propertyId, setPropertyId] = useState("");
-  const [period, setPeriod] = useState("Oct-2026");
+  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
   const [properties, setProperties] = useState<any[]>([]);
   const [rows, setRows] = useState<MemberSeatRow[]>([]);
   const [summary, setSummary] = useState<any>(null);
@@ -358,9 +363,9 @@ export default function SeatCountsPage() {
               onChange={(e) => setPeriod(e.target.value)}
               className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-700 font-semibold focus:outline-none focus:border-[#0F8B7D]"
             >
-              <option value="Oct-2026">Oct-2026</option>
-              <option value="Nov-2026">Nov-2026</option>
-              <option value="Sep-2026">Sep-2026</option>
+              {periodOptions.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
             </select>
           </div>
         </div>

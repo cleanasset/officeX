@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import * as XLSX from "xlsx";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
@@ -38,11 +38,14 @@ interface ColumnMapping {
   landlordSpv: string;
   landlordPan: string;
   landlordGstin: string;
-  // Building, Floor & Space Hierarchy
+  // Tower, Floor & Space Hierarchy
   buildingName: string;
+  buildingAreaSqft: string;
   floor: string;
   unitNumber: string;
+  spaceType: string;
   areaSqft: string;
+  seats: string;
   // Tenant Master & Legal Metadata
   tenantName: string;
   tradeName: string;
@@ -54,6 +57,7 @@ interface ColumnMapping {
   tenantEmail: string;
   tenantPhone: string;
   // Commercial Lease Terms & Financials
+  billingModel: string;
   startDate: string;
   endDate: string;
   monthlyRent: string;
@@ -63,6 +67,7 @@ interface ColumnMapping {
   lockInMonths: string;
   noticePeriodMonths: string;
   escalationPct: string;
+  escalationFrequencyMonths: string;
 }
 
 const TARGET_FIELDS: Array<{
@@ -146,6 +151,13 @@ const TARGET_FIELDS: Array<{
     hints: ["tower", "wing", "block", "building", "tower name", "bldg"],
   },
   {
+    key: "buildingAreaSqft",
+    label: "Declared Building Area (Sq.Ft)",
+    required: false,
+    category: "Tower, Floor & Unit",
+    hints: ["building area", "declared area", "total building area", "property area"],
+  },
+  {
     key: "floor",
     label: "Floor / Level",
     required: false,
@@ -160,18 +172,32 @@ const TARGET_FIELDS: Array<{
     hints: ["unit", "space", "suite", "office", "door", "unit number", "space id", "demised premises"],
   },
   {
+    key: "spaceType",
+    label: "Unit / Asset Class (Suite/Shed/Shop/Desk)",
+    required: false,
+    category: "Tower, Floor & Unit",
+    hints: ["space type", "unit type", "asset class", "shed", "shop", "warehouse"],
+  },
+  {
     key: "areaSqft",
     label: "Chargeable Area (Sq.Ft)",
     required: false,
     category: "Tower, Floor & Unit",
     hints: ["area", "sqft", "sq ft", "chargeable", "chargeable area", "carpet", "leasable area", "area sqft"],
   },
+  {
+    key: "seats",
+    label: "Workstations / Seats",
+    required: false,
+    category: "Tower, Floor & Unit",
+    hints: ["seats", "desks", "workstations", "seat count", "capacity"],
+  },
 
   // 3. Tenant Master & Legal Metadata
   {
     key: "tenantName",
-    label: "Tenant Company Name",
-    required: true,
+    label: "Tenant Company Name (Blank = Vacant Unit)",
+    required: false,
     category: "Tenant Master",
     hints: ["tenant", "company", "occupant", "lessee", "client", "tenant company", "tenant name", "lessee name"],
   },
@@ -291,12 +317,120 @@ const TARGET_FIELDS: Array<{
   },
   {
     key: "escalationPct",
-    label: "Annual Escalation (%)",
+    label: "Escalation (%)",
     required: false,
     category: "Commercial Lease Terms",
     hints: ["escalation", "hike", "step up", "annual escalation", "escalation pct", "escalation %"],
   },
+  {
+    key: "escalationFrequencyMonths",
+    label: "Escalation Cycle (Months)",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["escalation frequency", "escalation cycle", "cycle months", "frequency months", "every months"],
+  },
+  {
+    key: "billingModel",
+    label: "Billing Basis (Fixed / Area / Seats)",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["billing model", "rent basis", "charge basis", "pricing model"],
+  },
 ];
+
+const EMPTY_MAPPING: ColumnMapping = {
+  propertyName: "",
+  propertyType: "",
+  propertyAddress: "",
+  city: "",
+  state: "",
+  pincode: "",
+  landlordSpv: "",
+  landlordPan: "",
+  landlordGstin: "",
+  buildingName: "",
+  buildingAreaSqft: "",
+  floor: "",
+  unitNumber: "",
+  spaceType: "",
+  areaSqft: "",
+  seats: "",
+  tenantName: "",
+  tradeName: "",
+  tenantPan: "",
+  tenantGstin: "",
+  tenantCin: "",
+  tenantAddress: "",
+  signatoryName: "",
+  tenantEmail: "",
+  tenantPhone: "",
+  billingModel: "",
+  startDate: "",
+  endDate: "",
+  monthlyRent: "",
+  camRate: "",
+  securityDeposit: "",
+  rentFreeDays: "",
+  lockInMonths: "",
+  noticePeriodMonths: "",
+  escalationPct: "",
+  escalationFrequencyMonths: "",
+};
+
+function isRowDateValid(val: string): boolean {
+  const s = String(val || "").trim();
+  if (!s) return false;
+  const iso = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (iso) {
+    const [y, m, d] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  }
+  const dmy = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (dmy) {
+    const [d, m, y] = [Number(dmy[1]), Number(dmy[2]), Number(dmy[3])];
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  }
+  const dmm = s.match(/^(\d{1,2})[-/.\s]([A-Za-z]{3,9})[-/.\s](\d{4})$/);
+  if (dmm) {
+    const map: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    const m = map[dmm[2].slice(0, 3).toLowerCase()];
+    const d = Number(dmm[1]);
+    const y = Number(dmm[3]);
+    if (!m) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  }
+  return false;
+}
+
+function getRowValidationError(r: any): string | null {
+  if (!String(r.propertyName || "").trim()) return "Missing Property Name";
+  const areaVal = Number(r.areaSqft);
+  if (!Number.isFinite(areaVal) || areaVal <= 0) return "Area must be > 0";
+  const hasTenant = Boolean(String(r.tenantName || "").trim());
+  if (!hasTenant) {
+    if (!String(r.unitNumber || "").trim() && !String(r.floor || "").trim()) {
+      return "Vacant row needs Unit # or Floor";
+    }
+    return null;
+  }
+  const rawRent = r.monthlyRent;
+  if (rawRent === "" || rawRent === null || rawRent === undefined || Number(rawRent) <= 0 || isNaN(Number(rawRent))) {
+    return "Monthly Rent must be > ₹0";
+  }
+  if (!isRowDateValid(r.startDate)) return `Invalid start date (${r.startDate || "blank"})`;
+  if (!isRowDateValid(r.endDate)) return `Invalid end date (${r.endDate || "blank"})`;
+  const toIso = (v: string) => {
+    const s = String(v).trim();
+    const dmy = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+    return s;
+  };
+  if (toIso(r.endDate) <= toIso(r.startDate)) return "End date must be after Start date";
+  return null;
+}
 
 export default function RentRollExcelImporterModal({
   isOpen,
@@ -307,44 +441,35 @@ export default function RentRollExcelImporterModal({
   const [file, setFile] = useState<File | null>(null);
   const [rawRows, setRawRows] = useState<any[]>([]);
   const [availableColumns, setAvailableColumns] = useState<string[]>([]);
-  const [mapping, setMapping] = useState<ColumnMapping>({
-    propertyName: "",
-    propertyType: "",
-    propertyAddress: "",
-    city: "",
-    state: "",
-    pincode: "",
-    landlordSpv: "",
-    landlordPan: "",
-    landlordGstin: "",
-    buildingName: "",
-    floor: "",
-    unitNumber: "",
-    areaSqft: "",
-    tenantName: "",
-    tradeName: "",
-    tenantPan: "",
-    tenantGstin: "",
-    tenantCin: "",
-    tenantAddress: "",
-    signatoryName: "",
-    tenantEmail: "",
-    tenantPhone: "",
-    startDate: "",
-    endDate: "",
-    monthlyRent: "",
-    camRate: "",
-    securityDeposit: "",
-    rentFreeDays: "",
-    lockInMonths: "",
-    noticePeriodMonths: "",
-    escalationPct: "",
-  });
+  const [mapping, setMapping] = useState<ColumnMapping>(EMPTY_MAPPING);
   const [importStats, setImportStats] = useState<any>(null);
   const [editableRows, setEditableRows] = useState<any[]>([]);
   const [previewSearch, setPreviewSearch] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
+  const batchKeyRef = useRef<string>("");
+
+  const resetImporter = () => {
+    setStep("upload");
+    setFile(null);
+    setRawRows([]);
+    setAvailableColumns([]);
+    setMapping(EMPTY_MAPPING);
+    setImportStats(null);
+    setEditableRows([]);
+    setPreviewSearch("");
+    setErrorMsg("");
+    submittingRef.current = false;
+    batchKeyRef.current = "";
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      resetImporter();
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -403,14 +528,22 @@ export default function RentRollExcelImporterModal({
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const buffer = evt.target?.result;
-        const wb = XLSX.read(buffer, { type: "array", cellDates: true });
+        const buffer = evt.target?.result as ArrayBuffer;
+        const isCsv = selectedFile.name.toLowerCase().endsWith(".csv");
+        let wb: XLSX.WorkBook;
+        if (isCsv) {
+          // Decode CSV explicitly as UTF-8 so ₹ currency symbol headers never turn into mojibake (RR-65)
+          const text = new TextDecoder("utf-8").decode(new Uint8Array(buffer)).replace(/^\uFEFF/, "");
+          wb = XLSX.read(text, { type: "string", cellDates: true, raw: false });
+        } else {
+          wb = XLSX.read(buffer, { type: "array", cellDates: true });
+        }
         const firstSheetName = wb.SheetNames[0];
         const ws = wb.Sheets[firstSheetName];
         const data: any[] = XLSX.utils.sheet_to_json(ws, { defval: "" });
 
         if (data.length === 0) {
-          setErrorMsg("The selected Excel file is empty. Please upload a file with data rows.");
+          setErrorMsg("The selected Excel/CSV file is empty. Please upload a file with data rows.");
           return;
         }
 
@@ -418,9 +551,10 @@ export default function RentRollExcelImporterModal({
         setAvailableColumns(cols);
         setRawRows(data);
         autoDetectMapping(cols);
+        batchKeyRef.current = `imp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         setStep("map");
       } catch (err: any) {
-        setErrorMsg("Failed to read Excel file: " + err.message);
+        setErrorMsg("Failed to read file: " + (err?.message || "Invalid spreadsheet"));
       }
     };
     reader.readAsArrayBuffer(selectedFile);
@@ -552,9 +686,16 @@ export default function RentRollExcelImporterModal({
       };
 
       const getNum = (fieldKey: keyof ColumnMapping) => {
-        const str = getVal(fieldKey).replace(/[^0-9.-]/g, "");
+        const raw = getVal(fieldKey);
+        if (!raw) return "";
+        const str = raw.replace(/[^0-9.-]/g, "");
         const num = parseFloat(str);
-        return isNaN(num) ? 0 : num;
+        return isNaN(num) ? "" : num;
+      };
+
+      const getNumOrZero = (fieldKey: keyof ColumnMapping) => {
+        const v = getNum(fieldKey);
+        return typeof v === "number" ? v : 0;
       };
 
       return {
@@ -568,9 +709,12 @@ export default function RentRollExcelImporterModal({
         landlordPan: getVal("landlordPan"),
         landlordGstin: getVal("landlordGstin"),
         buildingName: getVal("buildingName") || "Tower A",
+        buildingAreaSqft: getNum("buildingAreaSqft"),
         floor: getVal("floor"),
-        unitNumber: getVal("unitNumber") || "Unit 101",
-        areaSqft: getNum("areaSqft"),
+        unitNumber: getVal("unitNumber") || "",
+        spaceType: getVal("spaceType") || "",
+        areaSqft: getNumOrZero("areaSqft"),
+        seats: getNumOrZero("seats"),
         tenantName: getVal("tenantName"),
         tradeName: getVal("tradeName"),
         tenantPan: getVal("tenantPan"),
@@ -580,15 +724,17 @@ export default function RentRollExcelImporterModal({
         signatoryName: getVal("signatoryName"),
         tenantEmail: getVal("tenantEmail"),
         tenantPhone: getVal("tenantPhone"),
+        billingModel: getVal("billingModel"),
         monthlyRent: getNum("monthlyRent"),
-        camRate: getNum("camRate"),
-        securityDeposit: getNum("securityDeposit"),
+        camRate: getNumOrZero("camRate"),
+        securityDeposit: getNumOrZero("securityDeposit"),
         startDate: getVal("startDate"),
         endDate: getVal("endDate"),
-        rentFreeDays: getNum("rentFreeDays"),
-        lockInMonths: getNum("lockInMonths"),
-        noticePeriodMonths: getNum("noticePeriodMonths"),
-        escalationPct: getNum("escalationPct"),
+        rentFreeDays: getNumOrZero("rentFreeDays"),
+        lockInMonths: getNumOrZero("lockInMonths"),
+        noticePeriodMonths: getNumOrZero("noticePeriodMonths"),
+        escalationPct: getNumOrZero("escalationPct"),
+        escalationFrequencyMonths: getNumOrZero("escalationFrequencyMonths") || 12,
       };
     });
   };
@@ -644,31 +790,49 @@ export default function RentRollExcelImporterModal({
   };
 
   const handleStartImport = async () => {
+    if (submittingRef.current) return;
     setErrorMsg("");
     const sourceRows = editableRows.length > 0 ? editableRows : getMappedRows();
-    const validRows = sourceRows.filter((r) => String(r.propertyName || "").trim() && String(r.tenantName || "").trim());
+    // Preserve both leased rows AND vacant space rows without a tenant (RR-48)
+    const validRows = sourceRows.filter(
+      (r) =>
+        String(r.propertyName || "").trim() &&
+        (String(r.tenantName || "").trim() || String(r.unitNumber || "").trim() || String(r.floor || "").trim())
+    );
     if (validRows.length === 0) {
-      setErrorMsg("No valid rows found. Please ensure Property Name and Tenant Name are entered.");
+      setErrorMsg("No rows found. Please ensure Property Name and either Tenant Name or Unit/Floor are entered.");
       return;
     }
 
-    const invalidDateRow = validRows.find((r) => r.startDate && r.endDate && r.startDate > r.endDate);
-    if (invalidDateRow) {
-      setErrorMsg(`Invalid dates for '${invalidDateRow.tenantName}': Start Date (${invalidDateRow.startDate}) is after End Date (${invalidDateRow.endDate}).`);
-      return;
-    }
-
+    submittingRef.current = true;
     setStep("importing");
 
     try {
       const res = await fetch("/api/rent-roll/bulk-import", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
-        body: JSON.stringify({ rows: validRows }),
+        body: JSON.stringify({
+          rows: validRows,
+          idempotencyKey: batchKeyRef.current || undefined,
+        }),
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(
+          res.status >= 500
+            ? `Server timed out or returned HTTP ${res.status}. No partial changes were committed.`
+            : `Unexpected server response (HTTP ${res.status}).`
+        );
+      }
+
       if (!res.ok) {
+        if (data?.stats?.warnings?.length) {
+          throw new Error(data.stats.warnings.slice(0, 3).join(" | "));
+        }
         throw new Error(data.message || data.error || "Bulk import failed");
       }
 
@@ -677,6 +841,8 @@ export default function RentRollExcelImporterModal({
     } catch (err: any) {
       setErrorMsg(err.message || "Failed to process import");
       setStep("preview");
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -926,12 +1092,18 @@ export default function RentRollExcelImporterModal({
                         const camTotal = Math.round((Number(r.camRate) || 0) * (Number(r.areaSqft) || 0) * 100) / 100;
                         const subTotal = (Number(r.monthlyRent) || 0) + camTotal;
                         const grossEst = Math.round(subTotal * 1.18);
-                        const hasDateErr = Boolean(r.startDate && r.endDate && r.startDate > r.endDate);
-                        const isMissingCore = !String(r.propertyName || "").trim() || !String(r.tenantName || "").trim();
+                        const rowError = getRowValidationError(r);
 
                         return (
-                          <tr key={idx} className={hasDateErr || isMissingCore ? "bg-rose-50/50" : "hover:bg-teal-50/30"}>
-                            <td className="p-2 font-mono text-slate-400">{idx + 1}</td>
+                          <tr key={idx} className={rowError ? "bg-rose-50/70" : "hover:bg-teal-50/30"}>
+                            <td className="p-2 font-mono text-slate-400">
+                              <div>{idx + 1}</div>
+                              {rowError && (
+                                <span className="inline-block mt-1 px-1 py-0.5 rounded bg-rose-100 text-rose-800 text-[9px] font-bold leading-tight" title={rowError}>
+                                  Err
+                                </span>
+                              )}
+                            </td>
                             <td className="p-2 space-y-1">
                               <input
                                 type="text"
@@ -1000,8 +1172,9 @@ export default function RentRollExcelImporterModal({
                             <td className="p-2">
                               <input
                                 type="number"
-                                value={r.monthlyRent}
-                                onChange={(e) => updatePreviewRow(idx, "monthlyRent", parseFloat(e.target.value) || 0)}
+                                value={r.monthlyRent === "" ? "" : r.monthlyRent}
+                                placeholder="Req > 0"
+                                onChange={(e) => updatePreviewRow(idx, "monthlyRent", e.target.value === "" ? "" : parseFloat(e.target.value) || 0)}
                                 className="w-full px-1.5 py-1 rounded border border-slate-200 font-mono font-bold bg-white"
                               />
                             </td>
@@ -1024,16 +1197,22 @@ export default function RentRollExcelImporterModal({
                             </td>
                             <td className="p-2 space-y-1">
                               <input
-                                type="date"
+                                type="text"
+                                placeholder="YYYY-MM-DD"
                                 value={r.startDate}
                                 onChange={(e) => updatePreviewRow(idx, "startDate", e.target.value)}
-                                className="w-full px-1.5 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                                className={`w-full px-1.5 py-0.5 rounded border font-mono text-[10px] bg-white ${
+                                  r.tenantName && !isRowDateValid(r.startDate) ? "border-rose-400 text-rose-800 bg-rose-50" : "border-slate-200"
+                                }`}
                               />
                               <input
-                                type="date"
+                                type="text"
+                                placeholder="YYYY-MM-DD"
                                 value={r.endDate}
                                 onChange={(e) => updatePreviewRow(idx, "endDate", e.target.value)}
-                                className="w-full px-1.5 py-0.5 rounded border border-slate-200 font-mono text-[10px] bg-white"
+                                className={`w-full px-1.5 py-0.5 rounded border font-mono text-[10px] bg-white ${
+                                  r.tenantName && !isRowDateValid(r.endDate) ? "border-rose-400 text-rose-800 bg-rose-50" : "border-slate-200"
+                                }`}
                               />
                             </td>
                             <td className="p-2 space-y-1">
@@ -1165,6 +1344,13 @@ export default function RentRollExcelImporterModal({
               <div className="pt-4 flex items-center justify-center gap-3">
                 <button
                   type="button"
+                  onClick={resetImporter}
+                  className="px-6 py-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold uppercase tracking-wider transition cursor-pointer"
+                >
+                  Import Another File
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     onClose();
                     if (onSuccess) onSuccess();
@@ -1197,7 +1383,7 @@ export default function RentRollExcelImporterModal({
             {step === "map" && (
               <button
                 type="button"
-                disabled={!mapping.propertyName || !mapping.tenantName}
+                disabled={!mapping.propertyName}
                 onClick={() => {
                   setEditableRows(getMappedRows());
                   setPreviewSearch("");

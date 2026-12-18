@@ -47,6 +47,7 @@ export const propertyTypeEnum = pgEnum("property_type", [
   "retail",
   "flex_workspace",
   "mixed",
+  "industrial",
 ]);
 
 // §4.5: space hierarchy types
@@ -58,6 +59,9 @@ export const spaceTypeEnum = pgEnum("space_type", [
   "cabin",
   "desk",
   "parking",
+  "shed",
+  "shop",
+  "warehouse",
 ]);
 
 // §4.5: area measurement unit

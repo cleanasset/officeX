@@ -651,7 +651,7 @@ export const organizationMemberships = pgTable("organization_memberships", {
   userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
   organizationId: uuid("organization_id").references(() => organizations.id, { onDelete: "cascade" }).notNull(),
   role: varchar("role", { length: 50 }).default("org_admin").notNull(), // org_admin, manager, member, authorized_signatory
-  designation: varchar("designation", { length: 100 }),
+  designation: text("designation"),
   isAuthorizedSignatory: boolean("is_authorized_signatory").default(false).notNull(),
   status: varchar("status", { length: 50 }).default("active").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),

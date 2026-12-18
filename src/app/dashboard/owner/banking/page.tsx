@@ -478,7 +478,10 @@ export default function OwnerBankingAndERPPage() {
   };
 
   const handleDownloadTallyXML = () => {
-    window.open("/api/sync/tally?format=xml&period=Oct-2026&type=all", "_blank");
+    const nowIst = new Date(Date.now() + 330 * 60 * 1000);
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const currPeriod = `${months[nowIst.getUTCMonth()]}-${nowIst.getUTCFullYear()}`;
+    window.open(`/api/sync/tally?format=xml&period=${encodeURIComponent(currPeriod)}&type=all`, "_blank");
     showToast("Downloading Tally Prime XML Vouchers file...");
   };
 

@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contractDocument, task, occupant, space, auditLogs } from "@/db/schema";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import {
   validateMakerCannotApprove,
   validateContractActivationDocs,
 } from "@/db/validation";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql } from "drizzle-orm";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 /**
  * RR-CONT-01, RR-CONT-03, RR-CONT-13: Approve Contract
@@ -29,12 +31,25 @@ export async function POST(
     }
 
     const auth = getAuthContext(req);
+    const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
     const comment = body.comment || "Approved";
 
     // 0. Role verification (§5.14): Property Manager cannot approve contracts; Approver, Finance Manager, or Owner required
-    const allowedApproverRoles = ["finance_manager", "finance", "approver", "owner", "client_principal", "super_admin", "org_admin"];
+    const allowedApproverRoles = [
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "asset_manager",
+      "finance",
+      "approver",
+      "owner",
+      "owner_principal",
+      "client_principal",
+      "super_admin",
+      "org_admin",
+    ];
     if (!allowedApproverRoles.includes(auth.role)) {
       return NextResponse.json(
         {
@@ -45,13 +60,15 @@ export async function POST(
       );
     }
 
+    const allowedOrgIds = scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId];
+
     const [existing] = await db
       .select()
       .from(contract)
       .where(
         and(
           eq(contract.id, id),
-          eq(contract.org_id, auth.orgId),
+          inArray(contract.org_id, allowedOrgIds),
           sql`${contract.deleted_at} IS NULL`
         )
       );
@@ -81,8 +98,12 @@ export async function POST(
     const startDateStr = existing.start_date;
     const targetStatus = startDateStr > todayStr ? "future" : "active";
 
-    // 3. Document requirement check (RR-CON-05) if transitioning to active
-    if (targetStatus === "active") {
+    // 3. Document requirement check (RR-CON-05) if transitioning to active (skip for migrated bulk-import leases)
+    let isBulkImported = false;
+    if (existing.source_row_id && typeof existing.source_row_id === "string" && existing.source_row_id.includes('"imported_via":"bulk_import"')) {
+      isBulkImported = true;
+    }
+    if (targetStatus === "active" && !isBulkImported) {
       const docs = await db
         .select({
           doc_type: contractDocument.doc_type,
@@ -167,13 +188,30 @@ export async function POST(
 
     // 7. Audit log action with user_id and role
     try {
-      await db.insert(auditLogs).values({
-        traceId: `APPR-${id.slice(0, 8)}-${Date.now()}`,
-        module: "Rent Roll Contracts",
-        action: `Contract ${existing.contract_code || id} approved by User ${auth.userId} (Role: ${auth.role}). Target status: ${targetStatus}. Comment: ${comment}`,
-        ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
-        severity: "info",
-      });
+      await Promise.all([
+        db.insert(auditLogs).values({
+          traceId: `APPR-${id.slice(0, 8)}-${Date.now()}`,
+          module: "Rent Roll Contracts",
+          action: `Contract ${existing.contract_code || id} approved by User ${auth.userId} (Role: ${auth.role}). Target status: ${targetStatus}. Comment: ${comment}`,
+          ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
+          severity: "info",
+        }),
+        writeRentRollAuditLog({
+          orgId: existing.org_id || auth.orgId,
+          actorEmail: auth.userEmail,
+          actorRole: auth.role,
+          leaseId: existing.id,
+          entityName: `Contract ${existing.contract_code || id}`,
+          action: "CONTRACT_APPROVED",
+          oldValues: { approval_status: existing.approval_status },
+          newValues: {
+            approval_status: "approved",
+            contract_status: targetStatus,
+            comment,
+            source: "Approvals Inbox",
+          },
+        }),
+      ]);
     } catch (auditErr) {
       console.warn("Audit logging non-fatal exception:", auditErr);
     }

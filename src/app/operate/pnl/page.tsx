@@ -5,6 +5,10 @@ import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
 import {
+  getBillingPeriodOptionsIst,
+  getCurrentBillingPeriodLabelIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
+import {
   TrendingUp,
   BarChart3,
   DollarSign,
@@ -21,9 +25,10 @@ import {
 
 export default function PropertyPnlPage() {
   const { propertyId, isAll, scopeReady } = usePropertyScope();
+  const periodOptions = getBillingPeriodOptionsIst(4, 2);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [period, setPeriod] = useState("Oct-2026");
+  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
 
   const fetchPnl = async () => {
     setLoading(true);
@@ -83,9 +88,9 @@ export default function PropertyPnlPage() {
               onChange={(e) => setPeriod(e.target.value)}
               className="bg-transparent font-bold text-slate-900 focus:outline-none"
             >
-              <option value="Oct-2026">Oct-2026 (Current)</option>
-              <option value="Sep-2026">Sep-2026</option>
-              <option value="Aug-2026">Aug-2026</option>
+              {periodOptions.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
             </select>
           </div>
 

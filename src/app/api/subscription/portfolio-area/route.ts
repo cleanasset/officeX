@@ -71,7 +71,20 @@ export async function GET(req: Request) {
         console.warn("[Portfolio-Area] Error querying rent-roll property table:", err);
       }
 
-      // 2. Fetch from SaaS `properties` table (if distinct)
+      const deletedPropertyIds = new Set<string>();
+      const deletedPropertyNames = new Set<string>();
+      try {
+        const deletedRr = await db
+          .select({ id: property.id, name: property.property_name })
+          .from(property)
+          .where(and(eq(property.org_id, targetOrgId), sql`${property.deleted_at} IS NOT NULL`));
+        for (const dp of deletedRr) {
+          deletedPropertyIds.add(dp.id);
+          if (dp.name) deletedPropertyNames.add(dp.name.trim().toLowerCase());
+        }
+      } catch {}
+
+      // 2. Fetch from SaaS `properties` table (only if not soft-deleted in rent-roll `property`)
       try {
         const saasProps = await db
           .select({
@@ -83,6 +96,10 @@ export async function GET(req: Request) {
           .where(eq(properties.orgId, targetOrgId));
 
         for (const sp of saasProps) {
+          const normName = String(sp.name || "").trim().toLowerCase();
+          if (deletedPropertyIds.has(sp.id) || (normName && deletedPropertyNames.has(normName))) {
+            continue;
+          }
           if (!seenIds.has(sp.id)) {
             seenIds.add(sp.id);
             const area = Math.round(Number(sp.area) || 0);

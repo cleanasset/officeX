@@ -1079,7 +1079,9 @@ async function run() {
       assert.ok(!titles.includes(`OWNER-PRIVATE-A2-${ts}`), "PM must NOT see private A2 invoice alert");
       assert.ok(!titles.includes(`OWNER-PRIVATE-LEASE-A2-${ts}`), "PM must NOT see private A2 lease alert");
 
-      // Calling triggerOpportunisticAutoBilling immediately again must be throttled (cyclesRun === 0)
+      // Run opportunistic auto-billing once and confirm calling immediately again throttles within 15-minute cooldown
+      const firstTick = await triggerOpportunisticAutoBilling({ orgId: ownerAOrgId });
+      assert.equal(firstTick.cyclesRun, 1, "Initial opportunistic auto-billing tick must run once");
       const secondTick = await triggerOpportunisticAutoBilling({ orgId: ownerAOrgId });
       assert.equal(secondTick.cyclesRun, 0, "Auto-billing cycle must throttle within 15-minute cooldown");
     });

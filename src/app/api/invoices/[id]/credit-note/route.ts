@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { invoice, invoice_line, auditLogs } from "@/db/schema";
+import { invoice, invoice_line, auditLogs, adjustmentNotes, contract, space, building, property, occupant } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { eq, and, sql } from "drizzle-orm";
-import { formatDate } from "@/lib/rent-roll/billing/billing-calculator";
+import {
+  resolveWorkspaceDelegationScope,
+  resolvePropertyRightsForScope,
+} from "@/lib/rent-roll/delegation-access";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 /**
  * POST /api/invoices/[id]/credit-note — Issue Credit Note / Billing Adjustment (§RR-FIN-05, §S-12, §S-13)
@@ -36,14 +39,81 @@ export async function POST(
       return NextResponse.json({ error: "A valid positive credit amount is required." }, { status: 400 });
     }
 
-    // 1. Fetch original invoice
-    const [origInvoice] = await db
-      .select()
-      .from(invoice)
-      .where(and(eq(invoice.id, id), eq(invoice.org_id, auth.orgId)));
+    const scope = await resolveWorkspaceDelegationScope(auth);
 
-    if (!origInvoice) {
+    // 1. Fetch original invoice within authorized workspace / delegated scope
+    const [origRow] = await db
+      .select({
+        inv: invoice,
+        resolved_property_id: sql<string | null>`COALESCE(${invoice.property_id}, ${property.id})`,
+        occupant_name: occupant.occupant_name,
+        floor_name: space.floor_name,
+        space_name: space.space_name,
+      })
+      .from(invoice)
+      .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+      .leftJoin(contract, eq(invoice.contract_id, contract.id))
+      .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
+      .where(
+        and(
+          eq(invoice.id, id),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : scope.authorizedOrgIds.length > 0
+              ? inArray(invoice.org_id, scope.authorizedOrgIds)
+              : eq(invoice.org_id, auth.orgId)
+        )
+      )
+      .limit(1);
+
+    if (!origRow) {
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
+    }
+    const origInvoice = origRow.inv;
+
+    if (
+      !auth.isSuperAdmin &&
+      !scope.canAccessPropertyRecord({
+        recordOrgId: origInvoice.org_id,
+        propertyId: origRow.resolved_property_id,
+        occupantName: origRow.occupant_name,
+        floorName: origRow.floor_name,
+        spaceName: origRow.space_name,
+      })
+    ) {
+      return NextResponse.json({ error: "Forbidden: Cross-property invoice credit note denied" }, { status: 403 });
+    }
+
+    const pmRights = resolvePropertyRightsForScope(scope, {
+      propertyId: origRow.resolved_property_id,
+      recordOrgId: origInvoice.org_id,
+      isSuperAdmin: auth.isSuperAdmin,
+    });
+    if (pmRights) {
+      if (pmRights.concessionLimit <= 0) {
+        return NextResponse.json(
+          { error: "Restricted: Credit notes & rent concessions are disabled (0% authority) by the Property Owner." },
+          { status: 403 }
+        );
+      }
+      const basis = Math.max(
+        Number(origInvoice.gross_total || 0),
+        Number(origInvoice.subtotal || 0),
+        Number(origInvoice.base_rent || 0)
+      );
+      if (basis > 0) {
+        const pct = (creditAmount / basis) * 100;
+        if (pct > pmRights.concessionLimit + 0.0001) {
+          return NextResponse.json(
+            {
+              error: `Credit note (${pct.toFixed(1)}%) exceeds your delegated maximum discount limit of ${pmRights.concessionLimit}%. Owner approval required.`,
+            },
+            { status: 403 }
+          );
+        }
+      }
     }
 
     if (["draft", "cancelled"].includes(String(origInvoice.status || "").toLowerCase())) {
@@ -71,13 +141,14 @@ export async function POST(
       );
     }
 
+    const targetOrgId = origInvoice.org_id || auth.orgId;
     const baseCnPrefix = `CN-${origInvoice.invoice_number.replace(/^INV-/, "")}`;
     const existingCns = await db
       .select({ id: invoice.id, invoice_number: invoice.invoice_number })
       .from(invoice)
       .where(
         and(
-          eq(invoice.org_id, auth.orgId),
+          eq(invoice.org_id, targetOrgId),
           sql`${invoice.invoice_number} LIKE ${baseCnPrefix + "%"}`
         )
       );
@@ -104,7 +175,7 @@ export async function POST(
     const [creditNote] = await db
       .insert(invoice)
       .values({
-        org_id: auth.orgId,
+        org_id: targetOrgId,
         client_account_id: origInvoice.client_account_id || null,
         contract_id: origInvoice.contract_id || null,
         occupant_id: origInvoice.occupant_id || null,
@@ -142,7 +213,7 @@ export async function POST(
       const lineTax = Math.round(((lineGross * taxRate) / (100 + taxRate)) * 100) / 100;
       const lineBase = Math.round((lineGross - lineTax) * 100) / 100;
       await db.insert(invoice_line).values({
-        org_id: auth.orgId,
+        org_id: targetOrgId,
         client_account_id: origInvoice.client_account_id || null,
         invoice_id: creditNote.id,
         description: cl.description || `Credit Note: ${body.reason}`,
@@ -169,6 +240,22 @@ export async function POST(
         updated_at: new Date(),
       })
       .where(eq(invoice.id, id));
+
+    // Synchronize with adjustment_notes table so /operate/credit-notes reflects invoice-level credit notes
+    try {
+      await db.insert(adjustmentNotes).values({
+        orgId: targetOrgId,
+        invoiceId: origInvoice.id,
+        noteType: "credit_note",
+        noteNumber: creditNoteNumber,
+        reason: String(body.reason),
+        amount: absBaseCredit.toFixed(2),
+        gstAmount: absTaxAmount.toFixed(2),
+        totalAdjustment: roundedGrossCredit.toFixed(2),
+        issuedDate: todayIst,
+        status: "applied",
+      });
+    } catch {}
 
     // Audit log
     try {

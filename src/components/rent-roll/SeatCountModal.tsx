@@ -15,6 +15,10 @@ import {
   Layers,
 } from "lucide-react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
+import {
+  getBillingPeriodOptionsIst,
+  getCurrentBillingPeriodLabelIst,
+} from "@/lib/rent-roll/billing/lease-financial-engine";
 
 interface SeatCountModalProps {
   isOpen: boolean;
@@ -23,7 +27,8 @@ interface SeatCountModalProps {
 }
 
 export default function SeatCountModal({ isOpen, onClose, onSuccess }: SeatCountModalProps) {
-  const [period, setPeriod] = useState("Oct-2026");
+  const periodOptions = getBillingPeriodOptionsIst(4, 2);
+  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [records, setRecords] = useState<any[]>([]);
@@ -125,9 +130,9 @@ export default function SeatCountModal({ isOpen, onClose, onSuccess }: SeatCount
               onChange={(e) => setPeriod(e.target.value)}
               className="bg-slate-800 border border-slate-700 text-white text-xs px-3 py-1.5 rounded-lg focus:outline-none focus:border-teal-500 cursor-pointer"
             >
-              <option value="Oct-2026">October 2026</option>
-              <option value="Nov-2026">November 2026</option>
-              <option value="Sep-2026">September 2026</option>
+              {periodOptions.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
             </select>
 
             <button

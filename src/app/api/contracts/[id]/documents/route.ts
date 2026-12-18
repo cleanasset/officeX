@@ -29,7 +29,16 @@ export async function GET(
       .where(
         and(
           eq(contractDocument.contract_id, id),
-          auth.isSuperAdmin ? sql`1=1` : eq(contractDocument.org_id, auth.orgId),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : (await (async () => {
+                const { resolveWorkspaceDelegationScope } = await import("@/lib/rent-roll/delegation-access");
+                const { inArray } = await import("drizzle-orm");
+                const scope = await resolveWorkspaceDelegationScope(auth);
+                return scope.authorizedOrgIds.length > 0
+                  ? inArray(contractDocument.org_id, scope.authorizedOrgIds)
+                  : eq(contractDocument.org_id, auth.orgId);
+              })()),
           isTenant ? sql`${contractDocument.visibility} != 'internal'` : sql`1=1`,
           sql`${contractDocument.deleted_at} IS NULL`
         )
@@ -66,7 +75,16 @@ export async function POST(
       .where(
         and(
           eq(contract.id, id),
-          eq(contract.org_id, auth.orgId),
+          auth.isSuperAdmin
+            ? sql`1=1`
+            : (await (async () => {
+                const { resolveWorkspaceDelegationScope } = await import("@/lib/rent-roll/delegation-access");
+                const { inArray } = await import("drizzle-orm");
+                const scope = await resolveWorkspaceDelegationScope(auth);
+                return scope.authorizedOrgIds.length > 0
+                  ? inArray(contract.org_id, scope.authorizedOrgIds)
+                  : eq(contract.org_id, auth.orgId);
+              })()),
           sql`${contract.deleted_at} IS NULL`
         )
       );
@@ -75,12 +93,49 @@ export async function POST(
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
     }
 
+    const DOC_TYPE_ALIASES: Record<string, string> = {
+      executed_lease: "lease_agreement",
+      lease: "lease_agreement",
+      renewal: "renewal_agreement",
+      loi_signed: "loi",
+      termsheet: "term_sheet",
+    };
+    const VALID_DOC_TYPES = new Set([
+      "term_sheet", "loi", "lease_agreement", "leave_and_licence", "amendment",
+      "renewal_agreement", "termination", "possession_letter", "deposit_receipt",
+      "noc", "insurance", "fitout", "other",
+    ]);
+    const VISIBILITY_ALIASES: Record<string, string> = {
+      shared: "occupant_visible",
+      tenant: "occupant_visible",
+      tenant_visible: "occupant_visible",
+      client: "client_visible",
+      owner: "client_visible",
+    };
+    const VALID_VISIBILITIES = new Set(["internal", "client_visible", "occupant_visible"]);
+    const VALID_STATUSES = new Set(["draft", "under_review", "approved", "signed", "executed", "expired", "superseded"]);
+
+    const rawType = String(body.doc_type || "lease_agreement").trim().toLowerCase();
+    const normalizedType = DOC_TYPE_ALIASES[rawType] || rawType;
+    if (!VALID_DOC_TYPES.has(normalizedType)) {
+      return NextResponse.json({ error: `Invalid doc_type '${body.doc_type}'.` }, { status: 400 });
+    }
+
+    const rawVis = String(body.visibility || "internal").trim().toLowerCase();
+    const normalizedVisibility = VISIBILITY_ALIASES[rawVis] || rawVis;
+    if (!VALID_VISIBILITIES.has(normalizedVisibility)) {
+      return NextResponse.json({ error: `Invalid visibility '${body.visibility}'.` }, { status: 400 });
+    }
+
+    const rawStatus = String(body.status || "executed").trim().toLowerCase();
+    const normalizedStatus = VALID_STATUSES.has(rawStatus) ? rawStatus : "executed";
+
     const payload = {
       ...body,
       org_id: c.org_id,
       client_account_id: c.client_account_id,
       contract_id: id,
-      doc_type: body.doc_type || "lease_agreement",
+      doc_type: normalizedType,
       file_name: body.file_name || "Document.pdf",
     };
 
@@ -131,8 +186,8 @@ export async function POST(
         checksum: body.checksum || body.sha256_hash || null,
         version: nextVersion,
         is_current: true,
-        status: body.status || "executed",
-        visibility: body.visibility || "internal",
+        status: normalizedStatus as any,
+        visibility: normalizedVisibility as any,
         created_by: auth.userId,
         updated_by: auth.userId,
       })

@@ -14,6 +14,7 @@ import {
   property,
   task,
 } from "@/db/schema";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import {
   validateRequiredFields,
   validateContractDates,
@@ -1047,6 +1048,23 @@ export async function POST(req: Request) {
       }
     }
 
+    try {
+      await writeRentRollAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        actorRole: auth.role,
+        leaseId: insertedContract.id,
+        entityName: `Contract ${insertedContract.contract_code}`,
+        action: "CONTRACT_CREATED",
+        newValues: {
+          contractId: insertedContract.id,
+          billingModel: payload.billing_model,
+          approvalStatus: payload.approval_status,
+          source: "Contract Wizard",
+        },
+      });
+    } catch {}
+
     return NextResponse.json({
       success: true,
       message: "Contract created successfully",
@@ -1081,11 +1099,12 @@ export async function GET(req: Request) {
     const spaceId = searchParams.get("space_id");
     const query = searchParams.get("query");
     const page = Math.max(1, parseInt(searchParams.get("page") || "1"));
-    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") || "25")));
+    const limit = Math.min(1000, Math.max(1, parseInt(searchParams.get("limit") || "25")));
     const offset = (page - 1) * limit;
+    const includeAllOrgs = searchParams.get("all_orgs") === "1" && auth.isSuperAdmin;
 
     const conditions = [
-      auth.isSuperAdmin
+      includeAllOrgs
         ? sql`1=1`
         : scope.authorizedOrgIds.length > 0
           ? inArray(contract.org_id, scope.authorizedOrgIds)
@@ -1264,7 +1283,11 @@ export async function GET(req: Request) {
       return {
         ...item.contract,
         ...item,
-        contract: item.contract,
+        contract: {
+          ...item.contract,
+          contract_rent_inr: resolvedRent,
+          security_deposit_inr: Number(item.contract?.deposit_amount_inr || 0),
+        },
         base_rent_psf: psfByContract.get(item.contract.id) || undefined,
         monthly_base_rent: resolvedRent,
         monthly_cam: resolvedCam,

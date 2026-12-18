@@ -528,6 +528,189 @@ export async function GET(req: Request) {
     });
 
     // -------------------------------------------------------------------------
+    // 5. DATA INTEGRITY & AUDIT EXCEPTIONS (DQ-01..DQ-04: RR-44, RR-45, RR-46)
+    // -------------------------------------------------------------------------
+    try {
+      // DQ-01: Duplicate active non-seat leases on the exact same space_id
+      const spaceLeaseCounts = new Map<string, { spaceCode: string; contractCodes: string[]; count: number }>();
+      const activeNonSeatRows = await db
+        .select({
+          contractId: contract.id,
+          contractCode: contract.contract_code,
+          billingModel: contract.billing_model,
+          spaceId: contract.space_id,
+          spaceCode: space.space_code,
+        })
+        .from(contract)
+        .leftJoin(space, eq(contract.space_id, space.id))
+        .leftJoin(building, eq(space.building_id, building.id))
+        .where(
+          and(
+            eq(contract.org_id, orgId),
+            sql`${contract.deleted_at} IS NULL`,
+            sql`${contract.contract_status} IN ('active', 'holding_over', 'notice_served')`,
+            hasPropFilter ? eq(building.property_id, propertyId!) : undefined
+          )
+        );
+
+      for (const r of activeNonSeatRows) {
+        if (!r.spaceId || String(r.billingModel || "").toLowerCase() === "seats") continue;
+        const entry = spaceLeaseCounts.get(r.spaceId) || {
+          spaceCode: r.spaceCode || r.spaceId.slice(0, 8),
+          contractCodes: [],
+          count: 0,
+        };
+        entry.count += 1;
+        entry.contractCodes.push(r.contractCode);
+        spaceLeaseCounts.set(r.spaceId, entry);
+      }
+
+      spaceLeaseCounts.forEach((info, spId) => {
+        if (info.count > 1) {
+          exceptions.push({
+            id: `EX-DQ-DUP-${spId.slice(0, 8)}`,
+            category: "contract",
+            code: "DQ-01",
+            severity: "critical",
+            title: "Duplicate Active Leases on Same Space",
+            description: `Space ${info.spaceCode} has ${info.count} concurrent active leases (${info.contractCodes.join(", ")}). Resolve overlap to prevent double-counted occupied area.`,
+            entity_type: "space",
+            entity_id: spId,
+            entity_name: info.spaceCode,
+            action_label: "Inspect Register",
+            action_href: "/operate/register",
+            created_at: new Date().toISOString(),
+            status: "open",
+          });
+        }
+      });
+
+      // DQ-02: Duplicate building names under same property
+      const orgBldgs = await db
+        .select({
+          id: building.id,
+          name: building.building_name,
+          propertyId: building.property_id,
+        })
+        .from(building)
+        .where(
+          and(
+            eq(building.org_id, orgId),
+            sql`${building.deleted_at} IS NULL`,
+            hasPropFilter ? eq(building.property_id, propertyId!) : undefined
+          )
+        );
+      const bldgKeyCounts = new Map<string, { name: string; count: number; id: string }>();
+      for (const b of orgBldgs) {
+        const key = `${b.propertyId}::${String(b.name || "").trim().toLowerCase()}`;
+        const existing = bldgKeyCounts.get(key) || { name: b.name, count: 0, id: b.id };
+        existing.count += 1;
+        bldgKeyCounts.set(key, existing);
+      }
+      bldgKeyCounts.forEach((info, key) => {
+        if (info.count > 1) {
+          exceptions.push({
+            id: `EX-DQ-BLDG-${info.id.slice(0, 8)}`,
+            category: "contract",
+            code: "DQ-02",
+            severity: "warning",
+            title: "Duplicate Building Record Detected",
+            description: `Building "${info.name}" appears ${info.count} times under the same property (${key.split("::")[0].slice(0, 8)}). Consolidate units into one building record.`,
+            entity_type: "building",
+            entity_id: info.id,
+            entity_name: info.name,
+            action_label: "Open Stacking",
+            action_href: "/operate/stacking",
+            created_at: new Date().toISOString(),
+            status: "open",
+          });
+        }
+      });
+
+      // DQ-03: Active contracts with ₹0/missing base_rent charge
+      const activeIdsForRent = activeNonSeatRows.map((r) => r.contractId);
+      if (activeIdsForRent.length > 0) {
+        const rentCharges = await db
+          .select({
+            contractId: contractCharge.contract_id,
+            rate: contractCharge.rate,
+            component: contractCharge.component,
+          })
+          .from(contractCharge)
+          .where(
+            and(
+              inArray(contractCharge.contract_id, activeIdsForRent),
+              sql`${contractCharge.deleted_at} IS NULL`
+            )
+          );
+        const positiveRentContracts = new Set<string>();
+        for (const ch of rentCharges) {
+          if ((ch.component === "base_rent" || !ch.component) && parseFloat(String(ch.rate || "0")) > 0) {
+            positiveRentContracts.add(ch.contractId);
+          }
+        }
+        for (const r of activeNonSeatRows) {
+          if (!positiveRentContracts.has(r.contractId)) {
+            exceptions.push({
+              id: `EX-DQ-RENT-${r.contractId.slice(0, 8)}`,
+              category: "billing",
+              code: "DQ-03",
+              severity: "critical",
+              title: "Active Lease Missing Positive Base Rent",
+              description: `Contract ${r.contractCode} (${r.spaceCode || "Unit"}) is active with ₹0 or missing base rent rate.`,
+              entity_type: "contract",
+              entity_id: r.contractId,
+              entity_name: r.contractCode,
+              action_label: "Review Lease",
+              action_href: "/operate/register",
+              created_at: new Date().toISOString(),
+              status: "open",
+            });
+          }
+        }
+      }
+
+      // DQ-04: Orphan occupants with zero non-deleted contracts
+      if (!hasPropFilter) {
+        const orgOccs = await db
+          .select({ id: occupant.id, name: occupant.occupant_name })
+          .from(occupant)
+          .where(and(eq(occupant.org_id, orgId), sql`${occupant.deleted_at} IS NULL`));
+        const allOrgContractOccIds = new Set(
+          (
+            await db
+              .select({ occupantId: contract.occupant_id })
+              .from(contract)
+              .where(and(eq(contract.org_id, orgId), sql`${contract.deleted_at} IS NULL`))
+          )
+            .map((c) => c.occupantId)
+            .filter(Boolean)
+        );
+        for (const occ of orgOccs) {
+          if (!allOrgContractOccIds.has(occ.id)) {
+            exceptions.push({
+              id: `EX-DQ-OCC-${occ.id.slice(0, 8)}`,
+              category: "contract",
+              code: "DQ-04",
+              severity: "warning",
+              title: "Orphan Tenant Without Any Contract",
+              description: `Tenant "${occ.name}" has no active or draft lease attached.`,
+              entity_type: "occupant",
+              entity_id: occ.id,
+              entity_name: occ.name,
+              action_label: "Open Directory",
+              action_href: "/operate/tenants",
+              created_at: new Date().toISOString(),
+              status: "open",
+            });
+          }
+        }
+      }
+    } catch (dqErr) {
+      console.warn("[Exceptions DQ Check warning]:", dqErr);
+    }
+
+    // -------------------------------------------------------------------------
     // K-23 DATA QUALITY SCORE CALCULATION
     // Formula: Records with data_quality_status passed ÷ all records × 100%
     // -------------------------------------------------------------------------
@@ -556,7 +739,7 @@ export async function GET(req: Request) {
     const activeWarningExceptions = exceptions.filter((e) => e.severity === "warning").length;
     const totalExceptionCount = exceptions.length;
 
-    let k23Score = 100;
+    let k23Score = 0;
     if (actualTotalRecords > 0) {
       const passedRecords = Math.max(0, actualTotalRecords - (activeCriticalExceptions * 1.5 + activeWarningExceptions));
       k23Score = Math.min(100, Math.max(0, Math.round((passedRecords / actualTotalRecords) * 1000) / 10));

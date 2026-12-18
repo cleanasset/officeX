@@ -15,6 +15,8 @@ import {
   Sparkles
 } from "lucide-react";
 
+import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+
 interface OwnerStatementModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -30,7 +32,7 @@ export default function OwnerStatementModal({
 }: OwnerStatementModalProps) {
   const [statementData, setStatementData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [period, setPeriod] = useState("Oct-2026");
+  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
 
   useEffect(() => {
     if (isOpen) {

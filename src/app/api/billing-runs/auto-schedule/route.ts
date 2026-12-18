@@ -8,11 +8,42 @@ import { eq, and } from "drizzle-orm";
 
 /**
  * Automated Monthly Billing Scheduler Engine
- * Simulates / executes the monthly recurring invoice generation for all active leases.
- * Applies base rent, active escalations, parking, utilities, CAM pool charges.
+ * - GET is strictly read-only status inspection (prevents accidental draft generation from prefetch/browser visits).
+ * - POST executes monthly recurring invoice generation when explicitly triggered.
  */
 export async function GET(req: NextRequest) {
-  return handleAutoBilling(req);
+  try {
+    if (!isAuthenticated(req)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const { searchParams } = new URL(req.url);
+    const nowIst = new Date(Date.now() + 330 * 60 * 1000);
+    const monthStr = String(nowIst.getUTCMonth() + 1).padStart(2, "0");
+    const periodMonth = searchParams.get("period") || `${nowIst.getUTCFullYear()}-${monthStr}`;
+
+    const existingRun = await db
+      .select()
+      .from(billingRuns)
+      .where(and(eq(billingRuns.orgId, auth.orgId), eq(billingRuns.periodMonth, periodMonth)))
+      .limit(1);
+
+    return NextResponse.json({
+      success: true,
+      mode: "status_only",
+      period: periodMonth,
+      already_exists: existingRun.length > 0,
+      run_id: existingRun[0]?.id || null,
+      status: existingRun[0]?.status || "not_run",
+      invoices_count: existingRun[0]?.totalInvoicesGenerated || 0,
+      gross_total: existingRun[0]?.grossBilledAmount || "0",
+    });
+  } catch (err: any) {
+    return NextResponse.json({ error: err?.message || "Failed to inspect billing schedule" }, { status: 500 });
+  }
 }
 
 export async function POST(req: NextRequest) {

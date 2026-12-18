@@ -1,14 +1,32 @@
 import { NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { db } from "@/db";
-import { property, building, space, occupant, contract, contractSpace, contractCharge, concession, rentStep } from "@/db/schema";
+import {
+  property,
+  building,
+  space,
+  occupant,
+  contract,
+  contractSpace,
+  contractCharge,
+  concession,
+  rentStep,
+} from "@/db/schema";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { client_account } from "@/db/rent-roll-schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
-import { validatePanFormat, validateGstinFormat, validateCinFormat, validatePincodeFormat, validatePhoneFormat } from "@/db/validation";
+import {
+  validatePanFormat,
+  validateGstinFormat,
+  validateCinFormat,
+  validatePincodeFormat,
+  validatePhoneFormat,
+} from "@/db/validation";
 import { checkOwnerTenantIdentityOverlap } from "@/lib/rent-roll/counterparty-guard";
 import { addDaysYmd } from "@/lib/rent-roll/billing/lease-financial-engine";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 interface ImportRow {
   propertyName: string;
@@ -22,10 +40,14 @@ interface ImportRow {
   landlordPan?: string;
   landlordGstin?: string;
   buildingName?: string;
+  buildingAreaSqft?: number | string;
+  propertyAreaSqft?: number | string;
   floor?: string | number;
   unitNumber?: string;
-  areaSqft?: number;
-  tenantName: string;
+  spaceType?: string;
+  areaSqft?: number | string;
+  seats?: number | string;
+  tenantName?: string;
   tradeName?: string;
   tenantPan?: string;
   tenantGstin?: string;
@@ -34,21 +56,48 @@ interface ImportRow {
   signatoryName?: string;
   tenantEmail?: string;
   tenantPhone?: string;
-  monthlyRent?: number;
-  camRate?: number;
-  securityDeposit?: number;
+  billingModel?: string;
+  monthlyRent?: number | string;
+  camRate?: number | string;
+  securityDeposit?: number | string;
   startDate?: string;
   endDate?: string;
-  rentFreeDays?: number;
-  lockInMonths?: number;
-  noticePeriodMonths?: number;
-  escalationPct?: number;
+  rentFreeDays?: number | string;
+  lockInMonths?: number | string;
+  noticePeriodMonths?: number | string;
+  escalationPct?: number | string;
+  escalationFrequencyMonths?: number | string;
+}
+
+const inFlightBatchLocks = new Set<string>();
+const completedIdempotencyCache = new Map<string, { ts: number; payload: any }>();
+
+function sanitizeImportError(err: any, fallback = "Failed to process row due to validation or constraint mismatch."): string {
+  const raw = String(err?.message || "");
+  // Never expose raw PostgreSQL SQL queries, table definitions, or row params (RR-61)
+  if (
+    raw.includes("Failed query:") ||
+    raw.includes("insert into") ||
+    raw.includes("update \"") ||
+    raw.includes("params:") ||
+    raw.includes("duplicate key value") ||
+    raw.includes("violates")
+  ) {
+    if (raw.toLowerCase().includes("duplicate key")) {
+      return "Duplicate record conflict detected for property, unit, tenant, or contract code.";
+    }
+    if (raw.toLowerCase().includes("invalid input syntax for type")) {
+      return "Invalid field format in row data (check dates, numbers, and type selections).";
+    }
+    return fallback;
+  }
+  return raw ? raw.slice(0, 200) : fallback;
 }
 
 function normalizeFloorName(val: any): string | null {
   if (val === undefined || val === null || val === "") return null;
   const str = String(val).trim();
-  if (/^(0|ground|g)$/i.test(str)) return "Ground Floor";
+  if (/^(0|ground|g|gf)$/i.test(str)) return "Ground Floor";
   const num = parseInt(str.replace(/[^0-9]/g, ""), 10);
   if (!isNaN(num)) {
     const j = num % 10;
@@ -74,20 +123,58 @@ function cleanGstin(val?: string): string | null {
   return clean.length >= 10 ? clean : null;
 }
 
-function cleanPropertyType(val?: string): any {
+function cleanPropertyType(val?: string): "office" | "residential" | "retail" | "flex_workspace" | "mixed" | "industrial" {
   if (!val) return "office";
   const t = val.trim().toLowerCase();
-  if (t.includes("retail")) return "retail";
+  if (t.includes("industrial") || t.includes("warehouse") || t.includes("logistics") || t.includes("factory")) return "industrial";
+  if (t.includes("retail") || t.includes("mall") || t.includes("shop")) return "retail";
   if (t.includes("residential")) return "residential";
-  if (t.includes("flex") || t.includes("co-work")) return "flex_workspace";
+  if (t.includes("flex") || t.includes("co-work") || t.includes("cowork")) return "flex_workspace";
   if (t.includes("mixed")) return "mixed";
   return "office";
 }
 
+function cleanSpaceType(
+  rawSpaceType?: string,
+  unitNumber?: string,
+  propType?: string,
+  billingModel?: string
+): "entire_building" | "floor" | "wing" | "suite" | "cabin" | "desk" | "parking" | "shed" | "shop" | "warehouse" {
+  const s = String(rawSpaceType || "").trim().toLowerCase();
+  const u = String(unitNumber || "").trim().toLowerCase();
+  if (s.includes("shed") || u.includes("shed")) return "shed";
+  if (s.includes("warehouse") || u.includes("warehouse")) return "warehouse";
+  if (s.includes("shop") || u.includes("shop") || u.includes("anchor") || u.includes("kiosk") || propType === "retail") return "shop";
+  if (s.includes("desk") || billingModel === "seats") return "desk";
+  if (s.includes("cabin")) return "cabin";
+  if (s.includes("parking")) return "parking";
+  if (s.includes("entire")) return "entire_building";
+  if (s.includes("wing")) return "wing";
+  if (s.includes("floor")) return "floor";
+  if (propType === "industrial") return "warehouse";
+  if (propType === "flex_workspace") return "desk";
+  return "suite";
+}
+
+function parseOptionalNumber(val: any): { provided: boolean; value: number; valid: boolean } {
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return { provided: false, value: 0, valid: true };
+  }
+  const cleaned = String(val).replace(/[₹,\s]/g, "").trim();
+  if (!cleaned) return { provided: false, value: 0, valid: true };
+  const num = Number(cleaned);
+  return { provided: true, value: num, valid: Number.isFinite(num) };
+}
+
 function parseStrictDate(val: any, fieldName: string): { date: string | null; error?: string } {
-  if (!val) return { date: null, error: `${fieldName} is required` };
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return { date: null, error: `${fieldName} is required` };
+  }
   if (val instanceof Date && !isNaN(val.getTime())) {
-    return { date: val.toISOString().split("T")[0] };
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, "0");
+    const d = String(val.getDate()).padStart(2, "0");
+    return { date: `${y}-${m}-${d}` };
   }
   const str = String(val).trim();
   if (str.length < 4 || /^[a-zA-Z\s]+$/.test(str)) {
@@ -100,7 +187,6 @@ function parseStrictDate(val: any, fieldName: string): { date: string | null; er
     return testDate.getUTCFullYear() === y && testDate.getUTCMonth() === m - 1 && testDate.getUTCDate() === d;
   }
 
-  // ISO YYYY-MM-DD
   const isoMatch = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
   if (isoMatch) {
     const y = parseInt(isoMatch[1], 10);
@@ -112,7 +198,6 @@ function parseStrictDate(val: any, fieldName: string): { date: string | null; er
     return { date: null, error: `Invalid calendar date '${str}' for ${fieldName}` };
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY (Indian Standard)
   const dmyMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
   if (dmyMatch) {
     const d = parseInt(dmyMatch[1], 10);
@@ -124,7 +209,6 @@ function parseStrictDate(val: any, fieldName: string): { date: string | null; er
     return { date: null, error: `Invalid calendar date '${str}' for ${fieldName}` };
   }
 
-  // DD-MMM-YYYY (e.g. 01-Nov-2026)
   const monthNames: Record<string, number> = {
     jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
     jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
@@ -141,10 +225,20 @@ function parseStrictDate(val: any, fieldName: string): { date: string | null; er
     return { date: null, error: `Invalid calendar date '${str}' for ${fieldName}` };
   }
 
-  return { date: null, error: `Unrecognized date format '${str}' for ${fieldName}. Please use DD/MM/YYYY or YYYY-MM-DD.` };
+  return {
+    date: null,
+    error: `Unrecognized date format '${str}' for ${fieldName}. Use YYYY-MM-DD or DD/MM/YYYY.`,
+  };
+}
+
+function chunkArray<T>(arr: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
 }
 
 export async function POST(req: Request) {
+  let lockKey = "";
   try {
     const csrfError = validateCsrfOrResponse(req);
     if (csrfError) return csrfError;
@@ -155,107 +249,320 @@ export async function POST(req: Request) {
 
     const auth = getAuthContext(req);
     if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
-      return NextResponse.json({ error: "Forbidden: Insufficient permissions to bulk import rent roll records" }, { status: 403 });
-    }
-
-    const ensured = await ensureTenantOrgRecord(auth.orgId, auth.clientAccountId, auth.userEmail);
-    const clientAccountId = ensured.clientAccountId || auth.clientAccountId || auth.orgId;
-
-    // Explicitly guarantee client_account exists in PostgreSQL to satisfy FK constraint
-    try {
-      await db
-        .insert(client_account)
-        .values({
-          id: clientAccountId,
-          org_id: auth.orgId,
-          client_name: "Primary Commercial Portfolio",
-          client_code: `CLI-${auth.orgId.slice(0, 6).toUpperCase()}`,
-          is_self: true,
-        })
-        .onConflictDoNothing();
-    } catch {
-      // ignore if already exists
+      return NextResponse.json(
+        { error: "Forbidden: Insufficient permissions to bulk import rent roll records" },
+        { status: 403 }
+      );
     }
 
     const body = await req.json();
     const rows: ImportRow[] = Array.isArray(body.rows) ? body.rows : [];
+    const strictAtomic = body.strictAtomic === true;
+    const idempotencyKey =
+      typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()
+        ? `${auth.orgId}:${body.idempotencyKey.trim()}`
+        : "";
 
     if (rows.length === 0) {
       return NextResponse.json({ error: "No rows provided for import" }, { status: 400 });
     }
 
-    let propertiesCreated = 0;
-    let unitsCreated = 0;
-    let tenantsCreated = 0;
-    let contractsCreated = 0;
-
-    // In-memory caches to avoid duplicate inserts within the same import batch
-    const propertyCache = new Map<string, string>(); // name -> id
-    const buildingCache = new Map<string, string>(); // propId:buildingName -> id
-    const spaceCache = new Map<string, string>(); // buildingId:spaceName -> id
-    const occupantCache = new Map<string, string>(); // name -> id
-
-    // Fetch existing properties for this org
-    const existingProps = await db
-      .select({ id: property.id, name: property.property_name })
-      .from(property)
-      .where(and(eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`));
-    for (const p of existingProps) {
-      propertyCache.set(p.name.trim().toLowerCase(), p.id);
+    if (idempotencyKey) {
+      const cached = completedIdempotencyCache.get(idempotencyKey);
+      if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+        return NextResponse.json(cached.payload);
+      }
     }
 
-    // Fetch existing occupants for this org
-    const existingOccs = await db
-      .select({ id: occupant.id, name: occupant.occupant_name })
-      .from(occupant)
-      .where(and(eq(occupant.org_id, auth.orgId), sql`${occupant.deleted_at} IS NULL`));
+    lockKey = idempotencyKey || `org:${auth.orgId}`;
+    if (inFlightBatchLocks.has(lockKey)) {
+      return NextResponse.json(
+        { error: "An import batch is already running for this portfolio. Please wait for it to finish." },
+        { status: 409 }
+      );
+    }
+    inFlightBatchLocks.add(lockKey);
+
+    const ensured = await ensureTenantOrgRecord(auth.orgId, auth.clientAccountId, auth.userEmail);
+    const clientAccountId = ensured.clientAccountId || auth.clientAccountId || auth.orgId;
+
+    await db
+      .insert(client_account)
+      .values({
+        id: clientAccountId,
+        org_id: auth.orgId,
+        client_name: "Primary Commercial Portfolio",
+        client_code: `CLI-${auth.orgId.slice(0, 6).toUpperCase()}`,
+        is_self: true,
+      })
+      .onConflictDoNothing();
+
+    // 1. Batch pre-load all existing org entities upfront (5 fast SELECTs instead of N*10 queries)
+    const [existingProps, existingBldgs, existingSpaces, existingOccs, existingActiveContracts] = await Promise.all([
+      db
+        .select({
+          id: property.id,
+          name: property.property_name,
+          area: property.total_leasable_area_sqft,
+          type: property.property_type,
+        })
+        .from(property)
+        .where(and(eq(property.org_id, auth.orgId), sql`${property.deleted_at} IS NULL`)),
+      db
+        .select({
+          id: building.id,
+          property_id: building.property_id,
+          name: building.building_name,
+          area: building.total_area_sqft,
+        })
+        .from(building)
+        .where(and(eq(building.org_id, auth.orgId), sql`${building.deleted_at} IS NULL`)),
+      db
+        .select({
+          id: space.id,
+          building_id: space.building_id,
+          space_name: space.space_name,
+          floor_name: space.floor_name,
+          area: space.chargeable_area_sqft,
+          occupancy_status: space.occupancy_status,
+        })
+        .from(space)
+        .where(and(eq(space.org_id, auth.orgId), sql`${space.deleted_at} IS NULL`)),
+      db
+        .select({
+          id: occupant.id,
+          name: occupant.occupant_name,
+          pan: occupant.pan_number,
+          gstin: occupant.gst_number,
+          source_row_id: occupant.source_row_id,
+        })
+        .from(occupant)
+        .where(and(eq(occupant.org_id, auth.orgId), sql`${occupant.deleted_at} IS NULL`)),
+      db
+        .select({
+          id: contract.id,
+          space_id: contract.space_id,
+          occupant_id: contract.occupant_id,
+          contract_code: contract.contract_code,
+          start_date: contract.start_date,
+          end_date: contract.end_date,
+          contract_status: contract.contract_status,
+        })
+        .from(contract)
+        .where(
+          and(
+            eq(contract.org_id, auth.orgId),
+            sql`${contract.deleted_at} IS NULL`,
+            sql`${contract.contract_status} IN ('active', 'future', 'notice_served', 'holding_over')`
+          )
+        ),
+    ]);
+
+    const existingPropByName = new Map<string, (typeof existingProps)[0]>();
+    for (const p of existingProps) {
+      existingPropByName.set(p.name.trim().toLowerCase(), p);
+    }
+    const existingBldgByKey = new Map<string, (typeof existingBldgs)[0]>();
+    for (const b of existingBldgs) {
+      existingBldgByKey.set(`${b.property_id}:${b.name.trim().toLowerCase()}`, b);
+    }
+    const existingSpaceByKey = new Map<string, (typeof existingSpaces)[0]>();
+    const existingAreaByBuilding = new Map<string, number>();
+    for (const s of existingSpaces) {
+      existingSpaceByKey.set(`${s.building_id}:${s.space_name.trim().toLowerCase()}`, s);
+      existingAreaByBuilding.set(
+        s.building_id,
+        (existingAreaByBuilding.get(s.building_id) || 0) + (parseFloat(s.area || "0") || 0)
+      );
+    }
+    const existingOccByName = new Map<string, (typeof existingOccs)[0]>();
+    const existingOccByPanGstin = new Map<string, (typeof existingOccs)[0]>();
     for (const o of existingOccs) {
-      occupantCache.set(o.name.trim().toLowerCase(), o.id);
+      existingOccByName.set(o.name.trim().toLowerCase(), o);
+      if (o.pan) {
+        existingOccByPanGstin.set(`${o.pan.toUpperCase()}:${(o.gstin || "").toUpperCase()}`, o);
+      }
+    }
+
+    const dbContractsBySpace = new Map<string, Array<{ code: string; start: string; end: string; occupantId: string }>>();
+    for (const c of existingActiveContracts) {
+      if (!c.space_id) continue;
+      const list = dbContractsBySpace.get(c.space_id) || [];
+      list.push({
+        code: c.contract_code,
+        start: c.start_date,
+        end: c.end_date,
+        occupantId: c.occupant_id,
+      });
+      dbContractsBySpace.set(c.space_id, list);
+    }
+
+    // 2. STRICT UPFRONT VALIDATION PASS (Zero DB writes for any rejected row -> zero orphans!)
+    interface ValidatedRow {
+      rowIndex: number;
+      propKey: string;
+      propName: string;
+      pType: ReturnType<typeof cleanPropertyType>;
+      bldgName: string;
+      bldgKey: string;
+      unitNum: string;
+      spaceKey: string;
+      floorName: string;
+      areaNum: number;
+      declaredBldgCap: number;
+      declaredPropCap: number;
+      spaceType: ReturnType<typeof cleanSpaceType>;
+      hasTenant: boolean;
+      tenantName: string;
+      tradeName: string;
+      tenantKey: string;
+      tenantPan: string | null;
+      tenantGstin: string | null;
+      tenantCin: string;
+      tenantEmail: string | null;
+      tenantPhone: string | null;
+      tenantAddress: string | null;
+      signatoryName: string;
+      city: string | null;
+      state: string | null;
+      propertyAddress: string | null;
+      pincode: string | null;
+      landlordSpv: string;
+      landlordPan: string | null;
+      landlordGstin: string | null;
+      billingModel: "area" | "seats" | "fixed";
+      seatsCount: number;
+      rentAmt: number;
+      camRate: number;
+      depositAmt: number;
+      startDate: string;
+      endDate: string;
+      fitoutDays: number;
+      lockInMonths: number;
+      noticeMonths: number;
+      escPct: number;
+      escFreqMonths: number;
     }
 
     const rowErrors: string[] = [];
+    const validRows: ValidatedRow[] = [];
+    const batchRangesBySpace = new Map<string, Array<{ start: string; end: string; tenantName: string; unitNum: string }>>();
+    const batchDeclaredPropCap = new Map<string, number>();
+    const batchCumulativeAreaByProp = new Map<string, number>();
+    const seenSpaceKeysForAreaCap = new Set<string>();
 
-    for (const row of rows) {
-      try {
-        const propName = (row.propertyName || "Commercial Property").trim();
-      if (!propName) continue;
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx];
+      const rowLabel = `Row ${idx + 1} (${(row.tenantName || row.unitNumber || row.propertyName || "Entry").toString().trim()})`;
 
-      const hasTenant = Boolean((row.tenantName || "").trim());
-      const rowTenantName = (row.tenantName || row.propertyName || "Row").trim();
-      // Pre-validate statutory IDs, contacts, pincode, dates & numbers before mutating DB records (RR-04 parity)
+      const propName = String(row.propertyName || "").trim();
+      if (!propName) {
+        rowErrors.push(`${rowLabel} rejected: Property Name is required.`);
+        continue;
+      }
+
+      const tenantName = String(row.tenantName || "").trim();
+      const hasTenant = Boolean(tenantName);
+      const unitNum = String(row.unitNumber || (hasTenant ? "Suite 101" : "")).trim();
+      if (!hasTenant && !unitNum && !String(row.floor || "").trim()) {
+        rowErrors.push(`${rowLabel} rejected: Unit / Space # or Floor is required for vacant space rows.`);
+        continue;
+      }
+
+      const effectiveUnitNum = unitNum || `Unit-${idx + 1}`;
+      const bldgName = String(row.buildingName || "Tower A").trim();
+      const propKey = propName.toLowerCase();
+      const bldgKey = `${propKey}::${bldgName.toLowerCase()}`;
+      const spaceKey = `${bldgKey}::${effectiveUnitNum.toLowerCase()}`;
+
+      // Area validation
+      const areaParsed = parseOptionalNumber(row.areaSqft);
+      if (!areaParsed.provided || !areaParsed.valid || areaParsed.value <= 0 || areaParsed.value > 50000000) {
+        rowErrors.push(`${rowLabel} rejected: Area (${row.areaSqft ?? "blank"} sqft) must be a positive number.`);
+        continue;
+      }
+      const areaNum = areaParsed.value;
+
+      const bldgCapParsed = parseOptionalNumber(row.buildingAreaSqft);
+      const propCapParsed = parseOptionalNumber(row.propertyAreaSqft);
+      const explicitCap = Math.max(
+        bldgCapParsed.provided && bldgCapParsed.valid ? bldgCapParsed.value : 0,
+        propCapParsed.provided && propCapParsed.valid ? propCapParsed.value : 0
+      );
+
+      // Check existing DB property declared area cap if property pre-exists (RR-57)
+      const preExistingProp = existingPropByName.get(propKey);
+      const preExistingPropArea = preExistingProp ? parseFloat(preExistingProp.area || "0") || 0 : 0;
+      if (explicitCap > 0) {
+        batchDeclaredPropCap.set(propKey, Math.max(batchDeclaredPropCap.get(propKey) || 0, explicitCap));
+      }
+
+      const activeCap =
+        batchDeclaredPropCap.get(propKey) ||
+        (preExistingProp && preExistingPropArea > 0 && !seenSpaceKeysForAreaCap.has(`_from_batch_${propKey}`) ? preExistingPropArea : 0);
+
+      if (activeCap > 0) {
+        const projected = (batchCumulativeAreaByProp.get(propKey) || 0) + (seenSpaceKeysForAreaCap.has(spaceKey) ? 0 : areaNum);
+        if (areaNum > activeCap || projected > activeCap * 1.001) {
+          rowErrors.push(
+            `${rowLabel} rejected: Unit area (${areaNum.toLocaleString("en-IN")} sq ft) exceeds declared property/building area (${activeCap.toLocaleString("en-IN")} sq ft).`
+          );
+          continue;
+        }
+      }
+
+      // Statutory validations
       if (row.landlordPan) {
         const lpRes = validatePanFormat(String(row.landlordPan).trim().toUpperCase());
         if (!lpRes.isValid) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Landlord ${lpRes.message || "Invalid PAN format."}`);
+          rowErrors.push(`${rowLabel} rejected: Landlord ${lpRes.message || "Invalid PAN format."}`);
           continue;
         }
       }
       if (row.landlordGstin) {
-        const lgRes = validateGstinFormat(String(row.landlordGstin).trim().toUpperCase(), row.landlordPan ? String(row.landlordPan).trim().toUpperCase() : undefined);
+        const lgRes = validateGstinFormat(
+          String(row.landlordGstin).trim().toUpperCase(),
+          row.landlordPan ? String(row.landlordPan).trim().toUpperCase() : undefined
+        );
         if (!lgRes.isValid) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Landlord ${lgRes.message || "Invalid GSTIN format."}`);
+          rowErrors.push(`${rowLabel} rejected: Landlord ${lgRes.message || "Invalid GSTIN format."}`);
           continue;
         }
       }
       if (row.pincode) {
         const pinRes = validatePincodeFormat(String(row.pincode).trim());
         if (!pinRes.isValid) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: ${pinRes.message || "Invalid pincode."}`);
+          rowErrors.push(`${rowLabel} rejected: ${pinRes.message || "Invalid pincode."}`);
           continue;
         }
-      }
-      if (row.areaSqft !== undefined && (Number(row.areaSqft) <= 0 || Number(row.areaSqft) > 50000000)) {
-        rowErrors.push(`Row for '${rowTenantName}' rejected: Area (${row.areaSqft} sqft) must be a positive number.`);
-        continue;
       }
 
       let startDate = "";
       let endDate = "";
+      let rentAmt = 0;
+      let camRate = 0;
+      let depositAmt = 0;
+      let escPct = 0;
+      let escFreqMonths = 12;
+      let fitoutDays = 0;
+      let lockInMonths = 0;
+      let noticeMonths = 3;
+      let seatsCount = 0;
+
+      const seatParsed = parseOptionalNumber(row.seats);
+      if (seatParsed.provided && seatParsed.valid && seatParsed.value > 0) {
+        seatsCount = Math.round(seatParsed.value);
+      }
+
+      const rawBm = String(row.billingModel || "").trim().toLowerCase();
+      const billingModel: "area" | "seats" | "fixed" =
+        rawBm.includes("seat") || seatsCount > 0 ? "seats" : rawBm.includes("area") || rawBm.includes("sqft") ? "area" : "fixed";
+
       if (hasTenant) {
         if (row.tenantPan) {
           const tpRes = validatePanFormat(String(row.tenantPan).trim().toUpperCase());
           if (!tpRes.isValid) {
-            rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tpRes.message || "Invalid PAN format."}`);
+            rowErrors.push(`${rowLabel} rejected: Tenant ${tpRes.message || "Invalid PAN format."}`);
             continue;
           }
         }
@@ -264,40 +571,74 @@ export async function POST(req: Request) {
             ownershipType: String((row as any).companyType || (row as any).ownershipType || ""),
           });
           if (!tcRes.isValid) {
-            rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tcRes.message || "Invalid CIN / LLPIN format."}`);
+            rowErrors.push(`${rowLabel} rejected: Tenant ${tcRes.message || "Invalid CIN / LLPIN format."}`);
             continue;
           }
         }
         if (row.tenantGstin) {
-          const tgRes = validateGstinFormat(String(row.tenantGstin).trim().toUpperCase(), row.tenantPan ? String(row.tenantPan).trim().toUpperCase() : undefined);
+          const tgRes = validateGstinFormat(
+            String(row.tenantGstin).trim().toUpperCase(),
+            row.tenantPan ? String(row.tenantPan).trim().toUpperCase() : undefined
+          );
           if (!tgRes.isValid) {
-            rowErrors.push(`Row for '${rowTenantName}' rejected: Tenant ${tgRes.message || "Invalid GSTIN format."}`);
+            rowErrors.push(`${rowLabel} rejected: Tenant ${tgRes.message || "Invalid GSTIN format."}`);
             continue;
           }
         }
         if (row.tenantPhone) {
           const phRes = validatePhoneFormat(String(row.tenantPhone).trim());
           if (!phRes.isValid) {
-            rowErrors.push(`Row for '${rowTenantName}' rejected: ${phRes.message || "Invalid phone number."}`);
+            rowErrors.push(`${rowLabel} rejected: ${phRes.message || "Invalid phone number."}`);
             continue;
           }
         }
-        if (row.monthlyRent !== undefined && Number(row.monthlyRent) < 0) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Monthly rent cannot be negative (${row.monthlyRent}).`);
+        if (row.tenantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(row.tenantEmail).trim())) {
+          rowErrors.push(`${rowLabel} rejected: Invalid tenant email '${row.tenantEmail}'.`);
           continue;
         }
-        if (row.securityDeposit !== undefined && Number(row.securityDeposit) < 0) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Security deposit cannot be negative (${row.securityDeposit}).`);
+
+        const rentParsed = parseOptionalNumber(row.monthlyRent);
+        if (!rentParsed.provided || !rentParsed.valid || rentParsed.value <= 0) {
+          rowErrors.push(`${rowLabel} rejected: Monthly rent is required and must be greater than ₹0 (received '${row.monthlyRent ?? ""}').`);
           continue;
         }
-        if (row.escalationPct !== undefined && (Number(row.escalationPct) < 0 || Number(row.escalationPct) > 50)) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Escalation rate (${row.escalationPct}%) must be between 0% and 50%.`);
+        rentAmt = rentParsed.value;
+
+        const camParsed = parseOptionalNumber(row.camRate);
+        if (!camParsed.valid || camParsed.value < 0) {
+          rowErrors.push(`${rowLabel} rejected: CAM rate cannot be negative.`);
           continue;
         }
-        if (row.tenantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.tenantEmail.trim())) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: Invalid tenant email '${row.tenantEmail}'.`);
+        camRate = camParsed.value;
+
+        const depParsed = parseOptionalNumber(row.securityDeposit);
+        if (!depParsed.valid || depParsed.value < 0) {
+          rowErrors.push(`${rowLabel} rejected: Security deposit cannot be negative.`);
           continue;
         }
+        depositAmt = depParsed.value;
+
+        const escParsed = parseOptionalNumber(row.escalationPct);
+        if (!escParsed.valid || escParsed.value < 0 || escParsed.value > 50) {
+          rowErrors.push(`${rowLabel} rejected: Escalation rate must be between 0% and 50%.`);
+          continue;
+        }
+        escPct = escParsed.value;
+
+        const escFreqParsed = parseOptionalNumber(row.escalationFrequencyMonths);
+        if (escFreqParsed.provided && escFreqParsed.valid && escFreqParsed.value > 0) {
+          escFreqMonths = Math.max(1, Math.min(120, Math.round(escFreqParsed.value)));
+        }
+
+        const fitParsed = parseOptionalNumber(row.rentFreeDays);
+        fitoutDays = fitParsed.provided && fitParsed.valid && fitParsed.value > 0 ? Math.round(fitParsed.value) : 0;
+
+        const lockParsed = parseOptionalNumber(row.lockInMonths);
+        lockInMonths = lockParsed.provided && lockParsed.valid && lockParsed.value > 0 ? Math.round(lockParsed.value) : 0;
+
+        const noticeParsed = parseOptionalNumber(row.noticePeriodMonths);
+        noticeMonths = noticeParsed.provided && noticeParsed.valid && noticeParsed.value >= 0 ? Math.round(noticeParsed.value) : 3;
+
         const identityOverlap = checkOwnerTenantIdentityOverlap(
           {
             emails: [auth.userEmail],
@@ -312,270 +653,490 @@ export async function POST(req: Request) {
           }
         );
         if (identityOverlap.hasConflict) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: ${identityOverlap.message}`);
+          rowErrors.push(`${rowLabel} rejected: ${identityOverlap.message}`);
           continue;
         }
+
         const startRes = parseStrictDate(row.startDate, "start_date");
         if (startRes.error || !startRes.date) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: ${startRes.error}`);
+          rowErrors.push(`${rowLabel} rejected: ${startRes.error}`);
           continue;
         }
         const endRes = parseStrictDate(row.endDate, "end_date");
         if (endRes.error || !endRes.date) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: ${endRes.error}`);
+          rowErrors.push(`${rowLabel} rejected: ${endRes.error}`);
           continue;
         }
         if (endRes.date <= startRes.date) {
-          rowErrors.push(`Row for '${rowTenantName}' rejected: End date (${endRes.date}) must be strictly after start date (${startRes.date}).`);
+          rowErrors.push(`${rowLabel} rejected: End date (${endRes.date}) must be strictly after start date (${startRes.date}).`);
           continue;
         }
         startDate = startRes.date;
         endDate = endRes.date;
+
+        // Check overlap against existing DB contracts on this unit (if unit already exists)
+        if (billingModel !== "seats" && preExistingProp) {
+          const exBldg = existingBldgByKey.get(`${preExistingProp.id}:${bldgName.toLowerCase()}`);
+          const exSpace = exBldg ? existingSpaceByKey.get(`${exBldg.id}:${effectiveUnitNum.toLowerCase()}`) : undefined;
+          if (exSpace) {
+            const dbOverlaps = (dbContractsBySpace.get(exSpace.id) || []).filter(
+              (c) => c.start <= endDate && c.end >= startDate
+            );
+            if (dbOverlaps.length > 0) {
+              rowErrors.push(
+                `${rowLabel} rejected: Unit '${effectiveUnitNum}' overlaps with existing lease ${dbOverlaps[0].code} (${dbOverlaps[0].start} to ${dbOverlaps[0].end}).`
+              );
+              continue;
+            }
+          }
+        }
+
+        // Check intra-batch overlap on the same space key (RR-44)
+        if (billingModel !== "seats") {
+          const sameUnitRanges = batchRangesBySpace.get(spaceKey) || [];
+          const batchDup = sameUnitRanges.find((r) => r.start <= endDate && r.end >= startDate);
+          if (batchDup) {
+            rowErrors.push(
+              `${rowLabel} rejected: Overlaps with earlier row in this batch for unit '${effectiveUnitNum}' (${batchDup.tenantName}: ${batchDup.start} to ${batchDup.end}).`
+            );
+            continue;
+          }
+          sameUnitRanges.push({ start: startDate, end: endDate, tenantName, unitNum: effectiveUnitNum });
+          batchRangesBySpace.set(spaceKey, sameUnitRanges);
+        }
       }
 
-      const propKey = propName.toLowerCase();
-      let propId = propertyCache.get(propKey);
-
-      // 1. Create Property if not existing
-      if (!propId) {
-        const propCode = `P-${propName.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
-        const pType = cleanPropertyType(row.propertyType);
-        const landlordMetadata = JSON.stringify({
-          spv_name: (row.landlordSpv || "").trim(),
-          pan: cleanPan(row.landlordPan) || "",
-          cin: "",
-          gstin: cleanGstin(row.landlordGstin) || "",
-          ownership_type: "pvt_ltd",
-          fitout_condition: "Fully Furnished",
-          default_fitout_days: String(row.rentFreeDays !== undefined ? row.rentFreeDays : 0),
-          floors_count: 1,
-          buildings_count: 1,
-        });
-
-        const [newProp] = await db
-          .insert(property)
-          .values({
-            org_id: auth.orgId,
-            client_account_id: clientAccountId,
-            property_name: propName,
-            property_code: propCode,
-            property_type: pType,
-            city: row.city ? row.city.trim() : null,
-            state: row.state ? row.state.trim() : null,
-            address: (row.propertyAddress || row.address || "").trim() || null,
-            postal_code: row.pincode ? String(row.pincode).trim() : null,
-            total_leasable_area_sqft: String(Number(row.areaSqft) || 0),
-            source_row_id: landlordMetadata,
-          })
-          .returning({ id: property.id });
-        propId = newProp.id;
-        propertyCache.set(propKey, propId);
-        propertiesCreated++;
+      if (!seenSpaceKeysForAreaCap.has(spaceKey)) {
+        seenSpaceKeysForAreaCap.add(spaceKey);
+        batchCumulativeAreaByProp.set(propKey, (batchCumulativeAreaByProp.get(propKey) || 0) + areaNum);
       }
 
-      // 2. Find or Create Building
-      const bldgName = (row.buildingName || "Tower A").trim();
-      const bldgKey = `${propId}:${bldgName.toLowerCase()}`;
-      let bldgId = buildingCache.get(bldgKey);
+      const pType = cleanPropertyType(row.propertyType);
+      const tPan = cleanPan(row.tenantPan);
+      const tGstin = cleanGstin(row.tenantGstin);
+      const tenantKey = tPan
+        ? `pan:${tPan}:${tGstin || ""}`
+        : `name:${tenantName.toLowerCase()}`;
 
-      if (!bldgId) {
-        const existingBldgs = await db
-          .select({ id: building.id })
-          .from(building)
-          .where(
-            and(
-              eq(building.property_id, propId),
-              eq(building.building_name, bldgName),
-              sql`${building.deleted_at} IS NULL`
-            )
-          );
+      validRows.push({
+        rowIndex: idx + 1,
+        propKey,
+        propName,
+        pType,
+        bldgName,
+        bldgKey,
+        unitNum: effectiveUnitNum,
+        spaceKey,
+        floorName: normalizeFloorName(row.floor) || "Ground Floor",
+        areaNum,
+        declaredBldgCap: bldgCapParsed.provided && bldgCapParsed.valid ? bldgCapParsed.value : 0,
+        declaredPropCap: propCapParsed.provided && propCapParsed.valid ? propCapParsed.value : 0,
+        spaceType: cleanSpaceType(row.spaceType, effectiveUnitNum, pType, billingModel),
+        hasTenant,
+        tenantName,
+        tradeName: String(row.tradeName || "").trim() || tenantName,
+        tenantKey,
+        tenantPan: tPan,
+        tenantGstin: tGstin,
+        tenantCin: String(row.tenantCin || "").trim().toUpperCase(),
+        tenantEmail: row.tenantEmail ? String(row.tenantEmail).trim() : null,
+        tenantPhone: row.tenantPhone ? String(row.tenantPhone).trim() : null,
+        tenantAddress: row.tenantAddress ? String(row.tenantAddress).trim() : null,
+        signatoryName: String(row.signatoryName || "Authorized Signatory").trim(),
+        city: row.city ? String(row.city).trim() : null,
+        state: row.state ? String(row.state).trim() : null,
+        propertyAddress: (row.propertyAddress || row.address || "").trim() || null,
+        pincode: row.pincode ? String(row.pincode).trim() : null,
+        landlordSpv: String(row.landlordSpv || "").trim(),
+        landlordPan: cleanPan(row.landlordPan),
+        landlordGstin: cleanGstin(row.landlordGstin),
+        billingModel,
+        seatsCount,
+        rentAmt,
+        camRate,
+        depositAmt,
+        startDate,
+        endDate,
+        fitoutDays,
+        lockInMonths,
+        noticeMonths,
+        escPct,
+        escFreqMonths,
+      });
+    }
 
-        if (existingBldgs.length > 0) {
-          bldgId = existingBldgs[0].id;
-        } else {
-          const bldgCode = `B-${bldgName.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase()}-${Math.floor(10 + Math.random() * 90)}`;
-          const [newBldg] = await db
-            .insert(building)
-            .values({
+    if (strictAtomic && rowErrors.length > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Import aborted (strict atomic mode): fix flagged rows and re-try.",
+          rowErrors,
+        },
+        { status: 422 }
+      );
+    }
+
+    if (validRows.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "No valid rows to import. Every row was flagged during validation.",
+          stats: {
+            propertiesCreated: 0,
+            unitsCreated: 0,
+            vacantUnitsCreated: 0,
+            tenantsCreated: 0,
+            contractsCreated: 0,
+            totalRowsProcessed: rows.length,
+            rejectedCount: rowErrors.length,
+            warnings: rowErrors,
+          },
+        },
+        { status: 422 }
+      );
+    }
+
+    // 3. Compute exact deduplicated totals per property & building upfront (RR-47)
+    const propSpaceAreaTotals = new Map<string, number>();
+    const bldgSpaceAreaTotals = new Map<string, number>();
+    const bldgFloorsSet = new Map<string, Set<string>>();
+    const propBldgsSet = new Map<string, Set<string>>();
+    const seenSpaceTotals = new Set<string>();
+
+    for (const r of validRows) {
+      if (!propBldgsSet.has(r.propKey)) propBldgsSet.set(r.propKey, new Set());
+      propBldgsSet.get(r.propKey)!.add(r.bldgName.toLowerCase());
+
+      if (!bldgFloorsSet.has(r.bldgKey)) bldgFloorsSet.set(r.bldgKey, new Set());
+      bldgFloorsSet.get(r.bldgKey)!.add(r.floorName);
+
+      if (!seenSpaceTotals.has(r.spaceKey)) {
+        seenSpaceTotals.add(r.spaceKey);
+        propSpaceAreaTotals.set(r.propKey, (propSpaceAreaTotals.get(r.propKey) || 0) + r.areaNum);
+        bldgSpaceAreaTotals.set(r.bldgKey, (bldgSpaceAreaTotals.get(r.bldgKey) || 0) + r.areaNum);
+      }
+    }
+
+    const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+
+    // 4. Execute ALL inserts inside a single atomic PostgreSQL transaction with batched multi-row INSERTs (RR-43)
+    const resultStats = await db.transaction(async (tx) => {
+      let propertiesCreated = 0;
+      let unitsCreated = 0;
+      let vacantUnitsCreated = 0;
+      let tenantsCreated = 0;
+      let contractsCreated = 0;
+
+      // 4A. Properties
+      const propIdByKey = new Map<string, string>();
+      const newPropsToInsert: Array<{ key: string; row: typeof property.$inferInsert }> = [];
+      let propSeq = 0;
+      for (const r of validRows) {
+        if (propIdByKey.has(r.propKey)) continue;
+        const ex = existingPropByName.get(r.propKey);
+        if (ex) {
+          propIdByKey.set(r.propKey, ex.id);
+        } else if (!newPropsToInsert.some((x) => x.key === r.propKey)) {
+          const calcArea = Math.max(r.declaredPropCap, propSpaceAreaTotals.get(r.propKey) || r.areaNum);
+          const floorsCount = Array.from(bldgFloorsSet.entries())
+            .filter(([k]) => k.startsWith(`${r.propKey}::`))
+            .reduce((max, [, set]) => Math.max(max, set.size), 1);
+          const bldgsCount = propBldgsSet.get(r.propKey)?.size || 1;
+          propSeq++;
+          const propCode = `P-${r.propName.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase() || "PROP"}-${propSeq}${crypto
+            .randomBytes(3)
+            .toString("hex")
+            .toUpperCase()}`;
+
+          newPropsToInsert.push({
+            key: r.propKey,
+            row: {
+              org_id: auth.orgId,
+              client_account_id: clientAccountId,
+              property_name: r.propName,
+              property_code: propCode,
+              property_type: r.pType as any,
+              city: r.city,
+              state: r.state,
+              address: r.propertyAddress,
+              postal_code: r.pincode,
+              total_leasable_area_sqft: String(calcArea),
+              source_row_id: JSON.stringify({
+                spv_name: r.landlordSpv,
+                pan: r.landlordPan || "",
+                cin: "",
+                gstin: r.landlordGstin || "",
+                ownership_type: "pvt_ltd",
+                fitout_condition: "Fully Furnished",
+                default_fitout_days: String(r.fitoutDays),
+                floors_count: floorsCount,
+                buildings_count: bldgsCount,
+                imported_via: "bulk_import",
+              }),
+              created_by: auth.userId,
+              updated_by: auth.userId,
+            },
+          });
+        }
+      }
+
+      if (newPropsToInsert.length > 0) {
+        for (const batch of chunkArray(newPropsToInsert, 50)) {
+          const inserted = await tx
+            .insert(property)
+            .values(batch.map((b) => b.row))
+            .returning({ id: property.id, name: property.property_name });
+          for (let i = 0; i < batch.length; i++) {
+            propIdByKey.set(batch[i].key, inserted[i].id);
+            propertiesCreated++;
+          }
+        }
+      }
+
+      // 4B. Buildings (deduplicated strictly by property_id + lower(building_name) — zero duplicate Tower 2)
+      const bldgIdByKey = new Map<string, string>();
+      const newBldgsToInsert: Array<{ key: string; row: typeof building.$inferInsert }> = [];
+      let bldgSeq = 0;
+      for (const r of validRows) {
+        if (bldgIdByKey.has(r.bldgKey)) continue;
+        const propId = propIdByKey.get(r.propKey)!;
+        const exB = existingBldgByKey.get(`${propId}:${r.bldgName.toLowerCase()}`);
+        if (exB) {
+          bldgIdByKey.set(r.bldgKey, exB.id);
+        } else if (!newBldgsToInsert.some((x) => x.key === r.bldgKey)) {
+          const bArea = Math.max(r.declaredBldgCap, bldgSpaceAreaTotals.get(r.bldgKey) || r.areaNum);
+          const floorsCount = bldgFloorsSet.get(r.bldgKey)?.size || 1;
+          bldgSeq++;
+          const bCode = `B-${r.bldgName.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase() || "BLDG"}-${bldgSeq}${crypto
+            .randomBytes(3)
+            .toString("hex")
+            .toUpperCase()}`;
+
+          newBldgsToInsert.push({
+            key: r.bldgKey,
+            row: {
               org_id: auth.orgId,
               client_account_id: clientAccountId,
               property_id: propId,
-              building_name: bldgName,
-              building_code: bldgCode,
-              floors: 1,
-              total_area_sqft: String(Number(row.areaSqft) || 0),
-            })
-            .returning({ id: building.id });
-          bldgId = newBldg.id;
+              building_name: r.bldgName,
+              building_code: bCode,
+              floors: floorsCount,
+              total_area_sqft: String(bArea),
+              created_by: auth.userId,
+              updated_by: auth.userId,
+            },
+          });
         }
-        buildingCache.set(bldgKey, bldgId);
       }
 
-      // 3. Find or Create Space / Unit
-      const unitNum = (row.unitNumber || "Suite 101").trim();
-      const spaceKey = `${bldgId}:${unitNum.toLowerCase()}`;
-      let spaceId = spaceCache.get(spaceKey);
-      const floorName = normalizeFloorName(row.floor) || "Ground Floor";
-
-      if (!spaceId) {
-        const existingSpaces = await db
-          .select({ id: space.id, floor_name: space.floor_name })
-          .from(space)
-          .where(
-            and(
-              eq(space.building_id, bldgId),
-              eq(space.space_name, unitNum),
-              sql`${space.deleted_at} IS NULL`
-            )
-          );
-
-        if (existingSpaces.length > 0) {
-          spaceId = existingSpaces[0].id;
-          if (!existingSpaces[0].floor_name && floorName) {
-            await db
-              .update(space)
-              .set({ floor_name: floorName })
-              .where(eq(space.id, spaceId));
+      if (newBldgsToInsert.length > 0) {
+        for (const batch of chunkArray(newBldgsToInsert, 80)) {
+          const inserted = await tx
+            .insert(building)
+            .values(batch.map((b) => b.row))
+            .returning({ id: building.id });
+          for (let i = 0; i < batch.length; i++) {
+            bldgIdByKey.set(batch[i].key, inserted[i].id);
           }
-        } else {
-          const areaNum = Number(row.areaSqft) > 0 ? Number(row.areaSqft) : 0;
-          const spaceCode = `S-${unitNum.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase()}-${Math.floor(10 + Math.random() * 90)}`;
-          const [newSpace] = await db
-            .insert(space)
-            .values({
+        }
+      }
+
+      // 4C. Spaces (both occupied and vacant rows without tenants — RR-48)
+      const spaceIdByKey = new Map<string, string>();
+      const newSpacesToInsert: Array<{ key: string; isVacantRow: boolean; row: typeof space.$inferInsert }> = [];
+      const spaceHasActiveTenantInBatch = new Map<string, boolean>();
+      for (const r of validRows) {
+        if (r.hasTenant && r.startDate <= todayStr) {
+          spaceHasActiveTenantInBatch.set(r.spaceKey, true);
+        }
+      }
+
+      let spaceSeq = 0;
+      for (const r of validRows) {
+        if (spaceIdByKey.has(r.spaceKey)) continue;
+        const bldgId = bldgIdByKey.get(r.bldgKey)!;
+        const exS = existingSpaceByKey.get(`${bldgId}:${r.unitNum.toLowerCase()}`);
+        if (exS) {
+          spaceIdByKey.set(r.spaceKey, exS.id);
+        } else if (!newSpacesToInsert.some((x) => x.key === r.spaceKey)) {
+          spaceSeq++;
+          const sCode = `S-${r.unitNum.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "UNIT"}-${spaceSeq}${crypto
+            .randomBytes(3)
+            .toString("hex")
+            .toUpperCase()}`;
+          const isOccupiedNow = spaceHasActiveTenantInBatch.get(r.spaceKey) === true;
+          newSpacesToInsert.push({
+            key: r.spaceKey,
+            isVacantRow: !r.hasTenant,
+            row: {
               org_id: auth.orgId,
               client_account_id: clientAccountId,
               building_id: bldgId,
-              space_code: spaceCode,
-              space_name: unitNum,
-              floor_name: floorName,
-              chargeable_area_sqft: String(areaNum),
-              carpet_area_sqft: null, // RR-32: Never invent 75%
-              space_type: "suite",
+              space_code: sCode,
+              space_name: r.unitNum,
+              floor_name: r.floorName,
+              chargeable_area_sqft: String(r.areaNum),
+              carpet_area_sqft: null,
+              space_type: r.spaceType as any,
               is_leasable: true,
-              occupancy_status: "vacant",
-            })
+              occupancy_status: isOccupiedNow ? "occupied" : "vacant",
+              source_row_id: r.seatsCount > 0 ? JSON.stringify({ workstations_count: r.seatsCount }) : undefined,
+              created_by: auth.userId,
+              updated_by: auth.userId,
+            },
+          });
+        }
+      }
+
+      if (newSpacesToInsert.length > 0) {
+        for (const batch of chunkArray(newSpacesToInsert, 100)) {
+          const inserted = await tx
+            .insert(space)
+            .values(batch.map((b) => b.row))
             .returning({ id: space.id });
-          spaceId = newSpace.id;
-          unitsCreated++;
-        }
-        spaceCache.set(spaceKey, spaceId);
-      }
-
-      // 4. Find or Create Tenant / Occupant
-      const tenantName = (row.tenantName || "").trim();
-      if (!tenantName) continue;
-
-      const tenantKey = tenantName.toLowerCase();
-      let occId = occupantCache.get(tenantKey);
-
-      const occupantMeta = JSON.stringify({
-        property_id: propId,
-        trade_name: (row.tradeName || tenantName).trim(),
-        legal_name: tenantName.trim(),
-        cin_number: (row.tenantCin || "").trim().toUpperCase(),
-        signatory_name: (row.signatoryName || "Authorized Signatory").trim(),
-        signatory_designation: "Authorized Signatory",
-        alt_contact_name: null,
-        alt_contact_phone: null,
-      });
-
-      if (!occId) {
-        const occCode = `T-${tenantName.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
-        const [newOcc] = await db
-          .insert(occupant)
-          .values({
-            org_id: auth.orgId,
-            occupant_name: tenantName,
-            occupant_code: occCode,
-            email: row.tenantEmail ? String(row.tenantEmail).trim() : null,
-            phone: row.tenantPhone ? String(row.tenantPhone).trim() : null,
-            pan_number: cleanPan(row.tenantPan),
-            gst_number: cleanGstin(row.tenantGstin),
-            address: row.tenantAddress ? row.tenantAddress.trim() : null,
-            occupant_status: "active",
-            occupant_type: "company",
-            source_row_id: occupantMeta,
-          })
-          .returning({ id: occupant.id });
-        occId = newOcc.id;
-        occupantCache.set(tenantKey, occId);
-        tenantsCreated++;
-      } else {
-        // Enrich existing tenant if missing PAN/GSTIN/address
-        const enrichUpdates: any = {};
-        if (row.tenantPan && cleanPan(row.tenantPan)) enrichUpdates.pan_number = cleanPan(row.tenantPan);
-        if (row.tenantGstin && cleanGstin(row.tenantGstin)) enrichUpdates.gst_number = cleanGstin(row.tenantGstin);
-        if (row.tenantAddress) enrichUpdates.address = row.tenantAddress.trim();
-        if (Object.keys(enrichUpdates).length > 0) {
-          await db
-            .update(occupant)
-            .set(enrichUpdates)
-            .where(and(eq(occupant.id, occId), eq(occupant.org_id, auth.orgId)));
+          for (let i = 0; i < batch.length; i++) {
+            spaceIdByKey.set(batch[i].key, inserted[i].id);
+            unitsCreated++;
+            if (batch[i].isVacantRow) vacantUnitsCreated++;
+          }
         }
       }
 
-      // 5. Create Contract
-      // RR-24: Never invent rent as area * 65 or deposit as rent * 6
-      const rentAmt = Number(row.monthlyRent) >= 0 ? Number(row.monthlyRent) : 0;
-      const depositAmt = Number(row.securityDeposit) >= 0 ? Number(row.securityDeposit) : 0;
-
-      // RR-11: Check for overlapping contracts on this space
-      const overlapping = await db
-        .select({ id: contract.id, contract_code: contract.contract_code, start_date: contract.start_date, end_date: contract.end_date })
-        .from(contract)
-        .where(
-          and(
-            eq(contract.space_id, spaceId),
-            eq(contract.org_id, auth.orgId),
-            sql`${contract.deleted_at} IS NULL`,
-            sql`${contract.contract_status} IN ('active', 'future')`,
-            sql`${contract.start_date} <= ${endDate}`,
-            sql`${contract.end_date} >= ${startDate}`
-          )
-        );
-
-      if (overlapping.length > 0) {
-        rowErrors.push(`Row for '${tenantName}' in '${unitNum}' rejected: Overlaps with existing lease ${overlapping[0].contract_code} (${overlapping[0].start_date} to ${overlapping[0].end_date}).`);
-        continue;
+      // Mark any pre-existing vacant spaces that now have an active lease
+      const preExistingSpaceIdsToOccupy: string[] = [];
+      for (const r of validRows) {
+        if (!r.hasTenant || r.startDate > todayStr) continue;
+        const bldgId = bldgIdByKey.get(r.bldgKey)!;
+        const exS = existingSpaceByKey.get(`${bldgId}:${r.unitNum.toLowerCase()}`);
+        if (exS && exS.occupancy_status !== "occupied") {
+          preExistingSpaceIdsToOccupy.push(exS.id);
+        }
+      }
+      if (preExistingSpaceIdsToOccupy.length > 0) {
+        await tx
+          .update(space)
+          .set({ occupancy_status: "occupied", updated_by: auth.userId, updated_at: new Date() })
+          .where(inArray(space.id, Array.from(new Set(preExistingSpaceIdsToOccupy))));
       }
 
-      // Check if exact contract already exists for this space and occupant
-      const existingContracts = await db
-        .select({ id: contract.id })
-        .from(contract)
-        .where(
-          and(
-            eq(contract.space_id, spaceId),
-            eq(contract.occupant_id, occId),
-            sql`${contract.deleted_at} IS NULL`
-          )
-        );
+      // Update building & property total areas cleanly when appending to existing structures (RR-47)
+      for (const [propKey, propId] of propIdByKey.entries()) {
+        const exProp = existingPropByName.get(propKey);
+        if (exProp) {
+          const [areaRow] = await tx
+            .select({ total: sql<string>`COALESCE(SUM(${space.chargeable_area_sqft}::numeric), 0)::text` })
+            .from(space)
+            .innerJoin(building, eq(space.building_id, building.id))
+            .where(
+              and(
+                eq(building.property_id, propId),
+                sql`${space.deleted_at} IS NULL`,
+                sql`${building.deleted_at} IS NULL`
+              )
+            );
+          const actualSum = parseFloat(areaRow?.total || "0") || 0;
+          const prevArea = parseFloat(exProp.area || "0") || 0;
+          if (actualSum > prevArea) {
+            await tx
+              .update(property)
+              .set({ total_leasable_area_sqft: String(actualSum), updated_at: new Date() })
+              .where(eq(property.id, propId));
+          }
+        }
+      }
 
-      if (existingContracts.length === 0) {
-        const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
-        const isCurrentlyActive = startDate <= todayStr;
-        const contractCode = `LC-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
+      // 4D. Occupants (ONLY for rows that have a valid tenant and lease — zero orphans!)
+      const occIdByKey = new Map<string, string>();
+      const newOccsToInsert: Array<{ key: string; row: typeof occupant.$inferInsert }> = [];
+      let occSeq = 0;
+      for (const r of validRows) {
+        if (!r.hasTenant) continue;
+        if (occIdByKey.has(r.tenantKey)) continue;
+        const propId = propIdByKey.get(r.propKey)!;
+        const exByPan = r.tenantPan ? existingOccByPanGstin.get(`${r.tenantPan}:${r.tenantGstin || ""}`) : undefined;
+        const exByName = existingOccByName.get(r.tenantName.toLowerCase());
+        const exO = exByPan || exByName;
 
-        const lockInDays = row.lockInMonths ? Math.round(Number(row.lockInMonths) * 30) : 0;
-        const noticeDays = row.noticePeriodMonths ? Math.round(Number(row.noticePeriodMonths) * 30) : 90;
-        const fitoutDays = row.rentFreeDays && Number(row.rentFreeDays) > 0 ? Math.round(Number(row.rentFreeDays)) : 0;
+        if (exO) {
+          occIdByKey.set(r.tenantKey, exO.id);
+        } else if (!newOccsToInsert.some((x) => x.key === r.tenantKey)) {
+          occSeq++;
+          const occCode = `T-${r.tenantName.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase() || "TEN"}-${occSeq}${crypto
+            .randomBytes(3)
+            .toString("hex")
+            .toUpperCase()}`;
+          newOccsToInsert.push({
+            key: r.tenantKey,
+            row: {
+              org_id: auth.orgId,
+              client_account_id: clientAccountId,
+              occupant_name: r.tenantName,
+              occupant_code: occCode,
+              email: r.tenantEmail,
+              phone: r.tenantPhone,
+              pan_number: r.tenantPan,
+              gst_number: r.tenantGstin,
+              address: r.tenantAddress,
+              occupant_status: "active",
+              occupant_type: "company",
+              source_row_id: JSON.stringify({
+                property_id: propId,
+                trade_name: r.tradeName,
+                legal_name: r.tenantName,
+                cin_number: r.tenantCin,
+                signatory_name: r.signatoryName,
+                signatory_designation: "Authorized Signatory",
+                alt_contact_name: null,
+                alt_contact_phone: null,
+              }),
+              created_by: auth.userId,
+              updated_by: auth.userId,
+            },
+          });
+        }
+      }
 
-        const commencementDate = fitoutDays > 0 ? addDaysYmd(startDate, fitoutDays) : startDate;
+      if (newOccsToInsert.length > 0) {
+        for (const batch of chunkArray(newOccsToInsert, 100)) {
+          const inserted = await tx
+            .insert(occupant)
+            .values(batch.map((b) => b.row))
+            .returning({ id: occupant.id });
+          for (let i = 0; i < batch.length; i++) {
+            occIdByKey.set(batch[i].key, inserted[i].id);
+            tenantsCreated++;
+          }
+        }
+      }
+
+      // 4E. Contracts (all bulk-imported leases land in Maker-Checker 'submitted' status -> RR-49!)
+      const leasedRows = validRows.filter((r) => r.hasTenant);
+      const contractInserts: Array<{ r: ValidatedRow; row: typeof contract.$inferInsert }> = [];
+
+      let conSeq = 0;
+      for (const r of leasedRows) {
+        const spaceId = spaceIdByKey.get(r.spaceKey)!;
+        const occId = occIdByKey.get(r.tenantKey)!;
+        const isCurrentlyActive = r.startDate <= todayStr;
+        conSeq++;
+        const contractCode = `LC-${Date.now().toString().slice(-6)}-${conSeq}${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+        const lockInDays = r.lockInMonths > 0 ? Math.round(r.lockInMonths * 30) : 0;
+        const noticeDays = r.noticeMonths >= 0 ? Math.round(r.noticeMonths * 30) : 90;
+        const commencementDate = r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate;
 
         const remarksParts = [
-          fitoutDays > 0 ? `Fit-out Period: ${fitoutDays} days` : null,
-          row.lockInMonths ? `Lock-in: ${row.lockInMonths} months` : null,
-          row.noticePeriodMonths ? `Notice: ${row.noticePeriodMonths} months` : null,
-          row.escalationPct ? `Annual Escalation: ${row.escalationPct}%` : null,
-          row.landlordSpv ? `Landlord SPV: ${row.landlordSpv}` : null,
+          r.fitoutDays > 0 ? `Fit-out Period: ${r.fitoutDays} days` : null,
+          r.lockInMonths > 0 ? `Lock-in: ${r.lockInMonths} months` : null,
+          r.noticeMonths ? `Notice: ${r.noticeMonths} months` : null,
+          r.escPct ? `Escalation: ${r.escPct}% / ${r.escFreqMonths}m` : null,
+          r.landlordSpv ? `Landlord SPV: ${r.landlordSpv}` : null,
         ]
           .filter(Boolean)
           .join(" | ");
 
-        const [newContract] = await db
-          .insert(contract)
-          .values({
+        contractInserts.push({
+          r,
+          row: {
             org_id: auth.orgId,
             client_account_id: clientAccountId,
             space_id: spaceId,
@@ -583,25 +1144,28 @@ export async function POST(req: Request) {
             contract_code: contractCode,
             contract_type: "lease",
             direction: "receivable",
-            billing_model: "fixed",
+            billing_model: r.billingModel,
             contract_status: isCurrentlyActive ? "active" : "future",
-            approval_status: "approved",
-            start_date: startDate,
-            end_date: endDate,
+            approval_status: "submitted", // RR-49: Lands in Maker-Checker Approvals Inbox
+            start_date: r.startDate,
+            end_date: r.endDate,
             commencement_date: commencementDate,
-            deposit_amount_inr: String(depositAmt),
+            deposit_amount_inr: String(r.depositAmt),
             deposit_status: "pending",
             lock_in_period_days: lockInDays,
             notice_period_days: noticeDays,
             remarks: remarksParts || null,
             source_row_id: JSON.stringify({
-              fitout_days: fitoutDays,
-              rent_free_days: fitoutDays,
+              imported_via: "bulk_import",
+              fitout_days: r.fitoutDays,
+              rent_free_days: r.fitoutDays,
               rcd_date: commencementDate,
-              lock_in_months: row.lockInMonths || 0,
-              notice_period_months: row.noticePeriodMonths || 3,
-              escalation_pct: row.escalationPct || 0,
-              landlord_spv: row.landlordSpv || "",
+              lock_in_months: r.lockInMonths,
+              notice_period_months: r.noticeMonths,
+              escalation_pct: r.escPct,
+              escalation_frequency_months: r.escFreqMonths,
+              landlord_spv: r.landlordSpv,
+              seats_count: r.seatsCount > 0 ? r.seatsCount : undefined,
               tds_policy: {
                 enabled: true,
                 presetMode: "standard_194i_194c",
@@ -615,139 +1179,207 @@ export async function POST(req: Request) {
             version: 1,
             created_by: auth.userId,
             updated_by: auth.userId,
-          })
-          .returning({ id: contract.id });
+          },
+        });
+      }
 
-        // Link space to contract
-        await db
-          .insert(contractSpace)
-          .values({
-            org_id: auth.orgId,
-            client_account_id: clientAccountId,
-            contract_id: newContract.id,
-            space_id: spaceId,
-            area_allocated_sqft: row.areaSqft ? String(row.areaSqft) : null,
-            created_by: auth.userId,
-            updated_by: auth.userId,
-          })
-          .onConflictDoNothing();
+      if (contractInserts.length > 0) {
+        for (const batch of chunkArray(contractInserts, 80)) {
+          const insertedContracts = await tx
+            .insert(contract)
+            .values(batch.map((b) => b.row))
+            .returning({ id: contract.id, contract_code: contract.contract_code });
 
-        // Add base rent charge and capture id for real multi-year rentStep schedule
-        const [insertedRentCharge] = await db
-          .insert(contractCharge)
-          .values({
-            org_id: auth.orgId,
-            client_account_id: clientAccountId,
-            contract_id: newContract.id,
-            component: "base_rent",
-            calc_basis: "fixed",
-            rate: String(rentAmt),
-            rate_period: "month",
-            billing_mode: "advance",
-            invoice_group: "rent",
-            start_date: startDate,
-            end_date: endDate,
-            created_by: auth.userId,
-            updated_by: auth.userId,
-          })
-          .returning({ id: contractCharge.id });
+          const csRows: Array<typeof contractSpace.$inferInsert> = [];
+          const rentChargeRows: Array<{ batchIdx: number; row: typeof contractCharge.$inferInsert }> = [];
+          const camChargeRows: Array<typeof contractCharge.$inferInsert> = [];
+          const concessionRows: Array<typeof concession.$inferInsert> = [];
 
-        // Insert real fit-out concession row so billing engine computes identically to UI-created contracts
-        if (fitoutDays > 0 && commencementDate > startDate) {
-          await db.insert(concession).values({
-            org_id: auth.orgId,
-            client_account_id: clientAccountId,
-            contract_id: newContract.id,
-            concession_type: "rent_free",
-            start_date: startDate,
-            end_date: addDaysYmd(commencementDate, -1),
-            concession_value: "100",
-            description: `${fitoutDays} days rent-free fit-out period (Excel Import)`,
-            created_by: auth.userId,
-            updated_by: auth.userId,
-          });
-        }
+          for (let i = 0; i < batch.length; i++) {
+            const { r } = batch[i];
+            const newContractId = insertedContracts[i].id;
+            const spaceId = spaceIdByKey.get(r.spaceKey)!;
+            const commencementDate = r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate;
 
-        // Insert real multi-year escalation rent steps across contract tenure
-        const escPct = Number(row.escalationPct || 0);
-        if (insertedRentCharge?.id && escPct > 0 && rentAmt > 0 && startDate && endDate) {
-          const [sy, sm, sd] = startDate.split("-").map(Number);
-          let runningRate = rentAmt;
-          for (let yr = 1; yr <= 15; yr++) {
-            const ty = sy + yr;
-            const lastDay = new Date(Date.UTC(ty, sm, 0)).getUTCDate();
-            const effDate = `${ty}-${String(sm).padStart(2, "0")}-${String(Math.min(sd, lastDay)).padStart(2, "0")}`;
-            if (effDate > endDate) break;
-            runningRate = Math.round(runningRate * (1 + escPct / 100) * 100) / 100;
-            await db.insert(rentStep).values({
+            csRows.push({
               org_id: auth.orgId,
               client_account_id: clientAccountId,
-              contract_charge_id: insertedRentCharge.id,
-              step_no: yr + 1,
-              effective_date: effDate,
-              escalation_type: "percentage",
-              escalation_value: String(escPct),
-              rate: runningRate.toFixed(2),
-              status: effDate <= todayStr ? "due" : "scheduled",
+              contract_id: newContractId,
+              space_id: spaceId,
+              area_allocated_sqft: String(r.areaNum),
               created_by: auth.userId,
               updated_by: auth.userId,
             });
+
+            rentChargeRows.push({
+              batchIdx: i,
+              row: {
+                org_id: auth.orgId,
+                client_account_id: clientAccountId,
+                contract_id: newContractId,
+                component: "base_rent",
+                calc_basis: r.billingModel === "seats" ? "per_seat" : "fixed",
+                quantity_basis: r.billingModel === "seats" ? String(r.seatsCount || 1) : null,
+                rate: String(r.billingModel === "seats" && r.seatsCount > 0 ? Math.round((r.rentAmt / r.seatsCount) * 100) / 100 : r.rentAmt),
+                rate_period: "month",
+                billing_mode: "advance",
+                invoice_group: "rent",
+                start_date: r.startDate,
+                end_date: r.endDate,
+                created_by: auth.userId,
+                updated_by: auth.userId,
+              },
+            });
+
+            if (r.fitoutDays > 0 && commencementDate > r.startDate) {
+              concessionRows.push({
+                org_id: auth.orgId,
+                client_account_id: clientAccountId,
+                contract_id: newContractId,
+                concession_type: "rent_free",
+                start_date: r.startDate,
+                end_date: addDaysYmd(commencementDate, -1),
+                concession_value: "100",
+                description: `${r.fitoutDays} days rent-free fit-out period (Excel Import)`,
+                created_by: auth.userId,
+                updated_by: auth.userId,
+              });
+            }
+
+            if (r.camRate > 0) {
+              camChargeRows.push({
+                org_id: auth.orgId,
+                client_account_id: clientAccountId,
+                contract_id: newContractId,
+                component: "cam",
+                calc_basis: "per_area",
+                quantity_basis: String(r.areaNum),
+                rate: String(r.camRate),
+                rate_period: "month",
+                billing_mode: "advance",
+                invoice_group: "cam",
+                start_date: r.startDate,
+                end_date: r.endDate,
+                created_by: auth.userId,
+                updated_by: auth.userId,
+              });
+            }
           }
-        }
 
-        // If CAM rate provided, add CAM charge with explicit area basis
-        if (row.camRate && row.camRate > 0) {
-          await db.insert(contractCharge).values({
-            org_id: auth.orgId,
-            client_account_id: clientAccountId,
-            contract_id: newContract.id,
-            component: "cam",
-            calc_basis: "per_area",
-            quantity_basis: row.areaSqft && Number(row.areaSqft) > 0 ? String(row.areaSqft) : null,
-            rate: String(row.camRate),
-            rate_period: "month",
-            billing_mode: "advance",
-            invoice_group: "cam",
-            start_date: startDate,
-            end_date: endDate,
-            created_by: auth.userId,
-            updated_by: auth.userId,
-          });
-        }
+          if (csRows.length > 0) {
+            await tx.insert(contractSpace).values(csRows).onConflictDoNothing();
+          }
 
-        // Set space occupancy status only if lease is currently active
-        if (isCurrentlyActive) {
-          await db
-            .update(space)
-            .set({ occupancy_status: "occupied" })
-            .where(eq(space.id, spaceId));
-        }
+          const insertedRentCharges = await tx
+            .insert(contractCharge)
+            .values(rentChargeRows.map((x) => x.row))
+            .returning({ id: contractCharge.id });
 
-        contractsCreated++;
+          if (camChargeRows.length > 0) {
+            await tx.insert(contractCharge).values(camChargeRows);
+          }
+          if (concessionRows.length > 0) {
+            await tx.insert(concession).values(concessionRows);
+          }
+
+          // Multi-year escalation rent steps honoring escalationFrequencyMonths (e.g., 12m, 24m, 36m)
+          const rentStepRows: Array<typeof rentStep.$inferInsert> = [];
+          for (let i = 0; i < batch.length; i++) {
+            const { r } = batch[i];
+            const rentChargeId = insertedRentCharges[i]?.id;
+            if (!rentChargeId || r.escPct <= 0 || r.rentAmt <= 0) continue;
+
+            const [sy, sm, sd] = r.startDate.split("-").map(Number);
+            let runningRate =
+              r.billingModel === "seats" && r.seatsCount > 0
+                ? Math.round((r.rentAmt / r.seatsCount) * 100) / 100
+                : r.rentAmt;
+            const freqYears = Math.max(1, Math.round(r.escFreqMonths / 12));
+            let stepNo = 2;
+            for (let yr = freqYears; yr <= 25; yr += freqYears) {
+              const ty = sy + yr;
+              const lastDay = new Date(Date.UTC(ty, sm, 0)).getUTCDate();
+              const effDate = `${ty}-${String(sm).padStart(2, "0")}-${String(Math.min(sd, lastDay)).padStart(2, "0")}`;
+              if (effDate > r.endDate) break;
+              runningRate = Math.round(runningRate * (1 + r.escPct / 100) * 100) / 100;
+              rentStepRows.push({
+                org_id: auth.orgId,
+                client_account_id: clientAccountId,
+                contract_charge_id: rentChargeId,
+                step_no: stepNo++,
+                effective_date: effDate,
+                escalation_type: "percentage",
+                escalation_value: String(r.escPct),
+                rate: runningRate.toFixed(2),
+                status: effDate <= todayStr ? "due" : "scheduled",
+                created_by: auth.userId,
+                updated_by: auth.userId,
+              });
+            }
+          }
+
+          if (rentStepRows.length > 0) {
+            for (const stepChunk of chunkArray(rentStepRows, 200)) {
+              await tx.insert(rentStep).values(stepChunk);
+            }
+          }
+
+          contractsCreated += insertedContracts.length;
+        }
       }
-    } catch (rowErr: any) {
-      console.error("Bulk import row error for row:", row?.tenantName || row?.propertyName, rowErr);
-      rowErrors.push(rowErr?.message || "Failed to process row");
-    }
-  }
 
-  return NextResponse.json({
-    success: true,
-    message: `Successfully imported ${rows.length} records.`,
-    stats: {
-      propertiesCreated,
-      unitsCreated,
-      tenantsCreated,
-      contractsCreated,
-      totalRowsProcessed: rows.length,
-      warnings: rowErrors.length > 0 ? rowErrors : undefined,
-    },
-  });
+      // 4F. Write immutable Audit Trail entries into rentRollAuditLogs (RR-50)
+      await writeRentRollAuditLog({
+        tx,
+        orgId: auth.orgId,
+        actorEmail: auth.userEmail,
+        actorRole: auth.role,
+        entityName: `Bulk Import (${validRows.length} rows)`,
+        action: "BULK_IMPORT",
+        newValues: {
+          propertiesCreated,
+          unitsCreated,
+          vacantUnitsCreated,
+          tenantsCreated,
+          contractsCreated,
+          rejectedRows: rowErrors.length,
+          source: "Bulk Excel/CSV Import",
+        },
+      });
+
+      return { propertiesCreated, unitsCreated, vacantUnitsCreated, tenantsCreated, contractsCreated };
+    });
+
+    const responsePayload = {
+      success: true,
+      message: `Imported ${resultStats.contractsCreated} leases & ${resultStats.unitsCreated} units (${resultStats.vacantUnitsCreated} vacant).${
+        rowErrors.length > 0 ? ` ${rowErrors.length} rows rejected without creating orphan records.` : ""
+      }`,
+      stats: {
+        ...resultStats,
+        totalRowsProcessed: rows.length,
+        rejectedCount: rowErrors.length,
+        warnings: rowErrors.length > 0 ? rowErrors : undefined,
+      },
+    };
+
+    if (idempotencyKey) {
+      completedIdempotencyCache.set(idempotencyKey, { ts: Date.now(), payload: responsePayload });
+    }
+
+    return NextResponse.json(responsePayload);
   } catch (err: any) {
     console.error("Bulk rent roll import error:", err);
     return NextResponse.json(
-      { error: "Bulk import failed", message: err.message },
+      {
+        error: "Bulk import failed and rolled back cleanly. No partial records were committed.",
+        message: sanitizeImportError(err, "Database rejected batch; transaction rolled back cleanly."),
+      },
       { status: 500 }
     );
+  } finally {
+    if (lockKey) {
+      inFlightBatchLocks.delete(lockKey);
+    }
   }
 }

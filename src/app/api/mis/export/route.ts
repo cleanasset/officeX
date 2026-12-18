@@ -20,9 +20,9 @@ export async function GET(req: Request) {
     const hasPropFilter = Boolean(propertyId && propertyId !== "all");
 
     // 1. Resolve real portfolio / property info scoped by org (and selected property)
-    let portfolioName = hasPropFilter ? "Selected Property" : "Commercial Real Estate Portfolio";
+    let portfolioName = hasPropFilter ? "Selected Property" : "No Properties Registered";
     try {
-      const prop = await db
+      const props = await db
         .select({ name: property.property_name })
         .from(property)
         .where(
@@ -31,15 +31,22 @@ export async function GET(req: Request) {
             sql`${property.deleted_at} IS NULL`,
             hasPropFilter ? eq(property.id, propertyId!) : undefined
           )
-        )
-        .limit(1);
-      if (prop.length > 0 && prop[0].name) {
-        portfolioName = prop[0].name;
+        );
+      if (hasPropFilter) {
+        if (props.length > 0 && props[0].name) portfolioName = props[0].name;
+      } else if (props.length === 1 && props[0].name) {
+        portfolioName = props[0].name;
+      } else if (props.length > 1) {
+        portfolioName = `Commercial Real Estate Portfolio (${props.length} Properties)`;
       }
     } catch (e) {}
 
-    // 2. Query real spaces for physical and economic area
-    const spaceConditions: any[] = [sql`${space.deleted_at} IS NULL`];
+    // 2. Query real spaces for physical and economic area (exclude soft-deleted buildings/properties)
+    const spaceConditions: any[] = [
+      sql`${space.deleted_at} IS NULL`,
+      sql`(${building.id} IS NULL OR ${building.deleted_at} IS NULL)`,
+      sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`,
+    ];
     if (auth.orgId) spaceConditions.push(eq(space.org_id, auth.orgId));
     if (hasPropFilter) spaceConditions.push(eq(building.property_id, propertyId!));
 
@@ -54,26 +61,15 @@ export async function GET(req: Request) {
         })
         .from(space)
         .leftJoin(building, eq(space.building_id, building.id))
+        .leftJoin(property, eq(building.property_id, property.id))
         .where(and(...spaceConditions));
     } catch (e) {}
 
-    let totalAreaSqft = 0;
-    let occupiedAreaSqft = 0;
-    allSpaces.forEach((s) => {
-      const a = parseFloat(String(s.area || "0"));
-      totalAreaSqft += a;
-      if (s.status === "occupied") {
-        occupiedAreaSqft += a;
-      }
-    });
-
-    const physicalOccupancyPct = totalAreaSqft > 0
-      ? ((occupiedAreaSqft / totalAreaSqft) * 100).toFixed(1) + "%"
-      : "0.0%";
-
-    // 3. Query real active contracts & their charges
+    // 3. Query real active contracts & their charges (needed before occupancy calc for exact Register sync)
     const contractConditions = [
       sql`${contract.deleted_at} IS NULL`,
+      sql`(${space.id} IS NULL OR ${space.deleted_at} IS NULL)`,
+      sql`(${building.id} IS NULL OR ${building.deleted_at} IS NULL)`,
       sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
       sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
       sql`${contract.contract_status} IN ('active', 'holding_over', 'notice_served')`,
@@ -85,6 +81,8 @@ export async function GET(req: Request) {
       .select({
         id: contract.id,
         contractCode: contract.contract_code,
+        spaceId: contract.space_id,
+        billingModel: contract.billing_model,
         occupantId: contract.occupant_id,
         occupantName: occupant.occupant_name,
         gstin: occupant.gst_number,
@@ -99,6 +97,24 @@ export async function GET(req: Request) {
       .leftJoin(space, eq(contract.space_id, space.id))
       .leftJoin(building, eq(space.building_id, building.id))
       .where(and(...contractConditions));
+
+    const activeSpaceIds = new Set(activeContracts.map((c) => c.spaceId).filter(Boolean));
+    let totalAreaSqft = 0;
+    let occupiedAreaSqft = 0;
+    const seenSpaceIds = new Set<string>();
+    allSpaces.forEach((s) => {
+      if (seenSpaceIds.has(s.id)) return;
+      seenSpaceIds.add(s.id);
+      const a = parseFloat(String(s.area || "0"));
+      totalAreaSqft += a;
+      if (activeSpaceIds.has(s.id) || s.status === "occupied") {
+        occupiedAreaSqft += a;
+      }
+    });
+
+    const physicalOccupancyPct = totalAreaSqft > 0
+      ? ((occupiedAreaSqft / totalAreaSqft) * 100).toFixed(1) + "%"
+      : "0.0%";
 
     const contractIds = activeContracts.map((c) => c.id);
     let allCharges: any[] = [];
@@ -241,6 +257,27 @@ export async function GET(req: Request) {
     const noi = Math.round(grossMonthly - totalRealOpex);
     const noiMargin = grossMonthly > 0 ? ((noi / grossMonthly) * 100).toFixed(1) + "%" : "0.0%";
 
+    // Compute empirical K-23 Data Quality Score from real contract & space anomalies
+    const dupSpaceCheck = new Map<string, number>();
+    activeContracts.forEach((c) => {
+      if (c.spaceId && String(c.billingModel || "").toLowerCase() !== "seats") {
+        dupSpaceCheck.set(c.spaceId, (dupSpaceCheck.get(c.spaceId) || 0) + 1);
+      }
+    });
+    const dupSpaceAnomalies = Array.from(dupSpaceCheck.values()).filter((n) => n > 1).length;
+    const zeroRentAnomalies = rentRollRows.filter((r) => r.monthly_base_rent <= 0).length;
+    const totalCheckedRecords = activeContracts.length + allSpaces.length;
+    const misK23Pct =
+      totalCheckedRecords > 0
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              Math.round(((totalCheckedRecords - dupSpaceAnomalies * 1.5 - zeroRentAnomalies) / totalCheckedRecords) * 1000) / 10
+            )
+          ).toFixed(1) + "%"
+        : "0.0%";
+
     // 6. Sheet 1: Executive Summary KPIs
     const executiveSummary = {
       as_of_period: period,
@@ -255,7 +292,7 @@ export async function GET(req: Request) {
       noi_margin_pct: noiMargin,
       collections_efficiency_pct: totalBilledInr > 0 ? collectionEfficiencyPct : "0.0%",
       active_leases_count: activeContracts.length,
-      k23_data_quality_score: totalAreaSqft > 0 ? "100.0%" : "0.0%",
+      k23_data_quality_score: misK23Pct,
     };
 
     // 7. Sheet 3: 4-Bucket Aging Schedule (0-30, 31-60, 61-90, 90+ days)

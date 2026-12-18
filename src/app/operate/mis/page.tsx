@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { usePropertyScope } from "@/lib/rent-roll/use-property-scope";
+import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import {
   FileSpreadsheet,
   Download,
@@ -27,7 +28,7 @@ export default function MonthlyMisPage() {
   >("summary");
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [period, setPeriod] = useState("Oct-2026");
+  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
 
   const fetchMisData = async () => {
     setLoading(true);
@@ -232,7 +233,10 @@ export default function MonthlyMisPage() {
               </div>
               <div className="p-3 bg-slate-50 rounded-xl">
                 <span className="text-slate-500 block">Data Quality Score:</span>
-                <span className="font-bold text-emerald-700 text-sm">{summary?.k23_data_quality_score ?? "100.0%"} (Audited)</span>
+                <span className="font-bold text-emerald-700 text-sm">
+                  {summary?.k23_data_quality_score ?? "0.0%"}
+                  {Number(summary?.total_chargeable_area_sqft || 0) > 0 && summary?.k23_data_quality_score === "100.0%" ? " (Audited)" : ""}
+                </span>
               </div>
             </div>
           </div>

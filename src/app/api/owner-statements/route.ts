@@ -16,6 +16,7 @@ import {
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import { eq, and, sql, desc, or } from "drizzle-orm";
 
 export const revalidate = 0;
@@ -80,28 +81,26 @@ export async function GET(req: Request) {
       .where(eq(billingEntities.orgId, auth.orgId))
       .limit(1);
 
-    // 2. Check if a statement already exists for this client & period
+    // 2. Check if a statement already exists for this client & period (matches both YYYY-MM and MMM-YYYY)
     let existingStatement: any = null;
-    if (activeClient) {
-      try {
-        const records = await db
-          .select()
-          .from(ownerStatements)
-          .where(
-            and(
-              eq(ownerStatements.orgId, auth.orgId),
-              eq(ownerStatements.periodMonth, period),
-              eq(ownerStatements.clientAccountId, activeClient.id)
-            )
+    try {
+      const records = await db
+        .select()
+        .from(ownerStatements)
+        .where(
+          and(
+            eq(ownerStatements.orgId, auth.orgId),
+            or(eq(ownerStatements.periodMonth, periodYm), eq(ownerStatements.periodMonth, period)),
+            activeClient ? eq(ownerStatements.clientAccountId, activeClient.id) : sql`1=1`
           )
-          .orderBy(desc(ownerStatements.issuedAt))
-          .limit(1);
+        )
+        .orderBy(desc(ownerStatements.issuedAt))
+        .limit(1);
 
-        if (records.length > 0) {
-          existingStatement = records[0];
-        }
-      } catch (e) {}
-    }
+      if (records.length > 0) {
+        existingStatement = records[0];
+      }
+    } catch (e) {}
 
     // 3. Query actual invoices from DB for this period (RR-02, RR-13: Scoped to org, drafts excluded)
     let realInvoices: any[] = [];
@@ -248,10 +247,10 @@ export async function GET(req: Request) {
         net_remittance_to_owner: Math.max(0, netRemittance), // Formula F-21
       },
       bank_account: {
-        bank_name: realBillingEntity?.bankName || "Commercial Escrow Bank",
+        bank_name: realBillingEntity?.bankName || "—",
         account_number: realBillingEntity?.bankAccountNumber ? `••••${realBillingEntity.bankAccountNumber.slice(-4)}` : "—",
         ifsc_code: realBillingEntity?.bankIfsc || "—",
-        branch: realBillingEntity?.bankBranch || "Corporate Banking",
+        branch: realBillingEntity?.bankBranch || "—",
       },
       remittance: {
         status: existingStatement?.remittanceStatus || "pending",
@@ -372,27 +371,55 @@ export async function POST(req: Request) {
     } catch {}
     const liveNetRemittance = Math.max(0, Math.round((liveCollected - mgmtFee - gstOnFee - approvedExpenses) * 100) / 100);
 
-    // Try inserting into DB
+    // Resolve or provision a valid client_accounts row (owner_statements.client_account_id is NOT NULL FK)
+    let resolvedClientAccountId = typeof client_account_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(client_account_id)
+      ? client_account_id
+      : "";
+    if (!resolvedClientAccountId) {
+      await ensureTenantOrgRecord(auth.orgId, undefined, auth.userEmail).catch(() => {});
+      const existingCa = await db
+        .select({ id: clientAccounts.id })
+        .from(clientAccounts)
+        .where(eq(clientAccounts.orgId, auth.orgId))
+        .limit(1);
+      if (existingCa.length > 0) {
+        resolvedClientAccountId = existingCa[0].id;
+      } else {
+        const [createdCa] = await db
+          .insert(clientAccounts)
+          .values({
+            orgId: auth.orgId,
+            accountCode: `PORT-${auth.orgId.slice(0, 8).toUpperCase()}`,
+            name: "Primary Owner Portfolio",
+            contactPerson: auth.userEmail ? auth.userEmail.split("@")[0] : "Property Owner",
+            contactEmail: auth.userEmail || "owner@officex.pro",
+            contactPhone: "—",
+            status: "active",
+          })
+          .returning({ id: clientAccounts.id });
+        resolvedClientAccountId = createdCa.id;
+      }
+    }
+
+    // Store YYYY-MM (7 chars max, matching varchar(7) schema constraint)
     let newId = `stmt-${Date.now()}`;
-    try {
-      const [inserted] = await db
-        .insert(ownerStatements)
-        .values({
-          orgId: auth.orgId,
-          clientAccountId: client_account_id || null,
-          statementNumber,
-          periodMonth: effectivePeriod,
-          grossBilled: liveGross.toFixed(2),
-          totalCollected: liveCollected.toFixed(2),
-          totalArrears: liveArrears.toFixed(2),
-          operatorManagementFee: mgmtFee.toFixed(2),
-          reimbursableExpenses: approvedExpenses.toFixed(2),
-          netRemittanceAmount: liveNetRemittance.toFixed(2),
-          remittanceStatus: "pending",
-        })
-        .returning();
-      if (inserted) newId = inserted.id;
-    } catch (e) {}
+    const [inserted] = await db
+      .insert(ownerStatements)
+      .values({
+        orgId: auth.orgId,
+        clientAccountId: resolvedClientAccountId,
+        statementNumber,
+        periodMonth: postPeriodYm,
+        grossBilled: liveGross.toFixed(2),
+        totalCollected: liveCollected.toFixed(2),
+        totalArrears: liveArrears.toFixed(2),
+        operatorManagementFee: mgmtFee.toFixed(2),
+        reimbursableExpenses: approvedExpenses.toFixed(2),
+        netRemittanceAmount: liveNetRemittance.toFixed(2),
+        remittanceStatus: "pending",
+      })
+      .returning();
+    if (inserted) newId = inserted.id;
 
     return NextResponse.json({
       success: true,

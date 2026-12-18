@@ -21,6 +21,7 @@ export async function GET(req: Request) {
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
+    const includeAllOrgs = searchParams.get("all_orgs") === "1" && auth.isSuperAdmin;
     const propertyId = searchParams.get("property_id");
     const buildingId = searchParams.get("building_id");
 
@@ -28,7 +29,7 @@ export async function GET(req: Request) {
 
     // 1. Fetch available properties scoped by organization and delegation
     const propConditions = [
-      auth.isSuperAdmin
+      includeAllOrgs
         ? sql`1=1`
         : validAuthorizedOrgIds.length > 0
           ? inArray(property.org_id, validAuthorizedOrgIds)
@@ -135,15 +136,25 @@ export async function GET(req: Request) {
           ? buildingsList[0].id
           : null;
 
-    // 2. Query spaces with joined active contract & occupant
-    const spaceConditions = [sql`${space.deleted_at} IS NULL`];
+    // 2. Query spaces strictly scoped to authorized org + selected property/building
+    const spaceConditions = [
+      sql`${space.deleted_at} IS NULL`,
+      includeAllOrgs
+        ? sql`1=1`
+        : validAuthorizedOrgIds.length > 0
+          ? inArray(space.org_id, validAuthorizedOrgIds)
+          : eq(space.org_id, auth.orgId),
+    ];
     if (targetBldgId && targetBldgId !== "all") {
       spaceConditions.push(eq(space.building_id, targetBldgId));
     } else if (targetPropId) {
       spaceConditions.push(eq(building.property_id, targetPropId));
     }
 
-    const rawSpaces = await db
+    const rawSpaces =
+      !targetPropId && !targetBldgId
+        ? []
+        : await db
       .select({
         space_id: space.id,
         space_code: space.space_code,

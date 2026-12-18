@@ -348,7 +348,11 @@ export default function StackingPlanPage() {
                 <div className="text-xs font-medium text-slate-500 uppercase tracking-wide">Building Occupancy</div>
                 <div className="text-2xl font-bold text-slate-900 mt-1.5 flex items-baseline gap-1.5">
                   {data.metrics.occupancy_rate_pct}%
-                  <span className="text-xs font-semibold text-emerald-600">Grade-A Benchmark</span>
+                  {data.metrics.total_building_area_sqft > 0 && (
+                    <span className="text-xs font-semibold text-emerald-600">
+                      {data.metrics.occupancy_rate_pct >= 85 ? "High Occupancy" : "Active Lease Mix"}
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-slate-500 mt-1">
                   {data.metrics.occupied_area_sqft.toLocaleString("en-IN")} / {data.metrics.total_building_area_sqft.toLocaleString("en-IN")} sq ft
@@ -494,7 +498,7 @@ export default function StackingPlanPage() {
                               } ${selectedUnit?.space_id === unit.space_id ? "ring-2 ring-offset-2 ring-[#0D7B6C] z-10" : ""}`}
                             >
                               <div className="flex items-center justify-between font-bold text-[11px] leading-tight truncate">
-                                <span className="truncate">{unit.space_code}</span>
+                                <span className="truncate">{unit.space_name || unit.space_code}</span>
                                 <span className="text-[10px] opacity-90">{Math.round(unit.area_sqft).toLocaleString("en-IN")} sf</span>
                               </div>
                               <div className="text-[10px] opacity-95 truncate mt-0.5">
@@ -519,7 +523,7 @@ export default function StackingPlanPage() {
                     <span className={`px-2.5 py-1 text-xs font-bold rounded-md border ${getStatusConfig(selectedUnit.status).lightBg}`}>
                       {getStatusConfig(selectedUnit.status).label}
                     </span>
-                    <h3 className="text-lg font-bold text-slate-900">{selectedUnit.space_code}</h3>
+                    <h3 className="text-lg font-bold text-slate-900">{selectedUnit.space_name || selectedUnit.space_code}</h3>
                   </div>
                   <button
                     onClick={() => setSelectedUnit(null)}
@@ -586,7 +590,7 @@ export default function StackingPlanPage() {
                     <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-center space-y-2">
                       <Info className="mx-auto text-slate-400" size={24} />
                       <p className="text-sm font-semibold text-slate-700">Space is currently vacant</p>
-                      <p className="text-xs text-slate-500">Market asking rent for this floorplate is ₹285.00 psf/month.</p>
+                      <p className="text-xs text-slate-500">Available for leasing — enter contract rent terms when creating a new lease.</p>
                       <Link
                         href="/operate/contracts/new"
                         className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0D7B6C] text-white rounded-lg hover:bg-[#09574C]"

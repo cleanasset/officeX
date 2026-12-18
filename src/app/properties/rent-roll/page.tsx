@@ -1491,7 +1491,7 @@ export default function RentRollRegisterPage() {
                                         <span className="text-[10px] text-slate-400 font-mono block truncate">
                                           {r.status === "lease_pending"
                                             ? "Enrolled Tenant · Active Assignment"
-                                            : `${r.contract_code} · ${r.industry}`}
+                                            : `${r.contract_code}${r.occupant_trade_name && r.occupant_trade_name !== "—" && r.occupant_trade_name !== r.occupant_name ? ` · Trade: ${r.occupant_trade_name}` : ""} · ${r.industry}`}
                                         </span>
                                       </div>
                                     )}
@@ -1572,6 +1572,9 @@ export default function RentRollRegisterPage() {
                                       {r.next_escalation_date && (
                                         <span className="block text-[10px] text-teal-700 font-semibold">
                                           Next: {r.next_escalation_date}
+                                          {!isLeasing && r.next_escalation_uplift_inr > 0
+                                            ? ` (+₹${Math.round(r.next_escalation_uplift_inr).toLocaleString("en-IN")}/mo)`
+                                            : ""}
                                         </span>
                                       )}
                                     </td>

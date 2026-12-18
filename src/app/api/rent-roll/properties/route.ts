@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { supabase } from "@/lib/supabase";
 import { property, building, space, contract, occupant, properties, invoice, contractCharge, users } from "@/db/schema";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { validateRequiredFields, validatePanFormat, validateGstinFormat, validateCinFormat, validatePincodeFormat, validatePhoneFormat } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { ensureLegacyPropertyRecord, ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
@@ -28,9 +29,10 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const query = searchParams.get("query");
     const propertyType = searchParams.get("property_type");
+    const includeAllOrgs = searchParams.get("all_orgs") === "1" && auth.isSuperAdmin;
 
     const conditions = [
-      auth.isSuperAdmin
+      includeAllOrgs
         ? sql`1=1`
         : scope.authorizedOrgIds.length > 0
           ? inArray(property.org_id, scope.authorizedOrgIds)
@@ -198,12 +200,14 @@ export async function POST(req: Request) {
     const propertyName = (body.property_name || body.name || "Commercial Tower").trim();
     const providedCode = body.property_code && body.property_code.trim() ? body.property_code.trim() : "";
 
-    const validPropertyTypes = ["office", "residential", "retail", "flex_workspace", "mixed"];
+    const validPropertyTypes = ["office", "residential", "retail", "flex_workspace", "mixed", "industrial"];
     let normalizedType = "office";
     if (body.property_type) {
       const lower = String(body.property_type).toLowerCase();
       if (validPropertyTypes.includes(lower)) {
         normalizedType = lower;
+      } else if (lower.includes("industrial") || lower.includes("warehouse") || lower.includes("logistics")) {
+        normalizedType = "industrial";
       } else if (lower.includes("retail")) {
         normalizedType = "retail";
       } else if (lower.includes("residential")) {
@@ -631,6 +635,22 @@ export async function POST(req: Request) {
         console.warn("Auto-provision building notice:", autoErr);
       }
     }
+
+    try {
+      await writeRentRollAuditLog({
+        orgId,
+        actorEmail: auth.userEmail,
+        actorRole: auth.role,
+        entityName: `Property: ${inserted.property_name}`,
+        action: "PROPERTY_SAVED",
+        newValues: {
+          propertyId: inserted.id,
+          propertyType: inserted.property_type,
+          areaSqft: inserted.total_leasable_area_sqft,
+          source: "UI Wizard",
+        },
+      });
+    } catch {}
 
     return NextResponse.json({ success: true, data: inserted }, { status: 201 });
   } catch (err: any) {

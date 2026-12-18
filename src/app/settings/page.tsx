@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import Link from "next/link";
 import {
   Settings,
@@ -102,41 +103,54 @@ export default function SettingsSuitePage() {
     email: "",
     role: "property_manager",
     assigned_properties: "All Portfolio Properties",
+    assigned_property_ids: [] as string[],
   });
+  const [invitingUser, setInvitingUser] = useState(false);
+  const [savingAlerts, setSavingAlerts] = useState(false);
+  const [copiedInviteUrl, setCopiedInviteUrl] = useState<string | null>(null);
 
   useEffect(() => {
     loadTabData(activeTab);
   }, [activeTab]);
 
   const loadTabData = async (tab: string) => {
-    setLoading(true);
+    const needsBlockingLoad =
+      (tab === "s60" && !orgData) ||
+      (tab === "s61" && billingEntities.length === 0) ||
+      (tab === "s62" && !chargesData) ||
+      (tab === "s63" && !numberingData) ||
+      (tab === "s64" && alertRules.length === 0) ||
+      (tab === "s66" && !usersData) ||
+      (tab === "s67" && auditLogs.length === 0);
+    if (needsBlockingLoad) setLoading(true);
+    const headers = getClientAuthHeaders();
     try {
       if (tab === "s60" && !orgData) {
-        const res = await fetch("/api/settings");
+        const res = await fetch("/api/settings", { headers });
         const json = await res.json();
         if (json.success) setOrgData(json.data);
       } else if (tab === "s61" && billingEntities.length === 0) {
-        const res = await fetch("/api/settings/billing-entities");
+        const res = await fetch("/api/settings/billing-entities", { headers });
         const json = await res.json();
         if (json.success) setBillingEntities(json.data);
       } else if (tab === "s62" && !chargesData) {
-        const res = await fetch("/api/settings/charges");
+        const res = await fetch("/api/settings/charges", { headers });
         const json = await res.json();
         if (json.success) setChargesData(json.data);
       } else if (tab === "s63" && !numberingData) {
-        const res = await fetch("/api/settings/numbering");
+        const res = await fetch("/api/settings/numbering", { headers });
         const json = await res.json();
         if (json.success) setNumberingData(json.data);
-      } else if (tab === "s64" && alertRules.length === 0) {
-        const res = await fetch("/api/settings/alerts");
+      } else if (tab === "s64") {
+        const res = await fetch("/api/settings/alerts", { headers });
         const json = await res.json();
         if (json.success) setAlertRules(json.data);
-      } else if (tab === "s66" && !usersData) {
-        const res = await fetch("/api/settings/users");
+      } else if (tab === "s66") {
+        const res = await fetch("/api/settings/users", { headers });
         const json = await res.json();
         if (json.success) setUsersData(json.data);
-      } else if (tab === "s67" && auditLogs.length === 0) {
-        const res = await fetch("/api/settings/audit");
+      } else if (tab === "s67") {
+        const res = await fetch("/api/settings/audit", { headers });
         const json = await res.json();
         if (json.success) setAuditLogs(json.data);
       }
@@ -160,7 +174,7 @@ export default function SettingsSuitePage() {
 
       const res = await fetch("/api/settings", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify(orgData),
       });
       const data = await res.json();
@@ -265,39 +279,127 @@ export default function SettingsSuitePage() {
     }
   };
 
-  const handleInviteUser = (e: React.FormEvent) => {
+  const handleInviteUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUser.full_name || !newUser.email) {
       alert("Please enter team member's full name and email address.");
       return;
     }
 
-    const created = {
-      id: `usr-${Date.now()}`,
-      full_name: newUser.full_name,
-      email: newUser.email,
-      role: newUser.role,
-      assigned_properties: [newUser.assigned_properties],
-      last_login: "Invited (Pending login)",
-      status: "active",
-    };
-
-    if (usersData) {
-      setUsersData({
-        ...usersData,
-        users: [created, ...(usersData.users || [])],
+    setInvitingUser(true);
+    try {
+      const res = await fetch("/api/settings/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          full_name: newUser.full_name.trim(),
+          email: newUser.email.trim(),
+          role: newUser.role,
+          assigned_property_ids: newUser.assigned_property_ids,
+        }),
       });
-    }
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        alert(json.error || "Failed to send team invitation.");
+        return;
+      }
 
-    setShowInviteUserModal(false);
-    setNewUser({
-      full_name: "",
-      email: "",
-      role: "property_manager",
-      assigned_properties: "All Portfolio Properties",
-    });
-    setMessage(`Invitation link sent to ${newUser.email}.`);
-    setTimeout(() => setMessage(null), 3500);
+      const refetch = await fetch("/api/settings/users", { headers: getClientAuthHeaders() });
+      const refetchJson = await refetch.json();
+      if (refetchJson.success) {
+        setUsersData(refetchJson.data);
+      } else if (usersData) {
+        setUsersData({
+          ...usersData,
+          users: [json.data, ...(usersData.users || [])],
+        });
+      }
+
+      setShowInviteUserModal(false);
+      setNewUser({
+        full_name: "",
+        email: "",
+        role: "property_manager",
+        assigned_properties: "All Portfolio Properties",
+        assigned_property_ids: [],
+      });
+      setMessage(json.message || `Invitation link saved for ${newUser.email}.`);
+      setTimeout(() => setMessage(null), 4000);
+    } catch {
+      alert("Failed to persist team invitation.");
+    } finally {
+      setInvitingUser(false);
+    }
+  };
+
+  const handleToggleAlertChannel = (code: string, channel: "in_app" | "email" | "whatsapp") => {
+    setAlertRules((prev) =>
+      prev.map((rule) =>
+        rule.code === code
+          ? { ...rule, channels: { ...rule.channels, [channel]: !rule.channels?.[channel] } }
+          : rule
+      )
+    );
+  };
+
+  const handleToggleAlertStatus = (code: string) => {
+    setAlertRules((prev) =>
+      prev.map((rule) =>
+        rule.code === code
+          ? { ...rule, status: rule.status === "paused" ? "active" : "paused" }
+          : rule
+      )
+    );
+  };
+
+  const handleUpdateAlertOffsets = (code: string, rawCsv: string) => {
+    const parsed = rawCsv
+      .split(/[,\s]+/)
+      .map((s) => parseInt(s.trim(), 10))
+      .filter((n) => !isNaN(n) && n >= 0);
+    setAlertRules((prev) =>
+      prev.map((rule) =>
+        rule.code === code ? { ...rule, trigger_offsets: parsed.length > 0 ? parsed : [0] } : rule
+      )
+    );
+  };
+
+  const handleSaveAlertRules = async () => {
+    setSavingAlerts(true);
+    try {
+      const res = await fetch("/api/settings/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ rules: alertRules }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        if (Array.isArray(json.data)) setAlertRules(json.data);
+        setMessage("Alert rules saved cleanly to database.");
+      } else {
+        setMessage(json.error || "Failed to update alert rules.");
+      }
+    } catch {
+      setMessage("Error saving alert rules.");
+    } finally {
+      setSavingAlerts(false);
+      setTimeout(() => setMessage(null), 3500);
+    }
+  };
+
+  const handleTestAlertSend = async (rule: any) => {
+    try {
+      const res = await fetch("/api/settings/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ action: "test_send", ruleCode: rule.code, ruleName: rule.name }),
+      });
+      const json = await res.json();
+      setMessage(json.message || json.error || "Test alert dispatched.");
+      setTimeout(() => setMessage(null), 3500);
+    } catch {
+      setMessage("Failed to dispatch test alert.");
+    }
   };
 
   return (
@@ -368,7 +470,7 @@ export default function SettingsSuitePage() {
       )}
 
       {/* Tab Navigation Grouped by Purpose */}
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pb-2 border-b border-slate-200 text-xs font-bold">
+      <div className="flex flex-nowrap overflow-x-auto sm:flex-wrap items-center gap-1.5 sm:gap-2 pb-2 border-b border-slate-200 text-xs font-bold">
         {/* Core Profile */}
         <button
           onClick={() => setActiveTab("s60")}
@@ -900,24 +1002,26 @@ export default function SettingsSuitePage() {
           {/* TAB S-64: ALERT RULES CONFIGURATION */}
           {activeTab === "s64" && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-6">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Alert Rules &amp; Reminders</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Automated notifications for lease expiries, rent step escalations, and lock-in windows.</p>
-              </div>
-
-              {/* Explanatory Banner for User */}
-              <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
-                <Info size={16} className="text-amber-700 shrink-0 mt-0.5" />
-                <div className="leading-relaxed">
-                  <span className="font-bold text-amber-900">Proactive Lease Lifecycle Alerts:</span> The system runs a daily automated monitor across your tenant contracts. Whenever a contract approaches its lock-in end or expiry (365d, 180d, 90d, 30d) or a scheduled rent hike is due, alerts are automatically triggered so no revenue escalation is missed.
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Alert Rules &amp; Reminders</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">Configurable alerts for lease expiries (180d/90d/60d/30d), rent escalations, insurance, vacancy ageing, CAM, and subleases.</p>
                 </div>
+                <button
+                  type="button"
+                  onClick={handleSaveAlertRules}
+                  disabled={savingAlerts}
+                  className="px-4 py-2 text-xs font-bold text-white bg-[#0D7B6C] hover:bg-[#09574C] rounded-xl shadow-sm flex items-center gap-1.5 shrink-0 disabled:opacity-60 cursor-pointer"
+                >
+                  <Save size={14} /> {savingAlerts ? "Saving..." : "Save Alert Config"}
+                </button>
               </div>
 
               <div className="space-y-3">
                 {alertRules.map((rule) => (
-                  <div key={rule.code} className="p-4 rounded-xl border border-slate-200 hover:border-slate-300 transition bg-slate-50/50 space-y-2">
+                  <div key={rule.code} className="p-4 rounded-xl border border-slate-200 hover:border-slate-300 transition bg-slate-50/50 space-y-2.5">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-200 text-slate-800">
                           {rule.code}
                         </span>
@@ -927,23 +1031,56 @@ export default function SettingsSuitePage() {
                         }`}>
                           {rule.severity}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleAlertStatus(rule.code)}
+                          className={`px-2 py-0.5 text-[10px] font-bold rounded uppercase cursor-pointer ${
+                            rule.status === "paused"
+                              ? "bg-slate-200 text-slate-600"
+                              : "bg-emerald-100 text-emerald-800"
+                          }`}
+                        >
+                          {rule.status === "paused" ? "Paused" : "Active"}
+                        </button>
                       </div>
-                      <div className="flex items-center gap-2 text-xs">
+                      <div className="flex items-center gap-2 text-xs flex-wrap">
                         <span className="text-slate-500 font-semibold">Channels:</span>
-                        {rule.channels.in_app && <span className="px-1.5 py-0.5 bg-white border border-slate-200 rounded font-medium">In-app</span>}
-                        {rule.channels.email && <span className="px-1.5 py-0.5 bg-white border border-slate-200 rounded font-medium">Email</span>}
-                        {rule.channels.whatsapp && <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 font-medium rounded">WhatsApp</span>}
+                        <label className="flex items-center gap-1 px-2 py-0.5 bg-white border border-slate-200 rounded cursor-pointer">
+                          <input type="checkbox" checked={Boolean(rule.channels?.in_app)} onChange={() => handleToggleAlertChannel(rule.code, "in_app")} />
+                          <span>In-app</span>
+                        </label>
+                        <label className="flex items-center gap-1 px-2 py-0.5 bg-white border border-slate-200 rounded cursor-pointer">
+                          <input type="checkbox" checked={Boolean(rule.channels?.email)} onChange={() => handleToggleAlertChannel(rule.code, "email")} />
+                          <span>Email</span>
+                        </label>
+                        <label className="flex items-center gap-1 px-2 py-0.5 bg-white border border-slate-200 rounded cursor-pointer">
+                          <input type="checkbox" checked={Boolean(rule.channels?.whatsapp)} onChange={() => handleToggleAlertChannel(rule.code, "whatsapp")} />
+                          <span>WhatsApp</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => handleTestAlertSend(rule)}
+                          className="px-2.5 py-0.5 bg-slate-900 hover:bg-slate-700 text-white rounded text-[11px] font-bold cursor-pointer"
+                        >
+                          Test Send
+                        </button>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-slate-100 text-slate-600">
-                      <div>
-                        <span>Offsets: <strong>{rule.trigger_offsets.join("d, ")}d</strong></span>
-                        <span className="mx-2">•</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1.5 border-t border-slate-100 text-slate-600">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span>Offsets (days):</span>
+                        <input
+                          type="text"
+                          defaultValue={(rule.trigger_offsets || []).join(", ")}
+                          onBlur={(e) => handleUpdateAlertOffsets(rule.code, e.target.value)}
+                          className="w-36 px-2 py-0.5 rounded border border-slate-200 bg-white font-mono text-xs text-slate-800"
+                        />
+                        <span className="text-slate-400">•</span>
                         <span>Auto-resolves: <em>{rule.auto_resolves}</em></span>
                       </div>
                       <div className="text-slate-500 font-mono text-[11px]">
-                        Target: {rule.recipients.join(", ")}
+                        Target: {(rule.recipients || []).join(", ")}
                       </div>
                     </div>
                   </div>
@@ -990,6 +1127,7 @@ export default function SettingsSuitePage() {
                           <th className="py-2.5 px-3">Assigned Scope / Properties</th>
                           <th className="py-2.5 px-3">Last Active</th>
                           <th className="py-2.5 px-3 text-center">Status</th>
+                          <th className="py-2.5 px-3 text-right">Invite / Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1000,14 +1138,31 @@ export default function SettingsSuitePage() {
                               <span className="text-slate-400 text-[11px]">{u.email}</span>
                             </td>
                             <td className="py-3 px-3 font-semibold text-slate-700 capitalize">
-                              {u.role.replace("_", " ")}
+                              {String(u.role || "").replace(/_/g, " ")}
                             </td>
                             <td className="py-3 px-3 text-slate-600">{Array.isArray(u.assigned_properties) ? u.assigned_properties.join(", ") : u.assigned_properties}</td>
                             <td className="py-3 px-3 text-slate-500">{u.last_login}</td>
                             <td className="py-3 px-3 text-center">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 uppercase">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                u.status === "active" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+                              }`}>
                                 {u.status}
                               </span>
+                            </td>
+                            <td className="py-3 px-3 text-right">
+                              {u.invite_url && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(u.invite_url);
+                                    setCopiedInviteUrl(u.id);
+                                    setTimeout(() => setCopiedInviteUrl(null), 2000);
+                                  }}
+                                  className="px-2 py-1 rounded bg-teal-50 text-teal-800 hover:bg-teal-100 font-bold text-[11px] cursor-pointer"
+                                >
+                                  {copiedInviteUrl === u.id ? "Copied Link!" : "Copy Invite"}
+                                </button>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -1330,16 +1485,48 @@ export default function SettingsSuitePage() {
               </div>
 
               <div>
-                <label className="text-slate-700 block mb-1 font-semibold">Operational Role</label>
+                <label className="text-slate-700 block mb-1 font-semibold">Operational Role (19 RBAC Roles)</label>
                 <select
                   value={newUser.role}
                   onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-medium"
                 >
-                  <option value="property_manager">Property Manager (Maker: Lease amendments, inspections)</option>
-                  <option value="finance_maker">Finance / Accountant (Drafts invoices & receipts)</option>
-                  <option value="asset_manager">Asset Manager (Checker: Approves leases & credit notes)</option>
-                  <option value="auditor">Auditor / Viewer (Read-only access to rent roll & reports)</option>
+                  {(usersData?.roles && usersData.roles.length > 0
+                    ? usersData.roles
+                    : [
+                        { code: "property_manager", name: "Property Manager", description: "Maker for leases & meters" },
+                        { code: "finance_maker", name: "Finance Maker", description: "Drafts invoices & receipts" },
+                        { code: "asset_manager", name: "Asset Manager", description: "Checker for approvals" },
+                        { code: "auditor", name: "Auditor / Viewer", description: "Read-only audit access" },
+                      ]
+                  ).map((r: any) => (
+                    <option key={r.code} value={r.code}>
+                      {r.name} — {r.description}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-slate-700 block mb-1 font-semibold">Property Scope</label>
+                <select
+                  multiple={false}
+                  value={newUser.assigned_property_ids[0] || "all"}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNewUser({
+                      ...newUser,
+                      assigned_property_ids: val === "all" ? [] : [val],
+                    });
+                  }}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-medium"
+                >
+                  <option value="all">All Portfolio Properties</option>
+                  {(usersData?.properties || []).map((p: any) => (
+                    <option key={p.id} value={p.id}>
+                      Specific Property: {p.property_name}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1353,9 +1540,10 @@ export default function SettingsSuitePage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-[#0D7B6C] hover:bg-[#09574C] text-white font-bold rounded-xl shadow-sm"
+                  disabled={invitingUser}
+                  className="px-5 py-2 bg-[#0D7B6C] hover:bg-[#09574C] text-white font-bold rounded-xl shadow-sm disabled:opacity-60"
                 >
-                  Send Invitation
+                  {invitingUser ? "Saving..." : "Send Invitation"}
                 </button>
               </div>
             </form>

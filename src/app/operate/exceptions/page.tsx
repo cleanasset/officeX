@@ -42,7 +42,7 @@ interface ExceptionItem {
 export default function ExceptionCentrePage() {
   const { propertyId, isAll, scopeReady } = usePropertyScope();
   const [exceptions, setExceptions] = useState<ExceptionItem[]>([]);
-  const [k23Score, setK23Score] = useState<number>(98.5);
+  const [k23Score, setK23Score] = useState<number>(0);
   const [counts, setCounts] = useState<any>({
     total: 0,
     contract: 0,
@@ -67,7 +67,7 @@ export default function ExceptionCentrePage() {
       const json = await res.json();
       if (json.success) {
         setExceptions(json.exceptions || []);
-        setK23Score(json.k23_data_quality_score || 98.5);
+        setK23Score(json.k23_data_quality_score ?? 0);
         setCounts(json.counts || {});
       }
     } catch (e) {
@@ -165,7 +165,11 @@ export default function ExceptionCentrePage() {
               {k23Score}%
             </span>
             <span className="text-xs text-emerald-400 font-bold">
-              {k23Score >= 98 ? "Grade-A" : "Review"}
+              {counts.total === 0 && k23Score === 0
+                ? "No Data"
+                : k23Score >= 98
+                ? "Grade-A"
+                : "Review"}
             </span>
           </div>
           <div className="text-[10px] sm:text-[11px] text-slate-300 mt-2">

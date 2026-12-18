@@ -36,6 +36,7 @@ export const RentRollValidationRules = {
       "retail",
       "flex_workspace",
       "mixed",
+      "industrial",
     ],
   },
   building: {
@@ -68,6 +69,9 @@ export const RentRollValidationRules = {
       "cabin",
       "desk",
       "parking",
+      "shed",
+      "shop",
+      "warehouse",
     ],
     occupancyStatuses: ["vacant", "occupied", "under_maintenance", "retired"],
     areaUnits: ["sqft", "sqm"],

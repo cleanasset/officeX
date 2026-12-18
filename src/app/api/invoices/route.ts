@@ -66,11 +66,17 @@ export async function GET(req: Request) {
     const limit = parseInt(searchParams.get("limit") || "50", 10);
     const offset = (page - 1) * limit;
 
-    const conditions = [
-      auth.isSuperAdmin
+    const allOrgs = searchParams.get("all_orgs") === "1";
+    const orgScopeFilter =
+      auth.isSuperAdmin && (allOrgs || !auth.orgId)
         ? sql`1=1`
-        : inArray(invoice.org_id, scope.authorizedOrgIds),
-    ];
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(invoice.org_id, scope.authorizedOrgIds)
+          : auth.orgId
+            ? eq(invoice.org_id, auth.orgId)
+            : sql`FALSE`;
+
+    const conditions = [orgScopeFilter];
 
     // Strict occupant/tenant role isolation (§3.3 & §7.3)
     if (auth.role === "occupant" || auth.role === "tenant") {
@@ -252,7 +258,7 @@ export async function GET(req: Request) {
       .leftJoin(property, or(eq(invoice.property_id, property.id), eq(building.property_id, property.id)))
       .where(
         and(
-          auth.isSuperAdmin ? sql`1=1` : inArray(invoice.org_id, scope.authorizedOrgIds),
+          orgScopeFilter,
           sql`${invoice.status} != 'cancelled'`,
           sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`,
           sql`(${contract.id} IS NULL OR (${contract.deleted_at} IS NULL AND ${contract.contract_status} != 'terminated'))`,

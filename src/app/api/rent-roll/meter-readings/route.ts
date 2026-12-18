@@ -4,6 +4,7 @@ import { space, building, property, occupant, contract } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import { eq, and, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -48,7 +49,7 @@ export async function GET(req: Request) {
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
-    const period = searchParams.get("period") || "Oct-2026";
+    const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
     const propertyId = searchParams.get("property_id");
 
     const orgKeys = (scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId]).filter(Boolean);
@@ -176,7 +177,7 @@ export async function POST(req: Request) {
     const newReading: MeterReadingRecord = {
       id: randomUUID(),
       orgId: orgKey,
-      period: period || "Oct-2026",
+      period: period || getCurrentBillingPeriodLabelIst(),
       meterNumber: meterNumber || `MTR-${Date.now().toString().slice(-4)}`,
       utilityType,
       spaceId: spaceId || "general-space",

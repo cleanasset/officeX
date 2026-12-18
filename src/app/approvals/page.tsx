@@ -32,6 +32,7 @@ import {
 import Topbar from "@/components/Topbar";
 import Sidebar from "@/components/Sidebar";
 import MobileBottomNav from "@/components/MobileBottomNav";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 interface SubmittedContract {
   id: string;
@@ -147,31 +148,37 @@ export default function ApprovalsInboxPage() {
   const fetchSubmittedContracts = async () => {
     try {
       setContractLoading(true);
-      const res = await fetch("/api/contracts?approval_status=submitted");
+      const res = await fetch("/api/contracts?approval_status=submitted&limit=500", {
+        headers: getClientAuthHeaders(),
+      });
       if (res.ok) {
         const json = await res.json();
         if (json.data && json.data.length > 0) {
-          const apiItems: SubmittedContract[] = json.data.map((row: any) => ({
-            id: row.contract.id,
-            type: "New Contract",
-            contractCode: row.contract.contract_code,
-            occupantName: row.occupant_name || "Commercial Tenant",
-            spaceName: row.space_name || "Designated Floor",
-            propertyName: row.property_name || "Portfolio Asset",
-            monthlyRent: `₹${Number(row.contract.contract_rent_inr || 0).toLocaleString("en-IN")}`,
-            financialImpact: `₹${Number(row.contract.contract_rent_inr || 0).toLocaleString("en-IN")} / month`,
-            submittedBy: row.contract.created_by ? `User ${row.contract.created_by.slice(0, 6)}` : "Operations Team",
-            makerRole: "Property Manager",
-            submittedDate: new Date(row.contract.created_at || Date.now()).toLocaleDateString("en-GB"),
-            dueDate: "In 3 Days",
-            priority: "High",
-            targetStatus: row.contract.start_date > new Date().toISOString().split("T")[0] ? "future" : "active",
-            startDate: row.contract.start_date || "2026-10-01",
-            endDate: row.contract.end_date || "2029-09-30",
-            escalationTerms: "+5% Annual",
-            depositAmount: `₹${Number(row.contract.security_deposit_inr || 0).toLocaleString("en-IN")}`,
-            isMaker: false,
-          }));
+          const apiItems: SubmittedContract[] = json.data.map((row: any) => {
+            const rentAmt = Number(row.monthly_base_rent || row.contract?.contract_rent_inr || row.base_rent_rate || 0);
+            const depAmt = Number(row.contract?.security_deposit_inr || row.contract?.deposit_amount_inr || 0);
+            return {
+              id: row.contract.id,
+              type: row.contract?.source_row_id?.includes('"imported_via":"bulk_import"') ? "Imported Contract" : "New Contract",
+              contractCode: row.contract.contract_code,
+              occupantName: row.occupant_name || "Commercial Tenant",
+              spaceName: row.space_name || "Designated Floor",
+              propertyName: row.property_name || "Portfolio Asset",
+              monthlyRent: `₹${Math.round(rentAmt).toLocaleString("en-IN")}`,
+              financialImpact: `₹${Math.round(rentAmt).toLocaleString("en-IN")} / month`,
+              submittedBy: row.contract.created_by ? `User ${row.contract.created_by.slice(0, 6)}` : "Operations Team",
+              makerRole: row.contract?.source_row_id?.includes('"imported_via":"bulk_import"') ? "Bulk Import Maker" : "Property Manager",
+              submittedDate: new Date(row.contract.created_at || Date.now()).toLocaleDateString("en-GB"),
+              dueDate: "Pending Review",
+              priority: "High",
+              targetStatus: row.contract.start_date > new Date().toISOString().split("T")[0] ? "future" : "active",
+              startDate: row.contract.start_date || "",
+              endDate: row.contract.end_date || "",
+              escalationTerms: row.escalation_value ? `+${row.escalation_value}%` : "Fixed",
+              depositAmount: `₹${Math.round(depAmt).toLocaleString("en-IN")}`,
+              isMaker: false,
+            };
+          });
           setContracts(apiItems);
         } else {
           setContracts([]);
