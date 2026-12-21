@@ -46,6 +46,14 @@ interface ImportRow {
   unitNumber?: string;
   spaceType?: string;
   areaSqft?: number | string;
+  carpetAreaSqft?: number | string;
+  builtUpAreaSqft?: number | string;
+  superAreaSqft?: number | string;
+  assetClass?: string;
+  leaseGroupKey?: string;
+  parentHeadLeaseCode?: string;
+  depositMonths?: number | string;
+  topUpOnEscalation?: boolean | string;
   seats?: number | string;
   tenantName?: string;
   tradeName?: string;
@@ -139,12 +147,16 @@ function cleanSpaceType(
   unitNumber?: string,
   propType?: string,
   billingModel?: string
-): "entire_building" | "floor" | "wing" | "suite" | "cabin" | "desk" | "parking" | "shed" | "shop" | "warehouse" {
+): "entire_building" | "floor" | "wing" | "suite" | "cabin" | "desk" | "parking" | "shed" | "shop" | "warehouse" | "kiosk" | "atm" | "ad_space" | "anchor" {
   const s = String(rawSpaceType || "").trim().toLowerCase();
   const u = String(unitNumber || "").trim().toLowerCase();
+  if (s.includes("kiosk") || u.includes("kiosk")) return "kiosk";
+  if (s.includes("atm") || u.includes("atm")) return "atm";
+  if (s.includes("ad_space") || s.includes("ad space") || s.includes("signage") || s.includes("billboard")) return "ad_space";
+  if (s.includes("anchor") || u.includes("anchor")) return "anchor";
   if (s.includes("shed") || u.includes("shed")) return "shed";
   if (s.includes("warehouse") || u.includes("warehouse")) return "warehouse";
-  if (s.includes("shop") || u.includes("shop") || u.includes("anchor") || u.includes("kiosk") || propType === "retail") return "shop";
+  if (s.includes("shop") || u.includes("shop") || propType === "retail") return "shop";
   if (s.includes("desk") || billingModel === "seats") return "desk";
   if (s.includes("cabin")) return "cabin";
   if (s.includes("parking")) return "parking";
@@ -154,6 +166,28 @@ function cleanSpaceType(
   if (propType === "industrial") return "warehouse";
   if (propType === "flex_workspace") return "desk";
   return "suite";
+}
+
+function deriveAssetClass(
+  rawAssetClass: string | undefined,
+  spaceType: string,
+  propType: string
+): "office" | "retail" | "industrial" | "flex" | "parking" | "common" {
+  const raw = String(rawAssetClass || "").trim().toLowerCase();
+  if (raw.includes("retail") || raw.includes("mall") || raw.includes("shop")) return "retail";
+  if (raw.includes("industrial") || raw.includes("warehouse") || raw.includes("shed")) return "industrial";
+  if (raw.includes("flex") || raw.includes("cowork") || raw.includes("co-work")) return "flex";
+  if (raw.includes("park")) return "parking";
+  if (raw.includes("common")) return "common";
+  if (raw.includes("office")) return "office";
+  if (["shop", "kiosk", "atm", "ad_space", "anchor"].includes(spaceType)) return "retail";
+  if (["shed", "warehouse"].includes(spaceType)) return "industrial";
+  if (["cabin", "desk"].includes(spaceType)) return "flex";
+  if (spaceType === "parking") return "parking";
+  if (propType === "retail") return "retail";
+  if (propType === "industrial") return "industrial";
+  if (propType === "flex_workspace") return "flex";
+  return "office";
 }
 
 function parseOptionalNumber(val: any): { provided: boolean; value: number; valid: boolean } {
@@ -409,6 +443,14 @@ export async function POST(req: Request) {
       spaceKey: string;
       floorName: string;
       areaNum: number;
+      carpetAreaNum: number | null;
+      builtUpAreaNum: number | null;
+      superAreaNum: number | null;
+      assetClass: ReturnType<typeof deriveAssetClass>;
+      leaseGroupKey: string | null;
+      parentHeadLeaseCode: string | null;
+      depositMonthsNum: number | null;
+      topUpOnEscalation: boolean;
       declaredBldgCap: number;
       declaredPropCap: number;
       spaceType: ReturnType<typeof cleanSpaceType>;
@@ -482,6 +524,32 @@ export async function POST(req: Request) {
         continue;
       }
       const areaNum = areaParsed.value;
+      const carpetParsed = parseOptionalNumber(row.carpetAreaSqft);
+      const builtUpParsed = parseOptionalNumber(row.builtUpAreaSqft);
+      const superParsed = parseOptionalNumber(row.superAreaSqft);
+      if (
+        (carpetParsed.provided && (!carpetParsed.valid || carpetParsed.value < 0)) ||
+        (builtUpParsed.provided && (!builtUpParsed.valid || builtUpParsed.value < 0)) ||
+        (superParsed.provided && (!superParsed.valid || superParsed.value < 0))
+      ) {
+        rowErrors.push(`${rowLabel} rejected: Carpet / Built-up / Super area values must be non-negative numbers.`);
+        continue;
+      }
+      const carpetAreaNum = carpetParsed.provided && carpetParsed.value > 0 ? carpetParsed.value : null;
+      const builtUpAreaNum = builtUpParsed.provided && builtUpParsed.value > 0 ? builtUpParsed.value : null;
+      const superAreaNum = superParsed.provided && superParsed.value > 0 ? superParsed.value : null;
+      if (carpetAreaNum !== null && builtUpAreaNum !== null && carpetAreaNum > builtUpAreaNum * 1.001) {
+        rowErrors.push(`${rowLabel} rejected: Carpet area (${carpetAreaNum}) cannot exceed Built-up area (${builtUpAreaNum}).`);
+        continue;
+      }
+      if (builtUpAreaNum !== null && (superAreaNum ?? areaNum) > 0 && builtUpAreaNum > (superAreaNum ?? areaNum) * 1.001) {
+        rowErrors.push(`${rowLabel} rejected: Built-up area (${builtUpAreaNum}) cannot exceed Super/Chargeable area (${superAreaNum ?? areaNum}).`);
+        continue;
+      }
+      if (carpetAreaNum !== null && superAreaNum !== null && carpetAreaNum > superAreaNum * 1.001) {
+        rowErrors.push(`${rowLabel} rejected: Carpet area (${carpetAreaNum}) cannot exceed Super Built-up area (${superAreaNum}).`);
+        continue;
+      }
 
       const bldgCapParsed = parseOptionalNumber(row.buildingAreaSqft);
       const propCapParsed = parseOptionalNumber(row.propertyAreaSqft);
@@ -712,6 +780,14 @@ export async function POST(req: Request) {
       }
 
       const pType = cleanPropertyType(row.propertyType);
+      const sType = cleanSpaceType(row.spaceType, effectiveUnitNum, pType, billingModel);
+      const assetClass = deriveAssetClass(row.assetClass, sType, pType);
+      const depMonthsParsed = parseOptionalNumber(row.depositMonths);
+      const depositMonthsNum = depMonthsParsed.provided && depMonthsParsed.valid && depMonthsParsed.value >= 0 ? depMonthsParsed.value : null;
+      const topUpRaw = row.topUpOnEscalation;
+      const topUpOnEscalation = topUpRaw === true || /^(true|yes|1|y)$/i.test(String(topUpRaw || "").trim());
+      const leaseGroupKey = String(row.leaseGroupKey || "").trim() || null;
+      const parentHeadLeaseCode = String(row.parentHeadLeaseCode || "").trim() || null;
       const tPan = cleanPan(row.tenantPan);
       const tGstin = cleanGstin(row.tenantGstin);
       const tenantKey = tPan
@@ -729,9 +805,17 @@ export async function POST(req: Request) {
         spaceKey,
         floorName: normalizeFloorName(row.floor) || "Ground Floor",
         areaNum,
+        carpetAreaNum,
+        builtUpAreaNum,
+        superAreaNum,
+        assetClass,
+        leaseGroupKey,
+        parentHeadLeaseCode,
+        depositMonthsNum,
+        topUpOnEscalation,
         declaredBldgCap: bldgCapParsed.provided && bldgCapParsed.valid ? bldgCapParsed.value : 0,
         declaredPropCap: propCapParsed.provided && propCapParsed.valid ? propCapParsed.value : 0,
-        spaceType: cleanSpaceType(row.spaceType, effectiveUnitNum, pType, billingModel),
+        spaceType: sType,
         hasTenant,
         tenantName,
         tradeName: String(row.tradeName || "").trim() || tenantName,
@@ -976,7 +1060,10 @@ export async function POST(req: Request) {
               space_name: r.unitNum,
               floor_name: r.floorName,
               chargeable_area_sqft: String(r.areaNum),
-              carpet_area_sqft: null,
+              carpet_area_sqft: r.carpetAreaNum !== null ? String(r.carpetAreaNum) : null,
+              built_up_area_sqft: r.builtUpAreaNum !== null ? String(r.builtUpAreaNum) : null,
+              super_area_sqft: r.superAreaNum !== null ? String(r.superAreaNum) : null,
+              asset_class: r.assetClass,
               space_type: r.spaceType as any,
               is_leasable: true,
               occupancy_status: isOccupiedNow ? "occupied" : "vacant",
@@ -1110,11 +1197,38 @@ export async function POST(req: Request) {
       }
 
       // 4E. Contracts (all bulk-imported leases land in Maker-Checker 'submitted' status -> RR-49!)
+      // Support multi-unit single lease grouping via leaseGroupKey + tenantKey -> contract_space links
+      const existingHeadLeases = await tx
+        .select({ id: contract.id, code: contract.contract_code })
+        .from(contract)
+        .where(and(eq(contract.org_id, auth.orgId), sql`${contract.deleted_at} IS NULL`, eq(contract.contract_type, "head_lease")));
+      const headLeaseIdByCode = new Map<string, string>(
+        existingHeadLeases.map((h) => [h.code.toLowerCase().trim(), h.id])
+      );
+
       const leasedRows = validRows.filter((r) => r.hasTenant);
-      const contractInserts: Array<{ r: ValidatedRow; row: typeof contract.$inferInsert }> = [];
+      const groupedLeases: ValidatedRow[][] = [];
+      const groupIdxByKey = new Map<string, number>();
+      for (const r of leasedRows) {
+        if (r.leaseGroupKey) {
+          const gk = `${r.tenantKey}::${r.leaseGroupKey.toLowerCase()}`;
+          const existingIdx = groupIdxByKey.get(gk);
+          if (existingIdx !== undefined) {
+            groupedLeases[existingIdx].push(r);
+          } else {
+            groupIdxByKey.set(gk, groupedLeases.length);
+            groupedLeases.push([r]);
+          }
+        } else {
+          groupedLeases.push([r]);
+        }
+      }
+
+      const contractInserts: Array<{ r: ValidatedRow; group: ValidatedRow[]; row: typeof contract.$inferInsert }> = [];
 
       let conSeq = 0;
-      for (const r of leasedRows) {
+      for (const group of groupedLeases) {
+        const r = group[0];
         const spaceId = spaceIdByKey.get(r.spaceKey)!;
         const occId = occIdByKey.get(r.tenantKey)!;
         const isCurrentlyActive = r.startDate <= todayStr;
@@ -1123,8 +1237,14 @@ export async function POST(req: Request) {
         const lockInDays = r.lockInMonths > 0 ? Math.round(r.lockInMonths * 30) : 0;
         const noticeDays = r.noticeMonths >= 0 ? Math.round(r.noticeMonths * 30) : 90;
         const commencementDate = r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate;
+        const parentHlId = r.parentHeadLeaseCode ? headLeaseIdByCode.get(r.parentHeadLeaseCode.toLowerCase()) || null : null;
+        const totalDepositAmt = group.reduce((s, g) => s + g.depositAmt, 0);
+        const totalRentAmt = group.reduce((s, g) => s + g.rentAmt, 0);
+        const totalSeatsCount = group.reduce((s, g) => s + g.seatsCount, 0);
+        const totalAreaSum = group.reduce((s, g) => s + g.areaNum, 0);
 
         const remarksParts = [
+          group.length > 1 ? `Multi-unit lease (${group.length} units)` : null,
           r.fitoutDays > 0 ? `Fit-out Period: ${r.fitoutDays} days` : null,
           r.lockInMonths > 0 ? `Lock-in: ${r.lockInMonths} months` : null,
           r.noticeMonths ? `Notice: ${r.noticeMonths} months` : null,
@@ -1135,7 +1255,8 @@ export async function POST(req: Request) {
           .join(" | ");
 
         contractInserts.push({
-          r,
+          r: { ...r, areaNum: totalAreaSum, rentAmt: totalRentAmt, depositAmt: totalDepositAmt, seatsCount: totalSeatsCount },
+          group,
           row: {
             org_id: auth.orgId,
             client_account_id: clientAccountId,
@@ -1150,7 +1271,11 @@ export async function POST(req: Request) {
             start_date: r.startDate,
             end_date: r.endDate,
             commencement_date: commencementDate,
-            deposit_amount_inr: String(r.depositAmt),
+            deposit_amount_inr: String(totalDepositAmt),
+            deposit_months: r.depositMonthsNum !== null ? String(r.depositMonthsNum) : null,
+            top_up_on_escalation: r.topUpOnEscalation,
+            parent_contract_id: parentHlId,
+            contract_relation_type: parentHlId ? "sublease_of" : null,
             deposit_status: "pending",
             lock_in_period_days: lockInDays,
             notice_period_days: noticeDays,
@@ -1165,7 +1290,8 @@ export async function POST(req: Request) {
               escalation_pct: r.escPct,
               escalation_frequency_months: r.escFreqMonths,
               landlord_spv: r.landlordSpv,
-              seats_count: r.seatsCount > 0 ? r.seatsCount : undefined,
+              lease_group_key: r.leaseGroupKey || undefined,
+              seats_count: totalSeatsCount > 0 ? totalSeatsCount : undefined,
               tds_policy: {
                 enabled: true,
                 presetMode: "standard_194i_194c",
@@ -1196,20 +1322,21 @@ export async function POST(req: Request) {
           const concessionRows: Array<typeof concession.$inferInsert> = [];
 
           for (let i = 0; i < batch.length; i++) {
-            const { r } = batch[i];
+            const { r, group } = batch[i];
             const newContractId = insertedContracts[i].id;
-            const spaceId = spaceIdByKey.get(r.spaceKey)!;
             const commencementDate = r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate;
 
-            csRows.push({
-              org_id: auth.orgId,
-              client_account_id: clientAccountId,
-              contract_id: newContractId,
-              space_id: spaceId,
-              area_allocated_sqft: String(r.areaNum),
-              created_by: auth.userId,
-              updated_by: auth.userId,
-            });
+            for (const gRow of group) {
+              csRows.push({
+                org_id: auth.orgId,
+                client_account_id: clientAccountId,
+                contract_id: newContractId,
+                space_id: spaceIdByKey.get(gRow.spaceKey)!,
+                area_allocated_sqft: String(gRow.areaNum),
+                created_by: auth.userId,
+                updated_by: auth.userId,
+              });
+            }
 
             rentChargeRows.push({
               batchIdx: i,

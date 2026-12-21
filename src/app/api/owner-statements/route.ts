@@ -12,7 +12,9 @@ import {
   contract,
   space,
   building,
+  property_ownership,
 } from "@/db/schema";
+import { computeCoOwnerSplit } from "@/lib/rent-roll/billing/advanced-calculations";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
@@ -260,6 +262,45 @@ export async function GET(req: Request) {
       invoices: invoicesList,
       expenses_breakdown: expBreakdown,
       all_clients: clients,
+      co_owner_splits: hasPropFilter
+        ? await (async () => {
+            try {
+              const ownerRows = await db
+                .select()
+                .from(property_ownership)
+                .where(
+                  and(
+                    eq(property_ownership.property_id, propertyId!),
+                    eq(property_ownership.org_id, auth.orgId),
+                    sql`${property_ownership.deleted_at} IS NULL`,
+                    sql`${property_ownership.effective_from} <= (${periodYm} || '-01')::date`,
+                    sql`(${property_ownership.effective_to} IS NULL OR ${property_ownership.effective_to} >= (${periodYm} || '-01')::date)`
+                  )
+                );
+              if (!ownerRows.length) return [];
+              return computeCoOwnerSplit(
+                {
+                  gross_billed: Math.round(grossBilled),
+                  total_collected: Math.round(collected),
+                  operator_management_fee: mgmtFee,
+                  gst_on_management_fee: gstOnFee,
+                  reimbursable_expenses: approvedExpenses,
+                  net_remittance: Math.max(0, netRemittance),
+                },
+                ownerRows.map((o) => ({
+                  id: o.id,
+                  owner_name: o.owner_name,
+                  owner_email: o.owner_email,
+                  owner_pan: o.owner_pan,
+                  ownership_pct: parseFloat(String(o.ownership_pct || 0)) || 0,
+                  is_primary: o.is_primary,
+                }))
+              );
+            } catch {
+              return [];
+            }
+          })()
+        : [],
     };
 
     return NextResponse.json({

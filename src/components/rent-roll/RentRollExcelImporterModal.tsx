@@ -45,6 +45,14 @@ interface ColumnMapping {
   unitNumber: string;
   spaceType: string;
   areaSqft: string;
+  carpetAreaSqft: string;
+  builtUpAreaSqft: string;
+  superAreaSqft: string;
+  assetClass: string;
+  leaseGroupKey: string;
+  parentHeadLeaseCode: string;
+  depositMonths: string;
+  topUpOnEscalation: string;
   seats: string;
   // Tenant Master & Legal Metadata
   tenantName: string;
@@ -183,7 +191,63 @@ const TARGET_FIELDS: Array<{
     label: "Chargeable Area (Sq.Ft)",
     required: false,
     category: "Tower, Floor & Unit",
-    hints: ["area", "sqft", "sq ft", "chargeable", "chargeable area", "carpet", "leasable area", "area sqft"],
+    hints: ["area", "sqft", "sq ft", "chargeable", "chargeable area", "leasable area", "area sqft"],
+  },
+  {
+    key: "carpetAreaSqft",
+    label: "Carpet Area (Sq.Ft)",
+    required: false,
+    category: "Tower, Floor & Unit",
+    hints: ["carpet area", "carpet sqft", "carpet"],
+  },
+  {
+    key: "builtUpAreaSqft",
+    label: "Built-up Area (Sq.Ft)",
+    required: false,
+    category: "Tower, Floor & Unit",
+    hints: ["built up", "built-up", "builtup area", "built up area"],
+  },
+  {
+    key: "superAreaSqft",
+    label: "Super Built-up Area (Sq.Ft)",
+    required: false,
+    category: "Tower, Floor & Unit",
+    hints: ["super built", "super area", "sba"],
+  },
+  {
+    key: "assetClass",
+    label: "Asset Class (Office/Retail/Industrial/Flex/Parking)",
+    required: false,
+    category: "Tower, Floor & Unit",
+    hints: ["asset class", "category", "use type", "segment"],
+  },
+  {
+    key: "leaseGroupKey",
+    label: "Multi-Unit Lease Group Key",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["lease group", "group key", "multi unit", "contract group"],
+  },
+  {
+    key: "parentHeadLeaseCode",
+    label: "Parent Head-Lease Code",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["head lease", "parent lease", "master lease", "parent contract"],
+  },
+  {
+    key: "depositMonths",
+    label: "Security Deposit (Months)",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["deposit months", "sd months", "ifrsd months"],
+  },
+  {
+    key: "topUpOnEscalation",
+    label: "Top-up Deposit on Escalation (Yes/No)",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["top up", "top-up", "sd top up", "escalation top up"],
   },
   {
     key: "seats",
@@ -354,6 +418,14 @@ const EMPTY_MAPPING: ColumnMapping = {
   unitNumber: "",
   spaceType: "",
   areaSqft: "",
+  carpetAreaSqft: "",
+  builtUpAreaSqft: "",
+  superAreaSqft: "",
+  assetClass: "",
+  leaseGroupKey: "",
+  parentHeadLeaseCode: "",
+  depositMonths: "",
+  topUpOnEscalation: "",
   seats: "",
   tenantName: "",
   tradeName: "",
@@ -714,6 +786,14 @@ export default function RentRollExcelImporterModal({
         unitNumber: getVal("unitNumber") || "",
         spaceType: getVal("spaceType") || "",
         areaSqft: getNumOrZero("areaSqft"),
+        carpetAreaSqft: getNum("carpetAreaSqft"),
+        builtUpAreaSqft: getNum("builtUpAreaSqft"),
+        superAreaSqft: getNum("superAreaSqft"),
+        assetClass: getVal("assetClass"),
+        leaseGroupKey: getVal("leaseGroupKey"),
+        parentHeadLeaseCode: getVal("parentHeadLeaseCode"),
+        depositMonths: getNum("depositMonths"),
+        topUpOnEscalation: getVal("topUpOnEscalation"),
         seats: getNumOrZero("seats"),
         tenantName: getVal("tenantName"),
         tradeName: getVal("tradeName"),

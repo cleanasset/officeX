@@ -769,6 +769,24 @@ export async function POST(req: Request) {
       statutoryNotes ? `[Statutory: ${statutoryNotes}]` : null,
     ].filter(Boolean).join("\n");
 
+    // Optional Phase 2 parent head-lease validation
+    let validatedParentContractId: string | null = null;
+    let validatedRelationType: string | null = body.contract_relation_type ? String(body.contract_relation_type) : null;
+    if (body.parent_contract_id && typeof body.parent_contract_id === "string") {
+      const [parentRow] = await db
+        .select({ id: contract.id, org_id: contract.org_id, contract_type: contract.contract_type, end_date: contract.end_date })
+        .from(contract)
+        .where(and(eq(contract.id, body.parent_contract_id), eq(contract.org_id, orgId), sql`${contract.deleted_at} IS NULL`))
+        .limit(1);
+      if (!parentRow) {
+        return NextResponse.json({ error: "Parent head-lease contract not found in your organization." }, { status: 404 });
+      }
+      validatedParentContractId = parentRow.id;
+      if (!validatedRelationType && parentRow.contract_type === "head_lease") {
+        validatedRelationType = "sublease_of";
+      }
+    }
+
     // Insert Contract
     const [insertedContract] = await db
       .insert(contract)
@@ -791,6 +809,12 @@ export async function POST(req: Request) {
         is_evergreen: payload.is_evergreen,
         is_template: payload.is_template,
         deposit_amount_inr: payload.deposit_amount_inr ? String(payload.deposit_amount_inr) : null,
+        deposit_months: body.deposit_months !== undefined && body.deposit_months !== "" ? String(Number(body.deposit_months)) : null,
+        top_up_on_escalation: Boolean(body.top_up_on_escalation),
+        deposit_interest_rate_pct: body.deposit_interest_rate_pct !== undefined && body.deposit_interest_rate_pct !== "" ? String(Number(body.deposit_interest_rate_pct) || 0) : "0",
+        deposit_interest_compounding: ["simple_annual", "compound_annual"].includes(String(body.deposit_interest_compounding || "")) ? String(body.deposit_interest_compounding) : "none",
+        parent_contract_id: validatedParentContractId,
+        contract_relation_type: validatedRelationType,
         deposit_status: payload.deposit_status || "pending",
         remarks: combinedRemarks || null,
         source_row_id: JSON.stringify(financialMeta),

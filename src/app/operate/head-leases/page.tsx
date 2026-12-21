@@ -429,11 +429,13 @@ export default function HeadLeasesPage() {
               </div>
 
               <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm">
-                <div className="text-[11px] font-semibold text-slate-500 uppercase">RevPAD</div>
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">RevPAD / Break-Even</div>
                 <div className="text-lg font-bold text-[#0D7B6C] mt-1">
                   ₹{data.kpis.revpad_inr.toLocaleString("en-IN")}
                 </div>
-                <div className="text-[10px] text-slate-400 mt-0.5">Revenue per available desk</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  Opex: ₹{(data.kpis.centre_opex || 0).toLocaleString("en-IN")} · BE: {data.kpis.break_even_occupancy_pct}%
+                </div>
               </div>
             </div>
 

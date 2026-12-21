@@ -84,6 +84,24 @@ export async function PATCH(
               ? String(body.carpet_area_sqft)
               : null,
         occupancy_status: body.occupancy_status,
+        asset_class:
+          body.asset_class !== undefined
+            ? ["office", "retail", "industrial", "flex", "parking", "common"].includes(String(body.asset_class))
+              ? String(body.asset_class)
+              : undefined
+            : undefined,
+        built_up_area_sqft:
+          body.built_up_area_sqft === undefined
+            ? undefined
+            : String(body.built_up_area_sqft).trim() !== ""
+              ? String(body.built_up_area_sqft)
+              : null,
+        super_area_sqft:
+          body.super_area_sqft === undefined
+            ? undefined
+            : String(body.super_area_sqft).trim() !== ""
+              ? String(body.super_area_sqft)
+              : null,
         updated_by: access.auth.userId,
         updated_at: new Date(),
       })

@@ -62,6 +62,10 @@ export const spaceTypeEnum = pgEnum("space_type", [
   "shed",
   "shop",
   "warehouse",
+  "kiosk",
+  "atm",
+  "ad_space",
+  "anchor",
 ]);
 
 // §4.5: area measurement unit
@@ -620,6 +624,10 @@ export const space = pgTable(
     carpet_area_sqft: numeric("carpet_area_sqft", { precision: 14, scale: 2 }),
     // space.super_area_sqft — from §4.5
     super_area_sqft: numeric("super_area_sqft", { precision: 14, scale: 2 }),
+    // space.built_up_area_sqft — Phase 1 multi-area support
+    built_up_area_sqft: numeric("built_up_area_sqft", { precision: 14, scale: 2 }),
+    // space.asset_class — Phase 3 mixed-use split (office, retail, industrial, flex, parking, common)
+    asset_class: text("asset_class"),
     // space.area_unit — from §4.5
     area_unit: areaUnitEnum("area_unit").default("sqft"),
     // space.is_leasable — from §4.5
@@ -821,6 +829,14 @@ export const contract = pgTable(
     alternate_address: text("alternate_address"),
     // contract.remarks — from §4.7
     remarks: text("remarks"),
+    // Phase 2: Head-lease / sub-lease & renewal/amendment linkage
+    parent_contract_id: uuid("parent_contract_id"),
+    contract_relation_type: text("contract_relation_type"),
+    // Phase 4: Deposit escalation top-up & interest terms
+    deposit_months: numeric("deposit_months", { precision: 5, scale: 2 }),
+    top_up_on_escalation: boolean("top_up_on_escalation").default(false).notNull(),
+    deposit_interest_rate_pct: numeric("deposit_interest_rate_pct", { precision: 5, scale: 2 }).default("0").notNull(),
+    deposit_interest_compounding: text("deposit_interest_compounding").default("none").notNull(),
 
     // Common Audit & System Fields (§4.3)
     // contract.created_at — from §4.3
@@ -1352,6 +1368,11 @@ export const contract_charge = pgTable(
     cam_pool_id: uuid("cam_pool_id"),
     // contract_charge.meter_id — from §4.8
     meter_id: uuid("meter_id"),
+    // Phase 5: Retail turnover / Minimum Guarantee fields
+    turnover_mode: text("turnover_mode"),
+    mg_amount: numeric("mg_amount", { precision: 14, scale: 2 }),
+    turnover_pct: numeric("turnover_pct", { precision: 6, scale: 3 }),
+    sales_breakpoint: numeric("sales_breakpoint", { precision: 14, scale: 2 }),
 
     // Common Audit & System Fields (§4.3)
     created_at: timestamp("created_at", { withTimezone: true })
@@ -2496,6 +2517,150 @@ export type CamPool = typeof cam_pool.$inferSelect;
 export type NewCamPool = typeof cam_pool.$inferInsert;
 export type CamPoolCost = typeof cam_pool_cost.$inferSelect;
 export type NewCamPoolCost = typeof cam_pool_cost.$inferInsert;
+
+// ============================================================================
+// Phase 4: Joint Ownership / SPV Split
+// ============================================================================
+export const property_ownership = pgTable(
+  "property_ownership",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    org_id: uuid("org_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    property_id: uuid("property_id").notNull().references(() => property.id, { onDelete: "cascade" }),
+    client_account_id: uuid("client_account_id").references(() => client_account.id, { onDelete: "set null" }),
+    owner_name: text("owner_name").notNull(),
+    owner_email: text("owner_email"),
+    owner_pan: text("owner_pan"),
+    ownership_pct: numeric("ownership_pct", { precision: 6, scale: 3 }).notNull(),
+    effective_from: date("effective_from").notNull(),
+    effective_to: date("effective_to"),
+    is_primary: boolean("is_primary").default(false).notNull(),
+    notes: text("notes"),
+    created_by: uuid("created_by"),
+    updated_by: uuid("updated_by"),
+    created_at: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updated_at: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    deleted_at: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (table) => [index("property_ownership_org_prop_idx").on(table.org_id, table.property_id)]
+);
+export const propertyOwnership = property_ownership;
+
+// ============================================================================
+// Phase 5: Retail Monthly Sales Declarations (Turnover / MG Rent)
+// ============================================================================
+export const tenant_sales_declaration = pgTable(
+  "tenant_sales_declarations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    org_id: uuid("org_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    contract_id: uuid("contract_id").notNull().references(() => contract.id, { onDelete: "cascade" }),
+    occupant_id: uuid("occupant_id").references(() => occupant.id, { onDelete: "set null" }),
+    period: text("period").notNull(),
+    gross_sales: numeric("gross_sales", { precision: 14, scale: 2 }).default("0").notNull(),
+    net_sales: numeric("net_sales", { precision: 14, scale: 2 }).default("0").notNull(),
+    document_id: uuid("document_id"),
+    status: text("status").default("draft").notNull(),
+    remarks: text("remarks"),
+    submitted_by: uuid("submitted_by"),
+    approved_by: uuid("approved_by"),
+    approved_at: timestamp("approved_at", { withTimezone: true }),
+    created_at: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updated_at: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("tenant_sales_contract_period_idx").on(table.contract_id, table.period),
+    index("tenant_sales_org_period_idx").on(table.org_id, table.period),
+  ]
+);
+export const tenantSalesDeclarations = tenant_sales_declaration;
+
+// ============================================================================
+// Phase 6: Co-Working Workspace Resources, Memberships & Per-Use Bookings
+// ============================================================================
+export const workspace_resource = pgTable(
+  "workspace_resources",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    org_id: uuid("org_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    property_id: uuid("property_id").notNull().references(() => property.id, { onDelete: "cascade" }),
+    space_id: uuid("space_id").references(() => space.id, { onDelete: "set null" }),
+    resource_type: text("resource_type").notNull(),
+    name: text("name").notNull(),
+    capacity: integer("capacity").default(1).notNull(),
+    hourly_rate: numeric("hourly_rate", { precision: 12, scale: 2 }).default("0").notNull(),
+    daily_rate: numeric("daily_rate", { precision: 12, scale: 2 }).default("0").notNull(),
+    monthly_rate: numeric("monthly_rate", { precision: 12, scale: 2 }).default("0").notNull(),
+    included_credits_per_seat: numeric("included_credits_per_seat", { precision: 8, scale: 2 }).default("0").notNull(),
+    status: text("status").default("active").notNull(),
+    created_by: uuid("created_by"),
+    created_at: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updated_at: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    deleted_at: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (table) => [index("workspace_resources_org_prop_idx").on(table.org_id, table.property_id)]
+);
+export const workspaceResources = workspace_resource;
+
+export const coworking_membership = pgTable(
+  "coworking_memberships",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    org_id: uuid("org_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    property_id: uuid("property_id").notNull().references(() => property.id, { onDelete: "cascade" }),
+    contract_id: uuid("contract_id").references(() => contract.id, { onDelete: "set null" }),
+    occupant_id: uuid("occupant_id").references(() => occupant.id, { onDelete: "set null" }),
+    resource_id: uuid("resource_id").references(() => workspace_resource.id, { onDelete: "set null" }),
+    member_name: text("member_name").notNull(),
+    plan_name: text("plan_name").notNull(),
+    billing_basis: text("billing_basis").default("contracted").notNull(),
+    contracted_seats: integer("contracted_seats").default(0).notNull(),
+    minimum_seats: integer("minimum_seats").default(0).notNull(),
+    base_package_amount: numeric("base_package_amount", { precision: 14, scale: 2 }).default("0").notNull(),
+    seat_rate: numeric("seat_rate", { precision: 12, scale: 2 }).default("0").notNull(),
+    included_meeting_hours: numeric("included_meeting_hours", { precision: 8, scale: 2 }).default("0").notNull(),
+    inclusions_bundled: boolean("inclusions_bundled").default(true).notNull(),
+    notice_days: integer("notice_days").default(30).notNull(),
+    rolling_monthly: boolean("rolling_monthly").default(false).notNull(),
+    start_date: date("start_date").notNull(),
+    end_date: date("end_date"),
+    status: text("status").default("active").notNull(),
+    created_by: uuid("created_by"),
+    created_at: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updated_at: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    deleted_at: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (table) => [index("coworking_memberships_org_prop_idx").on(table.org_id, table.property_id)]
+);
+export const coworkingMemberships = coworking_membership;
+
+export const resource_booking = pgTable(
+  "resource_bookings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    org_id: uuid("org_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    property_id: uuid("property_id").notNull().references(() => property.id, { onDelete: "cascade" }),
+    resource_id: uuid("resource_id").references(() => workspace_resource.id, { onDelete: "set null" }),
+    occupant_id: uuid("occupant_id").references(() => occupant.id, { onDelete: "set null" }),
+    membership_id: uuid("membership_id").references(() => coworking_membership.id, { onDelete: "set null" }),
+    guest_or_member_name: text("guest_or_member_name").notNull(),
+    booking_type: text("booking_type").notNull(),
+    booking_date: date("booking_date").notNull(),
+    period: text("period").notNull(),
+    quantity: numeric("quantity", { precision: 10, scale: 2 }).default("1").notNull(),
+    unit_rate: numeric("unit_rate", { precision: 12, scale: 2 }).default("0").notNull(),
+    billable_amount: numeric("billable_amount", { precision: 14, scale: 2 }).default("0").notNull(),
+    source: text("source").default("manual").notNull(),
+    invoiced_invoice_id: uuid("invoiced_invoice_id"),
+    status: text("status").default("logged").notNull(),
+    notes: text("notes"),
+    created_by: uuid("created_by"),
+    created_at: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updated_at: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("resource_bookings_org_prop_period_idx").on(table.org_id, table.property_id, table.period)]
+);
+export const resourceBookings = resource_booking;
 
 
 

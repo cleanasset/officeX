@@ -706,6 +706,78 @@ export async function GET(req: Request) {
           }
         }
       }
+
+      // DQ-05 & DQ-06 (Phase 2): Sub-lease expiry & area mismatch against parent Head-Lease
+      const orgSubAndHead = await db
+        .select({
+          id: contract.id,
+          contractCode: contract.contract_code,
+          contractType: contract.contract_type,
+          endDate: contract.end_date,
+          parentId: contract.parent_contract_id,
+          spaceArea: space.chargeable_area_sqft,
+          spaceName: space.space_name,
+        })
+        .from(contract)
+        .leftJoin(space, eq(contract.space_id, space.id))
+        .where(
+          and(
+            eq(contract.org_id, orgId),
+            sql`${contract.deleted_at} IS NULL`,
+            sql`${contract.contract_status} IN ('active', 'future', 'notice_served', 'holding_over')`
+          )
+        );
+      const headById = new Map(
+        orgSubAndHead
+          .filter((r) => r.contractType === "head_lease")
+          .map((r) => [r.id, r])
+      );
+      const subAreaByParent = new Map<string, number>();
+      for (const r of orgSubAndHead) {
+        if (!r.parentId) continue;
+        const parent = headById.get(r.parentId);
+        if (!parent) continue;
+        const subArea = parseFloat(String(r.spaceArea || "0")) || 0;
+        subAreaByParent.set(parent.id, (subAreaByParent.get(parent.id) || 0) + subArea);
+        if (r.endDate && parent.endDate && r.endDate > parent.endDate) {
+          exceptions.push({
+            id: `EX-DQ-SUBEXP-${r.id.slice(0, 8)}`,
+            category: "contract",
+            code: "DQ-05",
+            severity: "critical",
+            title: "Sub-Lease Expiry Exceeds Head-Lease",
+            description: `Sub-lease ${r.contractCode} (${r.spaceName || "Unit"}) expires ${r.endDate}, which is after Master Head-Lease ${parent.contractCode} (${parent.endDate}).`,
+            entity_type: "contract",
+            entity_id: r.id,
+            entity_name: r.contractCode,
+            action_label: "Open Head Leases",
+            action_href: "/operate/head-leases",
+            created_at: new Date().toISOString(),
+            status: "open",
+          });
+        }
+      }
+      for (const [parentId, subAreaTotal] of subAreaByParent.entries()) {
+        const parent = headById.get(parentId);
+        const parentArea = parseFloat(String(parent?.spaceArea || "0")) || 0;
+        if (parent && parentArea > 0 && subAreaTotal > parentArea * 1.001) {
+          exceptions.push({
+            id: `EX-DQ-SUBAREA-${parentId.slice(0, 8)}`,
+            category: "contract",
+            code: "DQ-06",
+            severity: "warning",
+            title: "Sub-Leased Area Exceeds Head-Lease",
+            description: `Linked sub-leases under ${parent.contractCode} total ${Math.round(subAreaTotal).toLocaleString("en-IN")} sq ft, exceeding head-lease area (${Math.round(parentArea).toLocaleString("en-IN")} sq ft).`,
+            entity_type: "contract",
+            entity_id: parentId,
+            entity_name: parent.contractCode,
+            action_label: "Open Head Leases",
+            action_href: "/operate/head-leases",
+            created_at: new Date().toISOString(),
+            status: "open",
+          });
+        }
+      }
     } catch (dqErr) {
       console.warn("[Exceptions DQ Check warning]:", dqErr);
     }

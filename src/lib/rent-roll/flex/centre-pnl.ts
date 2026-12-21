@@ -8,6 +8,7 @@ import {
   contract_charge,
   occupant,
 } from "@/db/rent-roll-schema";
+import { expenses } from "@/db/schema";
 import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
 export interface CentrePnLResult {
@@ -30,6 +31,8 @@ export interface CentrePnLResult {
   };
   net_operating_income_inr: number;
   profit_margin_pct: number;
+  rev_per_occupied_seat_inr: number;
+  break_even_occupancy_pct: number;
   contracts: {
     receivable_count: number;
     head_lease_payable_count: number;
@@ -38,8 +41,10 @@ export interface CentrePnLResult {
 
 export async function calculateCentrePnL(
   orgId: string,
-  propertyId?: string
+  propertyId?: string,
+  period?: string
 ): Promise<CentrePnLResult[]> {
+  const effectivePeriod = period || new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 7);
   const propConditions = [eq(property.org_id, orgId), sql`${property.deleted_at} IS NULL`];
   if (propertyId && propertyId !== "all") {
     propConditions.push(eq(property.id, propertyId));
@@ -161,11 +166,32 @@ export async function calculateCentrePnL(
       headLeaseCost += payableRent;
     }
 
-    const opex = 0;
+    let opex = 0;
+    try {
+      const expRows = await db
+        .select({ amount: expenses.amount, totalAmount: expenses.totalAmount })
+        .from(expenses)
+        .where(
+          and(
+            eq(expenses.orgId, orgId),
+            eq(expenses.propertyId, prop.id),
+            sql`to_char(${expenses.expenseDate}, 'YYYY-MM') = ${effectivePeriod}`
+          )
+        );
+      opex = Math.round(
+        expRows.reduce((s, e) => s + (parseFloat(String(e.totalAmount || e.amount || 0)) || 0), 0) * 100
+      ) / 100;
+    } catch {}
     const totalCost = headLeaseCost + opex;
 
     const noi = totalRevenue - totalCost;
     const marginPct = totalRevenue > 0 ? Math.round((noi / totalRevenue) * 1000) / 10 : 0;
+    const revPerOccupiedExact = occupiedSeats > 0 ? totalRevenue / occupiedSeats : 0;
+    const revPerOccupiedSeat = Math.round(revPerOccupiedExact);
+    const breakEvenPct =
+      revPerOccupiedExact * totalSeats > 0
+        ? Math.round((totalCost / (revPerOccupiedExact * totalSeats)) * 1000) / 10
+        : 0;
 
     results.push({
       property_id: prop.id,
@@ -187,6 +213,8 @@ export async function calculateCentrePnL(
       },
       net_operating_income_inr: Math.round(noi * 100) / 100,
       profit_margin_pct: marginPct,
+      rev_per_occupied_seat_inr: revPerOccupiedSeat,
+      break_even_occupancy_pct: breakEvenPct,
       contracts: {
         receivable_count: receivableContracts.length,
         head_lease_payable_count: payableContracts.length,

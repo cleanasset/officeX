@@ -10,6 +10,7 @@ import {
   property,
   auditLogs,
   users,
+  expenses,
 } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
@@ -207,6 +208,49 @@ export async function GET(req: Request) {
         (r.contract.direction as string) !== "payable"
     );
 
+    // Phase 2: Map linked sub-leases by parent_contract_id for conflict detection (Sim G)
+    const subleasesByParentId = new Map<string, typeof memberContractsRaw>();
+    for (const row of memberContractsRaw) {
+      const parentId = (row.contract as any).parent_contract_id as string | null | undefined;
+      if (parentId) {
+        const list = subleasesByParentId.get(parentId) || [];
+        list.push(row);
+        subleasesByParentId.set(parentId, list);
+      }
+    }
+
+    // Phase 2: Fetch real monthly centre operating expenses for F-23 / F-24 (no hardcoded 0!)
+    let centreOpex = 0;
+    try {
+      const propIdList = Array.from(allowedPropIds);
+      if (propIdList.length > 0) {
+        const expRows = await db
+          .select({
+            amount: expenses.amount,
+            totalAmount: expenses.totalAmount,
+            expenseDate: expenses.expenseDate,
+          })
+          .from(expenses)
+          .where(
+            and(
+              auth.isSuperAdmin
+                ? sql`1=1`
+                : scope.authorizedOrgIds.length > 0
+                  ? inArray(expenses.orgId, scope.authorizedOrgIds)
+                  : eq(expenses.orgId, auth.orgId),
+              inArray(expenses.propertyId, propIdList),
+              sql`to_char(${expenses.expenseDate}, 'YYYY-MM') = ${period}`
+            )
+          );
+        centreOpex = Math.round(
+          expRows.reduce(
+            (sum, e) => sum + (parseFloat(String(e.totalAmount || e.amount || 0)) || 0),
+            0
+          ) * 100
+        ) / 100;
+      }
+    } catch {}
+
     // Fetch settled head-lease audit trail strictly scoped to authorized orgs
     const settlementLogs = await db
       .select()
@@ -270,6 +314,27 @@ export async function GET(req: Request) {
       headLeaseRentPayable += hlRentRounded;
       camPayable += hlCamRounded;
 
+      const linkedChildren = subleasesByParentId.get(c.id) || [];
+      let linkedSubArea = 0;
+      let linkedSubRev = 0;
+      const expiryConflicts: Array<{ contract_id: string; contract_code: string; occupant: string; sublease_end: string; head_lease_end: string }> = [];
+      for (const chRow of linkedChildren) {
+        const chArea = parseFloat(chRow.space?.chargeable_area_sqft || "0") || 0;
+        linkedSubArea += chArea;
+        const chList = chargesByContract.get(chRow.contract.id) || [];
+        for (const cc of chList) linkedSubRev += calcMonthlyFromCharge(cc, chArea);
+        if (chRow.contract.end_date && c.end_date && chRow.contract.end_date > c.end_date) {
+          expiryConflicts.push({
+            contract_id: chRow.contract.id,
+            contract_code: chRow.contract.contract_code,
+            occupant: chRow.occupant?.occupant_name || "Tenant",
+            sublease_end: chRow.contract.end_date,
+            head_lease_end: c.end_date,
+          });
+        }
+      }
+      const areaConflict = areaSqft > 0 && linkedSubArea > areaSqft * 1.001;
+
       headLeaseItems.push({
         id: c.id,
         contract_code: c.contract_code,
@@ -286,6 +351,12 @@ export async function GET(req: Request) {
         lock_in_end: meta.lock_in_end_date || (c.lock_in_period_days ? `${Math.round(c.lock_in_period_days / 30)} mo lock-in` : "—"),
         escalation_clause: meta.escalation_pct ? `${meta.escalation_pct}% p.a.` : "Fixed Term",
         status: c.contract_status,
+        linked_sublease_count: linkedChildren.length,
+        linked_sublease_area_sqft: Math.round(linkedSubArea * 100) / 100,
+        linked_sublease_revenue: Math.round(linkedSubRev * 100) / 100,
+        expiry_conflicts: expiryConflicts,
+        area_conflict: areaConflict,
+        operator_margin_inr: Math.round((linkedSubRev - (hlRentRounded + hlCamRounded)) * 100) / 100,
       });
 
       const rentPayableId = `pay-rent-${c.id}-${period}`;
@@ -378,9 +449,9 @@ export async function GET(req: Request) {
       });
     }
 
-    const totalMemberRevenue = seatAndBaseRevenue + camRecoveryRevenue + parkingAndUtilRevenue;
-    const totalPayables = headLeaseRentPayable + camPayable;
-    const centreContribution = totalMemberRevenue - totalPayables;
+    const totalMemberRevenue = Math.round((seatAndBaseRevenue + camRecoveryRevenue + parkingAndUtilRevenue) * 100) / 100;
+    const totalPayables = Math.round((headLeaseRentPayable + camPayable + centreOpex) * 100) / 100;
+    const centreContribution = Math.round((totalMemberRevenue - totalPayables) * 100) / 100;
     const contributionMarginPct =
       totalMemberRevenue > 0
         ? parseFloat(((centreContribution / totalMemberRevenue) * 100).toFixed(1))
@@ -392,9 +463,10 @@ export async function GET(req: Request) {
         : 0;
     const revpad = effectiveSeatCap > 0 ? Math.round(totalMemberRevenue / effectiveSeatCap) : 0;
     const revPerOccupiedSeat = occupiedSeats > 0 ? Math.round(totalMemberRevenue / occupiedSeats) : 0;
+    const revPerOccupiedSeatExact = occupiedSeats > 0 ? totalMemberRevenue / occupiedSeats : 0;
     const breakEvenOccupancyPct =
-      revPerOccupiedSeat * effectiveSeatCap > 0
-        ? parseFloat(((totalPayables / (revPerOccupiedSeat * effectiveSeatCap)) * 100).toFixed(1))
+      revPerOccupiedSeatExact * effectiveSeatCap > 0
+        ? parseFloat(((totalPayables / (revPerOccupiedSeatExact * effectiveSeatCap)) * 100).toFixed(1))
         : 0;
 
     const primaryHl = headLeaseItems[0] || null;
@@ -433,7 +505,7 @@ export async function GET(req: Request) {
           total_member_revenue: totalMemberRevenue,
           head_lease_rent: headLeaseRentPayable,
           cam_payable: camPayable,
-          centre_opex: 0,
+          centre_opex: centreOpex,
           centre_contribution: centreContribution,
           contribution_margin_pct: contributionMarginPct,
           revpad_inr: revpad,

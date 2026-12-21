@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { computeAssetClassBreakdown, deriveAssetClass } from "@/lib/rent-roll/billing/advanced-calculations";
 import { db } from "@/db";
 import {
   contract,
@@ -636,6 +637,7 @@ export async function GET(req: Request) {
             floor: parseFloorInfo(spData).floor,
             floor_name: parseFloorInfo(spData).floor_name,
             space_type: (spData as any)?.space_type || "Commercial Office",
+            asset_class: deriveAssetClass((spData as any)?.space_type, (spData as any)?.asset_class),
             property_id: propData?.id || c.property?.id || bldgData?.property_id || "",
             property_name: propData?.property_name || c.property?.property_name || "—",
             building_name: bldgData?.building_name || c.building?.building_name || "—",
@@ -710,6 +712,7 @@ export async function GET(req: Request) {
           floor: parseFloorInfo(sp.space).floor,
           floor_name: parseFloorInfo(sp.space).floor_name,
           space_type: (sp.space as any)?.space_type || "Commercial Office",
+          asset_class: deriveAssetClass((sp.space as any)?.space_type, (sp.space as any)?.asset_class),
           occupant_id: null,
           occupant_name: "(Vacant Space)",
           occupant_code: "—",
@@ -873,6 +876,24 @@ export async function GET(req: Request) {
 
     const waleYears = waleDenominator > 0 ? Math.round((waleNumerator / waleDenominator) * 100) / 100 : 0;
 
+    // Phase 3: Mixed-use asset-class breakdown (reconciles 100% with portfolio totals)
+    const assetClassBreakdown = computeAssetClassBreakdown([
+      ...contractRows.map((r) => ({
+        asset_class: r.asset_class,
+        space_type: r.space_type,
+        area_sqft: r.area_sqft || 0,
+        is_occupied: true,
+        monthly_base_rent: r.monthly_base_rent || 0,
+      })),
+      ...vacantRows.map((r) => ({
+        asset_class: r.asset_class,
+        space_type: r.space_type,
+        area_sqft: r.area_sqft || 0,
+        is_occupied: false,
+        monthly_base_rent: 0,
+      })),
+    ]);
+
     return NextResponse.json({
       success: true,
       as_of_date: asOfDateStr,
@@ -893,6 +914,7 @@ export async function GET(req: Request) {
         total_outstanding_arrears: isLeasing ? null : totalArrears,
         wale_years: waleYears,
         exceptions_count: exceptionsCount,
+        asset_class_breakdown: assetClassBreakdown,
       },
       rows,
     });
