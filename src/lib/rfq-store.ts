@@ -1,11 +1,22 @@
+import crypto from "crypto";
 import { readPlatformKv, writePlatformKv } from "./org-kv-store";
 import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
+import { db } from "@/db";
+import { vendorEscrowInvoices } from "@/db/marketplace-schema";
+
+export interface BOQLineItem {
+  name: string;
+  qty: number;
+  rate: number;
+}
 
 export interface RFQQuote {
   id: string;
   rfqId: string;
   orgId?: string;
   vendorName: string;
+  vendorEmail?: string;
+  boqItems?: BOQLineItem[];
   verified: boolean;
   score: number; // 0-100
   badge: string; // "Recommended Winner" | "Higher SLA" | "Competitive Price"
@@ -23,7 +34,7 @@ export interface RFQQuote {
   tco12Month: string;
   notes: string;
   submittedAt: string;
-  status: "submitted" | "shortlisted" | "awarded" | "declined";
+  status: "submitted" | "shortlisted" | "awarded" | "declined" | "draft";
   scoreBreakdown: {
     priceScore: string;
     slaScore: string;
@@ -69,6 +80,7 @@ export interface WorkOrderItem {
   title?: string;
   client: string;
   vendor: string;
+  vendorEmail?: string;
   property: string;
   startDate: string;
   progress: string;
@@ -76,6 +88,7 @@ export interface WorkOrderItem {
   status: "Active" | "Mobilising" | "Completed" | "Closed";
   statusClass: string;
   contractValue: string;
+  grossNumericInr?: number;
   escrowStatus: string;
   milestoneRule: string;
   manpowerCount?: number;
@@ -183,29 +196,46 @@ export async function submitQuoteToRfq(
   quoteData: {
     orgId?: string;
     vendorName?: string;
-    bidAmount?: string;
+    vendorEmail?: string;
+    bidAmount?: string | number;
+    monthlyAmount?: string | number;
+    boqItems?: BOQLineItem[];
     timeline?: string;
     warranty?: string;
+    manpower?: string;
+    materials?: string;
+    emergencySla?: string;
+    statutoryCompliance?: string;
     notes?: string;
+    status?: "submitted" | "draft";
   }
 ): Promise<{ quote: RFQQuote; rfq: RFQItem } | null> {
   const list = await loadRfqs();
   const rfq = list.find((r) => r.id === rfqId);
   if (!rfq) return null;
 
-  const quoteId = `QT-2026-${Math.floor(100 + Math.random() * 900)}`;
-  const vendorName = quoteData.vendorName || "Registered FM Vendor";
-  const rawBid = quoteData.bidAmount || "₹3,50,000";
-  const numBid = parseInt(rawBid.replace(/[^0-9]/g, "")) || 350000;
-  const monthlyNum = Math.round(numBid / 2);
+  const quoteId = `QT-2026-${crypto.randomInt(1000, 9999)}`;
+  const vendorName = (quoteData.vendorName || "Registered FM Vendor").trim();
+  const boqSubtotal = Array.isArray(quoteData.boqItems)
+    ? quoteData.boqItems.reduce((sum, item) => sum + (Number(item.qty) || 0) * (Number(item.rate) || 0), 0)
+    : 0;
+  const parsedBid = parseInt(String(quoteData.bidAmount || "").replace(/[^0-9]/g, ""), 10) || 0;
+  const parsedMonthly = parseInt(String(quoteData.monthlyAmount || "").replace(/[^0-9]/g, ""), 10) || 0;
+  const monthlyNum = boqSubtotal > 0 ? Math.round(boqSubtotal) : (parsedMonthly > 0 ? parsedMonthly : (parsedBid > 0 ? Math.round(parsedBid / 12) : 0));
+  const rawBid = quoteData.bidAmount
+    ? String(quoteData.bidAmount)
+    : `₹${monthlyNum.toLocaleString("en-IN")}`;
   const gstNum = Math.round(monthlyNum * 0.18);
   const grossNum = monthlyNum + gstNum;
+  const quoteStatus = quoteData.status === "draft" ? "draft" : "submitted";
 
   const newQuote: RFQQuote = {
     id: quoteId,
     rfqId,
     orgId: quoteData.orgId,
     vendorName,
+    vendorEmail: quoteData.vendorEmail ? quoteData.vendorEmail.trim().toLowerCase() : undefined,
+    boqItems: Array.isArray(quoteData.boqItems) ? quoteData.boqItems : undefined,
     verified: true,
     score: 90,
     badge: "Verified Bidder",
@@ -216,14 +246,14 @@ export async function submitQuoteToRfq(
     grossAmount: `₹${grossNum.toLocaleString("en-IN")}`,
     timeline: quoteData.timeline || "15 Days Mobilization",
     warranty: quoteData.warranty || "12 Months Comprehensive",
-    manpower: "4 (2 Tech, 2 Helper)",
-    materials: "Consumables Included",
-    emergencySla: "2 Hours",
-    statutoryCompliance: "100% Verified (PF/ESIC)",
+    manpower: quoteData.manpower || `${rfq.manpowerRequired || 4} Personnel`,
+    materials: quoteData.materials || "Consumables Included",
+    emergencySla: quoteData.emergencySla || "2 Hours",
+    statutoryCompliance: quoteData.statutoryCompliance || "PF & ESIC Verified",
     tco12Month: `₹${(grossNum * 12).toLocaleString("en-IN")}`,
     notes: quoteData.notes || "Official quotation submitted through OfficeX Vendor Hub.",
     submittedAt: getTodayYmdIst(),
-    status: "submitted",
+    status: quoteStatus,
     scoreBreakdown: {
       priceScore: "23 / 25",
       slaScore: "18 / 20",
@@ -236,8 +266,11 @@ export async function submitQuoteToRfq(
   };
 
   rfq.quotes.unshift(newQuote);
-  rfq.quotesCount = rfq.quotes.length;
-  rfq.status = "evaluating";
+  const submittedCount = rfq.quotes.filter((q) => q.status !== "draft").length;
+  rfq.quotesCount = submittedCount;
+  if (quoteStatus === "submitted") {
+    rfq.status = "evaluating";
+  }
   await saveRfqs(list);
 
   return { quote: newQuote, rfq };
@@ -262,31 +295,41 @@ export async function awardRfq(
   rfq.awardedTo = vendorName;
   rfq.awardedAt = getTodayYmdIst();
 
-  const matchedQuote = rfq.quotes.find((q) => q.vendorName.toLowerCase() === vendorName.toLowerCase()) || rfq.quotes[0];
+  const matchedQuote =
+    rfq.quotes.find((q) => q.vendorName.toLowerCase() === vendorName.toLowerCase()) ||
+    rfq.quotes.find((q) => q.status !== "draft") ||
+    rfq.quotes[0];
   if (matchedQuote) {
     matchedQuote.status = "awarded";
   }
 
-  const woId = `#WO-2026-${Math.floor(100 + Math.random() * 900)}`;
+  const woId = `WO-2026-${crypto.randomInt(1000, 9999)}`;
   rfq.awardedWorkOrderId = woId;
   await saveRfqs(list);
 
+  const grossNumeric = matchedQuote
+    ? parseInt(String(matchedQuote.grossAmount || "0").replace(/[^0-9]/g, ""), 10) || 0
+    : 0;
+  const targetOrgId = rfq.orgId || callerAccess?.orgId || "unscoped";
+
   const newWorkOrder: WorkOrderItem = {
     id: woId,
-    orgId: rfq.orgId || callerAccess?.orgId,
+    orgId: targetOrgId,
     propertyId: rfq.propertyId,
     rfqId: rfq.id,
     title: rfq.title,
     client: rfq.property ? `${rfq.property} Management` : "Property Management",
     vendor: vendorName,
+    vendorEmail: matchedQuote?.vendorEmail,
     property: rfq.property,
     startDate: getTodayYmdIst(),
     progress: "Month 1 of 12",
-    pct: 8,
+    pct: 10,
     status: "Active",
     statusClass: "bg-emerald-50 text-emerald-700 border border-emerald-200",
     contractValue: matchedQuote ? `${matchedQuote.grossAmount} / mo` : "₹0 / mo",
-    escrowStatus: escrowHold ? "Escrow Funded (Razorpay Live Mode)" : "Direct Billing",
+    grossNumericInr: grossNumeric,
+    escrowStatus: escrowHold ? "Escrow Held (Razorpay Route)" : "Direct Billing",
     milestoneRule: milestoneSplit || "80% Monthly Base + 20% Outcome Milestone",
     manpowerCount: rfq.manpowerRequired || 4,
     leadTechnician: `${vendorName.split(" ")[0]} Lead Engineer`
@@ -295,6 +338,34 @@ export async function awardRfq(
   const wos = await loadWorkOrders();
   wos.unshift(newWorkOrder);
   await saveWorkOrders(wos);
+
+  // Persist initial escrow invoice ledger entry in PostgreSQL
+  if (grossNumeric > 0) {
+    const feePct = 10;
+    const feeAmt = Math.round(grossNumeric * (feePct / 100) * 100) / 100;
+    const netAmt = Math.round((grossNumeric - feeAmt) * 100) / 100;
+    const invoiceNo = `VINV-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    const todayIst = getTodayYmdIst();
+    try {
+      await db.insert(vendorEscrowInvoices).values({
+        invoiceNo,
+        workOrderId: woId,
+        orgId: targetOrgId,
+        vendorName,
+        vendorEmail: matchedQuote?.vendorEmail || null,
+        billingPeriod: todayIst.slice(0, 7),
+        grossAmountInr: grossNumeric.toFixed(2),
+        platformFeePct: feePct.toFixed(2),
+        platformFeeInr: feeAmt.toFixed(2),
+        netPayoutInr: netAmt.toFixed(2),
+        paymentMode: escrowHold ? "Razorpay Escrow Route" : "Direct NEFT / RTGS",
+        escrowStatus: escrowHold ? "escrow_held" : "pending",
+      });
+    } catch (err) {
+      console.warn("Escrow invoice insert notice:", err);
+    }
+  }
+
   return { rfq, workOrder: newWorkOrder };
 }
 
@@ -302,19 +373,56 @@ export async function getAllWorkOrders(access?: {
   orgId?: string;
   isSuperAdmin?: boolean;
   vendorEmail?: string | null;
+  role?: string | null;
 }): Promise<WorkOrderItem[]> {
   const wos = await loadWorkOrders();
   if (access?.isSuperAdmin) return wos;
-  if (!access?.orgId) return [];
-  return wos.filter((w) => w.orgId === access.orgId);
+  const cleanEmail = access?.vendorEmail ? access.vendorEmail.trim().toLowerCase() : "";
+  const isVendorRole = access?.role === "vendor" || access?.role === "vendor_admin" || access?.role === "contractor";
+
+  if (isVendorRole) {
+    if (!cleanEmail) return [];
+    return wos.filter(
+      (w) =>
+        (w.vendorEmail && w.vendorEmail.toLowerCase() === cleanEmail) ||
+        w.vendor.toLowerCase().includes(cleanEmail.split("@")[0])
+    );
+  }
+
+  return wos.filter((w) => {
+    if (access?.orgId && w.orgId === access.orgId) return true;
+    if (cleanEmail && w.vendorEmail && w.vendorEmail.toLowerCase() === cleanEmail) return true;
+    return false;
+  });
 }
 
 export async function getWorkOrderById(
   id: string,
-  access?: { orgId?: string; isSuperAdmin?: boolean }
+  access?: { orgId?: string; isSuperAdmin?: boolean; vendorEmail?: string | null; role?: string | null }
 ): Promise<WorkOrderItem | undefined> {
+  const normalizedTarget = id.replace(/^#/, "");
   const wos = await getAllWorkOrders(access);
-  return wos.find((w) => w.id === id);
+  return wos.find((w) => w.id.replace(/^#/, "") === normalizedTarget);
+}
+
+export async function updateWorkOrderStatus(
+  id: string,
+  updates: { status?: WorkOrderItem["status"]; pct?: number; progress?: string; escrowStatus?: string }
+): Promise<WorkOrderItem | null> {
+  const normalizedTarget = id.replace(/^#/, "");
+  const wos = await loadWorkOrders();
+  const idx = wos.findIndex((w) => w.id.replace(/^#/, "") === normalizedTarget);
+  if (idx === -1) return null;
+  wos[idx] = {
+    ...wos[idx],
+    ...updates,
+    statusClass:
+      (updates.status || wos[idx].status) === "Completed" || (updates.status || wos[idx].status) === "Closed"
+        ? "bg-teal-50 text-teal-800 border border-teal-200"
+        : wos[idx].statusClass,
+  };
+  await saveWorkOrders(wos);
+  return wos[idx];
 }
 
 export async function createWorkOrder(wo: Partial<WorkOrderItem> & { orgId: string }): Promise<WorkOrderItem> {

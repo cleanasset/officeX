@@ -24,18 +24,38 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
+    const ALLOWED_METER_READ_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "auditor",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_METER_READ_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("property_id");
     const period = searchParams.get("period") || "Sep-2026";
+    const orgFilter = (col: any) =>
+      auth.isSuperAdmin
+        ? sql`1=1`
+        : scope.authorizedOrgIds.length > 0
+          ? inArray(col, scope.authorizedOrgIds)
+          : sql`FALSE`;
 
     // 1. Fetch all active meters scoped by org & delegation
     const meterQuery: any[] = [
       eq(meters.status, "active"),
-      auth.isSuperAdmin ? sql`1=1` : inArray(meters.org_id, scope.authorizedOrgIds),
+      orgFilter(meters.org_id),
     ];
     if (propertyId && propertyId !== "all") meterQuery.push(eq(meters.property_id, propertyId));
 
@@ -73,7 +93,7 @@ export async function GET(req: Request) {
     const tariffsList = await db
       .select()
       .from(tariffs)
-      .where(auth.isSuperAdmin ? sql`1=1` : inArray(tariffs.org_id, scope.authorizedOrgIds));
+      .where(orgFilter(tariffs.org_id));
 
     // Map tariff rates by property + utility
     const tariffMap = new Map<string, number>();
@@ -97,7 +117,7 @@ export async function GET(req: Request) {
       .from(meterReadings)
       .where(
         and(
-          auth.isSuperAdmin ? sql`1=1` : inArray(meterReadings.org_id, scope.authorizedOrgIds),
+          orgFilter(meterReadings.org_id),
           eq(meterReadings.period, period),
           propertyId && propertyId !== "all" ? eq(meterReadings.property_id, propertyId) : undefined
         )
@@ -112,7 +132,7 @@ export async function GET(req: Request) {
       .from(meterReadings)
       .where(
         and(
-          auth.isSuperAdmin ? sql`1=1` : inArray(meterReadings.org_id, scope.authorizedOrgIds),
+          orgFilter(meterReadings.org_id),
           sql`${meterReadings.period} != ${period}`
         )
       )
@@ -228,7 +248,20 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_METER_WRITE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_METER_WRITE_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -286,11 +319,20 @@ export async function POST(req: Request) {
         );
       }
 
-      const numOpening = Number(opening) || 0;
+      const numOpening = Number(opening ?? 0);
       const numClosing = Number(closing);
-      const numMultiplier = Number(multiplier) || 1;
+      const numMultiplier = Number(multiplier ?? 1);
+      if (!Number.isFinite(numOpening) || numOpening < 0 || !Number.isFinite(numClosing) || numClosing < 0 || !Number.isFinite(numMultiplier) || numMultiplier <= 0) {
+        return NextResponse.json(
+          { error: "Opening, closing readings must be non-negative numbers and multiplier must be greater than 0." },
+          { status: 400 }
+        );
+      }
       const configuredMeterRate = Number((meterRow as any).tariff_rate || (meterRow as any).rate_per_unit || 0);
       let numTariff = Number(tariff_rate) || configuredMeterRate || 11.5;
+      if (!Number.isFinite(numTariff) || numTariff < 0) {
+        return NextResponse.json({ error: "Tariff rate must be a non-negative number." }, { status: 400 });
+      }
 
       // Enforce state tariff / pre-approved configured rate when utilitySubmetering === "state_tariff_only"
       if (pmRights?.utilitySubmetering === "state_tariff_only") {

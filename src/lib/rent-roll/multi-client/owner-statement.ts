@@ -88,10 +88,10 @@ export async function generateOwnerStatement(
     )
     .orderBy(desc(management_mandate.created_at));
 
-  // 4. Query invoices in this client account (RR-13: Scoped to issued/paid only, drafts excluded)
+  // 4. Query invoices in this client account (include disputed so partially paid collections aren't hidden)
   const invoiceConditions = [
     eq(invoice.client_account_id, clientAccountId),
-    sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+    sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue', 'disputed')`,
   ];
   if (orgId) {
     invoiceConditions.push(eq(invoice.org_id, orgId));
@@ -130,9 +130,9 @@ export async function generateOwnerStatement(
   );
 
   // 5. Calculate management fee + 18% GST + live operating expenses
-  let feeStructure = "percentage";
-  let feePct = 4.0;
-  let feeRateStr = "4.0% of collections";
+  let feeStructure = "none";
+  let feePct = 0;
+  let feeRateStr = "0% (No active mandate)";
   let feeAmount = 0;
 
   if (mandate) {
@@ -152,30 +152,33 @@ export async function generateOwnerStatement(
       feeRateStr = `₹${fixed.toLocaleString("en-IN")} fixed + ${pct}% of collections`;
       feeAmount = Math.round(fixed + (grossCollections * pct) / 100);
     }
-  } else {
-    // Consistent institutional baseline: 4.0% of collections (F-20)
-    feeAmount = Math.round((grossCollections * 4.0) / 100);
+  } else if (!client.is_self) {
+    // Only apply default management fee when managing a third-party client account without explicit override
+    feeStructure = "none";
+    feeAmount = 0;
   }
 
-  const gstOnFee = Math.round(feeAmount * 0.18);
+  const gstOnFee = feeAmount > 0 ? Math.round(feeAmount * 0.18 * 100) / 100 : 0;
 
-  // Query real operating expenses for this organization/period (never fabricated percentage)
+  // Query real operating expenses only for self-managed owner accounts (avoid deducting Owner B's org-wide expenses from Owner A)
   let operatingExpenses = 0;
-  try {
-    const expConds = [eq(expenses.orgId, orgId || client.org_id)];
-    if (periodStart) expConds.push(sql`${expenses.expenseDate} >= ${periodStart}`);
-    if (periodEnd) expConds.push(sql`${expenses.expenseDate} <= ${periodEnd}`);
-    const expRows = await db
-      .select({ totalAmount: expenses.totalAmount, amount: expenses.amount })
-      .from(expenses)
-      .where(and(...expConds));
-    operatingExpenses = Math.round(
-      expRows.reduce((s, e) => s + (parseFloat(String(e.totalAmount || e.amount || "0")) || 0), 0) * 100
-    ) / 100;
-  } catch {}
+  if (client.is_self) {
+    try {
+      const expConds = [eq(expenses.orgId, orgId || client.org_id)];
+      if (periodStart) expConds.push(sql`${expenses.expenseDate} >= ${periodStart}`);
+      if (periodEnd) expConds.push(sql`${expenses.expenseDate} <= ${periodEnd}`);
+      const expRows = await db
+        .select({ totalAmount: expenses.totalAmount, amount: expenses.amount })
+        .from(expenses)
+        .where(and(...expConds));
+      operatingExpenses = Math.round(
+        expRows.reduce((s, e) => s + (parseFloat(String(e.totalAmount || e.amount || "0")) || 0), 0) * 100
+      ) / 100;
+    } catch {}
+  }
 
   const todayIst = getTodayYmdIst();
-  const netPayable = Math.max(0, Math.round((grossCollections - feeAmount - gstOnFee - operatingExpenses) * 100) / 100);
+  const netPayable = Math.round((grossCollections - feeAmount - gstOnFee - operatingExpenses) * 100) / 100;
 
   return {
     client_account_id: client.id,

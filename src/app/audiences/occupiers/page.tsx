@@ -22,7 +22,7 @@ export default function CorporateOccupiersJourney() {
       {/* Post-Login Welcome & Subscription Status Banner */}
       <UserLandingBanner
         roleName="Corporate Occupier & Tenant Admin"
-        dashboardHref="/tenant"
+        dashboardHref="/portal"
         dashboardName="Tenant Workplace Portal"
       />
 

@@ -52,8 +52,22 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot create contracts" }, { status: 403 });
+    const ALLOWED_CONTRACT_CREATE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "leasing_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_CONTRACT_CREATE_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot create lease contracts" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
@@ -197,6 +211,16 @@ export async function POST(req: Request) {
 
           if (propRows.length > 0) {
             const p = propRows[0];
+            // Authorize target property BEFORE creating any child building/space records
+            if (
+              !auth.isSuperAdmin &&
+              !scope.canAccessPropertyRecord({ recordOrgId: p.org_id, propertyId: p.id })
+            ) {
+              return NextResponse.json(
+                { error: "Forbidden: Target property is outside your authorized scope." },
+                { status: 403 }
+              );
+            }
             propertyCode = p.property_code || "PR";
             defaultArea = String(p.total_leasable_area_sqft || 5000);
 
@@ -277,7 +301,7 @@ export async function POST(req: Request) {
 
     let finalOccupantId = body.occupant_id;
     if (!finalOccupantId && isHeadLeasePayable && masterLandlordName) {
-      const targetOrgForLl = body.org_id || orgId;
+      const targetOrgForLl = auth.isSuperAdmin && body.org_id ? String(body.org_id) : orgId;
       const hlOccCode = `LL-${crypto
         .createHash("sha1")
         .update(`${targetOrgForLl}|${masterLandlordName.toLowerCase()}`)
@@ -339,6 +363,19 @@ export async function POST(req: Request) {
     const resolvedPropertyId = spaceContext?.property_id || body.property_id || null;
     const resolvedPropertyOrgId = spaceContext?.property_org_id || orgId;
 
+    // Verify occupant belongs to the resolved property's org (prevent cross-tenant contract linking)
+    const [occScopeCheck] = await db
+      .select({ id: occupant.id, org_id: occupant.org_id })
+      .from(occupant)
+      .where(eq(occupant.id, finalOccupantId))
+      .limit(1);
+    if (!occScopeCheck || (!auth.isSuperAdmin && occScopeCheck.org_id !== resolvedPropertyOrgId && occScopeCheck.org_id !== orgId)) {
+      return NextResponse.json(
+        { error: "Forbidden: Selected occupant does not belong to target property organization." },
+        { status: 403 }
+      );
+    }
+
     if (
       !auth.isSuperAdmin &&
       !scope.canAccessPropertyRecord({
@@ -380,9 +417,21 @@ export async function POST(req: Request) {
       for (const conc of concList) {
         const cType = String(conc.concession_type || "rent_free").toLowerCase();
         const cVal = Number(conc.concession_value || 0);
-        if (cType === "percentage_discount" && cVal > pmRights.concessionLimit + 0.0001) {
+        if (
+          (cType === "percentage_discount" || cType === "discount_percentage" || cType === "discount_pct") &&
+          cVal > pmRights.concessionLimit + 0.0001
+        ) {
           return NextResponse.json(
             { error: `Concession (${cVal}%) exceeds your delegated maximum concession limit of ${pmRights.concessionLimit}%.` },
+            { status: 403 }
+          );
+        }
+        if (
+          ["rent_free", "fitout_period", "fitout", "fixed_deduction", "discount_amount"].includes(cType) &&
+          pmRights.concessionLimit < 100
+        ) {
+          return NextResponse.json(
+            { error: `Restricted: '${cType}' concession requires 100% concession authority or Owner approval (your limit is ${pmRights.concessionLimit}%).` },
             { status: 403 }
           );
         }
@@ -754,9 +803,21 @@ export async function POST(req: Request) {
     // Link Space(s) in contract_space
     const allLinkedSpaceIds = new Set<string>();
     if (payload.space_id) allLinkedSpaceIds.add(payload.space_id);
-    if (Array.isArray(body.space_ids)) {
-      for (const spId of body.space_ids) {
-        if (spId) allLinkedSpaceIds.add(spId);
+    if (Array.isArray(body.space_ids) && body.space_ids.length > 0) {
+      const requestedExtraIds = body.space_ids.map((s: any) => String(s || "").trim()).filter(Boolean);
+      if (requestedExtraIds.length > 0) {
+        const verifiedSpaces = await db
+          .select({ id: space.id, org_id: space.org_id })
+          .from(space)
+          .where(inArray(space.id, requestedExtraIds));
+        const allowedSpaceSet = new Set(
+          verifiedSpaces
+            .filter((vs) => auth.isSuperAdmin || vs.org_id === resolvedPropertyOrgId || vs.org_id === orgId)
+            .map((vs) => vs.id)
+        );
+        for (const spId of requestedExtraIds) {
+          if (allowedSpaceSet.has(spId)) allLinkedSpaceIds.add(spId);
+        }
       }
     }
 

@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { marketplaceListings } from "@/db/marketplace-schema";
-import { and, eq, ilike, or, gte, lte, desc, asc, sql } from "drizzle-orm";
+import { marketplaceListings, marketplaceOwners } from "@/db/marketplace-schema";
+import { and, eq, ilike, or, gte, lte, desc, asc, sql, inArray } from "drizzle-orm";
 import { getMasterListings, cleanImageUrl, sanitizeText } from "@/lib/marketplace-master";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import {
+  getActiveLaunchCities,
+  isLaunchCityActive,
+  getActiveCityMatchTerms,
+} from "@/lib/marketplace-cities-server";
 
 export async function GET(request: NextRequest) {
   try {
@@ -21,7 +27,77 @@ export async function GET(request: NextRequest) {
     const offset = (page - 1) * limit;
 
     const statusParam = searchParams.get("status");
+    const scopeParam = searchParams.get("scope");
     const ownerId = searchParams.get("ownerId") || searchParams.get("marketplaceOwnerId");
+
+    // Host dashboard mode: return ONLY listings owned by the signed-in host (or all for Super Admin)
+    if (scopeParam === "mine") {
+      if (!isAuthenticated(request)) {
+        return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+      }
+      const auth = getAuthContext(request);
+      if (auth.isSuperAdmin) {
+        const rows = await db
+          .select()
+          .from(marketplaceListings)
+          .orderBy(desc(marketplaceListings.createdAt))
+          .limit(limit)
+          .offset(offset);
+        return NextResponse.json({
+          listings: rows,
+          pagination: { total: rows.length, page, limit, totalPages: 1 },
+        });
+      }
+
+      const ownerConds = [];
+      if (auth.userId && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(auth.userId)) {
+        ownerConds.push(eq(marketplaceOwners.userId, auth.userId));
+      }
+      if (auth.userEmail) {
+        ownerConds.push(eq(marketplaceOwners.email, auth.userEmail.trim().toLowerCase()));
+      }
+      const owners = ownerConds.length
+        ? await db.select({ id: marketplaceOwners.id }).from(marketplaceOwners).where(ownerConds.length === 1 ? ownerConds[0] : or(...ownerConds))
+        : [];
+      const myOwnerIds = owners.map((o) => o.id);
+      if (myOwnerIds.length === 0) {
+        return NextResponse.json({
+          listings: [],
+          pagination: { total: 0, page, limit, totalPages: 1 },
+        });
+      }
+      const myRows = await db
+        .select()
+        .from(marketplaceListings)
+        .where(inArray(marketplaceListings.marketplaceOwnerId, myOwnerIds))
+        .orderBy(desc(marketplaceListings.createdAt))
+        .limit(limit)
+        .offset(offset);
+      return NextResponse.json({
+        listings: myRows,
+        pagination: { total: myRows.length, page, limit, totalPages: 1 },
+      });
+    }
+
+    const isPublicCatalogQuery =
+      scopeParam !== "mine" &&
+      !ownerId &&
+      (!statusParam || statusParam.toLowerCase() === "active");
+
+    const activeLaunchCities = isPublicCatalogQuery ? await getActiveLaunchCities() : [];
+    const activeMatchTerms = isPublicCatalogQuery ? getActiveCityMatchTerms(activeLaunchCities) : [];
+
+    // Public search strictly locks out inactive / non-launched cities
+    if (isPublicCatalogQuery && city && city.toLowerCase() !== "all") {
+      if (!isLaunchCityActive(city, activeLaunchCities)) {
+        return NextResponse.json({
+          listings: [],
+          cityActive: false,
+          activeCities: activeLaunchCities,
+          pagination: { total: 0, page, limit, totalPages: 1 },
+        });
+      }
+    }
 
     let dbListings: any[] = [];
     let dbTotal = 0;
@@ -68,7 +144,7 @@ export async function GET(request: NextRequest) {
         } else if (c === "faridabad") {
           conditions.push(ilike(marketplaceListings.city, "%Faridabad%"));
         } else {
-          // Dynamic extensible match: automatically supports ANY new city, area or state without code changes
+          // Only reached for Admin/Host queries or Admin-activated launch cities
           conditions.push(
             or(
               ilike(marketplaceListings.city, `%${city.trim()}%`),
@@ -78,17 +154,10 @@ export async function GET(request: NextRequest) {
             )
           );
         }
-      } else {
-        // If all or unspecified, properties are strictly confined to the 4 live markets
+      } else if (isPublicCatalogQuery && activeMatchTerms.length > 0) {
+        // When public search omits city or queries "all", restrict DB rows strictly to active launch cities
         conditions.push(
-          or(
-            ilike(marketplaceListings.city, "%Delhi%"),
-            ilike(marketplaceListings.city, "%Gurgaon%"),
-            ilike(marketplaceListings.city, "%Gurugram%"),
-            ilike(marketplaceListings.city, "%Noida%"),
-            ilike(marketplaceListings.city, "%Faridabad%"),
-            ilike(marketplaceListings.city, "%Ghaziabad%")
-          )
+          or(...activeMatchTerms.map((term) => ilike(marketplaceListings.city, `%${term}%`)))
         );
       }
 
@@ -102,7 +171,7 @@ export async function GET(request: NextRequest) {
           conditions.push(eq(marketplaceListings.vertical, "virtual_office"));
         } else if (v === "managed" || v === "managed_office") {
           conditions.push(eq(marketplaceListings.vertical, "managed_office"));
-        } else if (v === "commercial" || v === "industry" || v === "warehouse") {
+        } else if (v === "commercial" || v === "industry") {
           conditions.push(eq(marketplaceListings.vertical, "commercial"));
         } else if (v === "coworking" || v === "cabins" || v === "office") {
           conditions.push(eq(marketplaceListings.vertical, "coworking"));
@@ -224,10 +293,12 @@ export async function GET(request: NextRequest) {
     const all = getMasterListings();
     let filtered = all;
 
-    // City Filter: Properties ONLY for the 4 live markets (Delhi NCR, Noida, Gurgaon, Faridabad)
+    // City Filter: Properties ONLY for currently active launch cities
     if (city && city.toLowerCase() !== "all") {
       const c = city.trim().toLowerCase();
-      if (c === "delhi ncr" || c === "ncr" || c === "delhi") {
+      if (!isLaunchCityActive(city, activeLaunchCities)) {
+        filtered = [];
+      } else if (c === "delhi ncr" || c === "ncr" || c === "delhi") {
         filtered = filtered.filter((p) => {
           const pc = (p.city || "").toLowerCase();
           return pc.includes("delhi") || pc.includes("gurgaon") || pc.includes("gurugram") || pc.includes("noida") || pc.includes("faridabad") || pc.includes("ghaziabad");
@@ -248,14 +319,13 @@ export async function GET(request: NextRequest) {
           return pc.includes("faridabad");
         });
       } else {
-        // Any other city is inactive / Coming Soon: return 0 properties until officially activated
-        filtered = [];
+        filtered = filtered.filter((p) => (p.city || "").toLowerCase().includes(c));
       }
     } else {
-      // If unspecified or 'all', strictly return only properties from the 4 live markets
+      // If unspecified or 'all', strictly return only properties from active launch cities
       filtered = filtered.filter((p) => {
         const pc = (p.city || "").toLowerCase();
-        return pc.includes("delhi") || pc.includes("gurgaon") || pc.includes("gurugram") || pc.includes("noida") || pc.includes("faridabad") || pc.includes("ghaziabad");
+        return activeMatchTerms.some((term) => pc.includes(term));
       });
     }
 
@@ -267,7 +337,7 @@ export async function GET(request: NextRequest) {
       else if (v === "meeting" || v === "meeting_room" || v === "training" || v === "event") targetV = "meeting_room";
       else if (v === "virtual" || v === "virtual_office") targetV = "virtual_office";
       else if (v === "managed" || v === "managed_office") targetV = "managed_office";
-      else if (v === "commercial" || v === "industry" || v === "warehouse") targetV = "commercial";
+      else if (v === "commercial" || v === "industry") targetV = "commercial";
       else if (v === "coworking" || v === "cabins" || v === "office") targetV = "coworking";
 
       filtered = filtered.filter((p) => p.vertical === targetV);
@@ -351,7 +421,11 @@ export async function GET(request: NextRequest) {
     }
 
     const total = combinedListings.length;
-    const paginated = combinedListings.slice(offset, offset + limit);
+    const paginated = combinedListings.slice(offset, offset + limit).map((item: any) => {
+      if (!isPublicCatalogQuery || !item?.pricingPlans || typeof item.pricingPlans !== "object") return item;
+      const { complianceDocs: _hiddenDocs, moderation: _hiddenMod, ...publicPlans } = item.pricingPlans;
+      return { ...item, pricingPlans: publicPlans };
+    });
 
     return NextResponse.json({
       listings: paginated,

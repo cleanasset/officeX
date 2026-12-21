@@ -8,6 +8,7 @@ import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-acce
 import { isRestrictedDelegatedRole } from "@/lib/rent-roll/permissions";
 import { ensureLegacyPropertyRecord } from "@/lib/rent-roll/ensure-org";
 import { getCleanPrefixFromName } from "@/lib/rent-roll/property-code";
+import { validateCsrfOrResponse } from "@/lib/csrf";
 
 export async function GET(req: Request) {
   try {
@@ -106,11 +107,25 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const body = await req.json();
+    const authCtx = getAuthContext(req);
+    if (
+      !authCtx.isSuperAdmin &&
+      (isRestrictedDelegatedRole(authCtx.role) ||
+        !["owner", "org_admin", "owner_principal", "client_principal", "asset_manager"].includes(authCtx.role))
+    ) {
+      return NextResponse.json(
+        { error: "Forbidden: Insufficient permissions to register portfolio assets." },
+        { status: 403 }
+      );
+    }
 
     // Check if Rent Roll property creation (has property_code or client_account_id or property_name)
     if (body.property_code || (body.property_name && body.client_account_id)) {
@@ -122,7 +137,7 @@ export async function POST(req: Request) {
         );
       }
       const orgId = auth.isSuperAdmin && body.org_id ? body.org_id : auth.orgId;
-      const clientAccountId = auth.clientAccountId || body.client_account_id;
+      const clientAccountId = auth.isSuperAdmin && body.client_account_id ? body.client_account_id : auth.clientAccountId;
       const propertyName = (body.property_name || body.name || "Commercial Tower").trim();
       const providedCode = body.property_code && body.property_code.trim() ? body.property_code.trim() : "";
       const areaVal = Number(body.total_leasable_area_sqft || body.totalArea) || 1000;
@@ -317,11 +332,12 @@ export async function POST(req: Request) {
       }
     }
 
-    // Link to user_properties if ownerUserId exists
-    if (ownerUserId) {
+    // Link to user_properties using verified caller userId (never trust client body.ownerUserId)
+    const trustedOwnerUserId = authCtx.isSuperAdmin && ownerUserId ? ownerUserId : authCtx.userId;
+    if (trustedOwnerUserId) {
       try {
         await db.insert(userProperties).values({
-          userId: ownerUserId,
+          userId: trustedOwnerUserId,
           propertyId: createdProperty.id
         }).onConflictDoNothing();
       } catch (e) {

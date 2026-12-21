@@ -129,15 +129,44 @@ export function numberToIndianWords(num: number): string {
   return result;
 }
 
+function escHtml(val: unknown): string {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeLogoSrc(raw?: string): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+    return escHtml(trimmed);
+  }
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return escHtml(trimmed);
+  }
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol === "https:" || u.protocol === "http:") {
+      return escHtml(u.toString());
+    }
+  } catch {}
+  return "";
+}
+
 export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
-  const contractCode = data.contractCode || `COMM-LEASE-${Date.now().toString().slice(-6)}`;
-  const executionDate = data.executionDate || new Date().toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
-  const executionCity = data.executionCity || "Ahmedabad";
-  const executionState = data.executionState || "Gujarat";
+  const contractCode = escHtml(data.contractCode || `COMM-LEASE-${Date.now().toString().slice(-6)}`);
+  const executionDate = escHtml(
+    data.executionDate || new Date().toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    })
+  );
+  const executionCity = escHtml(data.executionCity || "Ahmedabad");
+  const executionState = escHtml(data.executionState || "Gujarat");
 
   const formatCurrency = (val: number) =>
     "₹" + Number(val || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
@@ -166,23 +195,30 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
     (lockInMonths > 0 && parseLocalYmd(lockInStartRef)
       ? addDaysYmd(addMonthsYmd(lockInStartRef, lockInMonths), -1)
       : "");
+  const rawStartDate = data.startDate || "Handover Date";
+  const rawEndDate = data.endDate || "Expiration Date";
+  const safeStartDate = escHtml(rawStartDate);
+  const safeEndDate = escHtml(rawEndDate);
+  const safeRcdDate = escHtml(rcdDate);
+  const safeFitoutEndDate = escHtml(fitoutEndDate);
+  const safeLockInEndRef = escHtml(lockInEndRef);
   const lockInClauseText =
     lockInMonths <= 0
       ? `<strong>No Lock-in Period</strong> (Standard exit notice period applies).`
       : lockInAnchor === "rcd"
-        ? `<strong>${lockInDisplay}</strong> commencing strictly from the Rent Commencement Date (<strong>${rcdDate}</strong>)${lockInEndRef ? ` up to <strong>${lockInEndRef}</strong>` : ""}. Neither Party can terminate during this period except for material uncured default.`
-        : `<strong>${lockInDisplay}</strong> commencing from the Lease Commencement / Physical Handover Date (<strong>${data.startDate}</strong>)${lockInEndRef ? ` up to <strong>${lockInEndRef}</strong>` : ""}. Neither Party can terminate during this period except for material uncured default.`;
+        ? `<strong>${lockInDisplay}</strong> commencing strictly from the Rent Commencement Date (<strong>${safeRcdDate}</strong>)${lockInEndRef ? ` up to <strong>${safeLockInEndRef}</strong>` : ""}. Neither Party can terminate during this period except for material uncured default.`
+        : `<strong>${lockInDisplay}</strong> commencing from the Lease Commencement / Physical Handover Date (<strong>${safeStartDate}</strong>)${lockInEndRef ? ` up to <strong>${safeLockInEndRef}</strong>` : ""}. Neither Party can terminate during this period except for material uncured default.`;
 
   const noticePeriodDays = data.noticePeriodDays !== undefined ? Math.max(0, Number(data.noticePeriodDays) || 0) : 0;
   const noticeMonths = noticePeriodDays > 0 ? Math.max(1, Math.round(noticePeriodDays / 30)) : 0;
-  const penalInterestPct = data.penalInterestPct || 18;
+  const penalInterestPct = Number.isFinite(Number(data.penalInterestPct)) ? Number(data.penalInterestPct) || 18 : 18;
   const rawPaymentDue = (data.paymentDueDate || "5th day of each English calendar month").trim();
-  const paymentDueDate = rawPaymentDue.replace(/^due\s+(on\s+)?/i, "").trim() || rawPaymentDue;
-  const stampDutySharing = data.stampDutySharing || "Shared equally (50:50) between Lessor and Lessee";
+  const paymentDueDate = escHtml(rawPaymentDue.replace(/^due\s+(on\s+)?/i, "").trim() || rawPaymentDue);
+  const stampDutySharing = escHtml(data.stampDutySharing || "Shared equally (50:50) between Lessor and Lessee");
 
   const escalationPct = data.escalationPct !== undefined ? Math.max(0, Number(data.escalationPct) || 0) : 0;
   const rawEscFreq = (data.escalationFrequency || "Annual").trim();
-  const escalationFreqDisplay =
+  const escalationFreqDisplay = escHtml(
     rawEscFreq.toLowerCase() === "annual"
       ? "every year"
       : rawEscFreq.toLowerCase() === "quarterly"
@@ -191,7 +227,8 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
           ? "every 2 years"
           : rawEscFreq.toLowerCase() === "triennial"
             ? "every 3 years"
-            : rawEscFreq.toLowerCase();
+            : rawEscFreq.toLowerCase()
+  );
 
   // Build exact escalation projection rows aligned with Lease Financial Engine
   const baseRent = Math.round(Number(data.monthlyRent) || 0);
@@ -262,8 +299,27 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
     }
   }
 
-  const lessorName = (data.billingEntity || data.landlordName || "Commercial Property Asset SPV").trim();
-  const tenantName = (data.tenantName || "Corporate Occupant").trim();
+  const lessorName = escHtml((data.billingEntity || data.landlordName || "Commercial Property Asset SPV").trim());
+  const tenantName = escHtml((data.tenantName || "Corporate Occupant").trim());
+  const safeBillingEntity = escHtml((data.billingEntity || data.landlordName || "Commercial Property Asset SPV").trim());
+  const safeLandlordLogo = sanitizeLogoSrc(data.landlordLogo);
+  const safeLandlordAddress = escHtml(data.landlordAddress || data.propertyName || "Commercial Premises");
+  const safeLandlordPan = escHtml(data.landlordPan ? data.landlordPan.toUpperCase() : "");
+  const safeLandlordGstin = escHtml(data.landlordGstin ? data.landlordGstin.toUpperCase() : "");
+  const safeLessorBoardRes = escHtml(data.lessorBoardResolution || "");
+  const safeTenantTradeName = escHtml(data.tenantTradeName || "");
+  const safeTenantCin = escHtml(data.tenantCin ? data.tenantCin.toUpperCase() : "");
+  const safeTenantPan = escHtml(data.tenantPan ? data.tenantPan.toUpperCase() : "");
+  const safeTenantGstin = escHtml(data.tenantGstin ? data.tenantGstin.toUpperCase() : "");
+  const safeTenantAddress = escHtml(data.tenantAddress || "Corporate Registered Address");
+  const safeSignatoryName = escHtml(data.signatoryName || "");
+  const safeSignatoryDesignation = escHtml(data.signatoryDesignation || "");
+  const safeLesseeBoardRes = escHtml(data.lesseeBoardResolution || "");
+  const safePropertyName = escHtml(data.propertyName || "Commercial Premises");
+  const safeBuildingName = escHtml(data.buildingName || "");
+  const safeFloorName = escHtml(data.floorName || "");
+  const safeSpaceName = escHtml(data.spaceName || "");
+  const safeSpecialConditions = escHtml(data.specialConditions || "");
   const customClauses = data.customClauses || [];
 
   return `<!DOCTYPE html>
@@ -617,15 +673,15 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
   </div>
 
   <!-- ──── OPTIONAL OWNER BRAND / SPV LETTERHEAD ──── -->
-  ${data.landlordLogo ? `
+  ${safeLandlordLogo ? `
   <div class="letterhead-container">
     <div>
-      <img src="${data.landlordLogo}" alt="${lessorName}" class="letterhead-logo" />
+      <img src="${safeLandlordLogo}" alt="${lessorName}" class="letterhead-logo" />
     </div>
     <div class="letterhead-text">
       <div class="letterhead-title">${lessorName}</div>
-      <div class="letterhead-subtitle">${data.landlordAddress || data.propertyName}</div>
-      ${data.landlordPan ? `<div class="letterhead-subtitle">PAN: <strong>${data.landlordPan.toUpperCase()}</strong> ${data.landlordGstin ? `| GSTIN: <strong>${data.landlordGstin.toUpperCase()}</strong>` : ""}</div>` : ""}
+      <div class="letterhead-subtitle">${safeLandlordAddress}</div>
+      ${safeLandlordPan ? `<div class="letterhead-subtitle">PAN: <strong>${safeLandlordPan}</strong> ${safeLandlordGstin ? `| GSTIN: <strong>${safeLandlordGstin}</strong>` : ""}</div>` : ""}
     </div>
   </div>
   ` : ""}
@@ -633,7 +689,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
   <!-- ──── DOCUMENT TITLE & DATE ──── -->
   <div class="deed-title">COMMERCIAL LEASE DEED</div>
   <div class="deed-subtitle">
-    (Effective from ${data.startDate || "Commencement Date"} to ${data.endDate || "Expiration Date"})
+    (Effective from ${data.startDate ? safeStartDate : "Commencement Date"} to ${data.endDate ? safeEndDate : "Expiration Date"})
   </div>
 
   <!-- ──── PREAMBLE & PARTIES ──── -->
@@ -645,11 +701,11 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
 
   <div class="party-block">
     <strong>${lessorName.toUpperCase()}</strong>,
-    ${data.landlordPan ? `having Permanent Account Number (PAN): <strong>${data.landlordPan.toUpperCase()}</strong>` : ""},
-    ${data.landlordGstin ? `and GSTIN: <strong>${data.landlordGstin.toUpperCase()}</strong>,` : ""}
-    having its registered office / corporate principal place of business at <strong>${data.landlordAddress || data.propertyName || "Commercial Premises"}</strong>,
-    acting through its Authorized Signatory, <strong>${data.billingEntity || lessorName}</strong>
-    ${data.lessorBoardResolution ? `(duly authorized vide Board Resolution dated <strong>${data.lessorBoardResolution}</strong>)` : "(duly authorized to enter into, execute, and deliver this Deed)"}
+    ${safeLandlordPan ? `having Permanent Account Number (PAN): <strong>${safeLandlordPan}</strong>` : ""},
+    ${safeLandlordGstin ? `and GSTIN: <strong>${safeLandlordGstin}</strong>,` : ""}
+    having its registered office / corporate principal place of business at <strong>${safeLandlordAddress}</strong>,
+    acting through its Authorized Signatory, <strong>${safeBillingEntity}</strong>
+    ${safeLessorBoardRes ? `(duly authorized vide Board Resolution dated <strong>${safeLessorBoardRes}</strong>)` : "(duly authorized to enter into, execute, and deliver this Deed)"}
     (hereinafter called the <strong>"LESSOR"</strong>, which expression shall unless repugnant to the context or meaning thereof include its legal heirs, successors-in-interest, executors, administrators, and permitted assigns) of the <strong>FIRST PART</strong>;
   </div>
 
@@ -657,14 +713,14 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
 
   <div class="party-block">
     <strong>${tenantName.toUpperCase()}</strong>
-    ${data.tenantTradeName && data.tenantTradeName !== data.tenantName ? ` (Operating Under Trade/Brand Name: <strong>"${data.tenantTradeName}"</strong>)` : ""},
-    ${data.tenantCin ? `having Corporate Identification Number (CIN): <strong>${data.tenantCin.toUpperCase()}</strong>,` : ""}
-    ${data.tenantPan ? `Permanent Account Number (PAN): <strong>${data.tenantPan.toUpperCase()}</strong>,` : ""}
-    ${data.tenantGstin ? `and GSTIN: <strong>${data.tenantGstin.toUpperCase()}</strong>,` : ""}
-    having its registered office at <strong>${data.tenantAddress || "Corporate Registered Address"}</strong>,
-    acting through its Director / Authorized Signatory, <strong>${data.signatoryName || "Authorized Signatory"}</strong>
-    ${data.signatoryDesignation ? `(${data.signatoryDesignation})` : ""}
-    ${data.lesseeBoardResolution ? `(duly authorized vide Board Resolution dated <strong>${data.lesseeBoardResolution}</strong>)` : "(duly authorized by its governing body to enter into and execute this Deed)"}
+    ${data.tenantTradeName && data.tenantTradeName !== data.tenantName ? ` (Operating Under Trade/Brand Name: <strong>"${safeTenantTradeName}"</strong>)` : ""},
+    ${safeTenantCin ? `having Corporate Identification Number (CIN): <strong>${safeTenantCin}</strong>,` : ""}
+    ${safeTenantPan ? `Permanent Account Number (PAN): <strong>${safeTenantPan}</strong>,` : ""}
+    ${safeTenantGstin ? `and GSTIN: <strong>${safeTenantGstin}</strong>,` : ""}
+    having its registered office at <strong>${safeTenantAddress}</strong>,
+    acting through its Director / Authorized Signatory, <strong>${safeSignatoryName || "Authorized Signatory"}</strong>
+    ${safeSignatoryDesignation ? `(${safeSignatoryDesignation})` : ""}
+    ${safeLesseeBoardRes ? `(duly authorized vide Board Resolution dated <strong>${safeLesseeBoardRes}</strong>)` : "(duly authorized by its governing body to enter into and execute this Deed)"}
     (hereinafter called the <strong>"LESSEE"</strong>, which expression shall unless repugnant to the context or meaning thereof include its successors-in-interest, legal representatives, nominees, and permitted assigns) of the <strong>SECOND PART</strong>.
   </div>
 
@@ -675,10 +731,10 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
   <!-- ──── RECITALS ──── -->
   <div class="section-title">RECITALS &amp; TITLE CONTEXT</div>
   <p class="preamble-text">
-    <strong>WHEREAS</strong> the Lessor is the absolute, lawful owner and in peaceful possession of the commercial building/complex known as <strong>"${data.propertyName}"</strong> situated at <strong>${data.landlordAddress || data.propertyName}</strong>, having full legal right, marketable title, and unencumbered power to demise the same;
+    <strong>WHEREAS</strong> the Lessor is the absolute, lawful owner and in peaceful possession of the commercial building/complex known as <strong>"${safePropertyName}"</strong> situated at <strong>${safeLandlordAddress}</strong>, having full legal right, marketable title, and unencumbered power to demise the same;
   </p>
   <p class="preamble-text">
-    <strong>AND WHEREAS</strong> the Lessee, after conducting its own due diligence and satisfying itself regarding the specifications, approvals, and suitability of the premises, has approached the Lessor to take on commercial lease the designated space bearing <strong>"${data.spaceName || "Demised Unit"}"</strong> ${data.floorName ? `on the ${data.floorName}` : ""}${data.buildingName ? ` of ${data.buildingName}` : ""}, admeasuring <strong>${Number(data.chargeableAreaSqft || 0).toLocaleString("en-IN")} Sq.Ft.</strong> chargeable area (hereinafter referred to as the <strong>"Demised Premises"</strong>), for conducting its bona-fide commercial / IT / ITES corporate operations;
+    <strong>AND WHEREAS</strong> the Lessee, after conducting its own due diligence and satisfying itself regarding the specifications, approvals, and suitability of the premises, has approached the Lessor to take on commercial lease the designated space bearing <strong>"${safeSpaceName || "Demised Unit"}"</strong> ${safeFloorName ? `on the ${safeFloorName}` : ""}${safeBuildingName ? ` of ${safeBuildingName}` : ""}, admeasuring <strong>${Number(data.chargeableAreaSqft || 0).toLocaleString("en-IN")} Sq.Ft.</strong> chargeable area (hereinafter referred to as the <strong>"Demised Premises"</strong>), for conducting its bona-fide commercial / IT / ITES corporate operations;
   </p>
   <p class="preamble-text">
     <strong>AND WHEREAS</strong> the Lessor has agreed to demise the Demised Premises to the Lessee on the terms, covenants, and stipulations mutually agreed and set forth herein below.
@@ -699,9 +755,9 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         <td class="col-sr">1</td>
         <td class="col-key">Demised Premises</td>
         <td class="col-val">
-          <strong>${data.spaceName || "Demised Commercial Suite"}</strong>,
-          ${data.floorName ? `${data.floorName}, ` : ""}${data.buildingName ? `${data.buildingName}, ` : ""}
-          <strong>${data.propertyName}</strong>, situated at ${data.landlordAddress || data.propertyName}.
+          <strong>${safeSpaceName || "Demised Commercial Suite"}</strong>,
+          ${safeFloorName ? `${safeFloorName}, ` : ""}${safeBuildingName ? `${safeBuildingName}, ` : ""}
+          <strong>${safePropertyName}</strong>, situated at ${safeLandlordAddress}.
           <br>Chargeable Area: <strong>${Number(data.chargeableAreaSqft || 0).toLocaleString("en-IN")} Sq.Ft.</strong>
           ${data.carpetAreaSqft ? ` | Carpet Area: <strong>${Number(data.carpetAreaSqft).toLocaleString("en-IN")} Sq.Ft.</strong>` : ""}
         </td>
@@ -715,7 +771,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         <td class="col-sr">3</td>
         <td class="col-key">Lease Term &amp; Dates</td>
         <td class="col-val">
-          <strong>${tenureLabel}</strong>, commencing from <strong>${data.startDate || "Handover Date"}</strong> up to <strong>${data.endDate || "Expiration Date"}</strong>${fitoutDays > 0 && rcdDate && rcdDate !== data.startDate ? ` (Rent Commencement Date: <strong>${rcdDate}</strong>)` : ""}.
+          <strong>${tenureLabel}</strong>, commencing from <strong>${safeStartDate}</strong> up to <strong>${safeEndDate}</strong>${fitoutDays > 0 && rcdDate && rcdDate !== data.startDate ? ` (Rent Commencement Date: <strong>${safeRcdDate}</strong>)` : ""}.
         </td>
       </tr>
       <tr>
@@ -778,7 +834,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
         <td class="col-sr">11</td>
         <td class="col-key">Rent-Free Fitout Period</td>
         <td class="col-val">
-          <strong>${fitoutDays} Days</strong> from the date of physical site handover${fitoutDays > 0 && fitoutEndDate ? ` (${data.startDate} → ${fitoutEndDate}); Rent Commencement Date: <strong>${rcdDate}</strong>; CAM ${camDuringFitout ? "payable" : "waived"} during fit-out.` : "."}
+          <strong>${fitoutDays} Days</strong> from the date of physical site handover${fitoutDays > 0 && fitoutEndDate ? ` (${safeStartDate} → ${safeFitoutEndDate}); Rent Commencement Date: <strong>${safeRcdDate}</strong>; CAM ${camDuringFitout ? "payable" : "waived"} during fit-out.` : "."}
         </td>
       </tr>
       <tr>
@@ -814,7 +870,7 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
     <tbody>
       ${escalationRows.map((r) => `
         <tr>
-          <td><strong>${r.period}</strong></td>
+          <td><strong>${escHtml(r.period)}</strong></td>
           <td style="text-align:right; font-family:monospace;">₹${r.ratePsf}</td>
           <td style="text-align:right; font-family:monospace; font-weight:bold;">${formatCurrency(r.rent)}</td>
           <td style="text-align:right; font-family:monospace; color:#92400e;">+${formatCurrency(r.gst)}</td>
@@ -831,13 +887,13 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
   <ol class="clauses-list">
     <li class="clause-item">
       <strong>DEMISED PREMISES, HANDOVER &amp; FIT-OUT:</strong><br>
-      The Lessor demises to the Lessee, and the Lessee takes on lease from the Lessor, the Demised Premises bearing <strong>${data.spaceName || "Demised Unit"}</strong> situated on <strong>${data.floorName || "Demised Floor"}</strong> of <strong>${data.propertyName}</strong>, having a chargeable area of <strong>${Number(data.chargeableAreaSqft || 0).toLocaleString("en-IN")} Sq.Ft.</strong>
+      The Lessor demises to the Lessee, and the Lessee takes on lease from the Lessor, the Demised Premises bearing <strong>${safeSpaceName || "Demised Unit"}</strong> situated on <strong>${safeFloorName || "Demised Floor"}</strong> of <strong>${safePropertyName}</strong>, having a chargeable area of <strong>${Number(data.chargeableAreaSqft || 0).toLocaleString("en-IN")} Sq.Ft.</strong>
       ${fitoutDays > 0 ? `The Lessor hereby grants a rent-free fit-out period of <strong>${fitoutDays} Days</strong> commencing from the date of handover to enable the Lessee to install its interior partitions, IT cabling, and workspace fitments.` : ""}
     </li>
 
     <li class="clause-item">
       <strong>LEASE TERM &amp; ENFORCEABLE LOCK-IN PERIOD:</strong><br>
-      The total tenure of this Lease shall be for a period of <strong>${tenureLabel}</strong> commencing from <strong>${data.startDate || "Handover Date"}</strong> and expiring on <strong>${data.endDate || "Expiration Date"}</strong>${fitoutDays > 0 && rcdDate && rcdDate !== data.startDate ? `, with Rent Commencement Date effective from <strong>${rcdDate}</strong>` : ""}.
+      The total tenure of this Lease shall be for a period of <strong>${tenureLabel}</strong> commencing from <strong>${safeStartDate}</strong> and expiring on <strong>${safeEndDate}</strong>${fitoutDays > 0 && rcdDate && rcdDate !== data.startDate ? `, with Rent Commencement Date effective from <strong>${safeRcdDate}</strong>` : ""}.
       Both Parties expressly agree to the following Lock-in Stipulation: ${lockInClauseText} ${lockInMonths > 0 ? "If the Lessee vacates or terminates the lease prior to the expiration of the lock-in period, the Lessee shall remain unconditionally liable to pay the Lessor the monthly rent and CAM for the entire remaining unexpired duration of the lock-in period." : ""}
     </li>
 
@@ -912,14 +968,14 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
   <ol class="clauses-list" start="15">
     ${customClauses.map((c, idx) => `
       <li class="clause-item">
-        <strong>${(c.clauseTitle || `SPECIAL COVENANT ${idx + 1}`).toUpperCase()}:</strong><br>
-        ${c.clauseText}
+        <strong>${escHtml((c.clauseTitle || `SPECIAL COVENANT ${idx + 1}`).toUpperCase())}:</strong><br>
+        ${escHtml(c.clauseText)}
       </li>
     `).join("")}
-    ${data.specialConditions ? `
+    ${safeSpecialConditions ? `
       <li class="clause-item">
         <strong>SPECIAL COMMERCIAL CONDITIONS:</strong><br>
-        ${data.specialConditions}
+        ${safeSpecialConditions}
       </li>
     ` : ""}
   </ol>
@@ -949,8 +1005,8 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
           <div class="sig-party-title">SIGNED &amp; DELIVERED by the LESSEE:</div>
           <div class="sig-line">
             <strong>${tenantName.toUpperCase()}</strong><br>
-            Name: <strong>${data.signatoryName || "_________________________________"}</strong><br>
-            Designation: ${data.signatoryDesignation || "Director / Authorized Signatory"}<br>
+            Name: <strong>${safeSignatoryName || "_________________________________"}</strong><br>
+            Designation: ${safeSignatoryDesignation || "Director / Authorized Signatory"}<br>
             Date: ${executionDate}
           </div>
           <div class="seal-box">

@@ -76,6 +76,8 @@ export default function LandlordBankingPage() {
       }
     } catch (e) {
       console.warn("Failed to persist banking to server:", e);
+      alert("Network error: Failed to save banking coordinates. Please try again.");
+      return;
     }
 
     setIsEditing(false);

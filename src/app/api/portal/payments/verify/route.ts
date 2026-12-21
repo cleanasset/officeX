@@ -11,7 +11,7 @@ import { getAuthContext } from "@/lib/rent-roll/auth-context";
 import { authorizePortalMutation } from "@/lib/rent-roll/portal-occupant";
 import { timingSafeEqualStr } from "@/lib/password-utils";
 import { validateCsrf } from "@/lib/csrf";
-import { eq, and, asc, inArray, isNull } from "drizzle-orm";
+import { eq, and, asc, inArray, isNull, sql } from "drizzle-orm";
 
 function getTodayYmdIst(): string {
   return new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
@@ -113,6 +113,12 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    if (String(rzpPayment.currency || "").toUpperCase() !== "INR") {
+      return NextResponse.json(
+        { error: `Invalid payment currency '${rzpPayment.currency}'. Only INR payments are accepted.` },
+        { status: 400 }
+      );
+    }
 
     const verifiedAmountInr = Math.round(Number(rzpPayment.amount || 0)) / 100;
     if (!Number.isFinite(verifiedAmountInr) || verifiedAmountInr <= 0) {
@@ -139,15 +145,37 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Fetch invoices to allocate to (sorted by due_date ascending for oldest-first rule)
+    // 1. Fetch invoices to allocate to (exclude draft/cancelled/written_off; sorted by due_date ascending)
     const targetInvoices = await db
       .select()
       .from(invoice)
-      .where(inArray(invoice.id, invoice_ids))
+      .where(
+        and(
+          inArray(invoice.id, invoice_ids),
+          sql`${invoice.status} NOT IN ('draft', 'cancelled', 'written_off')`
+        )
+      )
       .orderBy(asc(invoice.due_date));
 
     if (!targetInvoices.length) {
-      return NextResponse.json({ error: "Target invoices not found" }, { status: 404 });
+      return NextResponse.json({ error: "No payable target invoices found" }, { status: 404 });
+    }
+
+    // Bind Razorpay order notes to target occupant/invoice when present (prevents cross-invoice replay)
+    const rzpNotes = (rzpPayment as any)?.notes;
+    if (rzpNotes && typeof rzpNotes === "object") {
+      if (rzpNotes.invoice_id && !invoice_ids.includes(String(rzpNotes.invoice_id))) {
+        return NextResponse.json(
+          { error: "Razorpay order does not match the specified invoice." },
+          { status: 400 }
+        );
+      }
+      if (rzpNotes.occupant_id && occupant_id && String(rzpNotes.occupant_id) !== String(occupant_id)) {
+        return NextResponse.json(
+          { error: "Razorpay order does not match the specified occupant." },
+          { status: 400 }
+        );
+      }
     }
 
     // Financial Safety Guard: Prevent double-settlement if invoice is already ₹0

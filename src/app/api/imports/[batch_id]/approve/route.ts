@@ -17,7 +17,20 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_IMPORT_APPROVE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "approver",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_IMPORT_APPROVE_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const { batch_id } = await params;
@@ -29,6 +42,13 @@ export async function POST(
 
     if (!batch) {
       return NextResponse.json({ error: "Batch not found" }, { status: 404 });
+    }
+
+    if (["committed", "approved", "cancelled", "rejected"].includes(batch.import_status || "")) {
+      return NextResponse.json(
+        { error: `Import batch cannot be approved from status '${batch.import_status}'.` },
+        { status: 409 }
+      );
     }
 
     const [updated] = await db

@@ -131,24 +131,33 @@ export default function HeadLeasesPage() {
   };
 
   const handleMarkPaid = async (payableId: string) => {
+    const refInput = typeof window !== "undefined"
+      ? window.prompt("Enter the actual bank UTR / RTGS payment reference for this head lease settlement:")
+      : null;
+    if (!refInput || !refInput.trim()) return;
+    if (typeof window !== "undefined" && !window.confirm(`Confirm marking this head lease payable as PAID with reference "${refInput.trim()}"?`)) {
+      return;
+    }
     try {
       const res = await fetch("/api/head-leases", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           payable_id: payableId,
-          payment_reference: `RTGS-PAY-${Math.floor(100000 + Math.random() * 900000)}`,
-          paid_date: new Date().toISOString().split("T")[0],
+          payment_reference: refInput.trim(),
+          paid_date: new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         }),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
         setPaidIds((prev) => [...prev, payableId]);
-        setNotification("Payable obligation settled and verified. Financial ledger updated.");
+        setNotification(`Payable obligation settled (Ref: ${refInput.trim()}).`);
         fetchHeadLeases();
+      } else {
+        alert(json.error || "Failed to settle payable obligation.");
       }
     } catch (e) {
-      console.error(e);
+      alert("Network error while settling payable obligation.");
     }
   };
 

@@ -60,6 +60,13 @@ export async function POST(
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
     }
 
+    if (existing.approval_status !== "submitted") {
+      return NextResponse.json(
+        { error: `Only contracts with approval_status 'submitted' can be rejected (current: '${existing.approval_status}').` },
+        { status: 400 }
+      );
+    }
+
     // Reset approval status to rejected and contract status to draft
     const [updated] = await db
       .update(contract)

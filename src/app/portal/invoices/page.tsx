@@ -116,7 +116,7 @@ function TenantInvoicesContent() {
   const [utrNumber, setUtrNumber] = useState("");
   const [remittingBank, setRemittingBank] = useState("");
   const [transferMethod, setTransferMethod] = useState("NEFT");
-  const [transferDate, setTransferDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [transferDate, setTransferDate] = useState(() => new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0]);
   const [transferNotes, setTransferNotes] = useState("");
   const [submittingTransfer, setSubmittingTransfer] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);

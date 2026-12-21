@@ -130,10 +130,49 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const body = await req.json();
-    const { contract_id, doc_type, file_name, file_url, expiry_date } = body;
+    const { contract_id, doc_type, file_name, file_url, file_data_base64, mime_type, expiry_date } = body;
 
     if (!contract_id || !file_name) {
       return NextResponse.json({ error: "Missing required document fields" }, { status: 400 });
+    }
+    const cleanFileName = String(file_name).replace(/[^a-zA-Z0-9._ -]/g, "_").trim().slice(0, 140) || "document.pdf";
+    const allowedMime = new Set(["application/pdf", "image/png", "image/jpeg", "image/jpg"]);
+    const resolvedMime = allowedMime.has(String(mime_type || "").toLowerCase())
+      ? String(mime_type).toLowerCase()
+      : cleanFileName.toLowerCase().endsWith(".png")
+        ? "image/png"
+        : cleanFileName.toLowerCase().match(/\.jpe?g$/)
+          ? "image/jpeg"
+          : "application/pdf";
+
+    // Block arbitrary external URLs / javascript: / data: URIs on storage_path
+    let safeStoragePath = `/documents/${contract_id}/${encodeURIComponent(cleanFileName)}`;
+    if (file_url && typeof file_url === "string") {
+      const trimmedUrl = file_url.trim();
+      const isSafeLocal = trimmedUrl.startsWith("/") && !trimmedUrl.startsWith("//");
+      if (isSafeLocal) {
+        safeStoragePath = trimmedUrl;
+      } else {
+        try {
+          const parsedUrl = new URL(trimmedUrl);
+          if (parsedUrl.protocol === "https:" && parsedUrl.hostname.endsWith(".supabase.co")) {
+            safeStoragePath = parsedUrl.toString();
+          } else {
+            return NextResponse.json({ error: "External document URLs are not permitted. Upload the actual file instead." }, { status: 400 });
+          }
+        } catch {
+          return NextResponse.json({ error: "Invalid document URL." }, { status: 400 });
+        }
+      }
+    }
+
+    let decodedBytes: Buffer | null = null;
+    if (typeof file_data_base64 === "string" && file_data_base64.trim()) {
+      const rawB64 = file_data_base64.includes(",") ? file_data_base64.split(",").pop()! : file_data_base64;
+      decodedBytes = Buffer.from(rawB64.trim(), "base64");
+      if (decodedBytes.length === 0 || decodedBytes.length > 5 * 1024 * 1024) {
+        return NextResponse.json({ error: "Uploaded file must be non-empty and at most 5 MB." }, { status: 400 });
+      }
     }
 
     const authz = await authorizePortalMutation(req, auth, {
@@ -162,14 +201,28 @@ export async function POST(req: NextRequest) {
         client_account_id: docClientId,
         contract_id: contract_id,
         doc_type: doc_type || "other",
-        file_name: file_name,
-        storage_path: file_url || `/uploads/${file_name}`,
+        file_name: cleanFileName,
+        storage_path: safeStoragePath,
+        mime_type: resolvedMime,
+        file_size_bytes: decodedBytes ? decodedBytes.length : undefined,
         status: "under_review",
         visibility: "occupant_visible",
         is_current: true,
         expiry_date: expiry_date || null,
       })
       .returning();
+
+    if (decodedBytes && newDoc?.id) {
+      const { writeOrgKv } = await import("@/lib/org-kv-store");
+      await writeOrgKv("doc_blob", newDoc.id, {
+        orgId: docOrgId,
+        fileName: cleanFileName,
+        mimeType: resolvedMime,
+        sizeBytes: decodedBytes.length,
+        base64: decodedBytes.toString("base64"),
+        uploadedAt: new Date().toISOString(),
+      });
+    }
 
     return NextResponse.json({
       success: true,

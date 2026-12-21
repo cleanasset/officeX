@@ -159,7 +159,15 @@ export function resolveAmendedContractTerms(params: {
   const curEscFreq =
     typeof escFreqRaw === "string" && escFreqRaw
       ? escFreqRaw
-      : (curCycle === 3 ? "Quarterly" : curCycle === 24 ? "Biannual" : curCycle === 36 ? "Triennial" : "Annual");
+      : curCycle === 3
+        ? "Quarterly"
+        : curCycle === 6
+          ? "Biannual"
+          : curCycle === 24
+            ? "Biennial"
+            : curCycle === 36
+              ? "Triennial"
+              : "Annual";
   const curEscPct =
     rawMeta.escalation_pct !== undefined && rawMeta.escalation_pct !== null
       ? Number(rawMeta.escalation_pct) || 0
@@ -490,7 +498,8 @@ export async function applyContractAmendmentWithRecalculation(params: {
     lock_in_period_days: next.lock_in_months > 0 ? next.lock_in_months * 30 : 0,
     notice_period_days: next.notice_period_days,
     contract_status: next.contract_status as typeof contract.$inferInsert.contract_status,
-    approval_status: "approved",
+    // Preserve existing approval_status so amending a draft/submitted contract cannot bypass Maker-Checker
+    approval_status: existing.approval_status,
     source_row_id: JSON.stringify(updatedMeta),
     version: next.version,
     updated_at: now,
@@ -631,7 +640,7 @@ export async function applyContractAmendmentWithRecalculation(params: {
     let nextDateStr = addMonthsYmd(escAnchorBase, cycleMonths);
     let currentRate = initialRate;
 
-    while (nextDateStr && nextDateStr <= next.end_date && stepNo <= 20) {
+    while (nextDateStr && nextDateStr <= next.end_date && stepNo <= 60) {
       currentRate = roundInr(currentRate * (1 + next.escalation_pct / 100));
       await db.insert(rentStep).values({
         org_id: existing.org_id,

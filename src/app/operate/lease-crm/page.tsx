@@ -95,9 +95,13 @@ export default function LeaseCrmPage() {
       }
       const propRes = await fetch("/api/properties", { headers: getClientAuthHeaders() });
       const propJson = await propRes.json();
-      if (propJson.properties) {
-        setProperties(propJson.properties);
-      }
+      const rawProps = Array.isArray(propJson) ? propJson : propJson.properties || propJson.data || [];
+      setProperties(
+        rawProps.map((p: any) => ({
+          ...p,
+          property_name: p.property_name || p.name || "Unnamed Property",
+        }))
+      );
     } catch (e) {
       console.error("Failed to load deals:", e);
     } finally {
@@ -158,6 +162,7 @@ export default function LeaseCrmPage() {
       setConvertingId(dealId);
       const res = await fetch(`/api/deals/${dealId}/convert-to-contract`, {
         method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
       });
       const json = await res.json();
       if (json.success) {

@@ -192,7 +192,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_SEAT_WRITE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "approver",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_SEAT_WRITE_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const body = await req.json();
@@ -242,10 +256,22 @@ export async function POST(req: Request) {
       const totalAmount = seatAmount + overageAmount;
 
       if (action === "approve") {
-        const allowedCheckerRoles = ["finance", "asset_manager", "owner", "super_admin"];
-        if (!allowedCheckerRoles.includes(auth.role)) {
+        const allowedCheckerRoles = [
+          "finance",
+          "finance_manager",
+          "finance_checker",
+          "finance_controller",
+          "asset_manager",
+          "approver",
+          "owner",
+          "owner_principal",
+          "client_principal",
+          "org_admin",
+          "super_admin",
+        ];
+        if (!auth.isSuperAdmin && !allowedCheckerRoles.includes(auth.role)) {
           return NextResponse.json(
-            { error: "Access denied: Only Finance users or Asset Managers can approve seat counts." },
+            { error: "Access denied: Only Finance users, Asset Managers, or Owners can approve seat counts." },
             { status: 403 }
           );
         }

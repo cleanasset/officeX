@@ -6,7 +6,9 @@ import type { WorkOrderItem } from "@/lib/rfq-store";
 export default function VendorWorkOrdersTracker() {
   const [workOrders, setWorkOrders] = useState<WorkOrderItem[]>([]);
   const [selectedWoId, setSelectedWoId] = useState<string>("");
+  const [workLogs, setWorkLogs] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [submittingLog, setSubmittingLog] = useState(false);
   const [attendance, setAttendance] = useState<Record<string, "Present" | "Absent">>({
     "Rahul S. (Lead)": "Present",
     "Amit K.": "Present",
@@ -51,10 +53,48 @@ export default function VendorWorkOrdersTracker() {
 
   const activeWo = workOrders.find((w) => w.id === selectedWoId) || workOrders[0];
 
-  const handleSubmitLog = () => {
-    showToast(`Daily site log & PPM checklist submitted for ${activeWo?.id || "Work Order"}! Verified in Audit Trail.`);
-    setIssueSeverity("");
-    setIssueDesc("");
+  useEffect(() => {
+    if (!activeWo?.id) return;
+    fetch(`/api/vendor/work-logs?workOrderId=${encodeURIComponent(activeWo.id)}`)
+      .then((r) => (r.ok ? r.json() : { logs: [] }))
+      .then((data) => setWorkLogs(Array.isArray(data.logs) ? data.logs : []))
+      .catch(() => setWorkLogs([]));
+  }, [activeWo?.id]);
+
+  const handleSubmitLog = async () => {
+    if (!activeWo?.id) return;
+    setSubmittingLog(true);
+    try {
+      const attValues = Object.values(attendance);
+      const presentCount = attValues.filter((s) => s === "Present").length;
+      const checklistItems = Object.entries(ppmChecklist).map(([label, checked]) => ({ label, checked }));
+      const notes = [issueSeverity, issueDesc.trim()].filter(Boolean).join(" — ");
+
+      const res = await fetch("/api/vendor/work-logs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workOrderId: activeWo.id,
+          attendancePresent: presentCount,
+          attendanceTotal: attValues.length,
+          checklistItems,
+          notes,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setWorkLogs((prev) => [data.log, ...prev]);
+        showToast(`Daily site log saved to PostgreSQL for ${activeWo.id}!`);
+        setIssueSeverity("");
+        setIssueDesc("");
+      } else {
+        showToast(data.error || "Failed to save work log.");
+      }
+    } catch {
+      showToast("Network error submitting site log.");
+    } finally {
+      setSubmittingLog(false);
+    }
   };
 
   const handleExportReport = () => {
@@ -348,10 +388,27 @@ export default function VendorWorkOrdersTracker() {
 
               <button
                 onClick={handleSubmitLog}
-                className="w-full py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-md cursor-pointer"
+                disabled={submittingLog}
+                className="w-full py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-md cursor-pointer disabled:opacity-60"
               >
-                Submit Daily Log to Escrow Audit
+                {submittingLog ? "Saving Site Log..." : "Submit Daily Log to Escrow Audit"}
               </button>
+
+              {workLogs.length > 0 && (
+                <div className="mt-4 pt-3 border-t border-gray-200 space-y-2">
+                  <p className="text-[10px] font-bold text-gray-400 uppercase">Recent Logged Entries ({workLogs.length})</p>
+                  {workLogs.slice(0, 3).map((lg: any) => (
+                    <div key={lg.id} className="p-2.5 rounded-xl bg-white border border-gray-200 text-[11px] flex items-center justify-between">
+                      <div>
+                        <span className="font-bold text-gray-800">{lg.logDate}</span> · {lg.attendancePresent}/{lg.attendanceTotal} Present
+                      </div>
+                      <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${lg.clientVerified ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                        {lg.clientVerified ? "Client Verified" : "Logged"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

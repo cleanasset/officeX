@@ -15,6 +15,21 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    const ALLOWED_DEAL_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "leasing_manager",
+      "finance_manager",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_DEAL_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const stage = searchParams.get("stage");
 
@@ -64,6 +79,19 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    const ALLOWED_DEAL_WRITE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "leasing_manager",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_DEAL_WRITE_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const body = await req.json();
 
     const payload = {
@@ -79,6 +107,19 @@ export async function POST(req: Request) {
     const reqVal = validateRequiredFields("deal", payload);
     if (!reqVal.isValid) {
       return NextResponse.json({ error: "Validation failed", details: reqVal.errors }, { status: 422 });
+    }
+
+    if (body.space_id) {
+      const [spCheck] = await db.select({ id: space.id, org_id: space.org_id }).from(space).where(eq(space.id, body.space_id)).limit(1);
+      if (!spCheck || (!auth.isSuperAdmin && spCheck.org_id !== payload.org_id)) {
+        return NextResponse.json({ error: "Forbidden: Space does not belong to your organization" }, { status: 403 });
+      }
+    }
+    if (body.occupant_id) {
+      const [occCheck] = await db.select({ id: occupant.id, org_id: occupant.org_id }).from(occupant).where(eq(occupant.id, body.occupant_id)).limit(1);
+      if (!occCheck || (!auth.isSuperAdmin && occCheck.org_id !== payload.org_id)) {
+        return NextResponse.json({ error: "Forbidden: Occupant does not belong to your organization" }, { status: 403 });
+      }
     }
 
     const [inserted] = await db

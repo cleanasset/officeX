@@ -51,7 +51,20 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_ERP_READ_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_ERP_READ_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const orgId = auth.orgId || (auth.isSuperAdmin ? (req.nextUrl.searchParams.get("orgId") || "platform") : "");

@@ -98,19 +98,18 @@ export interface InvoiceGenerationResult {
  * Calculates current Indian Financial Year string (e.g. "2026-27")
  */
 export function getFiscalYear(dateObj = new Date()): string {
-  const m = dateObj.getMonth(); // 0-11
-  const y = dateObj.getFullYear();
-  if (m >= 3) {
-    // April (3) onwards is current year to next year
+  // Use IST (Asia/Kolkata) so invoices around midnight IST on Apr 1 never land in the prior FY
+  const istYmd = new Date(dateObj.getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
+  const y = parseInt(istYmd.slice(0, 4), 10);
+  const m = parseInt(istYmd.slice(5, 7), 10); // 1-12
+  if (m >= 4) {
     return `${y}-${String(y + 1).slice(-2)}`;
-  } else {
-    // Jan-Mar is previous year to current year
-    return `${y - 1}-${String(y).slice(-2)}`;
   }
+  return `${y - 1}-${String(y).slice(-2)}`;
 }
 
 /**
- * Generate a unique sequential invoice number
+ * Generate a unique sequential invoice number scoped per organization
  */
 export async function generateInvoiceNumber(orgId?: string): Promise<string> {
   const now = new Date();
@@ -118,26 +117,33 @@ export async function generateInvoiceNumber(orgId?: string): Promise<string> {
   const prefix = `INV-${fy}`;
 
   try {
+    const conds = [sql`${invoice.invoice_number} LIKE ${prefix + "-%"}`];
+    if (orgId) conds.push(eq(invoice.org_id, orgId));
     const existing = await db
       .select({ invoice_number: invoice.invoice_number })
       .from(invoice)
-      .where(sql`${invoice.invoice_number} LIKE ${prefix + "-%"}`)
+      .where(and(...conds))
       .orderBy(desc(invoice.created_at))
-      .limit(1);
+      .limit(100);
 
-    if (existing && existing.length > 0 && existing[0].invoice_number) {
-      const parts = existing[0].invoice_number.split("-");
-      const lastSeq = parseInt(parts[parts.length - 1], 10);
-      if (!isNaN(lastSeq)) {
-        return `${prefix}-${String(lastSeq + 1).padStart(4, "0")}`;
+    let maxSeq = 0;
+    const seqRe = new RegExp(`^INV-${fy}-(\\d{1,8})$`);
+    for (const row of existing) {
+      const m = seqRe.exec(row.invoice_number || "");
+      if (m) {
+        const val = parseInt(m[1], 10);
+        if (Number.isFinite(val) && val > maxSeq) maxSeq = val;
       }
     }
+    if (maxSeq > 0) {
+      return `${prefix}-${String(maxSeq + 1).padStart(4, "0")}`;
+    }
   } catch (e) {
-    // Fall back to timestamp randomizer if query fails
+    // Fall back to unique suffix if query fails
   }
 
-  const randomSeq = Math.floor(1000 + Math.random() * 9000);
-  return `${prefix}-${randomSeq}`;
+  const uniqueSuffix = `${Date.now().toString().slice(-5)}${Math.floor(10 + Math.random() * 90)}`;
+  return `${prefix}-${uniqueSuffix}`;
 }
 
 /**
@@ -165,9 +171,11 @@ export async function generateInvoicesBatch(
     errors: [],
   };
 
-  // 1. Fetch eligible active approved contracts
+  // 1. Fetch eligible active approved receivable contracts (never invoice head-lease payables)
   const contractConditions = [
     sql`${contract.deleted_at} IS NULL`,
+    sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+    sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
     sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
     eq(contract.approval_status, "approved"),
     // Must be effective during this period
@@ -338,6 +346,23 @@ export async function generateInvoicesBatch(
         }
       }
 
+      // Never invent a hardcoded 10 seats — require explicit seat count on seat-based contracts
+      const metaSeats = Number((contractMeta as any).seats_count || (contractMeta as any).number_of_seats || 0);
+      if (c.billing_model === "seats") {
+        const hasSeatQty = chargeInputs.some(
+          (ch) => (ch.calc_basis || "").toLowerCase() === "per_seat" && Number(ch.quantity_basis || 0) > 0
+        );
+        if (!hasSeatQty && metaSeats <= 0) {
+          result.errors.push({
+            contract_id: c.id,
+            contract_code: c.contract_code,
+            error: "Seat-based contract is missing seat count (quantity_basis). Refusing to bill with guessed seat count.",
+          });
+          result.invoices_skipped++;
+          continue;
+        }
+      }
+
       // Calculate Billing using Formulas F-01 to F-25 with persisted per-component TDS policy
       const calcResult = calculateBilling({
         billing_month: billingMonth,
@@ -345,7 +370,7 @@ export async function generateInvoicesBatch(
         period_end: periodEnd,
         billing_model: (c.billing_model as any) || "area",
         leased_area_sqft: sp?.chargeable_area_sqft ? parseFloat(sp.chargeable_area_sqft) : undefined,
-        number_of_seats: c.billing_model === "seats" ? 10 : undefined, // default flex seats if applicable
+        number_of_seats: metaSeats > 0 ? metaSeats : undefined,
         cam_payable_during_fitout: contractMeta.cam_payable_during_fitout,
         charges: chargeInputs,
         rent_steps: stepInputs,
@@ -428,61 +453,62 @@ export async function generateInvoicesBatch(
       // Initial Status: draft (awaiting finance approval) or issued if autoApprove
       const initialStatus = options.autoApprove ? "issued" : "draft";
 
-      // Insert Invoice Record
-      const [newInvoice] = await db
-        .insert(invoice)
-        .values({
-          org_id: c.org_id,
-          client_account_id: c.client_account_id,
-          contract_id: c.id,
-          occupant_id: c.occupant_id,
-          property_id: item.property?.id || null,
-          invoice_number: invoiceNumber,
-          fy_year: fyYear,
-          invoice_date: todayYmdIst,
-          due_date: dueDateStr,
-          period_start: periodStart,
-          period_end: periodEnd,
-          base_rent: netRentBilled.toFixed(2),
-          cam_charges: netCamBilled.toFixed(2),
-          utility_charges: netUtilBilled.toFixed(2),
-          other_charges: netOtherBilled.toFixed(2),
-          subtotal: calcResult.subtotal.toFixed(2),
-          gst_rate: calcResult.gst_rate_effective.toFixed(2),
-          gst_amount: calcResult.gst_amount.toFixed(2),
-          gross_total: calcResult.gross_total.toFixed(2),
-          tds_deducted: calcResult.tds_deducted.toFixed(2),
-          net_payable: calcResult.net_receivable.toFixed(2),
-          amount_paid: "0.00",
-          balance_due: calcResult.net_receivable.toFixed(2),
-          status: initialStatus,
-          sent_at: options.autoApprove ? new Date() : null,
-        })
-        .returning();
+      // Insert Invoice + Line Items atomically inside a DB transaction
+      const [newInvoice] = await db.transaction(async (tx) => {
+        const insertedInv = await tx
+          .insert(invoice)
+          .values({
+            org_id: c.org_id,
+            client_account_id: c.client_account_id,
+            contract_id: c.id,
+            occupant_id: c.occupant_id,
+            property_id: item.property?.id || null,
+            invoice_number: invoiceNumber,
+            fy_year: fyYear,
+            invoice_date: todayYmdIst,
+            due_date: dueDateStr,
+            period_start: periodStart,
+            period_end: periodEnd,
+            base_rent: netRentBilled.toFixed(2),
+            cam_charges: netCamBilled.toFixed(2),
+            utility_charges: netUtilBilled.toFixed(2),
+            other_charges: netOtherBilled.toFixed(2),
+            subtotal: calcResult.subtotal.toFixed(2),
+            gst_rate: calcResult.gst_rate_effective.toFixed(2),
+            gst_amount: calcResult.gst_amount.toFixed(2),
+            gross_total: calcResult.gross_total.toFixed(2),
+            tds_deducted: calcResult.tds_deducted.toFixed(2),
+            net_payable: calcResult.net_receivable.toFixed(2),
+            amount_paid: "0.00",
+            balance_due: calcResult.net_receivable.toFixed(2),
+            status: initialStatus,
+            sent_at: options.autoApprove ? new Date() : null,
+          })
+          .returning();
 
-      // Insert Line Items into Canonical invoice_line Table (§4.10, §0.2)
-      if (calcResult.breakdown.length > 0) {
-        const lineItemInserts = calcResult.breakdown.map((item) => ({
-          org_id: c.org_id,
-          client_account_id: c.client_account_id,
-          invoice_id: newInvoice.id,
-          contract_charge_id: item.contract_charge_id || null,
-          charge_type_id: item.charge_type_id || null,
-          description: item.description,
-          quantity: item.quantity.toFixed(2),
-          rate: item.rate.toFixed(2),
-          amount_inr: item.amount_inr.toFixed(2),
-          tax_rate_percent: item.tax_rate_percent.toFixed(2),
-          tax_amount_inr: item.tax_amount_inr.toFixed(2),
-          escalation_amount_inr: item.escalation_amount_inr.toFixed(2),
-          concession_amount_inr: item.concession_amount_inr.toFixed(2),
-          version: 1,
-          created_by: options.userId || null,
-          updated_by: options.userId || null,
-        }));
-
-        await db.insert(invoice_line).values(lineItemInserts);
-      }
+        if (calcResult.breakdown.length > 0 && insertedInv[0]) {
+          const lineItemInserts = calcResult.breakdown.map((bItem) => ({
+            org_id: c.org_id,
+            client_account_id: c.client_account_id,
+            invoice_id: insertedInv[0].id,
+            contract_charge_id: bItem.contract_charge_id || null,
+            charge_type_id: bItem.charge_type_id || null,
+            description: bItem.description,
+            quantity: bItem.quantity.toFixed(2),
+            rate: bItem.rate.toFixed(2),
+            amount_inr: bItem.amount_inr.toFixed(2),
+            tax_rate_percent: bItem.tax_rate_percent.toFixed(2),
+            tax_amount_inr: bItem.tax_amount_inr.toFixed(2),
+            escalation_amount_inr: bItem.escalation_amount_inr.toFixed(2),
+            concession_amount_inr: bItem.concession_amount_inr.toFixed(2),
+            version: 1,
+            created_by: options.userId || null,
+            updated_by: options.userId || null,
+          }));
+          await tx.insert(invoice_line).values(lineItemInserts);
+        }
+        return insertedInv;
+      });
 
       result.invoices_created++;
       result.total_amount += calcResult.gross_total;

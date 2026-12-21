@@ -81,7 +81,7 @@ export async function calculateCentrePnL(
         and(
           eq(contract.org_id, orgId),
           sql`${contract.deleted_at} IS NULL`,
-          sql`${contract.contract_status} IN ('active', 'future', 'notice_served', 'holding_over')`
+          sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`
         )
       );
 
@@ -122,7 +122,8 @@ export async function calculateCentrePnL(
         const basis = (ch.calc_basis || "").toLowerCase();
         const qty = parseFloat(ch.quantity_basis || "1") || 1;
         if (basis === "per_seat" || c.billing_model === "seats") {
-          if (basis === "per_seat" || (ch.invoice_group || "rent") === "rent") {
+          const isRentCharge = (ch.invoice_group || "rent").toLowerCase() === "rent" || (ch.component || "").toLowerCase() === "base_rent";
+          if (isRentCharge && basis === "per_seat") {
             contractSeats += qty;
           }
           rent += rate * qty;
@@ -137,7 +138,6 @@ export async function calculateCentrePnL(
       seatRevenue += rent;
     }
 
-    occupiedSeats = totalSeats > 0 ? Math.min(occupiedSeats, totalSeats) : occupiedSeats;
     const vacantSeats = Math.max(0, totalSeats - occupiedSeats);
     const occupancyPct = totalSeats > 0 ? Math.round((occupiedSeats / totalSeats) * 1000) / 10 : 0;
 

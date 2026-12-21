@@ -455,6 +455,7 @@ export default function AgeingCollectionsPage() {
                     onClick={() => {
                       setActiveFollowupRow(r);
                       setPtpAmount(String(r.total_outstanding || 0));
+                      setFollowupNotes("");
                       setFollowupModalOpen(true);
                     }}
                     className="px-2.5 py-1.5 bg-teal-50 hover:bg-teal-100 text-[#0F8B7D] border border-teal-200 rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-2xs"
@@ -464,6 +465,10 @@ export default function AgeingCollectionsPage() {
                   <button
                     onClick={() => {
                       setActiveDunningRow(r);
+                      setDunningEmail(r.email || "");
+                      setDunningPhone(r.phone || "");
+                      setDunningInvoiceNumber(r.invoice_number || (r.invoices?.[0]?.invoice_number) || "");
+                      setDunningNotes("");
                       setDunningModalOpen(true);
                     }}
                     className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-sm"
@@ -546,7 +551,8 @@ export default function AgeingCollectionsPage() {
                         <button
                           onClick={() => {
                             setActiveFollowupRow(r);
-                            setPtpAmount(r.total_outstanding.toString());
+                            setPtpAmount(String(r.total_outstanding || 0));
+                            setFollowupNotes("");
                             setFollowupModalOpen(true);
                           }}
                           className="px-2 py-1 bg-teal-50 hover:bg-teal-100 text-[#0F8B7D] border border-teal-200 rounded-lg text-[10px] font-bold transition flex items-center gap-1 shadow-2xs"

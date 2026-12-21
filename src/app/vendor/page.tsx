@@ -38,12 +38,30 @@ export default function VendorPortalDashboard() {
     setTimeout(() => setToast(null), 4000);
   };
 
+  const [reviewSummary, setReviewSummary] = useState({
+    totalReviews: 0,
+    overallAvg: 0,
+    qualityPct: 0,
+    timelinessPct: 0,
+    slaPct: 0,
+    responsivenessPct: 0,
+    professionalismPct: 0,
+  });
+  const [payoutSummary, setPayoutSummary] = useState({
+    totalGrossInr: 0,
+    platformFeeInr: 0,
+    netPayoutInr: 0,
+    escrowHeldInr: 0,
+    releasedInr: 0,
+  });
+  const [vendorApp, setVendorApp] = useState<any | null>(null);
+
   const performance = [
-    { label: "Quality", pct: 90, color: "bg-[#0F8B7D]" },
-    { label: "Timeliness", pct: 85, color: "bg-blue-600" },
-    { label: "SLA Compliance", pct: 92, color: "bg-[#0F8B7D]" },
-    { label: "Responsiveness", pct: 80, color: "bg-blue-600" },
-    { label: "Professionalism", pct: 88, color: "bg-[#0F8B7D]" }
+    { label: "Quality", pct: reviewSummary.qualityPct, color: "bg-[#0F8B7D]" },
+    { label: "Timeliness", pct: reviewSummary.timelinessPct, color: "bg-blue-600" },
+    { label: "SLA Compliance", pct: reviewSummary.slaPct, color: "bg-[#0F8B7D]" },
+    { label: "Responsiveness", pct: reviewSummary.responsivenessPct, color: "bg-blue-600" },
+    { label: "Professionalism", pct: reviewSummary.professionalismPct, color: "bg-[#0F8B7D]" }
   ];
 
   const [matchedRfqs, setMatchedRfqs] = useState<any[]>([]);
@@ -51,8 +69,8 @@ export default function VendorPortalDashboard() {
   const [workOrders, setWorkOrders] = useState<any[]>([]);
 
   useEffect(() => {
-    fetch("/api/rfqs")
-      .then((r) => r.json())
+    fetch("/api/rfqs?scope=vendor")
+      .then((r) => (r.ok ? r.json() : { rfqs: [] }))
       .then((d) => {
         if (d.success && Array.isArray(d.rfqs)) {
           setMatchedRfqs(
@@ -68,6 +86,30 @@ export default function VendorPortalDashboard() {
             }))
           );
         }
+      })
+      .catch(() => {});
+
+    fetch("/api/payouts")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.success) {
+          setPayouts(Array.isArray(d.invoices) ? d.invoices : []);
+          if (d.summary) setPayoutSummary(d.summary);
+        }
+      })
+      .catch(() => {});
+
+    fetch("/api/vendor/reviews?scope=vendor")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.success && d.summary) setReviewSummary(d.summary);
+      })
+      .catch(() => {});
+
+    fetch("/api/vendor/register")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.application) setVendorApp(d.application);
       })
       .catch(() => {});
 
@@ -114,15 +156,17 @@ export default function VendorPortalDashboard() {
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-gray-900">Verified Gold Vendor</span>
+              <span className="text-sm font-bold text-gray-900">
+                {vendorApp?.companyName || "OfficeX FM Vendor Portal"}
+              </span>
               <CheckCircle size={14} className="text-[#0F8B7D]" />
             </div>
             <div className="flex flex-wrap items-center gap-3 text-[10px] text-gray-500 mt-0.5">
-              <span>● Status: Active</span>
+              <span>● KYC: {(vendorApp?.kycStatus || "pending_review").toUpperCase()}</span>
               <span className="flex items-center gap-1">
-                <Star size={10} className="text-amber-500 fill-amber-500" /> Rating: 4.4 (23 reviews)
+                <Star size={10} className="text-amber-500 fill-amber-500" />
+                Rating: {reviewSummary.totalReviews > 0 ? `${reviewSummary.overallAvg.toFixed(1)} (${reviewSummary.totalReviews} reviews)` : "No reviews yet"}
               </span>
-              <span>Profile: 100% Complete</span>
             </div>
           </div>
         </div>
@@ -173,25 +217,27 @@ export default function VendorPortalDashboard() {
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 my-5">
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
-            <span className="text-[10px] text-slate-500 font-bold uppercase block">Withdrawable Balance</span>
-            <span className="text-2xl font-black text-[#0D7B6C] mt-1 block">₹2,45,000</span>
-            <span className="text-[10px] text-slate-500 mt-0.5 block">Net of 8.5% OfficeX fee</span>
+            <span className="text-[10px] text-slate-500 font-bold uppercase block">Released Payouts (Net 90%)</span>
+            <span className="text-2xl font-black text-[#0D7B6C] mt-1 block">₹{Math.round(payoutSummary.releasedInr).toLocaleString("en-IN")}</span>
+            <span className="text-[10px] text-slate-500 mt-0.5 block">Net of 10% OfficeX escrow fee</span>
           </div>
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
-            <span className="text-[10px] text-slate-500 font-bold uppercase block">Gross Billed (Active WOs)</span>
-            <span className="text-2xl font-black text-slate-900 mt-1 block">₹2,67,750</span>
-            <span className="text-[10px] text-slate-500 mt-0.5 block">4 Verified work orders</span>
+            <span className="text-[10px] text-slate-500 font-bold uppercase block">Gross Invoiced ({payouts.length} Invoices)</span>
+            <span className="text-2xl font-black text-slate-900 mt-1 block">₹{Math.round(payoutSummary.totalGrossInr).toLocaleString("en-IN")}</span>
+            <span className="text-[10px] text-slate-500 mt-0.5 block">Escrow Held: ₹{Math.round(payoutSummary.escrowHeldInr).toLocaleString("en-IN")}</span>
           </div>
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
             <span className="text-[10px] text-slate-500 font-bold uppercase block">OfficeX Platform Fee</span>
-            <span className="text-2xl font-black text-[#0D7B6C] mt-1 block">₹22,750</span>
-            <span className="text-[10px] text-slate-500 mt-0.5 block">8.5% Standard Commission</span>
+            <span className="text-2xl font-black text-[#0D7B6C] mt-1 block">₹{Math.round(payoutSummary.platformFeeInr).toLocaleString("en-IN")}</span>
+            <span className="text-[10px] text-slate-500 mt-0.5 block">10% Standard Commission</span>
           </div>
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col justify-between">
             <div>
-              <span className="text-[10px] text-slate-500 font-bold uppercase block">Scheduled Auto-Transfer</span>
-              <span className="text-sm font-black text-slate-900 mt-1 block">Friday, 12:00 PM</span>
-              <span className="text-[10px] text-emerald-700 font-semibold block">HDFC Bank · A/c *8829</span>
+              <span className="text-[10px] text-slate-500 font-bold uppercase block">Escrow Settlement Bank</span>
+              <span className="text-sm font-black text-slate-900 mt-1 block">Razorpay Route</span>
+              <span className="text-[10px] text-emerald-700 font-semibold block">
+                {vendorApp?.bankAccountLast4 ? `${vendorApp.bankIfsc || "Bank"} · A/c *${vendorApp.bankAccountLast4}` : "Add bank in Vendor KYC"}
+              </span>
             </div>
             <button
               onClick={() => {
@@ -228,8 +274,8 @@ export default function VendorPortalDashboard() {
           <div className="bg-white rounded-2xl border border-gray-200 p-5">
             <p className="text-[10px] font-bold text-gray-400 uppercase">Quality Score</p>
             <div className="flex items-center gap-2">
-              <span className="text-2xl font-black text-gray-900">88</span>
-              <span className="text-xs text-gray-500 font-semibold">Top 15% Vendor</span>
+              <span className="text-2xl font-black text-gray-900">{reviewSummary.totalReviews > 0 ? Math.round((reviewSummary.overallAvg / 5) * 100) : "—"}</span>
+              <span className="text-xs text-gray-500 font-semibold">{reviewSummary.totalReviews > 0 ? `${reviewSummary.totalReviews} Reviews` : "Unrated"}</span>
             </div>
           </div>
         </div>

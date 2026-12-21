@@ -62,8 +62,10 @@ export async function GET(req: Request) {
     const propertyId = searchParams.get("property_id");
     const contractId = searchParams.get("contract_id");
     const search = searchParams.get("search");
-    const page = parseInt(searchParams.get("page") || "1", 10);
-    const limit = parseInt(searchParams.get("limit") || "50", 10);
+    const rawPage = parseInt(searchParams.get("page") || "1", 10);
+    const rawLimit = parseInt(searchParams.get("limit") || "50", 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, rawLimit) : 50;
     const offset = (page - 1) * limit;
 
     const allOrgs = searchParams.get("all_orgs") === "1";
@@ -112,7 +114,7 @@ export async function GET(req: Request) {
           pagination: { page, limit, count: 0, total: 0 },
         });
       }
-      conditions.push(sql`${invoice.occupant_id} = ANY(${tenantIds})`);
+      conditions.push(inArray(invoice.occupant_id, tenantIds));
     }
 
     // Client Account scoping (for own portfolio, never block owner-org records of delegated properties)
@@ -125,15 +127,35 @@ export async function GET(req: Request) {
       }
     }
 
-    if (statusFilter && statusFilter !== "all") {
+    const VALID_INVOICE_STATUSES = new Set([
+      "draft",
+      "issued",
+      "partially_paid",
+      "paid",
+      "overdue",
+      "cancelled",
+      "disputed",
+      "written_off",
+    ]);
+    if (statusFilter === "unpaid") {
+      conditions.push(
+        and(
+          inArray(invoice.status, ["issued", "partially_paid", "overdue", "disputed"] as any),
+          sql`CAST(${invoice.balance_due} AS numeric) > 0`
+        )!
+      );
+    } else if (statusFilter && statusFilter !== "all") {
+      if (!VALID_INVOICE_STATUSES.has(statusFilter)) {
+        return NextResponse.json({ error: `Invalid invoice status filter '${statusFilter}'.` }, { status: 400 });
+      }
       conditions.push(eq(invoice.status, statusFilter as any));
-    } else {
+    } else if (!statusFilter) {
       conditions.push(sql`${invoice.status} != 'cancelled'`);
     }
 
-    // Exclude invoices tied to deleted properties or terminated contracts
+    // Exclude invoices tied to deleted properties/contracts, but NEVER hide unpaid or historical invoices of terminated contracts from AR
     conditions.push(sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`);
-    conditions.push(sql`(${contract.id} IS NULL OR (${contract.deleted_at} IS NULL AND ${contract.contract_status} != 'terminated'))`);
+    conditions.push(sql`(${contract.id} IS NULL OR ${contract.deleted_at} IS NULL)`);
 
     if (monthFilter) {
       conditions.push(

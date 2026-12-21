@@ -362,6 +362,14 @@ export async function PUT(req: Request) {
       }
     }
 
+    // Strict state guard: prevent double-deduction on replayed approve/reject calls
+    if (tx.status !== "pending_approval") {
+      return NextResponse.json(
+        { error: `Transaction has already been processed (current status: '${tx.status}').` },
+        { status: 400 }
+      );
+    }
+
     const newStatus = action === "approve" ? "approved" : "rejected";
 
     const [updated] = await db
@@ -371,11 +379,15 @@ export async function PUT(req: Request) {
         approvedBy: auth.userId,
         notes: notes ? `${tx.notes || ""}\n[${action.toUpperCase()}] ${notes}` : tx.notes,
       })
-      .where(eq(depositTransactions.id, transaction_id))
+      .where(and(eq(depositTransactions.id, transaction_id), eq(depositTransactions.status, "pending_approval")))
       .returning();
 
-    // If approved refund, deduct from contract deposit balance
-    if (action === "approve" && tx.transactionType === "refund") {
+    if (!updated) {
+      return NextResponse.json({ error: "Transaction was already processed concurrently." }, { status: 409 });
+    }
+
+    // If approved refund or forfeiture, deduct from contract deposit balance
+    if (action === "approve" && ["refund", "forfeiture", "adjustment_against_dues"].includes(String(tx.transactionType || "").toLowerCase())) {
       const [c] = await db.select().from(contract).where(eq(contract.id, tx.contractId)).limit(1);
       if (c) {
         const currentHeld = Number(c.deposit_amount_inr) || 0;

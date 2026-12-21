@@ -389,7 +389,7 @@ export default function RentRollRegisterPage() {
       try {
         const res = await fetch(`/api/contracts/${cid}/approve`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
           body: JSON.stringify({ comment: "Bulk Approved via Rent Roll Register" }),
         });
         if (res.ok) successCount++;
@@ -406,24 +406,44 @@ export default function RentRollRegisterPage() {
     fetchRegisterData();
   };
 
-  // Bulk Action 2: Escalate All Selected
+  // Bulk Action 2: Escalate All Selected (honest message — backend batch trigger not supported yet)
   const handleBulkEscalate = async () => {
     if (!selectedIds.size) return;
     setAlertMessage({
-      type: "success",
-      text: `Escalation schedule batch trigger applied to ${selectedIds.size} contracts. Next step rent scheduled.`,
+      type: "error",
+      text: `Batch escalation is not yet available from this screen. Please open the Escalations Calendar (/operate/escalations) to apply due rent steps individually.`,
     });
-    setSelectedIds(new Set());
   };
 
-  // Bulk Action 3: Send Reminder to Occupants
+  // Bulk Action 3: Send Reminder to Occupants via real reminder API
   const handleBulkSendReminder = async () => {
     if (!selectedIds.size) return;
+    const selectedRows = rows.filter((r) => selectedIds.has(r.id));
+    let sent = 0;
+    let failed = 0;
+    for (const row of selectedRows) {
+      try {
+        const res = await fetch("/api/rent-roll/reminders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+          body: JSON.stringify({
+            target_name: row.occupant_name,
+            property_name: row.property_name,
+            invoice_number: row.contract_code,
+            amount_inr: Number(row.monthly_base_rent || 0),
+          }),
+        });
+        if (res.ok) sent++;
+        else failed++;
+      } catch {
+        failed++;
+      }
+    }
     setAlertMessage({
-      type: "success",
-      text: `Occupant payment & renewal notices sent to ${selectedIds.size} active tenants.`,
+      type: failed === 0 ? "success" : "error",
+      text: `Sent ${sent} reminder(s)${failed > 0 ? `; ${failed} failed.` : "."}`,
     });
-    setSelectedIds(new Set());
+    if (sent > 0) setSelectedIds(new Set());
   };
 
   // Row Action: Duplicate for Renewal
@@ -1148,12 +1168,31 @@ export default function RentRollRegisterPage() {
                                   <span>Export CSV</span>
                                 </button>
                                 <button
-                                  onClick={() => {
-                                    setAlertMessage({
-                                      type: "success",
-                                      text: `Summary statement emailed to ${row.occupant_name}.`,
-                                    });
+                                  onClick={async () => {
                                     setActiveMenuRowId(null);
+                                    try {
+                                      const res = await fetch("/api/rent-roll/reminders", {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                                        body: JSON.stringify({
+                                          target_name: row.occupant_name,
+                                          property_name: row.property_name,
+                                          invoice_number: row.contract_code,
+                                          amount_inr: Number(row.monthly_base_rent || 0),
+                                        }),
+                                      });
+                                      if (!res.ok) {
+                                        const err = await res.json().catch(() => ({}));
+                                        setAlertMessage({ type: "error", text: err.error || "Failed to send reminder to tenant." });
+                                        return;
+                                      }
+                                      setAlertMessage({
+                                        type: "success",
+                                        text: `Reminder dispatched to ${row.occupant_name}.`,
+                                      });
+                                    } catch {
+                                      setAlertMessage({ type: "error", text: `Network error sending notice to ${row.occupant_name}.` });
+                                    }
                                   }}
                                   className="w-full px-3 py-1.5 hover:bg-slate-50 flex items-center gap-1.5 text-slate-700"
                                 >

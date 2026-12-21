@@ -163,14 +163,8 @@ export default function OwnerDashboardPage() {
       setIsOnboarded(onboardedFlag);
       setIsRentRollSubscribed(isUserSubscribedSync());
       const uEmail = (localStorage.getItem("officex_user_email") || "").toLowerCase().trim();
-      const isOwnerAdmin =
-        uEmail === "admin@gmail.com" ||
-        uEmail === "medistationlifecare@gmail.com";
-
-      if (isOwnerAdmin) {
-        setIsRentRollSubscribed(true);
-      } else if (uEmail) {
-        fetch('/api/subscription/status', { headers: { 'x-user-email': uEmail } })
+      if (uEmail) {
+        fetch('/api/subscription/status', { headers: getClientAuthHeaders() })
           .then((r) => r.json())
           .then((d) => {
             if (d?.subscribed && d.plan !== "none" && d.plan !== "free") {

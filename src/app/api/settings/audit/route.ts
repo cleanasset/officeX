@@ -13,6 +13,20 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    const ALLOWED_AUDIT_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "finance_manager",
+      "finance_controller",
+      "auditor",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_AUDIT_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot view audit logs" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const allowedOrgIds = (scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId]).filter(Boolean);
 
@@ -89,7 +103,11 @@ export async function GET(req: Request) {
 
     if (format === "csv") {
       const headers = "Timestamp,User,Role,Action,Entity,Record ID,Field,Old Value,New Value,Source,Details\n";
-      const csvEsc = (v: any) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const csvEsc = (v: any) => {
+        const s = String(v ?? "");
+        const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
       const rows = logs
         .map((r) =>
           [

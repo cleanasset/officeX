@@ -41,6 +41,20 @@ export async function GET(
   }
 }
 
+const WRITE_RENT_STEP_ROLES = new Set([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "finance_manager",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "super_admin",
+]);
+
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -53,7 +67,7 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!auth.isSuperAdmin && !WRITE_RENT_STEP_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to modify rent steps" }, { status: 403 });
     }
     const { id } = await params;
@@ -65,13 +79,32 @@ export async function POST(
       .where(
         and(
           eq(contract.id, id),
-          eq(contract.org_id, auth.orgId),
+          auth.isSuperAdmin ? sql`1=1` : eq(contract.org_id, auth.orgId),
           sql`${contract.deleted_at} IS NULL`
         )
       );
 
     if (!c) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
+
+    if (!body.contract_charge_id || typeof body.contract_charge_id !== "string") {
+      return NextResponse.json({ error: "contract_charge_id is required" }, { status: 422 });
+    }
+    const [chargeRow] = await db
+      .select({ id: contractCharge.id })
+      .from(contractCharge)
+      .where(
+        and(
+          eq(contractCharge.id, body.contract_charge_id),
+          eq(contractCharge.contract_id, c.id),
+          eq(contractCharge.org_id, c.org_id),
+          sql`${contractCharge.deleted_at} IS NULL`
+        )
+      )
+      .limit(1);
+    if (!chargeRow) {
+      return NextResponse.json({ error: "Contract charge not found on this contract" }, { status: 404 });
     }
 
     const payload = {
@@ -125,9 +158,10 @@ export async function DELETE(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!auth.isSuperAdmin && !WRITE_RENT_STEP_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete rent steps" }, { status: 403 });
     }
+    const { id } = await params;
     const { searchParams } = new URL(req.url);
     const stepId = searchParams.get("step_id");
 
@@ -135,10 +169,28 @@ export async function DELETE(
       return NextResponse.json({ error: "step_id query parameter is required" }, { status: 400 });
     }
 
+    const [stepRow] = await db
+      .select({ id: rentStep.id })
+      .from(rentStep)
+      .innerJoin(contractCharge, eq(rentStep.contract_charge_id, contractCharge.id))
+      .where(
+        and(
+          eq(rentStep.id, stepId),
+          eq(contractCharge.contract_id, id),
+          auth.isSuperAdmin ? sql`1=1` : eq(rentStep.org_id, auth.orgId),
+          sql`${rentStep.deleted_at} IS NULL`
+        )
+      )
+      .limit(1);
+
+    if (!stepRow) {
+      return NextResponse.json({ error: "Rent step not found on this contract" }, { status: 404 });
+    }
+
     await db
       .update(rentStep)
       .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(rentStep.id, stepId), auth.isSuperAdmin ? sql`1=1` : eq(rentStep.org_id, auth.orgId)));
+      .where(and(eq(rentStep.id, stepRow.id), auth.isSuperAdmin ? sql`1=1` : eq(rentStep.org_id, auth.orgId)));
 
     return NextResponse.json({ success: true, message: "Rent step deleted successfully" });
   } catch (err: any) {

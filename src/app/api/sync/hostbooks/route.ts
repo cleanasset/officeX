@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { auditLogs } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { validateCsrfOrResponse } from "@/lib/csrf";
@@ -28,7 +28,21 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_HOSTBOOKS_READ_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "auditor",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_HOSTBOOKS_READ_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -81,7 +95,7 @@ export async function GET(req: NextRequest) {
           created_at: auditLogs.createdAt,
         })
         .from(auditLogs)
-        .where(eq(auditLogs.module, "erp_sync"))
+        .where(and(eq(auditLogs.module, "erp_sync"), eq(auditLogs.traceId, primaryOrgId)))
         .orderBy(desc(auditLogs.createdAt))
         .limit(15),
     ]);
@@ -118,7 +132,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && !["owner", "org_admin", "admin", "client_admin", "finance"].includes(auth.role)) {
+    if (
+      !auth.isSuperAdmin &&
+      !["owner", "org_admin", "owner_principal", "client_principal", "asset_manager", "finance_manager", "finance_controller", "finance"].includes(auth.role)
+    ) {
       return NextResponse.json(
         { error: "Forbidden: Only Owner or Finance Principal can run HostBooks sync" },
         { status: 403 }
@@ -126,12 +143,12 @@ export async function POST(req: NextRequest) {
     }
 
     const scope = await resolveWorkspaceDelegationScope(auth);
-    const allowedOrgIds = scope.authorizedOrgIds.length
-      ? scope.authorizedOrgIds
-      : auth.orgId
-        ? [auth.orgId]
-        : [];
-    const primaryOrgId = auth.orgId || allowedOrgIds[0] || "";
+    // Restrict webhook push strictly to caller's own org so delegated users cannot exfiltrate another org's ledger
+    const primaryOrgId = auth.orgId || "";
+    if (!primaryOrgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
+    const allowedOrgIds = [primaryOrgId];
     const cfg = await getOrgHostBooksConfig(primaryOrgId);
 
     if (!cfg.enabled) {

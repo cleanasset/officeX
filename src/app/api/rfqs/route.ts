@@ -65,10 +65,18 @@ export async function POST(request: Request) {
       const result = await submitQuoteToRfq(data.rfqId, {
         orgId: auth.orgId,
         vendorName: data.vendorName || auth.userEmail || "Verified Vendor",
-        bidAmount: data.bidAmount || "₹0",
+        vendorEmail: data.vendorEmail || auth.userEmail || undefined,
+        bidAmount: data.bidAmount || (data.monthlyAmount ? `₹${Number(data.monthlyAmount).toLocaleString("en-IN")}` : "₹0"),
+        monthlyAmount: data.monthlyAmount,
+        boqItems: Array.isArray(data.boqItems) ? data.boqItems : undefined,
+        manpower: data.manpower,
+        materials: data.materials,
+        emergencySla: data.emergencySla,
+        statutoryCompliance: data.statutoryCompliance,
         timeline: data.timeline || "15 Days Mobilization",
         warranty: data.warranty || "12 Months OEM Warranty",
-        notes: data.notes || "Official quotation submitted through OfficeX Marketplace."
+        notes: data.notes || "Official quotation submitted through OfficeX Marketplace.",
+        status: data.status === "draft" ? "draft" : "submitted",
       });
 
       if (!result) {

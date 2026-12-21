@@ -370,10 +370,12 @@ export interface ContractFinancialPreviewResult {
 }
 
 export function getCycleMonthsFromFrequency(freq?: string): number {
-  const f = (freq || "").toLowerCase();
-  if (f.includes("quarter")) return 3;
-  if (f.includes("bi") || f.includes("24") || f.includes("2 year")) return 24;
-  if (f.includes("tri") || f.includes("36") || f.includes("3 year")) return 36;
+  const f = (freq || "").toLowerCase().trim();
+  if (f.includes("quarter") || f === "3" || f.includes("3 month")) return 3;
+  // Biannual / Semi-annual = twice per year (6 months), distinct from Biennial = every 2 years (24 months)
+  if (f.includes("biannual") || f.includes("semi-annual") || f.includes("semiannual") || f.includes("half-year") || f.includes("half year") || f === "6" || f.includes("6 month")) return 6;
+  if (f.includes("biennial") || f.includes("24") || f.includes("2 year") || f.includes("two year")) return 24;
+  if (f.includes("triennial") || f.includes("36") || f.includes("3 year") || f.includes("three year")) return 36;
   return 12;
 }
 

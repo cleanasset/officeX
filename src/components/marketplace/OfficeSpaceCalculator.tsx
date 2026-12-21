@@ -25,61 +25,38 @@ interface CityData {
 
 const CITY_BENCHMARKS: Record<string, CityData> = {
   gurgaon: {
-    name: "Gurgaon / Delhi NCR",
+    name: "Gurgaon",
     micromarkets: [
       { name: "Golf Course Road", rentPsf: 100, opexPsf: 50, capexPsf: 2000, miscPsf: 10, coworkingDeskPrice: 14699 },
       { name: "Cyber City (DLF)", rentPsf: 135, opexPsf: 55, capexPsf: 2200, miscPsf: 12, coworkingDeskPrice: 16500 },
       { name: "Sohna Road", rentPsf: 55, opexPsf: 30, capexPsf: 1600, miscPsf: 8, coworkingDeskPrice: 8500 },
-      { name: "Udyog Vihar", rentPsf: 45, opexPsf: 25, capexPsf: 1500, miscPsf: 8, coworkingDeskPrice: 7500 },
-      { name: "Noida Expressway", rentPsf: 50, opexPsf: 28, capexPsf: 1600, miscPsf: 8, coworkingDeskPrice: 8000 }
+      { name: "Udyog Vihar", rentPsf: 45, opexPsf: 25, capexPsf: 1500, miscPsf: 8, coworkingDeskPrice: 7500 }
     ]
   },
-  mumbai: {
-    name: "Mumbai",
+  "delhi-ncr": {
+    name: "Delhi NCR",
     micromarkets: [
-      { name: "Bandra Kurla Complex (BKC)", rentPsf: 220, opexPsf: 55, capexPsf: 2800, miscPsf: 18, coworkingDeskPrice: 19500 },
-      { name: "Lower Parel / Worli", rentPsf: 165, opexPsf: 48, capexPsf: 2400, miscPsf: 15, coworkingDeskPrice: 16000 },
-      { name: "Andheri East (MIDC/JB Nagar)", rentPsf: 110, opexPsf: 38, capexPsf: 2000, miscPsf: 12, coworkingDeskPrice: 12500 },
-      { name: "Powai / Kanjurmarg", rentPsf: 125, opexPsf: 42, capexPsf: 2100, miscPsf: 14, coworkingDeskPrice: 13500 },
-      { name: "Navi Mumbai (Vashi/Airoli)", rentPsf: 60, opexPsf: 26, capexPsf: 1600, miscPsf: 8, coworkingDeskPrice: 7999 }
+      { name: "Connaught Place (CBD)", rentPsf: 175, opexPsf: 52, capexPsf: 2400, miscPsf: 14, coworkingDeskPrice: 16000 },
+      { name: "Nehru Place / Jasola", rentPsf: 105, opexPsf: 38, capexPsf: 1950, miscPsf: 11, coworkingDeskPrice: 11500 },
+      { name: "Okhla Phase 3", rentPsf: 75, opexPsf: 30, capexPsf: 1750, miscPsf: 9, coworkingDeskPrice: 9000 },
+      { name: "Aerocity (Hospitality District)", rentPsf: 190, opexPsf: 58, capexPsf: 2500, miscPsf: 15, coworkingDeskPrice: 18500 }
     ]
   },
-  ahmedabad: {
-    name: "Ahmedabad & GIFT City",
+  noida: {
+    name: "Noida",
     micromarkets: [
-      { name: "SG Highway Commercial Corridor", rentPsf: 65, opexPsf: 22, capexPsf: 1600, miscPsf: 8, coworkingDeskPrice: 7500 },
-      { name: "GIFT City SEZ & DTA", rentPsf: 80, opexPsf: 28, capexPsf: 1800, miscPsf: 10, coworkingDeskPrice: 9500 },
-      { name: "Prahlad Nagar Corporate Road", rentPsf: 60, opexPsf: 20, capexPsf: 1500, miscPsf: 8, coworkingDeskPrice: 7200 },
-      { name: "Sindhu Bhavan Road (SBR)", rentPsf: 75, opexPsf: 24, capexPsf: 1700, miscPsf: 9, coworkingDeskPrice: 8500 },
-      { name: "Ashram Road / Central", rentPsf: 50, opexPsf: 18, capexPsf: 1400, miscPsf: 7, coworkingDeskPrice: 6500 }
+      { name: "Sector 62 (IT Corridor)", rentPsf: 52, opexPsf: 26, capexPsf: 1600, miscPsf: 8, coworkingDeskPrice: 7800 },
+      { name: "Noida-Greater Noida Expressway", rentPsf: 58, opexPsf: 28, capexPsf: 1650, miscPsf: 8, coworkingDeskPrice: 8200 },
+      { name: "Sector 16 / Film City", rentPsf: 65, opexPsf: 30, capexPsf: 1750, miscPsf: 9, coworkingDeskPrice: 9200 },
+      { name: "Sector 18 Commercial Hub", rentPsf: 78, opexPsf: 34, capexPsf: 1850, miscPsf: 10, coworkingDeskPrice: 10500 }
     ]
   },
-  bengaluru: {
-    name: "Bengaluru",
+  faridabad: {
+    name: "Faridabad",
     micromarkets: [
-      { name: "Outer Ring Road (Bellandur/Sarjapur)", rentPsf: 95, opexPsf: 38, capexPsf: 2200, miscPsf: 12, coworkingDeskPrice: 13500 },
-      { name: "Whitefield (ITPB/EPIP)", rentPsf: 65, opexPsf: 30, capexPsf: 1800, miscPsf: 10, coworkingDeskPrice: 9000 },
-      { name: "Koramangala", rentPsf: 115, opexPsf: 42, capexPsf: 2400, miscPsf: 14, coworkingDeskPrice: 14500 },
-      { name: "Indiranagar", rentPsf: 120, opexPsf: 45, capexPsf: 2400, miscPsf: 14, coworkingDeskPrice: 15000 },
-      { name: "Electronic City", rentPsf: 50, opexPsf: 25, capexPsf: 1500, miscPsf: 8, coworkingDeskPrice: 7500 }
-    ]
-  },
-  pune: {
-    name: "Pune",
-    micromarkets: [
-      { name: "Hinjewadi IT Park", rentPsf: 55, opexPsf: 25, capexPsf: 1600, miscPsf: 8, coworkingDeskPrice: 7500 },
-      { name: "Kharadi (EON Free Zone)", rentPsf: 75, opexPsf: 32, capexPsf: 1900, miscPsf: 10, coworkingDeskPrice: 9500 },
-      { name: "Baner / Balewadi High Street", rentPsf: 70, opexPsf: 28, capexPsf: 1800, miscPsf: 9, coworkingDeskPrice: 8999 },
-      { name: "Viman Nagar / Kalyani Nagar", rentPsf: 80, opexPsf: 35, capexPsf: 2000, miscPsf: 11, coworkingDeskPrice: 10500 }
-    ]
-  },
-  hyderabad: {
-    name: "Hyderabad",
-    micromarkets: [
-      { name: "HITEC City / Madhapur", rentPsf: 75, opexPsf: 30, capexPsf: 1900, miscPsf: 10, coworkingDeskPrice: 9500 },
-      { name: "Gachibowli / Financial District", rentPsf: 70, opexPsf: 28, capexPsf: 1800, miscPsf: 9, coworkingDeskPrice: 9000 },
-      { name: "Kondapur", rentPsf: 58, opexPsf: 24, capexPsf: 1600, miscPsf: 8, coworkingDeskPrice: 7800 },
-      { name: "Banjara Hills / Jubilee Hills", rentPsf: 85, opexPsf: 35, capexPsf: 2100, miscPsf: 12, coworkingDeskPrice: 11000 }
+      { name: "Mathura Road / Sector 28", rentPsf: 45, opexPsf: 22, capexPsf: 1450, miscPsf: 7, coworkingDeskPrice: 6500 },
+      { name: "Sector 15A Commercial Core", rentPsf: 50, opexPsf: 24, capexPsf: 1500, miscPsf: 8, coworkingDeskPrice: 7200 },
+      { name: "NHPC Chowk / Surajkund", rentPsf: 42, opexPsf: 20, capexPsf: 1400, miscPsf: 7, coworkingDeskPrice: 6200 }
     ]
   }
 };

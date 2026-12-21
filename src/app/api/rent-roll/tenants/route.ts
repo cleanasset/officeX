@@ -475,19 +475,53 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const { validateCsrfOrResponse } = await import("@/lib/csrf");
+    const csrfError = validateCsrfOrResponse(req);
+    if (csrfError) return csrfError;
+
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot register tenant records" }, { status: 403 });
+    const ALLOWED_TENANT_WRITE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "leasing_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_TENANT_WRITE_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot create or modify tenant records" }, { status: 403 });
     }
 
     const body = await req.json();
 
-    const orgId = body.org_id || auth.orgId;
-    const clientAccountId = body.client_account_id || auth.clientAccountId;
+    if (!auth.isSuperAdmin && !auth.orgId) {
+      return NextResponse.json({ error: "Forbidden: Organization context required" }, { status: 403 });
+    }
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const requestedPropId = body.property_id ? String(body.property_id) : null;
+    const delegatedProp = requestedPropId
+      ? scope.delegatedProperties.find((d) => d.propertyId === requestedPropId)
+      : undefined;
+    const orgId = auth.isSuperAdmin && body.org_id
+      ? String(body.org_id)
+      : delegatedProp?.ownerOrgId || auth.orgId;
+    if (!auth.isSuperAdmin && !scope.authorizedOrgIds.includes(orgId)) {
+      return NextResponse.json({ error: "Forbidden: Cross-organization tenant write denied" }, { status: 403 });
+    }
+    const clientAccountId =
+      (auth.isSuperAdmin && body.client_account_id ? String(body.client_account_id) : null) ||
+      delegatedProp?.clientAccountId ||
+      auth.clientAccountId;
 
     await ensureTenantOrgRecord(orgId, clientAccountId, auth.userEmail);
 
@@ -675,8 +709,7 @@ export async function POST(req: Request) {
           if (collidedOnPhone && !collidedOnGst && !collidedOnPan) {
             return NextResponse.json(
               {
-                error: `A tenant with mobile number '${phoneToTest}' is already registered: '${dup.name}' (${dup.code}). Duplicate mobile numbers are not permitted across tenants.`,
-                existingTenant: dup,
+                error: `A tenant with mobile number '${phoneToTest}' is already registered in this organization. Duplicate mobile numbers are not permitted across tenants.`,
               },
               { status: 409 }
             );
@@ -690,8 +723,7 @@ export async function POST(req: Request) {
 
           return NextResponse.json(
             {
-              error: `A tenant with the same ${collisionLabel} already exists: '${dup.name}' (${dup.code}). Select this tenant from Existing Tenant to link another lease, or provide a state-specific branch GSTIN.`,
-              existingTenant: dup,
+              error: `A tenant with the same ${collisionLabel} already exists in this organization. Select this tenant from Existing Tenant to link another lease, or provide a state-specific branch GSTIN.`,
             },
             { status: 409 }
           );
@@ -707,6 +739,17 @@ export async function POST(req: Request) {
     let inserted: any = null;
 
     if (targetOccupantId) {
+      const [existingTarget] = await db
+        .select({ id: occupant.id, org_id: occupant.org_id })
+        .from(occupant)
+        .where(eq(occupant.id, targetOccupantId))
+        .limit(1);
+      if (!existingTarget || (!auth.isSuperAdmin && existingTarget.org_id !== orgId)) {
+        return NextResponse.json(
+          { error: "Target occupant not found in your authorized organization" },
+          { status: 404 }
+        );
+      }
       const [updated] = await db
         .update(occupant)
         .set({

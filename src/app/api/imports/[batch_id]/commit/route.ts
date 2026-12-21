@@ -49,6 +49,12 @@ export async function POST(
     if (batch.import_status === "committed") {
       return NextResponse.json({ error: "Batch has already been committed." }, { status: 400 });
     }
+    if (batch.import_status !== "approved") {
+      return NextResponse.json(
+        { error: `Batch must be approved before committing (current status: '${batch.import_status}').` },
+        { status: 400 }
+      );
+    }
 
     // Retrieve all staging rows
     const stagingRows = await db
@@ -244,7 +250,7 @@ export async function POST(
           contract_type: entities.contract.contract_type,
           billing_model: "area",
           contract_status: entities.contract.contract_status,
-          approval_status: "approved",
+          approval_status: "submitted",
           start_date: entities.contract.start_date,
           end_date: entities.contract.end_date,
           deposit_amount_inr: String(entities.contract.deposit_amount_inr),

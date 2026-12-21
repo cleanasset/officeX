@@ -50,6 +50,19 @@ function isPlaceholderTenantEmail(email?: string | null): boolean {
  * their own email/role (`tenant` / `occupant`), so tenant checks validate email, userId,
  * or the accepted-invite occupant cookie rather than `occupant.org_id === auth.orgId`.
  */
+const STAFF_PORTAL_PREVIEW_ROLES = new Set([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "finance_manager",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+]);
+
 export function isTenantAuthorizedForOccupant(
   req: NextRequest,
   auth: RentRollAuthContext,
@@ -61,21 +74,19 @@ export function isTenantAuthorizedForOccupant(
     return false;
   }
 
-  if (auth.orgId && occ.org_id && occ.org_id === auth.orgId) return true;
-
-  const cookieOccId = getPortalCookieOccupantId(req);
+  // Only authorized landlord/finance/PM staff roles may preview occupants in their own org
   if (
-    cookieOccId &&
-    cookieOccId === occ.id &&
-    (!occ.email ||
-      isPlaceholderTenantEmail(auth.userEmail) ||
-      occ.email.toLowerCase().trim() === auth.userEmail!.toLowerCase().trim())
+    auth.orgId &&
+    occ.org_id &&
+    occ.org_id === auth.orgId &&
+    STAFF_PORTAL_PREVIEW_ROLES.has(auth.role)
   ) {
     return true;
   }
 
   if (auth.userId && occ.id === auth.userId) return true;
 
+  // Verified non-placeholder session email must match occupant email (never trust unsigned cookie alone)
   if (
     !isPlaceholderTenantEmail(auth.userEmail) &&
     occ.email &&
@@ -736,6 +747,9 @@ export async function authorizePortalMutation(
   }
 
   const isTenant = auth.role === "tenant" || auth.role === "occupant";
+  if (!isTenant && !STAFF_PORTAL_PREVIEW_ROLES.has(auth.role)) {
+    return { allowed: false, status: 403, error: "Forbidden: Role cannot execute portal mutations" };
+  }
   let resolvedOccupantId: string | null = opts.occupantId || null;
 
   if (opts.occupantId) {
@@ -777,9 +791,17 @@ export async function authorizePortalMutation(
         return { allowed: false, status: 403, error: "Access denied to this lease contract" };
       }
       resolvedOccupantId = resolvedOccupantId || c.occupant_id;
-    } else if (c.org_id !== auth.orgId) {
+    }
+    if (!isTenant && (!c.org_id || c.org_id !== auth.orgId)) {
       return { allowed: false, status: 403, error: "Cross-organization contract access denied" };
-    } else {
+    }
+    if (opts.occupantId && c.occupant_id && c.occupant_id !== opts.occupantId) {
+      const siblings = await getSiblingOccupantIds(opts.occupantId);
+      if (!siblings.includes(c.occupant_id)) {
+        return { allowed: false, status: 403, error: "Contract does not belong to target occupant" };
+      }
+    }
+    if (!isTenant) {
       resolvedOccupantId = resolvedOccupantId || c.occupant_id;
     }
   }
@@ -809,8 +831,14 @@ export async function authorizePortalMutation(
         if (!occ || !isTenantAuthorizedForOccupant(req, auth, occ)) {
           return { allowed: false, status: 403, error: "Access denied to one or more selected invoices" };
         }
-      } else if (inv.org_id && inv.org_id !== auth.orgId) {
+      } else if (!inv.org_id || inv.org_id !== auth.orgId) {
         return { allowed: false, status: 403, error: "Cross-organization invoice access denied" };
+      }
+      if (opts.occupantId && inv.occupant_id && inv.occupant_id !== opts.occupantId) {
+        const siblings = await getSiblingOccupantIds(opts.occupantId);
+        if (!siblings.includes(inv.occupant_id)) {
+          return { allowed: false, status: 403, error: "Invoice does not belong to target occupant" };
+        }
       }
       if (!resolvedOccupantId && inv.occupant_id) {
         resolvedOccupantId = inv.occupant_id;

@@ -578,7 +578,7 @@ export async function GET(req: Request) {
             entity_id: spId,
             entity_name: info.spaceCode,
             action_label: "Inspect Register",
-            action_href: "/operate/register",
+            action_href: "/operate/rent-roll/register",
             created_at: new Date().toISOString(),
             status: "open",
           });
@@ -662,7 +662,7 @@ export async function GET(req: Request) {
               entity_id: r.contractId,
               entity_name: r.contractCode,
               action_label: "Review Lease",
-              action_href: "/operate/register",
+              action_href: "/operate/rent-roll/register",
               created_at: new Date().toISOString(),
               status: "open",
             });
@@ -699,7 +699,7 @@ export async function GET(req: Request) {
               entity_id: occ.id,
               entity_name: occ.name,
               action_label: "Open Directory",
-              action_href: "/operate/tenants",
+              action_href: "/properties/tenants",
               created_at: new Date().toISOString(),
               status: "open",
             });

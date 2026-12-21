@@ -86,22 +86,22 @@ const roleBottomTabs: Record<string, NavItem[]> = {
     { label: "Outcomes", href: "/ops/outcomes", icon: Activity }
   ],
   tenant: [
-    { label: "Workplace", href: "/tenant", icon: Building },
-    { label: "Desks", href: "/tenant/employee", icon: MapPin },
-    { label: "Visitors", href: "/tenant/visitors", icon: Users },
-    { label: "Invoices", href: "/tenant/payments", icon: DollarSign }
+    { label: "Workplace", href: "/portal", icon: Building },
+    { label: "Invoices", href: "/portal/invoices", icon: DollarSign },
+    { label: "Helpdesk", href: "/portal/helpdesk", icon: HelpCircle },
+    { label: "Docs", href: "/portal/documents", icon: FileText }
   ],
   leasing: [
-    { label: "Dashboard", href: "/leasing", icon: TrendingUp },
-    { label: "Pipeline", href: "/leasing/pipeline", icon: Layers },
-    { label: "Leads", href: "/leasing/leads", icon: Users },
-    { label: "LOI Room", href: "/leasing/loi", icon: FileText }
+    { label: "Dashboard", href: "/dashboard/leasing", icon: TrendingUp },
+    { label: "CRM", href: "/operate/lease-crm", icon: Layers },
+    { label: "Stacking", href: "/operate/stacking", icon: Building },
+    { label: "Renewals", href: "/operate/renewals", icon: Calendar }
   ],
   marketplace: [
-    { label: "Market", href: "/marketplace", icon: Building },
-    { label: "RFQs", href: "/marketplace/rfq", icon: ClipboardList },
-    { label: "Compare", href: "/marketplace/compare", icon: Award },
-    { label: "Escrow", href: "/marketplace/payments", icon: DollarSign }
+    { label: "FM Hub", href: "/fm-marketplace", icon: Building },
+    { label: "RFQs", href: "/fm-marketplace/rfq", icon: ClipboardList },
+    { label: "Compare", href: "/fm-marketplace/compare", icon: Award },
+    { label: "Escrow", href: "/fm-marketplace/payments", icon: DollarSign }
   ],
   vendor: [
     { label: "Hub", href: "/vendor", icon: Briefcase },

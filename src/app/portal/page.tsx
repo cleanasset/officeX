@@ -186,7 +186,9 @@ export default function TenantHomePage() {
       return;
     }
 
-    const targetInvoiceId = primaryInvoice?.id;
+    const unpaidInvoices = recentInvoices.filter((inv: any) => Number(inv.balance_due || 0) > 0);
+    const targetInvoiceIds = unpaidInvoices.length > 0 ? unpaidInvoices.map((inv: any) => inv.id) : primaryInvoice?.id ? [primaryInvoice.id] : [];
+    const targetInvoiceId = targetInvoiceIds[0];
     if (!targetInvoiceId) {
       alert("No active invoice found to allocate payment");
       return;
@@ -201,7 +203,7 @@ export default function TenantHomePage() {
           method: "POST",
           headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify({
-            invoice_ids: [targetInvoiceId],
+            invoice_ids: targetInvoiceIds,
             pay_amount_inr: payableAmount,
             ...(occupant.id ? { occupant_id: occupant.id } : {}),
           }),
@@ -237,7 +239,7 @@ export default function TenantHomePage() {
                   razorpay_order_id: rzpRes.razorpay_order_id,
                   order_id: rzpRes.razorpay_order_id,
                   razorpay_signature: rzpRes.razorpay_signature,
-                  invoice_ids: [targetInvoiceId],
+                  invoice_ids: targetInvoiceIds,
                   amount_inr: orderJson.amount_inr || payableAmount,
                   occupant_id: occupant.id,
                   payment_mode: "online",

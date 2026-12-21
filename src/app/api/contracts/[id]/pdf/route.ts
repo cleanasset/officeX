@@ -332,8 +332,22 @@ export async function GET(
         ? addressSegments.join(", ")
         : org?.legal_name || "Commercial Complex Premises";
 
-    // Owner logo (either from query param, prop record, or org record)
-    const passedLogo = url.searchParams.get("logoUrl") || (prop as any)?.logo_url || (org as any)?.logo_url || undefined;
+    // Owner logo (sanitize query param to block XSS via javascript:/data:text/html or attribute breakout)
+    const rawLogoParam = url.searchParams.get("logoUrl");
+    const isSafeLogoUrl = (u: unknown): u is string => {
+      if (typeof u !== "string") return false;
+      const t = u.trim();
+      if (!t || /["'<>]/.test(t)) return false;
+      if (t.startsWith("/") && !t.startsWith("//")) return true;
+      try {
+        const parsed = new URL(t);
+        return parsed.protocol === "https:" || parsed.protocol === "http:";
+      } catch {
+        return false;
+      }
+    };
+    const fallbackLogo = (prop as any)?.logo_url || (org as any)?.logo_url || undefined;
+    const passedLogo = rawLogoParam ? (isSafeLogoUrl(rawLogoParam) ? rawLogoParam.trim() : undefined) : (isSafeLogoUrl(fallbackLogo) ? fallbackLogo : undefined);
     const eStampReserve = url.searchParams.get("estamp") === "1" || url.searchParams.get("estamp") === "true";
 
     // Generate authentic deed HTML

@@ -106,7 +106,7 @@ export default function PaymentsCollectionsView({
 
   async function loadOccupants() {
     try {
-      const res = await fetch("/api/rent-roll/occupants", { headers: getClientAuthHeaders() });
+      const res = await fetch("/api/rent-roll/tenants", { headers: getClientAuthHeaders() });
       const json = await res.json();
       if (json.success && json.data) setOccupantsList(json.data);
     } catch (e) {

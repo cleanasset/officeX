@@ -21,6 +21,7 @@ export async function GET(
     const auth = getAuthContext(req);
     const { id } = await params;
 
+    const isTenant = auth.role === "occupant" || auth.role === "tenant";
     const { resolveWorkspaceDelegationScope } = await import("@/lib/rent-roll/delegation-access");
     const scope = await resolveWorkspaceDelegationScope(auth);
     const [row] = await db
@@ -41,7 +42,9 @@ export async function GET(
       .where(
         and(
           eq(contractDocument.id, id),
-          auth.isSuperAdmin
+          // Tenants live in their own session org while documents belong to the landlord's org;
+          // tenant ownership & visibility are strictly enforced via isTenantAuthorizedForOccupant below.
+          auth.isSuperAdmin || isTenant
             ? sql`1=1`
             : scope.authorizedOrgIds.length > 0
               ? inArray(contractDocument.org_id, scope.authorizedOrgIds)
@@ -56,7 +59,6 @@ export async function GET(
       return NextResponse.json({ error: "Document not found" }, { status: 404 });
     }
 
-    const isTenant = auth.role === "occupant" || auth.role === "tenant";
     if (isTenant) {
       if (doc.visibility === "internal" || !row?.occupant || !isTenantAuthorizedForOccupant(req as any, auth, row.occupant)) {
         return NextResponse.json({ error: "Forbidden: Document access denied" }, { status: 403 });
@@ -102,8 +104,42 @@ export async function GET(
       });
     }
 
+    // Stream real stored binary bytes when present in Postgres KV
+    const { readOrgKv } = await import("@/lib/org-kv-store");
+    const blob = await readOrgKv<{
+      orgId?: string;
+      fileName?: string;
+      mimeType?: string;
+      base64?: string;
+    } | null>("doc_blob", doc.id, null);
+    if (blob?.base64 && (!blob.orgId || blob.orgId === doc.org_id)) {
+      const buf = Buffer.from(blob.base64, "base64");
+      const forceDownload = urlObj.searchParams.get("download") === "1";
+      const safeName = (blob.fileName || doc.file_name || "document.pdf").replace(/[^a-zA-Z0-9._-]/g, "_");
+      return new Response(buf, {
+        status: 200,
+        headers: {
+          "Content-Type": blob.mimeType || doc.mime_type || "application/pdf",
+          "Content-Disposition": `${forceDownload ? "attachment" : "inline"}; filename="${safeName}"`,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
     if (doc.storage_path && /^https?:\/\//i.test(doc.storage_path)) {
-      return NextResponse.redirect(doc.storage_path);
+      try {
+        const target = new URL(doc.storage_path);
+        const appOrigin = new URL(req.url).origin;
+        const isTrustedStorage =
+          target.origin === appOrigin ||
+          (target.protocol === "https:" && target.hostname.endsWith(".supabase.co"));
+        if (isTrustedStorage) {
+          return NextResponse.redirect(target.toString());
+        }
+      } catch {
+        // Fall through to safe HTML metadata preview instead of open redirect
+      }
     }
 
     const esc = (v: unknown) =>

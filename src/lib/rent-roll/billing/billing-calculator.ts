@@ -216,13 +216,15 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
   const periodStart = params.period_start || defaultPeriodStart;
   const periodEnd = params.period_end || defaultPeriodEnd;
 
-  // Formula F-22: Proration Factor
-  // Calendar days within the period
+  // Formula F-22: Proration Factor — reversed window yields 0 days (never clamp invalid range to 1 day)
   const startDate = new Date(periodStart + "T00:00:00Z");
   const endDate = new Date(periodEnd + "T00:00:00Z");
   const diffMs = endDate.getTime() - startDate.getTime();
-  const daysInPeriod = Math.max(1, Math.min(daysInMonth, Math.round(diffMs / (1000 * 60 * 60 * 24)) + 1));
-  const prorationFactor = daysInPeriod / daysInMonth;
+  const daysInPeriod =
+    Number.isNaN(diffMs) || diffMs < 0
+      ? 0
+      : Math.min(daysInMonth, Math.round(diffMs / (1000 * 60 * 60 * 24)) + 1);
+  const prorationFactor = daysInMonth > 0 ? daysInPeriod / daysInMonth : 0;
 
   const defaultTaxRate = params.default_tax_rate_percent ?? 18.00;
   const areaSqft = params.leased_area_sqft || 0;
@@ -254,8 +256,8 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
     }
   });
 
-  // Process Each Contract Charge Rule
-  for (const ch of orderedCharges) {
+  // Process Each Contract Charge Rule (short-circuit if billing window is reversed / 0 days)
+  for (const ch of daysInPeriod <= 0 ? [] : orderedCharges) {
     if (ch.is_included) {
       // Included in base rent, zero out direct charge
       continue;
@@ -287,7 +289,10 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
     if (ch.id && params.rent_steps && params.rent_steps.length > 0) {
       const activeSteps = params.rent_steps
         .filter((st) => st.contract_charge_id === ch.id && st.effective_date <= periodEnd)
-        .sort((a, b) => b.effective_date.localeCompare(a.effective_date));
+        .sort((a, b) => {
+          const cmp = b.effective_date.localeCompare(a.effective_date);
+          return cmp !== 0 ? cmp : (b.step_no || 0) - (a.step_no || 0);
+        });
 
       if (activeSteps.length > 0) {
         const currentStep = activeSteps[0];
@@ -366,14 +371,14 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
       });
     }
 
-    // Calculate isolated escalation variance
+    // Calculate isolated escalation variance (do not count manual overrides as escalation)
     const unescalatedAmount =
       normalizedBasis === "percentage_of_rent"
         ? monthlyRate > 0
           ? round2((lineAmount * baseMonthlyRate) / monthlyRate)
           : lineAmount
         : round2(baseMonthlyRate * quantity * lineProrationFactor);
-    escalationAmt = Math.max(0, round2(lineAmount - unescalatedAmount));
+    escalationAmt = override ? 0 : Math.max(0, round2(lineAmount - unescalatedAmount));
 
     // Concession & Fit-out Deduction Check (Formula F-23)
     let lineConcession = 0;
@@ -404,10 +409,9 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
         if (
           conc.concession_type === "rent_free" ||
           conc.concession_type === "fitout_period" ||
-          conc.concession_type === "fitout" ||
-          conc.concession_type === "fitout_contribution"
+          conc.concession_type === "fitout"
         ) {
-          // 100% relief for overlapping fit-out / rent-free days
+          // 100% relief for overlapping fit-out / rent-free days (fitout_contribution is a landlord cash allowance, NOT rent waiver)
           lineConcession += round2(lineAmount * concRatio);
           appliedFormula += camWaivedForFitout ? " + F-23 (Fit-out CAM Waived)" : " + F-23 (Rent Free)";
         } else if (
@@ -514,14 +518,23 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
         if (taxableBase <= 0) continue;
         const desc = (item.description || "").toLowerCase();
         const grp = (item.invoice_group || "").toLowerCase();
-        if (desc.includes("park")) {
+        // Prioritize explicit invoice_group over keyword matching so "CAM Rent Recovery" stays in CAM (194-C)
+        if (grp === "parking" || (!grp && desc.includes("park"))) {
           tdsParking = round2(tdsParking + round2((taxableBase * policy.parkingRatePercent) / 100));
-        } else if (grp === "rent" || desc.includes("rent")) {
-          tdsRent = round2(tdsRent + round2((taxableBase * policy.rentRatePercent) / 100));
-        } else if (grp === "cam" || desc.includes("cam")) {
+        } else if (grp === "cam") {
           tdsCam = round2(tdsCam + round2((taxableBase * policy.camRatePercent) / 100));
-        } else if (grp === "utility" || desc.includes("util") || desc.includes("elec")) {
+        } else if (grp === "utility") {
           tdsUtility = round2(tdsUtility + round2((taxableBase * policy.utilityRatePercent) / 100));
+        } else if (grp === "rent") {
+          tdsRent = round2(tdsRent + round2((taxableBase * policy.rentRatePercent) / 100));
+        } else if (desc.includes("park")) {
+          tdsParking = round2(tdsParking + round2((taxableBase * policy.parkingRatePercent) / 100));
+        } else if (desc.includes("cam")) {
+          tdsCam = round2(tdsCam + round2((taxableBase * policy.camRatePercent) / 100));
+        } else if (desc.includes("util") || desc.includes("elec")) {
+          tdsUtility = round2(tdsUtility + round2((taxableBase * policy.utilityRatePercent) / 100));
+        } else if (desc.includes("rent")) {
+          tdsRent = round2(tdsRent + round2((taxableBase * policy.rentRatePercent) / 100));
         }
       }
       tdsDeducted = round2(tdsRent + tdsCam + tdsParking + tdsUtility + tdsOther);

@@ -23,6 +23,9 @@ export default function BankReconcilerPage() {
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState("");
+  const [uploadedRawContent, setUploadedRawContent] = useState("");
 
   useEffect(() => {
     fetchReconciliation();
@@ -45,18 +48,28 @@ export default function BankReconcilerPage() {
 
   const handleConfirmAllocations = async () => {
     setConfirming(true);
+    setMessage(null);
+    setErrorMsg(null);
     try {
+      const statementType = uploadedFileName.toLowerCase().endsWith(".csv") ? "csv" : "mt940";
       const res = await fetch("/api/sync/bank-reconcile", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
-        body: JSON.stringify({ statement_type: "mt940" }),
+        body: JSON.stringify({
+          statement_type: statementType,
+          filename: uploadedFileName || undefined,
+          raw_content: uploadedRawContent || undefined,
+        }),
       });
-      const json = await res.json();
-      if (json.success) {
-        setMessage("All bank credits verified against open invoices and allocated permanently.");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        setErrorMsg(json.error || "Failed to post bank statement reconciliation.");
+        return;
       }
-    } catch (e) {
-      console.error(e);
+      setMessage(json.message || "Bank reconciliation completed against open invoices.");
+      fetchReconciliation();
+    } catch (e: any) {
+      setErrorMsg(e?.message || "Network error during bank reconciliation.");
     } finally {
       setConfirming(false);
     }
@@ -83,16 +96,45 @@ export default function BankReconcilerPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <label className="px-4 py-2 text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg shadow-sm flex items-center gap-1.5 cursor-pointer">
+              <Upload size={16} />
+              <span>{uploadedFileName ? uploadedFileName : "Upload CSV / MT940"}</span>
+              <input
+                type="file"
+                accept=".csv,.mt940,.sta,.txt"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  if (file.size > 2 * 1024 * 1024) {
+                    setErrorMsg("Bank statement file must be under 2 MB.");
+                    return;
+                  }
+                  setUploadedFileName(file.name);
+                  setErrorMsg(null);
+                  const reader = new FileReader();
+                  reader.onload = () => setUploadedRawContent(typeof reader.result === "string" ? reader.result : "");
+                  reader.readAsText(file);
+                }}
+              />
+            </label>
             <button
               onClick={handleConfirmAllocations}
               disabled={confirming}
-              className="px-4 py-2 text-sm font-semibold text-white bg-[#0D7B6C] hover:bg-[#09574C] rounded-lg shadow-sm flex items-center gap-1.5"
+              className="px-4 py-2 text-sm font-semibold text-white bg-[#0D7B6C] hover:bg-[#09574C] rounded-lg shadow-sm flex items-center gap-1.5 disabled:opacity-50"
             >
-              <CheckCircle size={16} /> Confirm &amp; Post Allocations
+              <CheckCircle size={16} /> {confirming ? "Reconciling..." : "Confirm & Post Allocations"}
             </button>
           </div>
         </div>
+
+        {errorMsg && (
+          <div className="p-4 bg-rose-50 border border-rose-200 text-rose-900 rounded-xl text-sm flex items-center gap-2">
+            <AlertTriangle size={18} className="text-rose-600" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
 
         {message && (
           <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-sm flex items-center gap-2">

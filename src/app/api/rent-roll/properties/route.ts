@@ -261,47 +261,36 @@ export async function POST(req: Request) {
           currentManagedSqft += Math.round(Number(ep.area) || 0);
         }
 
-        // Determine plan cap from header, subscription record, or organization plan
-        const headerPlan = (req.headers.get("x-subscription-plan") || "").toLowerCase().trim();
-        const headerCustomCap = Number(req.headers.get("x-subscribed-sqft")) || 0;
-        
+        // Determine plan cap strictly server-side from user_subscriptions (never trust spoofable headers)
         let planCap = 0;
-        if (headerCustomCap > 0) {
-          planCap = headerCustomCap;
-        } else {
-          // Look up user_subscriptions for actual subscribed_sqft
-          if (auth.userEmail) {
-            try {
-              const { data: subRow } = await supabase
-                .from("user_subscriptions")
-                .select("metadata, plan_id")
-                .eq("email", auth.userEmail.toLowerCase())
-                .eq("status", "active")
-                .gt("ends_at", new Date().toISOString())
-                .order("ends_at", { ascending: false })
-                .limit(1)
-                .maybeSingle();
+        if (auth.userEmail) {
+          try {
+            const { data: subRow } = await supabase
+              .from("user_subscriptions")
+              .select("metadata, plan_id")
+              .eq("email", auth.userEmail.toLowerCase())
+              .eq("status", "active")
+              .gt("ends_at", new Date().toISOString())
+              .order("ends_at", { ascending: false })
+              .limit(1)
+              .maybeSingle();
 
-              if (subRow) {
-                const metaSqft = Number(subRow.metadata?.subscribed_sqft);
-                if (metaSqft > 0) {
-                  planCap = metaSqft;
-                } else if (subRow.plan_id === "starter") {
-                  planCap = 50000;
-                } else if (subRow.plan_id === "commercial-suite") {
-                  planCap = 500000;
-                }
+            if (subRow) {
+              const metaSqft = Number(subRow.metadata?.subscribed_sqft);
+              if (metaSqft > 0) {
+                planCap = metaSqft;
+              } else if (subRow.plan_id === "starter") {
+                planCap = 50000;
+              } else if (subRow.plan_id === "commercial-suite") {
+                planCap = 500000;
+              } else if (subRow.plan_id === "techpark" || subRow.plan_id === "growth" || subRow.plan_id === "campus") {
+                planCap = 250000;
+              } else if (subRow.plan_id === "reit-mega" || subRow.plan_id === "enterprise") {
+                planCap = 500000000;
               }
-            } catch (e) {
-              console.warn("DB subscription lookup notice:", e);
             }
-          }
-
-          if (planCap === 0) {
-            if (headerPlan === "starter") planCap = 50000;
-            else if (headerPlan === "commercial-suite") planCap = 500000;
-            else if (headerPlan === "techpark" || headerPlan === "growth" || headerPlan === "campus") planCap = 250000;
-            else if (headerPlan === "reit-mega" || headerPlan === "enterprise") planCap = 500000000;
+          } catch (e) {
+            console.warn("DB subscription lookup notice:", e);
           }
         }
 
@@ -341,9 +330,8 @@ export async function POST(req: Request) {
           LIMIT 1
         `);
         if (existingPan.rows && existingPan.rows.length > 0) {
-          const matchedName = (existingPan.rows[0] as any).name || "another organization";
           return NextResponse.json(
-            { error: `PAN ${rawPan} is already registered to legal entity '${matchedName}'. Duplicate PANs are strictly prohibited.` },
+            { error: `PAN ${rawPan} is already registered to another organization. Duplicate PANs are strictly prohibited.` },
             { status: 409 }
           );
         }
@@ -369,9 +357,8 @@ export async function POST(req: Request) {
           LIMIT 1
         `);
         if (existingGst.rows && existingGst.rows.length > 0) {
-          const matchedEntity = (existingGst.rows[0] as any).entity_name || "another landlord entity";
           return NextResponse.json(
-            { error: `GSTIN ${rawGstin} is registered to billing entity '${matchedEntity}'. Duplicate GSTINs across accounts are not permitted.` },
+            { error: `GSTIN ${rawGstin} is already registered to another billing entity. Duplicate GSTINs across accounts are not permitted.` },
             { status: 409 }
           );
         }
@@ -803,7 +790,12 @@ export async function DELETE(req: Request) {
               AND p.id != ${propId}
             LIMIT 1
           `);
-          if (!remainingActive || remainingActive.length === 0) {
+          const activeRows = Array.isArray((remainingActive as any)?.rows)
+            ? (remainingActive as any).rows
+            : Array.isArray(remainingActive)
+              ? remainingActive
+              : [];
+          if (activeRows.length === 0) {
             await db.update(occupant).set({
               occupant_status: "inactive",
               deleted_at: new Date(),

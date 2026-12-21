@@ -76,8 +76,6 @@ import MarketplaceDualShowcase from "@/components/marketing/MarketplaceDualShowc
 import { CountryPhoneInput } from "@/components/ui/CountryPhoneInput";
 import {
   LIVE_MARKETPLACE_CITIES,
-  COMING_SOON_METROS,
-  COMING_SOON_CITIES,
   ALL_MARKETPLACE_CITIES,
 } from "@/data/marketplace-cities";
 
@@ -805,7 +803,7 @@ export default function LandingPage() {
                   <div className="text-[11px] text-slate-500 font-normal">Power backup &amp; electrical audits</div>
                 </Link>
                 <hr className="border-slate-100 my-1.5" />
-                <Link href="/vendor" className="block p-2 rounded-xl hover:bg-teal-50 transition-colors text-xs font-bold text-[#0F8B7D] flex items-center justify-between">
+                <Link href="/vendor/register" className="block p-2 rounded-xl hover:bg-teal-50 transition-colors text-xs font-bold text-[#0F8B7D] flex items-center justify-between">
                   <span>Register as Vendor</span>
                   <span className="text-[9.5px] bg-teal-100 text-[#0F8B7D] px-1.5 py-0.5 rounded font-black">Escrow</span>
                 </Link>
@@ -889,14 +887,21 @@ export default function LandingPage() {
             <div className="absolute top-full -left-6 w-60 bg-white border border-slate-200 rounded-2xl shadow-xl p-2 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 text-slate-900">
               <div className="p-1 space-y-1">
                 <Link
-                  href="/properties/add"
+                  href="/marketplace/list-space"
                   className="w-full text-left block p-2 rounded-xl hover:bg-teal-50/60 transition-colors"
                 >
                   <div className="text-xs font-bold text-slate-900">List Your Space</div>
                   <div className="text-[11px] text-slate-500 font-normal">For Property Owners &amp; Landlords</div>
                 </Link>
                 <Link
-                  href="/vendor"
+                  href="/broker/register"
+                  className="w-full text-left block p-2 rounded-xl hover:bg-amber-50/60 transition-colors"
+                >
+                  <div className="text-xs font-bold text-amber-800">Join as Broker</div>
+                  <div className="text-[11px] text-slate-500 font-normal">For RERA Brokers &amp; Channel Partners</div>
+                </Link>
+                <Link
+                  href="/vendor/register"
                   className="w-full text-left block p-2 rounded-xl hover:bg-teal-50/60 transition-colors"
                 >
                   <div className="text-xs font-bold text-[#0F8B7D]">Register as Vendor</div>
@@ -978,8 +983,9 @@ export default function LandingPage() {
             <span>Operations Suite</span>
             <span className="text-xs bg-teal-100 px-2 py-0.5 rounded text-[#0F8B7D] font-bold">Rent Roll &amp; CAFM</span>
           </Link>
-          <Link href="/properties/add" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0F8B7D]">List Your Space</Link>
-          <Link href="/vendor" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0F8B7D] flex items-center justify-between">
+          <Link href="/marketplace/list-space" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0F8B7D]">List Your Space</Link>
+          <Link href="/broker/register" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-amber-800">Join as Broker</Link>
+          <Link href="/vendor/register" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0F8B7D] flex items-center justify-between">
             <span>Register as Vendor</span>
             <span className="text-xs bg-teal-100 px-2 py-0.5 rounded text-[#0F8B7D] font-bold">Escrow Hub</span>
           </Link>
@@ -1195,13 +1201,9 @@ export default function LandingPage() {
                           className="w-full text-[11px] sm:text-xs font-bold text-slate-900 bg-transparent focus:outline-none cursor-pointer truncate py-0.5"
                         >
                           <option value="Delhi NCR">Delhi NCR</option>
-                          <option value="Gurugram">Gurugram</option>
+                          <option value="Gurgaon">Gurgaon (Gurugram)</option>
                           <option value="Noida">Noida</option>
-                          <option value="Mumbai">Mumbai</option>
-                          <option value="Bengaluru">Bengaluru</option>
-                          <option value="Pune">Pune</option>
-                          <option value="Hyderabad">Hyderabad</option>
-                          <option value="Ahmedabad">Ahmedabad</option>
+                          <option value="Faridabad">Faridabad</option>
                         </select>
                       </div>
 
@@ -1232,7 +1234,7 @@ export default function LandingPage() {
                     </div>
                     <div className="mt-1.5 pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between text-[9.5px] sm:text-[11px] text-slate-500">
                       <span>Are you a facility service provider?</span>
-                      <Link href="/vendor" className="font-bold text-[#0F8B7D] hover:underline flex items-center gap-1">
+                      <Link href="/vendor/register" className="font-bold text-[#0F8B7D] hover:underline flex items-center gap-1">
                         <span>Register as Vendor &rarr;</span>
                       </Link>
                     </div>

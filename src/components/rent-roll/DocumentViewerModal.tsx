@@ -25,8 +25,9 @@ export default function DocumentViewerModal({
 }: DocumentViewerModalProps) {
   if (!isOpen || !document) return null;
 
-  const todayStr = new Date().toISOString().split("T")[0];
+  const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
   const watermarkText = `CONFIDENTIAL — ${userName.toUpperCase()} — ${todayStr}`;
+  const hasRealFile = Boolean(document.id && !document.id.startsWith("doc_"));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
@@ -54,7 +55,7 @@ export default function DocumentViewerModal({
           </div>
           <div className="flex items-center gap-2">
             <a
-              href={`/api/documents/${document.id}/download`}
+              href={`/api/documents/${document.id}/download?download=1`}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition shadow-sm"
@@ -81,43 +82,23 @@ export default function DocumentViewerModal({
             <div className="text-2xl sm:text-3xl font-black text-slate-900 tracking-widest">{watermarkText}</div>
           </div>
 
-          {/* Document Preview Mock Sheet */}
-          <div className="relative z-0 w-full max-w-2xl bg-white rounded-xl shadow-lg border border-slate-200 p-8 text-slate-700 space-y-6">
-            <div className="border-b border-slate-200 pb-4 flex justify-between items-start">
-              <div>
-                <h4 className="text-lg font-bold text-slate-900 tracking-tight uppercase">
-                  {document.doc_type.replace(/_/g, " ")}
-                </h4>
-                <p className="text-xs text-slate-500">OFFICEX Secure Repository • Document #{document.id.slice(0, 8)}</p>
+          {/* Real document iframe preview (no hardcoded fake REIT placeholder) */}
+          <div className="relative z-0 w-full max-w-3xl h-[62vh] bg-white rounded-xl shadow-lg border border-slate-200 overflow-hidden flex flex-col">
+            {hasRealFile ? (
+              <iframe
+                src={`/api/documents/${document.id}/download?inline=1`}
+                title={document.file_name}
+                className="w-full h-full border-0 bg-white"
+              />
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-slate-500">
+                <CheckCircle2 className="w-10 h-10 text-emerald-500" />
+                <p className="text-sm font-semibold text-slate-800">{document.file_name}</p>
+                <p className="text-xs max-w-md">
+                  This record does not yet have an uploaded PDF attached. Use &ldquo;Download Logged&rdquo; to view its audit metadata summary.
+                </p>
               </div>
-              <div className="flex items-center gap-1.5 text-xs text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200 font-medium">
-                <CheckCircle2 className="w-4 h-4" />
-                Legally Executed
-              </div>
-            </div>
-
-            <div className="space-y-3 text-xs leading-relaxed text-slate-600 font-mono bg-slate-50 p-4 rounded-lg border border-slate-200">
-              <p>
-                <strong>PARTY A (LESSOR):</strong> Prime Office REIT Management Ltd.
-              </p>
-              <p>
-                <strong>PARTY B (LESSEE):</strong> Tenant / Occupant Legal Party
-              </p>
-              <p>
-                <strong>DEMISED PREMISES:</strong> Commercial Suite & Space Allocation
-              </p>
-              <p>
-                <strong>EXECUTION DATE:</strong> Recorded in OFFICEX Audit Ledger
-              </p>
-              <p className="pt-2 text-[11px] text-slate-400">
-                [This document is encrypted and digitally stamped. Viewing is logged in compliance with workspace audit policies.]
-              </p>
-            </div>
-
-            <div className="pt-4 flex items-center justify-between border-t border-slate-100 text-xs text-slate-400">
-              <span>Watermarked View: {watermarkText}</span>
-              <span>Page 1 of 1</span>
-            </div>
+            )}
           </div>
         </div>
 

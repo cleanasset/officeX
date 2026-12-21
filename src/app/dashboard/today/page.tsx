@@ -61,7 +61,7 @@ function TodayQueueContent() {
 
       const [exceptionsRes, approvalsRes, metersRes] = await Promise.all([
         fetch("/api/exceptions", { headers: authHeaders }).catch(() => null),
-        fetch("/api/approvals", { headers: authHeaders }).catch(() => null),
+        fetch("/api/contracts?approval_status=submitted", { headers: authHeaders }).catch(() => null),
         fetch("/api/meters", { headers: authHeaders }).catch(() => null),
       ]);
 
@@ -91,7 +91,7 @@ function TodayQueueContent() {
             title: `[${a.code}] ${a.title || a.alert_name || "Operational Alert"}`,
             description: a.description || a.message || a.impact || "",
             severity: sev,
-            dueDate: a.dueDate || new Date().toISOString().split("T")[0],
+            dueDate: a.dueDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
             dueStatus: sev === "critical" ? "overdue" : "today",
             relatedEntity: a.related_entity || a.property_name || "Commercial Portfolio",
             actionUrl: a.resolution_url || a.actionUrl || "/exceptions",

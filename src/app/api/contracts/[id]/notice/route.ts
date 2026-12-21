@@ -29,7 +29,7 @@ export async function POST(
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
-    const body = await req.json();
+    const body = await req.json().catch(() => ({}));
 
     const { getTodayYmdIst } = await import("@/lib/rent-roll/billing/lease-financial-engine");
     const {

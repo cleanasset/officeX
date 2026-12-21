@@ -91,28 +91,28 @@ export default function OwnerBankingAndERPPage() {
     verified_receipts_count: number;
   } | null>(null);
 
-  // Tally Prime State
+  // Tally Prime State (clean unconfigured defaults — no fake enabled state)
   const [tallyConfig, setTallyConfig] = useState({
-    enabled: true,
-    server_url: "http://localhost:9000",
+    enabled: false,
+    server_url: "",
     company_name: "",
     sales_ledger: "Commercial Base Rental Income",
-    bank_ledger: "HDFC Bank Operating A/c",
+    bank_ledger: "Operating Bank A/c",
     gst_cgst_ledger: "Output CGST 9%",
     gst_sgst_ledger: "Output SGST 9%",
-    auto_sync: true,
+    auto_sync: false,
   });
   const [tallyTestStatus, setTallyTestStatus] = useState<string | null>(null);
   const [testingTally, setTestingTally] = useState(false);
 
-  // Zoho Books State
+  // Zoho Books State (clean unconfigured defaults — no fake org/client IDs)
   const [zohoConfig, setZohoConfig] = useState({
     enabled: false,
-    org_id: "891024810",
+    org_id: "",
     domain: "zoho.in",
-    client_id: "1000.OFFICEX_ZOHO_INTEGRATION",
-    client_secret: "••••••••••••••••••••••••••••",
-    bank_account_name: "HDFC Bank Corporate Current A/c",
+    client_id: "",
+    client_secret: "",
+    bank_account_name: "",
     auto_dispatch: false,
   });
   const [zohoTestStatus, setZohoTestStatus] = useState<string | null>(null);

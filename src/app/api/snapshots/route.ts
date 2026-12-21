@@ -109,8 +109,11 @@ export async function GET(req: Request) {
         {
           id: "critical_exceptions",
           name: "Zero Critical Data Integrity Exceptions",
-          passed: true,
-          detail: "All critical contract and GST compliance rules resolved",
+          passed: Number(unallocatedPayments?.count || 0) === 0,
+          detail:
+            Number(unallocatedPayments?.count || 0) === 0
+              ? "No unallocated payment exceptions pending review"
+              : `${unallocatedPayments?.count || 0} open payment reconciliation exception(s) require review`,
         },
       ],
       can_lock: Number(issuedInvCount?.count || 0) > 0,
@@ -140,7 +143,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && ["occupant", "tenant", "auditor", "leasing_manager", "property_manager", "facility_manager"].includes(auth.role)) {
+    const ALLOWED_SNAPSHOT_LOCK_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "finance_manager",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_SNAPSHOT_LOCK_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can lock financial snapshots" }, { status: 403 });
     }
     const body = await req.json().catch(() => ({}));

@@ -75,7 +75,10 @@ export async function POST(req: NextRequest) {
     const matchedDelegated = scope.delegatedProperties.find(
       (dp) => dp.propertyName.trim().toLowerCase() === String(propName).trim().toLowerCase()
     );
-    const targetOrgId = matchedDelegated?.ownerOrgId || scope.delegatedProperties[0]?.ownerOrgId || auth.orgId;
+    const targetOrgId = matchedDelegated?.ownerOrgId || auth.orgId;
+    if (!targetOrgId || (!auth.isSuperAdmin && !scope.authorizedOrgIds.includes(targetOrgId))) {
+      return NextResponse.json({ error: "Forbidden: Property outside authorized scope" }, { status: 403 });
+    }
 
     const invNumber = body.invoice_number || "INV";
     const amountVal = Number(body.amount_inr || 0);

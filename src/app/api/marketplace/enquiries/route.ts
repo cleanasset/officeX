@@ -1,10 +1,65 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { marketplaceEnquiries, marketplaceSiteVisits, marketplaceDeals } from "@/db/marketplace-schema";
-import { desc } from "drizzle-orm";
+import {
+  marketplaceBookings,
+  marketplaceDeals,
+  marketplaceEnquiries,
+  marketplaceListings,
+  marketplaceOwners,
+  marketplaceSiteVisits,
+} from "@/db/marketplace-schema";
+import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { validateCsrf } from "@/lib/csrf";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
-import { requireAdmin } from "@/lib/api-auth-guard";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { readPlatformKv } from "@/lib/org-kv-store";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function parseSeatsCount(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.round(raw);
+  const str = String(raw || "").trim();
+  const match = str.match(/\d+/);
+  if (!match) return null;
+  const parsed = parseInt(match[0], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function parseMonthlyDealValue(rawBudget: unknown, seats: number | null): string | null {
+  const num = Number(String(rawBudget ?? "").replace(/[^0-9.]/g, ""));
+  if (Number.isFinite(num) && num > 0) {
+    const annual = num < 100000 && seats ? num * seats * 12 : num * 12;
+    return annual.toFixed(2);
+  }
+  return null;
+}
+
+async function resolveOwnerListingIds(auth: ReturnType<typeof getAuthContext>): Promise<{
+  ownerIds: string[];
+  listingIds: string[];
+}> {
+  const ownerFilters = [];
+  if (auth.userId && UUID_RE.test(auth.userId)) {
+    ownerFilters.push(eq(marketplaceOwners.userId, auth.userId));
+  }
+  if (auth.userEmail) {
+    ownerFilters.push(eq(marketplaceOwners.email, auth.userEmail.trim().toLowerCase()));
+  }
+  if (ownerFilters.length === 0) return { ownerIds: [], listingIds: [] };
+
+  const owners = await db
+    .select({ id: marketplaceOwners.id })
+    .from(marketplaceOwners)
+    .where(ownerFilters.length === 1 ? ownerFilters[0] : or(...ownerFilters));
+  const ownerIds = owners.map((o) => o.id);
+  if (ownerIds.length === 0) return { ownerIds: [], listingIds: [] };
+
+  const listings = await db
+    .select({ id: marketplaceListings.id })
+    .from(marketplaceListings)
+    .where(inArray(marketplaceListings.marketplaceOwnerId, ownerIds));
+  return { ownerIds, listingIds: listings.map((l) => l.id) };
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -12,97 +67,147 @@ export async function POST(request: NextRequest) {
     if (!csrf.valid) {
       return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
     }
-    const rl = checkRateLimit(`mp_enquiry_${getClientIp(request)}`, 10, 60);
+    const rl = checkRateLimit(`mp_enquiry_${getClientIp(request)}`, 12, 60);
     if (!rl.allowed) {
       return NextResponse.json({ error: `Too many requests. Please wait ${rl.retryAfterSeconds}s.` }, { status: 429 });
     }
-    const body = await request.json();
-    const {
-      listingId,
-      listingName,
-      seekerName,
-      seekerEmail,
-      seekerPhone,
-      companyName,
-      seatsRequired,
-      moveInDate,
-      budget,
-      vertical,
-      city,
-      isSiteVisit,
-      visitDate,
-      visitTime,
-      notes
-    } = body;
 
-    if (!seekerName || !seekerEmail || !seekerPhone) {
+    const body = await request.json().catch(() => ({}));
+    const rawListingId = body.listingId ? String(body.listingId).trim() : "";
+    let resolvedListingId: string | null = null;
+    let resolvedListingName: string | null =
+      body.listingName || body.propertyName ? String(body.listingName || body.propertyName).trim() : null;
+    let resolvedListingPrice: string | null = null;
+
+    if (rawListingId && UUID_RE.test(rawListingId)) {
+      const [found] = await db
+        .select({
+          id: marketplaceListings.id,
+          name: marketplaceListings.name,
+          startingPrice: marketplaceListings.startingPrice,
+        })
+        .from(marketplaceListings)
+        .where(eq(marketplaceListings.id, rawListingId))
+        .limit(1);
+      if (found) {
+        resolvedListingId = found.id;
+        if (!resolvedListingName) resolvedListingName = found.name;
+        resolvedListingPrice = found.startingPrice;
+      }
+    }
+
+    const seekerName = String(body.seekerName || body.name || body.fullName || "").trim();
+    const seekerEmail = String(body.seekerEmail || body.email || "").trim().toLowerCase();
+    const seekerPhone = String(body.seekerPhone || body.phone || "").trim();
+    const companyName = body.companyName ? String(body.companyName).trim() : null;
+    const seatsRequired = parseSeatsCount(body.seatsRequired ?? body.teamSize ?? body.seats);
+    const moveInDate = body.moveInDate || body.moveInTimeline ? String(body.moveInDate || body.moveInTimeline).trim() : null;
+    const budget =
+      body.budget || body.budgetMonthly
+        ? String(body.budget || body.budgetMonthly).trim()
+        : resolvedListingPrice
+          ? `₹${Number(resolvedListingPrice).toLocaleString("en-IN")}/mo`
+          : null;
+    const vertical = body.vertical ? String(body.vertical).trim() : null;
+    const city = body.city ? String(body.city).trim() : null;
+    const isSiteVisit = Boolean(body.isSiteVisit);
+    const visitDate = body.visitDate ? String(body.visitDate).trim() : "";
+    const visitTime = body.visitTime ? String(body.visitTime).trim() : "11:00 AM";
+    const notes = body.notes || body.message ? String(body.notes || body.message).trim() : null;
+
+    if (!seekerName || (!seekerPhone && !seekerEmail)) {
       return NextResponse.json(
-        { error: "Name, email, and phone number are required" },
+        { error: "Name and at least a phone number or email address are required." },
         { status: 400 }
       );
     }
 
-    // 1. Create Enquiry Record
+    const callerAuth = isAuthenticated(request) ? getAuthContext(request) : null;
+    const isBrokerCaller = callerAuth?.role === "broker";
+    const brokerEmail = isBrokerCaller && callerAuth?.userEmail ? callerAuth.userEmail.trim().toLowerCase() : null;
+    const brokerName = isBrokerCaller ? String(body.brokerName || callerAuth?.userEmail || "Registered Broker").trim() : null;
+
     const [enquiry] = await db
       .insert(marketplaceEnquiries)
       .values({
-        listingId: listingId || null,
-        listingName: listingName || null,
+        listingId: resolvedListingId,
+        listingName: resolvedListingName || (rawListingId ? `${rawListingId}` : null),
         seekerName,
-        seekerEmail,
-        seekerPhone,
-        companyName: companyName || null,
-        seatsRequired: seatsRequired ? Number(seatsRequired) : null,
-        moveInDate: moveInDate || null,
-        budget: budget || null,
-        vertical: vertical || null,
-        city: city || null,
-        notes: notes || null,
-        status: isSiteVisit ? "visit_scheduled" : "new"
+        seekerEmail: seekerEmail || "pending@enquiry.local",
+        seekerPhone: seekerPhone || "Not provided",
+        companyName,
+        seatsRequired,
+        moveInDate,
+        budget,
+        vertical,
+        city,
+        notes,
+        brokerEmail,
+        brokerName,
+        status: isSiteVisit ? "visit_scheduled" : "new",
       })
       .returning();
 
-    // 2. If it's a Site Visit booking, insert into marketplaceSiteVisits
     let siteVisit = null;
     if (isSiteVisit && visitDate) {
       const [visit] = await db
         .insert(marketplaceSiteVisits)
         .values({
           enquiryId: enquiry.id,
-          listingId: listingId || null,
+          listingId: resolvedListingId,
           visitorName: seekerName,
-          visitorEmail: seekerEmail,
-          visitorPhone: seekerPhone,
+          visitorEmail: seekerEmail || null,
+          visitorPhone: seekerPhone || null,
           scheduledDate: visitDate,
-          scheduledTime: visitTime || "11:00 AM",
-          status: "scheduled"
+          scheduledTime: visitTime,
+          hostName: resolvedListingName || null,
+          brokerEmail,
+          status: "scheduled",
         })
         .returning();
       siteVisit = visit;
     }
 
-    // 3. Create initial Deal in marketplaceDeals pipeline
+    const computedDealValue = parseMonthlyDealValue(body.budgetMonthly ?? budget ?? resolvedListingPrice, seatsRequired);
+    let appliedCommissionRate = "0.00";
+    let computedCommission = "0.00";
+    if (brokerEmail) {
+      const mpSettings = await readPlatformKv<any>("marketplace_settings_v1", {});
+      const stdPct = Number(mpSettings?.commissionRules?.standardBrokeragePct ?? 10);
+      const rateNum = Number.isFinite(stdPct) && stdPct >= 0 && stdPct <= 50 ? stdPct : 10;
+      appliedCommissionRate = rateNum.toFixed(2);
+      computedCommission =
+        computedDealValue !== null ? ((Number(computedDealValue) * rateNum) / 100).toFixed(2) : "0.00";
+    }
+
     const [deal] = await db
       .insert(marketplaceDeals)
       .values({
         enquiryId: enquiry.id,
-        listingId: listingId || null,
+        listingId: resolvedListingId,
         clientName: companyName || seekerName,
-        dealStage: isSiteVisit ? "site_visit" : "inquiry",
-        dealValue: seatsRequired ? String(Number(seatsRequired) * 12000 * 12) : "500000.00",
-        commissionRate: "10.00",
-        commissionAmount: seatsRequired ? String(Number(seatsRequired) * 12000 * 12 * 0.1) : "50000.00"
+        intentType: String(body.intentType || "").toLowerCase() === "buy" ? "buy" : "lease",
+        dealStage: isSiteVisit ? "visit_scheduled" : "inquiry",
+        dealValue: computedDealValue,
+        commissionRate: appliedCommissionRate,
+        commissionAmount: computedCommission,
+        brokerEmail,
+        brokerName,
+        notes: resolvedListingName ? `Listing: ${resolvedListingName}` : notes,
       })
       .returning();
 
     return NextResponse.json({
       success: true,
       message: isSiteVisit
-        ? "Site visit successfully scheduled! Our space host will reach out shortly."
-        : "Requirement submitted successfully! Dedicated workspace advisory team is on it.",
+        ? "Site visit successfully scheduled! Our space host will confirm shortly."
+        : "Requirement submitted successfully! Our workspace advisory team will contact you shortly.",
       enquiryId: enquiry.id,
-      siteVisitId: siteVisit?.id,
-      dealId: deal?.id
+      siteVisitId: siteVisit?.id || null,
+      dealId: deal?.id || null,
+      enquiry,
+      siteVisit,
+      deal,
     });
   } catch (error: any) {
     console.error("Error creating marketplace enquiry:", error);
@@ -115,21 +220,218 @@ export async function POST(request: NextRequest) {
 
 export async function GET(request: NextRequest) {
   try {
-    const guard = requireAdmin(request);
-    if (guard.error) return guard.error;
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(request);
 
-    const list = await db
-      .select()
-      .from(marketplaceEnquiries)
-      .orderBy(desc(marketplaceEnquiries.createdAt))
-      .limit(50);
+    const enrichDeals = async (rawDeals: any[], rawEnquiries: any[]) => {
+      const enqMap = new Map(rawEnquiries.map((e: any) => [e.id, e]));
+      const ids = Array.from(
+        new Set(rawDeals.map((d: any) => d.listingId).filter((x: any): x is string => Boolean(x)))
+      );
+      const lRows = ids.length > 0
+        ? await db
+            .select({
+              id: marketplaceListings.id,
+              name: marketplaceListings.name,
+              city: marketplaceListings.city,
+            })
+            .from(marketplaceListings)
+            .where(inArray(marketplaceListings.id, ids))
+        : [];
+      const lMap = new Map(lRows.map((l) => [l.id, l]));
+      return rawDeals.map((d: any) => {
+        const l = d.listingId ? lMap.get(d.listingId) : null;
+        const e = d.enquiryId ? enqMap.get(d.enquiryId) : null;
+        return {
+          ...d,
+          listingName: l?.name || e?.listingName || null,
+          listingCity: l?.city || e?.city || null,
+          seekerEmail: e?.seekerEmail || null,
+        };
+      });
+    };
 
-    return NextResponse.json({ enquiries: list });
+    if (auth.isSuperAdmin) {
+      const [enquiries, visits, rawDeals, bookings] = await Promise.all([
+        db.select().from(marketplaceEnquiries).orderBy(desc(marketplaceEnquiries.createdAt)).limit(100),
+        db.select().from(marketplaceSiteVisits).orderBy(desc(marketplaceSiteVisits.createdAt)).limit(100),
+        db.select().from(marketplaceDeals).orderBy(desc(marketplaceDeals.createdAt)).limit(100),
+        db.select().from(marketplaceBookings).orderBy(desc(marketplaceBookings.createdAt)).limit(100),
+      ]);
+      const deals = await enrichDeals(rawDeals, enquiries);
+      return NextResponse.json({ success: true, enquiries, visits, deals, bookings });
+    }
+
+    const { ownerIds, listingIds } = await resolveOwnerListingIds(auth);
+    if (listingIds.length === 0 && ownerIds.length === 0) {
+      return NextResponse.json({ success: true, enquiries: [], visits: [], deals: [], bookings: [] });
+    }
+
+    const [enquiries, visits, rawDeals, bookings] = await Promise.all([
+      listingIds.length > 0
+        ? db
+            .select()
+            .from(marketplaceEnquiries)
+            .where(inArray(marketplaceEnquiries.listingId, listingIds))
+            .orderBy(desc(marketplaceEnquiries.createdAt))
+            .limit(100)
+        : Promise.resolve([]),
+      listingIds.length > 0
+        ? db
+            .select()
+            .from(marketplaceSiteVisits)
+            .where(inArray(marketplaceSiteVisits.listingId, listingIds))
+            .orderBy(desc(marketplaceSiteVisits.createdAt))
+            .limit(100)
+        : Promise.resolve([]),
+      listingIds.length > 0
+        ? db
+            .select()
+            .from(marketplaceDeals)
+            .where(inArray(marketplaceDeals.listingId, listingIds))
+            .orderBy(desc(marketplaceDeals.createdAt))
+            .limit(100)
+        : Promise.resolve([]),
+      ownerIds.length > 0
+        ? db
+            .select()
+            .from(marketplaceBookings)
+            .where(inArray(marketplaceBookings.marketplaceOwnerId, ownerIds))
+            .orderBy(desc(marketplaceBookings.createdAt))
+            .limit(100)
+        : Promise.resolve([]),
+    ]);
+
+    const deals = await enrichDeals(rawDeals, enquiries);
+    return NextResponse.json({ success: true, enquiries, visits, deals, bookings });
   } catch (error: any) {
-    console.error("Error fetching enquiries:", error);
+    console.error("Error fetching marketplace leads:", error);
     return NextResponse.json(
       { error: "Failed to fetch enquiries", details: error.message },
       { status: 500 }
     );
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const csrf = validateCsrf(request);
+    if (!csrf.valid) {
+      return NextResponse.json({ error: csrf.error || "CSRF validation failed." }, { status: 403 });
+    }
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const auth = getAuthContext(request);
+    const body = await request.json().catch(() => ({}));
+    const { id, status, dealStage, notes } = body;
+    const entity = String(body.entity || body.type || "enquiry").toLowerCase();
+
+    if (!id || !UUID_RE.test(String(id))) {
+      return NextResponse.json({ error: "Valid UUID id is required." }, { status: 400 });
+    }
+
+    const { listingIds } = auth.isSuperAdmin
+      ? { listingIds: null as string[] | null }
+      : await resolveOwnerListingIds(auth);
+
+    if (entity === "visit") {
+      const [existing] = await db
+        .select()
+        .from(marketplaceSiteVisits)
+        .where(eq(marketplaceSiteVisits.id, id))
+        .limit(1);
+      if (!existing) return NextResponse.json({ error: "Visit not found" }, { status: 404 });
+      if (!auth.isSuperAdmin && (!existing.listingId || !listingIds?.includes(existing.listingId))) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      const nextStatus = status || existing.status;
+      const rawFeedback = body.feedback !== undefined ? body.feedback : notes;
+      const rawRating = body.rating !== undefined && body.rating !== null && body.rating !== ""
+        ? Math.max(1, Math.min(5, Math.round(Number(body.rating))))
+        : existing.rating;
+
+      const [updated] = await db
+        .update(marketplaceSiteVisits)
+        .set({
+          status: nextStatus,
+          feedback: rawFeedback !== undefined ? String(rawFeedback).trim() : existing.feedback,
+          rating: Number.isFinite(rawRating as number) ? rawRating : existing.rating,
+        })
+        .where(eq(marketplaceSiteVisits.id, id))
+        .returning();
+
+      // S02-05: Completing a site visit advances linked deal & enquiry to visit_completed
+      if (nextStatus === "completed" && existing.enquiryId) {
+        await db
+          .update(marketplaceDeals)
+          .set({ dealStage: "visit_completed", updatedAt: new Date() })
+          .where(
+            and(
+              eq(marketplaceDeals.enquiryId, existing.enquiryId),
+              inArray(marketplaceDeals.dealStage, ["inquiry", "visit_scheduled"])
+            )
+          );
+        await db
+          .update(marketplaceEnquiries)
+          .set({ status: "visit_completed", updatedAt: new Date() })
+          .where(
+            and(
+              eq(marketplaceEnquiries.id, existing.enquiryId),
+              inArray(marketplaceEnquiries.status, ["new", "contacted", "visit_scheduled"])
+            )
+          );
+      }
+
+      return NextResponse.json({ success: true, visit: updated });
+    }
+
+    if (entity === "deal") {
+      const [existing] = await db
+        .select()
+        .from(marketplaceDeals)
+        .where(eq(marketplaceDeals.id, id))
+        .limit(1);
+      if (!existing) return NextResponse.json({ error: "Deal not found" }, { status: 404 });
+      if (!auth.isSuperAdmin && (!existing.listingId || !listingIds?.includes(existing.listingId))) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      const [updated] = await db
+        .update(marketplaceDeals)
+        .set({
+          dealStage: dealStage || status || existing.dealStage,
+          notes: notes !== undefined ? String(notes) : existing.notes,
+          updatedAt: new Date(),
+        })
+        .where(eq(marketplaceDeals.id, id))
+        .returning();
+      return NextResponse.json({ success: true, deal: updated });
+    }
+
+    const [existing] = await db
+      .select()
+      .from(marketplaceEnquiries)
+      .where(eq(marketplaceEnquiries.id, id))
+      .limit(1);
+    if (!existing) return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
+    if (!auth.isSuperAdmin && (!existing.listingId || !listingIds?.includes(existing.listingId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const [updated] = await db
+      .update(marketplaceEnquiries)
+      .set({
+        status: status || existing.status,
+        notes: notes !== undefined ? String(notes) : existing.notes,
+        updatedAt: new Date(),
+      })
+      .where(eq(marketplaceEnquiries.id, id))
+      .returning();
+
+    return NextResponse.json({ success: true, enquiry: updated });
+  } catch (error: any) {
+    console.error("Error updating marketplace entity:", error);
+    return NextResponse.json({ error: error?.message || "Update failed" }, { status: 500 });
   }
 }

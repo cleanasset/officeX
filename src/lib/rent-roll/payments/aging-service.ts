@@ -92,11 +92,11 @@ export async function calculateAgingReport(
     ? inArray(invoice.org_id, scope.authorizedOrgIds)
     : eq(invoice.org_id, orgId);
 
-  // Query unpaid or partially paid invoices
+  // Query unpaid or partially paid issued/overdue/disputed invoices (never include drafts, cancelled, or written-off)
   const conditions = [
     orgCondition,
     sql`${invoice.balance_due} > 0`,
-    sql`${invoice.status} != 'written_off'`,
+    sql`${invoice.status} NOT IN ('draft', 'cancelled', 'written_off')`,
   ];
 
   if (clientAccountId && clientAccountId !== "all" && !scope?.hasDelegatedAccess && !isSuperAdmin) {
@@ -168,8 +168,11 @@ export async function calculateAgingReport(
   let count90Plus = 0;
 
   const allInvoices: AgingBucketItem[] = [];
+  const seenInvoiceIds = new Set<string>();
 
   for (const inv of rawInvoices) {
+    if (seenInvoiceIds.has(inv.id)) continue;
+    seenInvoiceIds.add(inv.id);
     const occId = inv.occupant_id || "unassigned";
 
     if (occId === "unassigned" || !occupantMap.has(occId)) {
@@ -259,6 +262,9 @@ export async function calculateAgingReport(
     }
 
     occSummary.total_outstanding += balance;
+    if (inv.status === "disputed") {
+      occSummary.disputed_amount = Math.round((occSummary.disputed_amount + balance) * 100) / 100;
+    }
     occSummary.invoices.push(bucketItem);
     occSummary.invoice_count = occSummary.invoices.length;
     occSummary.invoices_count = occSummary.invoices.length;

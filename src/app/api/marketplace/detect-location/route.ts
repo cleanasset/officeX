@@ -1,5 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isCityLive } from "@/data/marketplace-cities";
+import { clampToLiveCity } from "@/data/marketplace-cities";
+import { getActiveLaunchCities, isLaunchCityActive } from "@/lib/marketplace-cities-server";
+
+function buildLocationResponse(params: {
+  source: string;
+  rawCity: string;
+  region: string | null;
+  country: string;
+  matchedCity: string;
+  activeCities: string[];
+}) {
+  const isLive = isLaunchCityActive(params.matchedCity, params.activeCities);
+  return NextResponse.json({
+    success: true,
+    source: params.source,
+    rawCity: params.rawCity,
+    region: params.region,
+    country: params.country,
+    detectedCity: params.matchedCity,
+    // Always clamp visitor default city to an active launch market unless live
+    city: isLive ? clampToLiveCity(params.matchedCity) : "Delhi NCR",
+    isLive,
+  });
+}
 
 // Maps detected location to standardized OfficeX city name
 function mapToOfficeXCity(rawCity: string, rawRegion: string = ""): string {
@@ -100,6 +123,8 @@ function mapToOfficeXCity(rawCity: string, rawRegion: string = ""): string {
 
 export async function GET(request: NextRequest) {
   try {
+    const activeCities = await getActiveLaunchCities();
+
     // 1. Try Vercel Server Edge Geolocation Headers (Zero network latency, 100% server-side)
     const vercelCity = request.headers.get("x-vercel-ip-city");
     const vercelRegion = request.headers.get("x-vercel-ip-country-region");
@@ -108,14 +133,13 @@ export async function GET(request: NextRequest) {
     if (vercelCity) {
       const decodedCity = decodeURIComponent(vercelCity);
       const matchedCity = mapToOfficeXCity(decodedCity, vercelRegion || "");
-      return NextResponse.json({
-        success: true,
+      return buildLocationResponse({
         source: "vercel_edge",
         rawCity: decodedCity,
         region: vercelRegion || null,
         country: vercelCountry || "IN",
-        city: matchedCity,
-        isLive: isCityLive(matchedCity),
+        matchedCity,
+        activeCities,
       });
     }
 
@@ -126,14 +150,13 @@ export async function GET(request: NextRequest) {
 
     if (cfCity) {
       const matchedCity = mapToOfficeXCity(cfCity, cfRegion || "");
-      return NextResponse.json({
-        success: true,
+      return buildLocationResponse({
         source: "cloudflare_edge",
         rawCity: cfCity,
         region: cfRegion || null,
         country: cfCountry || "IN",
-        city: matchedCity,
-        isLive: isCityLive(matchedCity),
+        matchedCity,
+        activeCities,
       });
     }
 
@@ -173,14 +196,13 @@ export async function GET(request: NextRequest) {
           const rawCity = geoData.city || "";
           const rawRegion = geoData.region || "";
           const matchedCity = mapToOfficeXCity(rawCity, rawRegion);
-          return NextResponse.json({
-            success: true,
+          return buildLocationResponse({
             source: "geojs_lookup",
             rawCity,
             region: rawRegion,
             country: geoData.country || "IN",
-            city: matchedCity,
-            isLive: isCityLive(matchedCity),
+            matchedCity,
+            activeCities,
           });
         }
       } catch {
@@ -202,14 +224,13 @@ export async function GET(request: NextRequest) {
             const rawCity = geoData.city || "";
             const rawRegion = geoData.region || geoData.region_code || "";
             const matchedCity = mapToOfficeXCity(rawCity, rawRegion);
-            return NextResponse.json({
-              success: true,
+            return buildLocationResponse({
               source: "ipwhois_lookup",
               rawCity,
               region: rawRegion,
               country: geoData.country || "IN",
-              city: matchedCity,
-              isLive: isCityLive(matchedCity),
+              matchedCity,
+              activeCities,
             });
           }
         }

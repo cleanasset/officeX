@@ -467,7 +467,7 @@ export default function MarketingHeader({
                     <Link href="/marketplace/list-space" className="block p-2 rounded-xl hover:bg-slate-50 transition-colors text-xs font-bold text-[#0F8B7D]">
                       + List Your Commercial Space
                     </Link>
-                    <Link href="/dashboard/leasing" className="block p-2 rounded-xl hover:bg-slate-50 transition-colors text-xs font-bold text-amber-800">
+                    <Link href="/broker/register" className="block p-2 rounded-xl hover:bg-slate-50 transition-colors text-xs font-bold text-amber-800">
                       Join as Broker (45d Commission)
                     </Link>
                   </div>
@@ -756,7 +756,7 @@ export default function MarketingHeader({
               <Link href="/marketplace/list-space" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0F8B7D]">
                 List Your Space
               </Link>
-              <Link href="/dashboard/leasing" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-amber-700 flex items-center justify-between">
+              <Link href="/broker/register" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-amber-700 flex items-center justify-between">
                 <span>Join as Broker</span>
                 <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">45d Payout</span>
               </Link>

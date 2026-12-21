@@ -340,12 +340,13 @@ export async function GET(req: NextRequest) {
       await releaseExpiredBufferInvoices({ orgId: currentOccupant.org_id }).catch(() => {});
     }
 
-    // Find all matching occupant IDs for currentOccupant (e.g. duplicate rows with same company name)
+    // Find all matching occupant IDs strictly within the same landlord organization
     const matchingOccRows = await db
       .select({ id: occupant.id })
       .from(occupant)
       .where(
         and(
+          eq(occupant.org_id, currentOccupant.org_id),
           or(
             eq(occupant.id, currentOccupant.id),
             ilike(occupant.occupant_name, currentOccupant.occupant_name.trim())
@@ -607,7 +608,8 @@ export async function GET(req: NextRequest) {
       const remindersRes = await db.execute(sql`
         SELECT id, target_name, property_name, invoice_number, amount_inr, sender_name, sender_role, title, message, status, is_read, created_at 
         FROM tenant_reminders 
-        WHERE (target_name ILIKE ${`%${currentOccupant.occupant_name}%`} OR (target_name IS NULL AND 1=0))
+        WHERE org_id = ${currentOccupant.org_id}
+          AND LOWER(TRIM(COALESCE(target_name, ''))) = LOWER(TRIM(${currentOccupant.occupant_name}))
         ORDER BY created_at DESC 
         LIMIT 5
       `);

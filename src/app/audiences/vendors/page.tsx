@@ -65,7 +65,7 @@ export default function FMVendorsJourney() {
               <p className="text-xs text-gray-600 mt-2 leading-relaxed">
                 Receive matched RFQs tailored to your service trade, geography, and capacity directly through <strong>Marketplace</strong>.
               </p>
-              <Link href="/marketplace" className="text-xs font-bold text-[#0F8B7D] mt-4 inline-flex items-center gap-1 hover:underline">
+              <Link href="/fm-marketplace/rfq" className="text-xs font-bold text-[#0F8B7D] mt-4 inline-flex items-center gap-1 hover:underline">
                 <span>Explore RFQs</span>
                 <ArrowRight size={13} />
               </Link>
@@ -89,7 +89,7 @@ export default function FMVendorsJourney() {
               <p className="text-xs text-gray-600 mt-2 leading-relaxed">
                 Every completed project builds your public performance score, winning you preferred status and repeat enterprise contracts.
               </p>
-              <Link href="/marketplace" className="text-xs font-bold text-purple-600 mt-4 inline-flex items-center gap-1 hover:underline">
+              <Link href="/fm-marketplace/ratings" className="text-xs font-bold text-purple-600 mt-4 inline-flex items-center gap-1 hover:underline">
                 <span>View Performance Radar</span>
                 <ArrowRight size={13} />
               </Link>

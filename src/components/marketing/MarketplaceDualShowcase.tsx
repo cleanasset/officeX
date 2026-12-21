@@ -67,27 +67,27 @@ export default function MarketplaceDualShowcase({
     }
   ];
 
-  // 4 PRIMARY COMMERCIAL OFFICES (Single 4-card row) - 4 Completely distinct space formats
+  // 4 PRIMARY COMMERCIAL OFFICES (Single 4-card row) - Strictly 4 Active Launch Cities (Delhi NCR, Noida, Gurgaon, Faridabad)
   const offices = [
     {
-      id: "pinnacle-bkc",
+      id: "cp-delhi-ncr",
       badge: "GRADE-A TOWER",
       image: "/images/showcase_single_tower.jpg",
-      title: "Pinnacle Corporate Tower",
-      location: "BKC, Mumbai",
-      facilities: "120 Seats · 8,500 sq.ft. · Triple-Height Lobby · 100% DG Backup",
+      title: "Connaught Place Executive Tower",
+      location: "Connaught Place, Delhi NCR",
+      facilities: "120 Seats · 8,500 sq.ft. · Rajiv Chowk Metro · 100% DG Backup",
       specPill: "Dedicated Floor",
-      linkUrl: "/marketplace/search?city=Mumbai&q=Pinnacle+BKC"
+      linkUrl: "/marketplace/search?city=Delhi+NCR&q=Connaught+Place"
     },
     {
-      id: "metro-whitefield",
+      id: "noida-sector-62",
       badge: "MANAGED IT SUITE",
       image: "/images/showcase_managed_coworking.jpg",
-      title: "Metro Managed Suites",
-      location: "Whitefield, Bengaluru",
+      title: "Noida Express Managed Suites",
+      location: "Sector 62, Noida",
       facilities: "45 Desks · Ergonomic Chairs · Acoustic Phone Booths · Leased Line",
       specPill: "Plug & Play",
-      linkUrl: "/marketplace/search?city=Bangalore&q=Whitefield"
+      linkUrl: "/marketplace/search?city=Noida&q=Sector+62"
     },
     {
       id: "tech-horizon",
@@ -97,17 +97,17 @@ export default function MarketplaceDualShowcase({
       location: "Cyber City, Gurugram",
       facilities: "180 Seats · 14,000 sq.ft. · Private Cafeteria · Server Room · EV Hub",
       specPill: "Enterprise Wing",
-      linkUrl: "/marketplace/search?city=Delhi+NCR&q=Cyber+City"
+      linkUrl: "/marketplace/search?city=Gurgaon&q=Cyber+City"
     },
     {
-      id: "nexus-warmshell",
+      id: "faridabad-mathura-rd",
       badge: "WARM SHELL FLOOR",
       image: "/images/showcase_commercial_warmshell.jpg",
-      title: "Nexus Commercial Suites",
-      location: "Hinjewadi, Pune",
-      facilities: "6,500 sq.ft. Open Floor · Central AC Ducts · 4.2m Slab Height · Lifts",
+      title: "Mathura Road Commercial Hub",
+      location: "Sector 28, Faridabad",
+      facilities: "6,500 sq.ft. Open Floor · Central AC Ducts · Violet Line Metro · Lifts",
       specPill: "Fit-out Ready",
-      linkUrl: "/marketplace/search?city=Pune&q=Hinjewadi"
+      linkUrl: "/marketplace/search?city=Faridabad&q=Mathura+Road"
     }
   ];
 

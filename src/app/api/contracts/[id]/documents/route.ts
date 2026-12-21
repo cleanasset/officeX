@@ -63,7 +63,21 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+    const ALLOWED_DOC_UPLOAD_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "leasing_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_DOC_UPLOAD_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to upload contract documents" }, { status: 403 });
     }
     const { id } = await params;
@@ -172,6 +186,34 @@ export async function POST(
         );
     }
 
+    const cleanFileName = String(payload.file_name || "Document.pdf").replace(/[^a-zA-Z0-9._ -]/g, "_").trim().slice(0, 140) || "Document.pdf";
+    let safeStoragePath = `/documents/${id}/${encodeURIComponent(cleanFileName)}`;
+    if (body.storage_path && typeof body.storage_path === "string") {
+      const trimmed = body.storage_path.trim();
+      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+        safeStoragePath = trimmed;
+      } else {
+        try {
+          const parsedUrl = new URL(trimmed);
+          if (parsedUrl.protocol === "https:" && parsedUrl.hostname.endsWith(".supabase.co")) {
+            safeStoragePath = parsedUrl.toString();
+          } else {
+            return NextResponse.json({ error: "External document URLs are not permitted." }, { status: 400 });
+          }
+        } catch {
+          return NextResponse.json({ error: "Invalid storage_path." }, { status: 400 });
+        }
+      }
+    }
+    let decodedBytes: Buffer | null = null;
+    if (typeof body.file_data_base64 === "string" && body.file_data_base64.trim()) {
+      const rawB64 = body.file_data_base64.includes(",") ? body.file_data_base64.split(",").pop()! : body.file_data_base64;
+      decodedBytes = Buffer.from(rawB64.trim(), "base64");
+      if (decodedBytes.length === 0 || decodedBytes.length > 5 * 1024 * 1024) {
+        return NextResponse.json({ error: "Uploaded file must be non-empty and at most 5 MB." }, { status: 400 });
+      }
+    }
+
     const [inserted] = await db
       .insert(contractDocument)
       .values({
@@ -179,9 +221,9 @@ export async function POST(
         client_account_id: c.client_account_id,
         contract_id: id,
         doc_type: payload.doc_type,
-        file_name: payload.file_name,
-        storage_path: body.storage_path || `/documents/${id}/${payload.file_name}`,
-        file_size_bytes: body.file_size_bytes || 1024,
+        file_name: cleanFileName,
+        storage_path: safeStoragePath,
+        file_size_bytes: decodedBytes ? decodedBytes.length : body.file_size_bytes || 0,
         mime_type: body.mime_type || "application/pdf",
         checksum: body.checksum || body.sha256_hash || null,
         version: nextVersion,
@@ -192,6 +234,18 @@ export async function POST(
         updated_by: auth.userId,
       })
       .returning();
+
+    if (decodedBytes && inserted?.id) {
+      const { writeOrgKv } = await import("@/lib/org-kv-store");
+      await writeOrgKv("doc_blob", inserted.id, {
+        orgId: c.org_id,
+        fileName: cleanFileName,
+        mimeType: body.mime_type || "application/pdf",
+        sizeBytes: decodedBytes.length,
+        base64: decodedBytes.toString("base64"),
+        uploadedAt: new Date().toISOString(),
+      });
+    }
 
     return NextResponse.json({
       success: true,

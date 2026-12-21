@@ -18,11 +18,8 @@ import Footer from "@/components/Footer";
 import OfficeSpaceCalculator from "@/components/marketplace/OfficeSpaceCalculator";
 import {
   LIVE_MARKETPLACE_CITIES,
-  COMING_SOON_METROS,
-  COMING_SOON_CITIES,
   isCityLive,
-  TOP_METROS,
-  ALL_MARKETPLACE_CITIES,
+  clampToLiveCity,
 } from "@/data/marketplace-cities";
 
 export default function PropertyMarketplacePage() {
@@ -45,8 +42,9 @@ export default function PropertyMarketplacePage() {
   const [activeFaq, setActiveFaq] = useState<number | null>(0);
   const [districtFilter, setDistrictFilter] = useState("all");
 
-  // Synchronize city selection across all sections and persist
-  const handleCityChange = (newCity: string, isManual: boolean = true) => {
+  // Synchronize city selection across all sections and persist (strictly clamped to 4 active launch cities)
+  const handleCityChange = (rawCity: string, isManual: boolean = true) => {
+    const newCity = clampToLiveCity(rawCity);
     setSelectedCity(newCity);
     setFeaturedCity(newCity);
 
@@ -67,35 +65,24 @@ export default function PropertyMarketplacePage() {
     } else if (lower.includes("delhi") || lower.includes("ghaziabad")) {
       setDistrictFilter("delhi-ncr");
     } else {
-      // Dynamic fallback for any newly added city across India (never blank)
       setDistrictFilter("all");
     }
   };
 
-  // Auto-detect visitor location on first load (strictly clamped to the 4 active markets: Delhi NCR, Noida, Gurgaon, Faridabad)
+  // Auto-detect visitor location on first load across all supported markets
   useEffect(() => {
-    // 1. If user explicitly clicked a city in this active browsing session, respect it if live
     const explicitSessionCity = typeof window !== "undefined" ? sessionStorage.getItem("officex_manual_city_chosen") : null;
-    if (explicitSessionCity && isCityLive(explicitSessionCity)) {
+    if (explicitSessionCity) {
       handleCityChange(explicitSessionCity, false);
       return;
     }
 
-    // 2. Clear old stale or non-live cities from past sessions
-    if (typeof window !== "undefined") {
-      const stored = localStorage.getItem("officex_marketplace_city");
-      if (stored && !isCityLive(stored)) {
-        try { localStorage.removeItem("officex_marketplace_city"); } catch {}
-      }
-    }
-
-    // 3. Auto-detect from server IP headers / geo lookup (strictly maps to active 4 cities)
     async function autoDetectLocation() {
       try {
         const res = await fetch("/api/marketplace/detect-location");
         if (res.ok) {
           const data = await res.json();
-          const targetCity = isCityLive(data?.city) ? data.city : "Delhi NCR";
+          const targetCity = data?.city || "Delhi NCR";
           handleCityChange(targetCity, false);
           setDetectedLocationBadge(targetCity);
           return;
@@ -157,8 +144,8 @@ export default function PropertyMarketplacePage() {
   const handleSelectGeoSuggestion = (item: any) => {
     const chosenName = item.buildingName || item.area || item.displayName?.split(",")?.[0] || item.fullAddress;
     setSearchLocationQuery(chosenName);
-    if (item.city) {
-      setSelectedCity(item.city);
+    if (item.city && isCityLive(item.city)) {
+      setSelectedCity(clampToLiveCity(item.city));
     }
     setShowGeoDropdown(false);
     setGeoSuggestions([]);
@@ -427,15 +414,6 @@ export default function PropertyMarketplacePage() {
     { id: "Faridabad", label: "Faridabad", count: 13 },
   ];
 
-  const comingSoonTabs = [
-    { id: "Bangalore", label: "Bengaluru", count: 1543 },
-    { id: "Mumbai", label: "Mumbai", count: 483 },
-    { id: "Pune", label: "Pune", count: 490 },
-    { id: "Hyderabad", label: "Hyderabad", count: 388 },
-  ];
-
-  const cityTabs = [...liveCityTabs, ...comingSoonTabs];
-
   useEffect(() => {
     let isCancelled = false;
     async function loadFeatured() {
@@ -480,7 +458,6 @@ export default function PropertyMarketplacePage() {
     { id: "noida", label: "Noida", count: topWorkspaceHubs.filter(d => d.region === "noida").length },
     { id: "gurgaon", label: "Gurgaon", count: topWorkspaceHubs.filter(d => d.region === "gurgaon").length },
     { id: "faridabad", label: "Faridabad", count: topWorkspaceHubs.filter(d => d.region === "faridabad").length },
-    { id: "coming-soon", label: "Other Cities (Coming Soon)", count: 0 },
   ];
 
   const filteredDistricts = districtFilter === "all"
@@ -654,24 +631,10 @@ export default function PropertyMarketplacePage() {
                     onChange={(e) => handleCityChange(e.target.value)}
                     className="w-full text-xs font-bold text-slate-900 bg-transparent focus:outline-none cursor-pointer truncate"
                   >
-                    <optgroup label="🟢 Active Locations (Live Now)">
+                    <optgroup label="🟢 Active Launch Cities (Live Now)">
                       {LIVE_MARKETPLACE_CITIES.map((c) => (
                         <option key={c.name} value={c.name}>
                           {c.name} ({c.count} spaces)
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="🚀 Other Metros (Coming Soon)">
-                      {COMING_SOON_METROS.map((c) => (
-                        <option key={c.name} value={c.name}>
-                          {c.name} (Coming Soon)
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="📍 All Other Cities (Coming Soon)">
-                      {COMING_SOON_CITIES.map((c) => (
-                        <option key={c.name} value={c.name}>
-                          {c.name} (Coming Soon)
                         </option>
                       ))}
                     </optgroup>
@@ -913,29 +876,10 @@ export default function PropertyMarketplacePage() {
               );
             })}
 
-            <span className="text-slate-300 mx-1 hidden sm:inline">|</span>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 ml-1 flex items-center gap-1">
-              <Clock size={11} /> Coming Soon:
+            <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-lg">
+              <Clock size={11} className="text-amber-600" />
+              Other Indian metros launching soon
             </span>
-            {comingSoonTabs.map((tab) => {
-              const isActive = featuredCity.toLowerCase() === tab.id.toLowerCase();
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => handleCityChange(tab.id)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                    isActive
-                      ? "bg-slate-800 text-white shadow-sm font-extrabold"
-                      : "bg-slate-50 hover:bg-slate-100 text-slate-500 hover:text-slate-700 border border-dashed border-slate-200"
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold uppercase">
-                    Soon
-                  </span>
-                </button>
-              );
-            })}
           </div>
 
           {/* Cards Grid or Coming Soon View */}
@@ -1410,18 +1354,24 @@ export default function PropertyMarketplacePage() {
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-3 pt-6 mt-4 border-t border-amber-200/60">
+            <div className="flex flex-wrap items-center gap-3 pt-6 mt-4 border-t border-amber-200/60">
               <Link
-                href="/signup?context=marketplace&role=broker&redirect=/dashboard/leasing"
+                href="/broker/register"
                 className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition-all"
               >
                 Join as Broker Partner
               </Link>
               <Link
-                href="/dashboard/leasing"
+                href="/broker"
                 className="px-4 py-2.5 rounded-xl border border-amber-300 hover:bg-amber-100/50 text-amber-900 font-bold text-xs transition-all"
               >
-                Open Broker CRM →
+                Open Broker Hub →
+              </Link>
+              <Link
+                href="/marketplace/my-requests"
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition-all"
+              >
+                My Bookings &amp; Requests
               </Link>
             </div>
           </div>
@@ -1464,7 +1414,7 @@ export default function PropertyMarketplacePage() {
             </div>
             <div className="flex items-center gap-3 pt-6 mt-4 border-t border-teal-200/60">
               <Link
-                href="/properties/add"
+                href="/marketplace/list-space"
                 className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs shadow-xs transition-all"
               >
                 List Your Space (Free)
@@ -1498,7 +1448,7 @@ export default function PropertyMarketplacePage() {
               a: "Yes! Commercial tenants and occupiers do not pay any brokerage fee to OfficeX. We partner directly with Grade-A commercial developers, REITs, and landlords."
             },
             {
-              q: "Can I schedule guided site visits for spaces in Ahmedabad or GIFT City?",
+              q: "Can I schedule guided site visits for spaces across Delhi NCR, Noida, Gurgaon & Faridabad?",
               a: "Absolutely. Once you request a visit through our inquiry form, our workspace team coordinates with the building manager, issues visitor security passes, and schedules the site inspection."
             },
             {

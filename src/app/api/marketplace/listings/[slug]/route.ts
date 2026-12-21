@@ -78,9 +78,15 @@ export async function GET(
         similar = [...similar, ...extraSimilar];
       }
 
+      const stripPrivatePlans = (item: any) => {
+        if (!item?.pricingPlans || typeof item.pricingPlans !== "object") return item;
+        const { complianceDocs: _hiddenDocs, moderation: _hiddenMod, ...publicPlans } = item.pricingPlans;
+        return { ...item, pricingPlans: publicPlans };
+      };
+
       return NextResponse.json({
-        listing: sanitizeListing(dbListing),
-        similar: similar.map(sanitizeListing),
+        listing: stripPrivatePlans(sanitizeListing(dbListing)),
+        similar: similar.map((s) => stripPrivatePlans(sanitizeListing(s))),
       });
     }
 
@@ -180,6 +186,12 @@ export async function PATCH(
     if (body.startingPrice !== undefined) updateFields.startingPrice = String(body.startingPrice);
     if (body.startingPriceUnit !== undefined) updateFields.startingPriceUnit = String(body.startingPriceUnit);
     if (body.totalSeats !== undefined) updateFields.totalSeats = Number(body.totalSeats);
+    if (body.totalAreaSqft !== undefined) updateFields.totalAreaSqft = Number(body.totalAreaSqft);
+    if (body.furnishingStatus !== undefined) updateFields.furnishingStatus = String(body.furnishingStatus).trim();
+    if (body.buildingGrade !== undefined) updateFields.buildingGrade = String(body.buildingGrade).trim();
+    if (body.locality !== undefined) updateFields.locality = String(body.locality).trim();
+    if (body.fullAddress !== undefined) updateFields.fullAddress = String(body.fullAddress).trim();
+    if (body.pincode !== undefined) updateFields.pincode = String(body.pincode).trim();
     if (body.pricingPlans !== undefined) updateFields.pricingPlans = body.pricingPlans;
     if (body.amenities !== undefined && Array.isArray(body.amenities)) updateFields.amenities = body.amenities;
     if (body.images !== undefined && Array.isArray(body.images)) {

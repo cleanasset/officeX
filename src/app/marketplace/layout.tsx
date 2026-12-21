@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "OfficeX Marketplace — Space & FM Services",
-  description: "Discover verified commercial spaces and FM service vendors. Structured RFQs, BOQ generation, escrow payments. Powered by OfficeX.",
+  title: "OfficeX Property Marketplace — Commercial Spaces & Leasing",
+  description: "Discover verified commercial office spaces, coworking hubs, and managed floors across Delhi NCR. Direct enquiries, guided site visits, LOIs, and leases.",
 };
 
 export default function MarketplaceLayout({

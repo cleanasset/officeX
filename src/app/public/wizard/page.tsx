@@ -42,6 +42,7 @@ export default function RequirementSubmissionWizard() {
   });
 
   const [matchedSpaces, setMatchedSpaces] = useState<any[]>([]);
+  const [savedRequirementId, setSavedRequirementId] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -55,43 +56,62 @@ export default function RequirementSubmissionWizard() {
     { num: 4, label: "Intelligent Matches" }
   ];
 
-  const handleNext = () => {
-    if (step === 1 && !formData.companyName) {
+  const handleNext = async () => {
+    if (step === 1 && !formData.companyName.trim()) {
       showToast("Please enter company name.");
       return;
     }
     if (step === 3) {
-      // Query real properties from database (Zero Mock Data)
-      fetch("/api/properties")
-        .then((res) => res.json())
-        .then((data) => {
-          const list = Array.isArray(data) ? data : (data.data || []);
-          if (list.length > 0) {
-            setMatchedSpaces(
-              list.slice(0, 3).map((p: any) => ({
-                id: p.id,
-                name: p.name,
-                location: `${p.micro_market || p.city || "Commercial Hub"}`,
-                seats: p.total_area ? `${Number(p.total_area).toLocaleString()} sq.ft.` : "Flexible Layout",
-                rate: p.baseRentPsf ? `₹${p.baseRentPsf}/sq.ft.` : "On Request",
-                matchScore: "95% Match",
-                score: p.property_score || 90
-              }))
-            );
-          } else {
-            setMatchedSpaces([]);
-          }
-        })
-        .catch(() => setMatchedSpaces([]));
+      setIsSubmitting(true);
+      try {
+        const res = await fetch("/api/marketplace/requirements", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...formData,
+            fmRequirements: formData.requiredFMServices,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.error || "Unable to save enterprise requirement.");
+          setIsSubmitting(false);
+          return;
+        }
+        if (data.requirement?.id) setSavedRequirementId(data.requirement.id);
+        const matches = Array.isArray(data.matches) ? data.matches : [];
+        setMatchedSpaces(
+          matches.map((m: any) => ({
+            id: m.id,
+            slug: m.slug,
+            name: m.name,
+            location: `${m.locality ? `${m.locality}, ` : ""}${m.city || formData.targetCity}`,
+            seats: m.totalSeats
+              ? `${m.totalSeats} Seats`
+              : m.totalAreaSqft
+                ? `${Number(m.totalAreaSqft).toLocaleString()} sq.ft.`
+                : "Flexible Layout",
+            rate: m.startingPrice
+              ? `₹${Number(m.startingPrice).toLocaleString("en-IN")}/mo`
+              : "On Request",
+            matchScore: `${formData.targetCity} Match`,
+            score: 95,
+          }))
+        );
+        showToast("Requirement saved to Marketplace! Showing live matches.");
+        setStep(4);
+      } catch (err) {
+        console.error("Requirement submit error:", err);
+        showToast("Network error saving requirement.");
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
     }
     if (step < 4) {
       setStep(step + 1);
     } else {
-      setIsSubmitting(true);
-      showToast("Requirement confirmed! Transitioning to Workspace Onboarding & CRM...");
-      setTimeout(() => {
-        router.push("/leasing/onboard");
-      }, 1200);
+      router.push(`/marketplace/search?city=${encodeURIComponent(formData.targetCity)}`);
     }
   };
 
@@ -464,7 +484,7 @@ export default function RequirementSubmissionWizard() {
                       </div>
 
                       <Link
-                        href={`/public/property/${m.id}`}
+                        href={`/marketplace/${m.slug || m.id}`}
                         className="px-4 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all"
                       >
                         View &amp; Request Proposal <ArrowRight size={12} />
@@ -500,7 +520,7 @@ export default function RequirementSubmissionWizard() {
                 </>
               ) : (
                 <>
-                  <span>{step === 4 ? "Complete Requirement & Onboard" : "Next Step"}</span>
+                  <span>{step === 4 ? (savedRequirementId ? "Explore All Matching Workspaces" : "Explore Marketplace") : "Next Step"}</span>
                   <ArrowRight size={14} />
                 </>
               )}

@@ -54,9 +54,43 @@ export default function PropertyDetailsClient({
   const [isSubmittingProposal, setIsSubmittingProposal] = useState(false);
 
   // Visit Form State
+  const [visitForm, setVisitForm] = useState({
+    visitorName: "",
+    visitorEmail: "",
+    visitorPhone: "",
+    companyName: "",
+    seats: "20"
+  });
   const [visitDate, setVisitDate] = useState("");
-  const [visitTime, setVisitTime] = useState("11:00 AM");
+  const [visitTime, setVisitTime] = useState("10:00 AM - 11:00 AM");
   const [isSubmittingVisit, setIsSubmittingVisit] = useState(false);
+
+  // Instant Booking (Day Pass / Meeting Room / Virtual Office + Razorpay) State
+  const [showBookingModal, setShowBookingModal] = useState(false);
+  const [bookingForm, setBookingForm] = useState({
+    bookingType: "day_pass" as "day_pass" | "meeting_room" | "virtual_office",
+    seekerName: "",
+    seekerEmail: "",
+    seekerPhone: "",
+    companyName: "",
+    bookingDate: new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
+    startTime: "10:00",
+    endTime: "18:00",
+    quantity: 1
+  });
+  const [isBookingSubmitting, setIsBookingSubmitting] = useState(false);
+  const [confirmedPass, setConfirmedPass] = useState<{
+    bookingCode: string;
+    passCode: string;
+    passUrl: string;
+    totalInr: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window !== "undefined" && window.location.search.includes("book=1")) {
+      setShowBookingModal(true);
+    }
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -65,32 +99,38 @@ export default function PropertyDetailsClient({
 
   const handleProposalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!proposalForm.companyName.trim() || !proposalForm.email.trim()) {
-      showToast("Please fill in company name and email.");
+    if (!proposalForm.companyName.trim() || !proposalForm.email.trim() || !proposalForm.phone.trim()) {
+      showToast("Please fill in company name, email, and phone number.");
       return;
     }
     setIsSubmittingProposal(true);
 
     try {
       // 1. Post to Marketplace Enquiries DB
-      await fetch("/api/marketplace/enquiries", {
+      const res = await fetch("/api/marketplace/enquiries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           listingId: property.id,
+          listingSlug: property.slug,
           listingName: property.name || property.title,
           seekerName: proposalForm.companyName,
           seekerEmail: proposalForm.email,
-          seekerPhone: proposalForm.phone || "+91 98000 00000",
+          seekerPhone: proposalForm.phone,
           companyName: proposalForm.companyName,
           seatsRequired: Number(proposalForm.seats) || 20,
           moveInDate: proposalForm.moveInDate,
-          budget: property.baseRentPsf ? `₹${property.baseRentPsf}/sq.ft.` : "Commercial Market Budget",
+          budget: property.baseRentPsf ? `₹${property.baseRentPsf}/sq.ft.` : undefined,
           city: property.city,
           vertical: property.furnishing || "Coworking",
           isSiteVisit: false
         })
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Unable to submit proposal request.");
+        return;
+      }
 
       // 2. Save to local leasing store for backward compatibility
       savePublicEnquiry({
@@ -110,8 +150,7 @@ export default function PropertyDetailsClient({
       setShowProposalModal(false);
     } catch (err) {
       console.error("Proposal submit error:", err);
-      showToast("Proposal request logged successfully!");
-      setShowProposalModal(false);
+      showToast("Network error submitting proposal request.");
     } finally {
       setIsSubmittingProposal(false);
     }
@@ -119,50 +158,155 @@ export default function PropertyDetailsClient({
 
   const handleVisitSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!visitDate) {
-      showToast("Please select a date for the site visit.");
+    if (!visitDate || !visitForm.visitorName.trim() || !visitForm.visitorPhone.trim() || !visitForm.visitorEmail.trim()) {
+      showToast("Please enter visitor name, email, phone, and preferred visit date.");
       return;
     }
     setIsSubmittingVisit(true);
 
     try {
-      // 1. Post to Marketplace Site Visits DB
-      await fetch("/api/marketplace/enquiries", {
+      const res = await fetch("/api/marketplace/enquiries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           listingId: property.id,
+          listingSlug: property.slug,
           listingName: property.name || property.title,
-          seekerName: proposalForm.companyName || "Prospective Tenant",
-          seekerEmail: proposalForm.email || "client@company.com",
-          seekerPhone: proposalForm.phone || "+91 98000 00000",
-          companyName: proposalForm.companyName || "Prospective Client",
-          seatsRequired: Number(proposalForm.seats) || 20,
+          seekerName: visitForm.visitorName.trim(),
+          seekerEmail: visitForm.visitorEmail.trim(),
+          seekerPhone: visitForm.visitorPhone.trim(),
+          companyName: visitForm.companyName.trim() || visitForm.visitorName.trim(),
+          seatsRequired: Number(visitForm.seats) || 10,
           city: property.city,
           isSiteVisit: true,
           visitDate: visitDate,
           visitTime: visitTime
         })
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Failed to schedule site visit.");
+        return;
+      }
 
-      // 2. Save to local leasing store
       savePublicVisit({
-        companyName: proposalForm.companyName || "Prospective Tenant",
-        propertyTitle: property.name || property.title || "One BKC Commercial Complex",
+        companyName: visitForm.companyName || visitForm.visitorName,
+        propertyTitle: property.name || property.title || "Commercial Workspace",
         date: visitDate,
         time: visitTime,
-        email: proposalForm.email,
-        phone: proposalForm.phone
+        email: visitForm.visitorEmail,
+        phone: visitForm.visitorPhone
       });
 
-      showToast(`Site visit booked for ${visitDate} at ${visitTime}! Scheduled in Marketplace Calendar.`);
+      showToast(`Site visit booked for ${visitDate} at ${visitTime}!`);
+      setVisitForm({ visitorName: "", visitorEmail: "", visitorPhone: "", companyName: "", seats: "20" });
       setShowVisitModal(false);
     } catch (err) {
       console.error("Visit submit error:", err);
-      showToast(`Site visit requested for ${visitDate}!`);
-      setShowVisitModal(false);
+      showToast("Network error scheduling site visit.");
     } finally {
       setIsSubmittingVisit(false);
+    }
+  };
+
+  const loadRazorpayScript = (): Promise<boolean> => {
+    return new Promise((resolve) => {
+      if (typeof window !== "undefined" && (window as any).Razorpay) {
+        resolve(true);
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  };
+
+  const handleInstantBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bookingForm.seekerName.trim() || !bookingForm.seekerEmail.trim() || !bookingForm.seekerPhone.trim() || !bookingForm.bookingDate) {
+      showToast("Please complete name, email, phone, and booking date.");
+      return;
+    }
+    setIsBookingSubmitting(true);
+    try {
+      const createRes = await fetch("/api/marketplace/bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          listingId: property.id,
+          listingSlug: property.slug,
+          listingName: property.name || property.title,
+          ...bookingForm,
+        }),
+      });
+      const createData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok || !createData.razorpayOrder) {
+        showToast(createData.error || "Unable to initiate Razorpay booking order.");
+        setIsBookingSubmitting(false);
+        return;
+      }
+
+      const loaded = await loadRazorpayScript();
+      if (!loaded || !(window as any).Razorpay) {
+        showToast("Razorpay checkout failed to load. Please check connectivity.");
+        setIsBookingSubmitting(false);
+        return;
+      }
+
+      const rzp = new (window as any).Razorpay({
+        key: createData.razorpayOrder.keyId,
+        amount: createData.razorpayOrder.amount,
+        currency: createData.razorpayOrder.currency,
+        name: "OfficeX Marketplace",
+        description: `${bookingForm.bookingType.replace("_", " ").toUpperCase()} - ${property.name || property.title}`,
+        order_id: createData.razorpayOrder.id,
+        prefill: {
+          name: bookingForm.seekerName,
+          email: bookingForm.seekerEmail,
+          contact: bookingForm.seekerPhone,
+        },
+        theme: { color: "#0F8B7D" },
+        modal: {
+          ondismiss: () => setIsBookingSubmitting(false),
+        },
+        handler: async (response: any) => {
+          try {
+            const verifyRes = await fetch("/api/marketplace/bookings/verify", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                bookingId: createData.booking.id,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              }),
+            });
+            const verifyData = await verifyRes.json().catch(() => ({}));
+            if (verifyRes.ok && verifyData.success) {
+              setConfirmedPass({
+                bookingCode: verifyData.booking.bookingCode,
+                passCode: verifyData.passCode,
+                passUrl: verifyData.passUrl,
+                totalInr: Number(verifyData.booking.totalInr || 0),
+              });
+              showToast("Payment verified! Workspace Pass generated.");
+            } else {
+              showToast(verifyData.error || "Payment verification failed.");
+            }
+          } catch {
+            showToast("Failed to verify payment.");
+          } finally {
+            setIsBookingSubmitting(false);
+          }
+        },
+      });
+      rzp.open();
+    } catch (err) {
+      console.error("Instant booking error:", err);
+      showToast("Booking checkout failed.");
+      setIsBookingSubmitting(false);
     }
   };
 
@@ -461,6 +605,12 @@ Generated via OFFICEX Operating Platform · https://officex.in
                     </div>
 
                     <div className="space-y-2.5 pt-4 border-t border-gray-100">
+                      <button
+                        onClick={() => { setConfirmedPass(null); setShowBookingModal(true); }}
+                        className="w-full py-3 rounded-xl bg-[#192A56] hover:bg-[#122044] text-white text-xs font-bold shadow-md cursor-pointer flex items-center justify-center gap-1.5 transition-all"
+                      >
+                        <Zap size={13} /> Book Day Pass / Meeting Room
+                      </button>
                       <button
                         onClick={() => setShowProposalModal(true)}
                         className="w-full py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-md cursor-pointer flex items-center justify-center gap-1.5 transition-all"
@@ -892,19 +1042,19 @@ Generated via OFFICEX Operating Platform · https://officex.in
             <h4 className="font-bold text-white uppercase text-[10px] tracking-wider">Marketplaces</h4>
             <ul className="space-y-1.5 text-gray-400">
               <li><Link href="/marketplace/search" className="hover:text-white">Find Office Space</Link></li>
-              <li><Link href="/marketplace" className="hover:text-white">Hire FM Vendors</Link></li>
-              <li><Link href="/public/wizard" className="hover:text-white">Workspace Intake Wizard</Link></li>
-              <li><Link href="/marketplace/compare" className="hover:text-white">Quote Comparison</Link></li>
+              <li><Link href="/marketplace/list-space" className="hover:text-white">List Your Space</Link></li>
+              <li><Link href="/fm-marketplace" className="hover:text-white">Hire FM Vendors</Link></li>
+              <li><Link href="/fm-marketplace/compare" className="hover:text-white">FM Quote Comparison</Link></li>
             </ul>
           </div>
 
           <div className="space-y-2">
             <h4 className="font-bold text-white uppercase text-[10px] tracking-wider">Operations Suite</h4>
             <ul className="space-y-1.5 text-gray-400">
-              <li><Link href="/portfolio" className="hover:text-white">Landlord Portfolio</Link></li>
-              <li><Link href="/properties/rent-roll" className="hover:text-white">Rent Roll Master</Link></li>
-              <li><Link href="/ops" className="hover:text-white">FM Command Centre</Link></li>
-              <li><Link href="/tenant" className="hover:text-white">Tenant Workplace</Link></li>
+              <li><Link href="/broker" className="hover:text-white">Broker Partner Portal</Link></li>
+              <li><Link href="/marketplace/my-requests" className="hover:text-white">My Enquiries &amp; LOIs</Link></li>
+              <li><Link href="/operate" className="hover:text-white">OfficeX.PRO SaaS Suite</Link></li>
+              <li><Link href="/portal" className="hover:text-white">Tenant Portal</Link></li>
             </ul>
           </div>
 
@@ -1032,9 +1182,58 @@ Generated via OFFICEX Operating Platform · https://officex.in
               </button>
             </div>
 
-            <form onSubmit={handleVisitSubmit} className="space-y-4 text-xs">
+            <form onSubmit={handleVisitSubmit} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">VISITOR NAME *</label>
+                  <input
+                    type="text"
+                    required
+                    value={visitForm.visitorName}
+                    onChange={(e) => setVisitForm({ ...visitForm, visitorName: e.target.value })}
+                    placeholder="Full name"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-[#0F8B7D]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">COMPANY NAME</label>
+                  <input
+                    type="text"
+                    value={visitForm.companyName}
+                    onChange={(e) => setVisitForm({ ...visitForm, companyName: e.target.value })}
+                    placeholder="Company / Brand"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-[#0F8B7D]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">EMAIL *</label>
+                  <input
+                    type="email"
+                    required
+                    value={visitForm.visitorEmail}
+                    onChange={(e) => setVisitForm({ ...visitForm, visitorEmail: e.target.value })}
+                    placeholder="you@company.com"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-[#0F8B7D]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">PHONE *</label>
+                  <input
+                    type="tel"
+                    required
+                    value={visitForm.visitorPhone}
+                    onChange={(e) => setVisitForm({ ...visitForm, visitorPhone: e.target.value })}
+                    placeholder="+91 98..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-[#0F8B7D]"
+                  />
+                </div>
+              </div>
+
               <div>
-                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">SELECT DATE</label>
+                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">SELECT DATE *</label>
                 <input
                   type="date"
                   value={visitDate}
@@ -1044,18 +1243,30 @@ Generated via OFFICEX Operating Platform · https://officex.in
                 />
               </div>
 
-              <div>
-                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">PREFERRED TIME SLOT</label>
-                <select
-                  value={visitTime}
-                  onChange={(e) => setVisitTime(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white"
-                >
-                  <option>10:00 AM - 11:00 AM</option>
-                  <option>11:00 AM - 12:00 PM</option>
-                  <option>02:00 PM - 03:00 PM</option>
-                  <option>04:00 PM - 05:00 PM</option>
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">PREFERRED TIME SLOT</label>
+                  <select
+                    value={visitTime}
+                    onChange={(e) => setVisitTime(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-white"
+                  >
+                    <option>10:00 AM - 11:00 AM</option>
+                    <option>11:00 AM - 12:00 PM</option>
+                    <option>02:00 PM - 03:00 PM</option>
+                    <option>04:00 PM - 05:00 PM</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">SEATS NEEDED</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={visitForm.seats}
+                    onChange={(e) => setVisitForm({ ...visitForm, seats: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 pt-2">
@@ -1075,6 +1286,183 @@ Generated via OFFICEX Operating Platform · https://officex.in
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Instant Pass & Room Razorpay Checkout Modal */}
+      {showBookingModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-gray-200 max-w-lg w-full p-7 shadow-2xl space-y-5 animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+              <div>
+                <h3 className="text-lg font-black text-gray-900">Instant Workspace Checkout</h3>
+                <p className="text-xs text-gray-500 mt-0.5">{property.name || property.title}</p>
+              </div>
+              <button onClick={() => setShowBookingModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X size={18} />
+              </button>
+            </div>
+
+            {confirmedPass ? (
+              <div className="space-y-4 text-center py-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                  <CheckCircle size={26} />
+                </div>
+                <div>
+                  <h4 className="text-base font-black text-gray-900">Booking Confirmed & Paid!</h4>
+                  <p className="text-xs text-gray-500 mt-1">Booking Ref: {confirmedPass.bookingCode} · Total ₹{confirmedPass.totalInr.toLocaleString("en-IN")}</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-teal-50 border border-dashed border-teal-400">
+                  <p className="text-[10px] font-bold uppercase text-teal-700">Reception Verification Code</p>
+                  <p className="text-xl font-mono font-black text-[#0F8B7D] tracking-widest mt-1">{confirmedPass.passCode}</p>
+                </div>
+                <div className="flex justify-center gap-3 pt-2">
+                  <a
+                    href={confirmedPass.passUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] text-white text-xs font-bold hover:bg-[#0D7A6E]"
+                  >
+                    Open & Print Pass / GST Receipt
+                  </a>
+                  <button
+                    onClick={() => setShowBookingModal(false)}
+                    className="px-5 py-2.5 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleInstantBooking} className="space-y-3.5 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: "day_pass", label: "Day Pass" },
+                    { id: "meeting_room", label: "Meeting Room" },
+                    { id: "virtual_office", label: "Virtual Office" },
+                  ].map((bt) => (
+                    <button
+                      key={bt.id}
+                      type="button"
+                      onClick={() => setBookingForm({ ...bookingForm, bookingType: bt.id as any })}
+                      className={`py-2 px-2 rounded-xl border font-bold text-[11px] transition-all cursor-pointer ${
+                        bookingForm.bookingType === bt.id
+                          ? "bg-[#192A56] text-white border-[#192A56]"
+                          : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
+                      }`}
+                    >
+                      {bt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">FULL NAME *</label>
+                    <input
+                      type="text"
+                      required
+                      value={bookingForm.seekerName}
+                      onChange={(e) => setBookingForm({ ...bookingForm, seekerName: e.target.value })}
+                      placeholder="Your name"
+                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">COMPANY</label>
+                    <input
+                      type="text"
+                      value={bookingForm.companyName}
+                      onChange={(e) => setBookingForm({ ...bookingForm, companyName: e.target.value })}
+                      placeholder="Optional"
+                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">EMAIL *</label>
+                    <input
+                      type="email"
+                      required
+                      value={bookingForm.seekerEmail}
+                      onChange={(e) => setBookingForm({ ...bookingForm, seekerEmail: e.target.value })}
+                      placeholder="you@company.com"
+                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">PHONE *</label>
+                    <input
+                      type="tel"
+                      required
+                      value={bookingForm.seekerPhone}
+                      onChange={(e) => setBookingForm({ ...bookingForm, seekerPhone: e.target.value })}
+                      placeholder="+91 98..."
+                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">DATE *</label>
+                    <input
+                      type="date"
+                      required
+                      value={bookingForm.bookingDate}
+                      onChange={(e) => setBookingForm({ ...bookingForm, bookingDate: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">
+                      {bookingForm.bookingType === "meeting_room" ? "HOURS" : bookingForm.bookingType === "virtual_office" ? "MONTHS" : "PASSES"}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={bookingForm.quantity}
+                      onChange={(e) => setBookingForm({ ...bookingForm, quantity: Math.max(1, Number(e.target.value) || 1) })}
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">START TIME</label>
+                    <input
+                      type="time"
+                      value={bookingForm.startTime}
+                      onChange={(e) => setBookingForm({ ...bookingForm, startTime: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-gray-500 bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                  Authoritative pricing (+18% GST) is computed server-side from the operator&apos;s verified rate card before launching Razorpay checkout.
+                </p>
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowBookingModal(false)}
+                    className="px-5 py-2.5 rounded-xl border border-gray-200 font-bold text-gray-600 hover:bg-gray-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isBookingSubmitting}
+                    className="px-6 py-2.5 rounded-xl bg-[#192A56] hover:bg-[#122044] text-white font-bold shadow-md cursor-pointer"
+                  >
+                    {isBookingSubmitting ? "Processing..." : "Pay & Confirm via Razorpay"}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

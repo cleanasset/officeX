@@ -24,7 +24,20 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_CN_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_CN_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to issue credit notes" }, { status: 403 });
     }
     const { id } = await params;
@@ -116,7 +129,7 @@ export async function POST(
       }
     }
 
-    if (["draft", "cancelled"].includes(String(origInvoice.status || "").toLowerCase())) {
+    if (["draft", "cancelled", "paid", "written_off"].includes(String(origInvoice.status || "").toLowerCase())) {
       return NextResponse.json(
         { error: `Cannot issue a credit note against an invoice with status '${origInvoice.status}'.` },
         { status: 400 }
@@ -125,17 +138,34 @@ export async function POST(
 
     const currentBalance = parseFloat(origInvoice.balance_due || "0");
     const origGross = parseFloat(origInvoice.gross_total || "0");
+    const origTds = parseFloat(origInvoice.tds_deducted || "0");
+    const origSubtotal = parseFloat(origInvoice.subtotal || "0");
+    const origNetPayable = parseFloat(origInvoice.net_payable || "0") || Math.max(0, origGross - origTds);
     if (origGross <= 0 || String(origInvoice.invoice_number || "").startsWith("CN-")) {
       return NextResponse.json(
         { error: "Cannot issue a credit note against another credit note or zero-value invoice." },
         { status: 400 }
       );
     }
-    const maxCreditAllowed = currentBalance > 0 ? currentBalance : origGross;
-    if (creditAmount > maxCreditAllowed + 0.01) {
+    if (currentBalance <= 0.01) {
+      return NextResponse.json(
+        { error: "Invoice has no open balance remaining. Refund workflows must be used for settled invoices." },
+        { status: 400 }
+      );
+    }
+
+    // Reconcile gross credit value cleanly against net-of-TDS balance_due:
+    // ratio = netPayable / gross (e.g. 108,000 / 118,000), so maxGrossCredit allows full gross cancellation (₹118,000)
+    // AND settling by exact net balance (₹108,000) clears the entire remaining balance_due with zero ghost residual.
+    const netToGrossRatio = origGross > 0 && origNetPayable > 0 ? origNetPayable / origGross : 1;
+    const maxGrossCreditAllowed =
+      origTds > 0 && currentBalance >= origNetPayable - 0.01
+        ? origGross
+        : Math.round((currentBalance / netToGrossRatio) * 100) / 100;
+    if (creditAmount > maxGrossCreditAllowed + 0.01) {
       return NextResponse.json(
         {
-          error: `Credit amount (₹${creditAmount.toLocaleString("en-IN")}) exceeds open balance / invoice value (₹${maxCreditAllowed.toLocaleString("en-IN")}).`,
+          error: `Credit amount (₹${creditAmount.toLocaleString("en-IN")}) exceeds open invoice value (₹${maxGrossCreditAllowed.toLocaleString("en-IN")}).`,
         },
         { status: 400 }
       );
@@ -155,95 +185,115 @@ export async function POST(
     const creditNoteNumber =
       existingCns.length === 0 ? baseCnPrefix : `${baseCnPrefix}-${existingCns.length + 1}`;
 
-    // 2. Create Credit Note record (status = 'issued', negative amounts with proper taxable base vs GST split)
+    // Validate credit_lines sum matches creditAmount when supplied
+    const roundedGrossCredit = Math.round(creditAmount * 100) / 100;
+    const creditLines = Array.isArray(body.credit_lines) && body.credit_lines.length > 0
+      ? body.credit_lines
+      : [
+          {
+            description: `Credit Note Adjustment: ${body.reason}`,
+            reduction_amount: roundedGrossCredit,
+          },
+        ];
+    const linesSum = Math.round(
+      creditLines.reduce((s: number, cl: any) => s + (parseFloat(cl?.reduction_amount ?? "0") || 0), 0) * 100
+    ) / 100;
+    if (Array.isArray(body.credit_lines) && body.credit_lines.length > 0 && Math.abs(linesSum - roundedGrossCredit) > 0.05) {
+      return NextResponse.json(
+        { error: `Credit line items total (₹${linesSum}) must match credit note amount (₹${roundedGrossCredit}).` },
+        { status: 400 }
+      );
+    }
+
+    // 2. Compute GST & TDS reversal accurately
     const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
     const taxRate = parseFloat(origInvoice.gst_rate || "18.00");
-    const roundedGrossCredit = Math.round(creditAmount * 100) / 100;
-    const absTaxAmount = Math.round(((roundedGrossCredit * taxRate) / (100 + taxRate)) * 100) / 100;
-    const absBaseCredit = Math.round((roundedGrossCredit - absTaxAmount) * 100) / 100;
-    const origTds = parseFloat(origInvoice.tds_deducted || "0");
-    const origSubtotal = parseFloat(origInvoice.subtotal || "0");
-    const absTdsCredit = origGross > 0 && origTds > 0 && origSubtotal > 0
-      ? Math.round((absBaseCredit * (origTds / origSubtotal)) * 100) / 100
-      : 0;
-    const absNetCredit = Math.max(0, Math.round((roundedGrossCredit - absTdsCredit) * 100) / 100);
-    const negativeGross = (-roundedGrossCredit).toFixed(2);
+    // If caller passes exact open net_payable (e.g. ₹108,000 on a ₹118,000-gross / ₹10,000-TDS invoice), treat it as full net settlement
+    const isExactNetSettlement =
+      origTds > 0 &&
+      Math.abs(roundedGrossCredit - currentBalance) <= 0.01 &&
+      Math.abs(currentBalance - origNetPayable) <= 0.01;
+    const effectiveGrossReduction = isExactNetSettlement ? origGross : roundedGrossCredit;
+    const absTaxAmount = Math.round(((effectiveGrossReduction * taxRate) / (100 + taxRate)) * 100) / 100;
+    const absBaseCredit = Math.round((effectiveGrossReduction - absTaxAmount) * 100) / 100;
+    const absTdsCredit =
+      isExactNetSettlement
+        ? origTds
+        : origGross > 0 && origTds > 0 && origSubtotal > 0
+          ? Math.round((absBaseCredit * (origTds / origSubtotal)) * 100) / 100
+          : 0;
+    const absNetCredit = isExactNetSettlement
+      ? currentBalance
+      : Math.max(0, Math.round((effectiveGrossReduction - absTdsCredit) * 100) / 100);
+    const negativeGross = (-effectiveGrossReduction).toFixed(2);
     const taxAmount = (-absTaxAmount).toFixed(2);
     const baseCreditAmount = (-absBaseCredit).toFixed(2);
     const negativeNetPayable = (-absNetCredit).toFixed(2);
-
-    const [creditNote] = await db
-      .insert(invoice)
-      .values({
-        org_id: targetOrgId,
-        client_account_id: origInvoice.client_account_id || null,
-        contract_id: origInvoice.contract_id || null,
-        occupant_id: origInvoice.occupant_id || null,
-        property_id: origInvoice.property_id || null,
-        invoice_number: creditNoteNumber,
-        fy_year: origInvoice.fy_year || null,
-        invoice_date: todayIst,
-        due_date: todayIst,
-        period_start: origInvoice.period_start || null,
-        period_end: origInvoice.period_end || null,
-        base_rent: baseCreditAmount,
-        subtotal: baseCreditAmount,
-        gst_rate: taxRate.toFixed(2),
-        gst_amount: taxAmount,
-        gross_total: negativeGross,
-        tds_deducted: (-absTdsCredit).toFixed(2),
-        net_payable: negativeNetPayable,
-        amount_paid: "0.00",
-        balance_due: "0.00", // Credit notes do not leave open balance
-        status: "issued",
-        sent_at: new Date(),
-      })
-      .returning();
-
-    // 3. Create Credit Note line items with proper pre-tax base vs GST split
-    const creditLines = body.credit_lines || [
-      {
-        description: `Credit Note Adjustment: ${body.reason}`,
-        reduction_amount: roundedGrossCredit,
-      },
-    ];
-
-    for (const cl of creditLines) {
-      const lineGross = Math.round((parseFloat(cl.reduction_amount || String(roundedGrossCredit)) || 0) * 100) / 100;
-      const lineTax = Math.round(((lineGross * taxRate) / (100 + taxRate)) * 100) / 100;
-      const lineBase = Math.round((lineGross - lineTax) * 100) / 100;
-      await db.insert(invoice_line).values({
-        org_id: targetOrgId,
-        client_account_id: origInvoice.client_account_id || null,
-        invoice_id: creditNote.id,
-        description: cl.description || `Credit Note: ${body.reason}`,
-        quantity: "1.00",
-        rate: (-lineBase).toFixed(2),
-        amount_inr: (-lineBase).toFixed(2),
-        tax_rate_percent: taxRate.toFixed(2),
-        tax_amount_inr: (-lineTax).toFixed(2),
-        created_by: auth.userId,
-        updated_by: auth.userId,
-        version: 1,
-      });
-    }
-
-    // 4. Reduce balance due on original invoice accurately
-    const newBalance = Math.max(0, Math.round((currentBalance - absNetCredit) * 100) / 100);
+    const newBalance = isExactNetSettlement
+      ? 0
+      : Math.max(0, Math.round((currentBalance - absNetCredit) * 100) / 100);
     const newStatus = newBalance <= 0.01 ? "paid" : origInvoice.status;
 
-    await db
-      .update(invoice)
-      .set({
-        balance_due: newBalance.toFixed(2),
-        status: newStatus,
-        updated_at: new Date(),
-      })
-      .where(eq(invoice.id, id));
+    // 3. Persist credit note, line items, original invoice balance update, and adjustment_notes atomically
+    const creditNote = await db.transaction(async (tx) => {
+      const [insertedCn] = await tx
+        .insert(invoice)
+        .values({
+          org_id: targetOrgId,
+          client_account_id: origInvoice.client_account_id || null,
+          contract_id: origInvoice.contract_id || null,
+          occupant_id: origInvoice.occupant_id || null,
+          property_id: origInvoice.property_id || null,
+          invoice_number: creditNoteNumber,
+          fy_year: origInvoice.fy_year || null,
+          invoice_date: todayIst,
+          due_date: todayIst,
+          period_start: origInvoice.period_start || null,
+          period_end: origInvoice.period_end || null,
+          base_rent: baseCreditAmount,
+          subtotal: baseCreditAmount,
+          gst_rate: taxRate.toFixed(2),
+          gst_amount: taxAmount,
+          gross_total: negativeGross,
+          tds_deducted: (-absTdsCredit).toFixed(2),
+          net_payable: negativeNetPayable,
+          amount_paid: "0.00",
+          balance_due: "0.00",
+          status: "issued",
+          sent_at: new Date(),
+        })
+        .returning();
 
-    // Synchronize with adjustment_notes table so /operate/credit-notes reflects invoice-level credit notes
-    try {
-      await db.insert(adjustmentNotes).values({
+      for (const cl of creditLines) {
+        const lineGross = Math.round((parseFloat(cl.reduction_amount || String(roundedGrossCredit)) || 0) * 100) / 100;
+        const lineTax = Math.round(((lineGross * taxRate) / (100 + taxRate)) * 100) / 100;
+        const lineBase = Math.round((lineGross - lineTax) * 100) / 100;
+        await tx.insert(invoice_line).values({
+          org_id: targetOrgId,
+          client_account_id: origInvoice.client_account_id || null,
+          invoice_id: insertedCn.id,
+          description: cl.description || `Credit Note: ${body.reason}`,
+          quantity: "1.00",
+          rate: (-lineBase).toFixed(2),
+          amount_inr: (-lineBase).toFixed(2),
+          tax_rate_percent: taxRate.toFixed(2),
+          tax_amount_inr: (-lineTax).toFixed(2),
+          created_by: auth.userId,
+          updated_by: auth.userId,
+          version: 1,
+        });
+      }
+
+      await tx
+        .update(invoice)
+        .set({
+          balance_due: newBalance.toFixed(2),
+          status: newStatus,
+          updated_at: new Date(),
+        })
+        .where(eq(invoice.id, id));
+
+      await tx.insert(adjustmentNotes).values({
         orgId: targetOrgId,
         invoiceId: origInvoice.id,
         noteType: "credit_note",
@@ -251,11 +301,13 @@ export async function POST(
         reason: String(body.reason),
         amount: absBaseCredit.toFixed(2),
         gstAmount: absTaxAmount.toFixed(2),
-        totalAdjustment: roundedGrossCredit.toFixed(2),
+        totalAdjustment: effectiveGrossReduction.toFixed(2),
         issuedDate: todayIst,
         status: "applied",
       });
-    } catch {}
+
+      return insertedCn;
+    });
 
     // Audit log
     try {

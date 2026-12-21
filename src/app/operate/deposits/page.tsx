@@ -154,6 +154,13 @@ export default function SecurityDepositsPage() {
         alert("Please enter a valid amount greater than zero.");
         return;
       }
+      if (
+        (txType === "refund" || txType === "forfeiture" || txType === "adjustment_against_dues") &&
+        typeof window !== "undefined" &&
+        !window.confirm(`Confirm recording ${txType.replace(/_/g, " ")} of ₹${amt.toLocaleString("en-IN")} for this contract?`)
+      ) {
+        return;
+      }
 
       const res = await fetch("/api/deposits/transaction", {
         method: "POST",

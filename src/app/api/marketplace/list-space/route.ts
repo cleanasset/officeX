@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { marketplaceListings, marketplaceOwners } from "@/db/marketplace-schema";
-import { eq, or } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { validateCsrf } from "@/lib/csrf";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { resolveMarketplaceDbUserId } from "@/lib/marketplace-auth";
+import { validateLaunchCityPincode } from "@/lib/marketplace-pincode";
 
 function slugify(text: string): string {
   return text
@@ -25,8 +27,13 @@ export async function POST(req: Request) {
     if (!rl.allowed) {
       return NextResponse.json({ error: `Too many submissions. Please wait ${rl.retryAfterSeconds}s.` }, { status: 429 });
     }
-    const authed = isAuthenticated(req);
-    const auth = authed ? getAuthContext(req) : null;
+    if (!isAuthenticated(req)) {
+      return NextResponse.json(
+        { error: "Authentication required. Please sign in to list your property." },
+        { status: 401 }
+      );
+    }
+    const auth = getAuthContext(req);
     const body = await req.json();
     const {
       operatorType = "coworking_operator",
@@ -45,6 +52,21 @@ export async function POST(req: Request) {
       totalSeats,
       buildingGrade = "Grade A",
       buildingType = "Commercial Tech Park",
+      furnishingStatus,
+      latitude,
+      longitude,
+      nearestMetro,
+      metroDistance,
+      floorNumber,
+      totalFloors,
+      carpetAreaSqft,
+      powerBackupKva,
+      parkingSlots,
+      camPerSqft,
+      escalationPct,
+      availableFrom,
+      ocAvailable,
+      fireNocAvailable,
       dedicatedDeskMonthly,
       privateCabinMonthly,
       hotDeskMonthly,
@@ -56,21 +78,65 @@ export async function POST(req: Request) {
       depositMonths,
       lockInMonths,
       amenities = [],
-      photos = []
+      photos = [],
+      ownershipDoc = null
     } = body;
 
-    if (!spaceName || !city || !contactName || !email || !phone) {
+    const verifiedEmail = auth.userEmail ? auth.userEmail.trim().toLowerCase() : "";
+    const rawEmail = email ? String(email).trim().toLowerCase() : "";
+    const cleanEmail = auth.isSuperAdmin ? (rawEmail || verifiedEmail) : (verifiedEmail || rawEmail);
+    if (!spaceName || !city || !contactName || !cleanEmail || !phone) {
       return NextResponse.json(
         { error: "Missing required fields: spaceName, city, contactName, email, and phone are mandatory." },
         { status: 400 }
       );
     }
 
-    // 1. Find or create MARKETPLACE OWNER (Strictly isolated from Rent Roll SaaS users/organizations)
+    const pinCheck = validateLaunchCityPincode(String(city), String(pincode || ""));
+    if (!pinCheck.valid) {
+      return NextResponse.json(
+        { error: pinCheck.error || "Invalid city/pincode combination for active NCR launch markets." },
+        { status: 400 }
+      );
+    }
+
+    const docDataUrl = typeof ownershipDoc?.dataUrl === "string" ? ownershipDoc.dataUrl.trim() : "";
+    const docFileName = typeof ownershipDoc?.fileName === "string" ? ownershipDoc.fileName.trim().slice(0, 180) : "";
+    const docMimeType = typeof ownershipDoc?.mimeType === "string" ? ownershipDoc.mimeType.trim() : "";
+    const docType = typeof ownershipDoc?.docType === "string" ? ownershipDoc.docType.trim() : "ownership_deed";
+    if (!docDataUrl || !docDataUrl.startsWith("data:") || !docFileName) {
+      return NextResponse.json(
+        {
+          error:
+            operatorType === "commercial_landlord"
+              ? "Ownership Proof document is required before submitting a listing."
+              : "Landlord Sub-Lease Authorization / NOC document is required before submitting a listing.",
+        },
+        { status: 400 }
+      );
+    }
+    const allowedDocMimes = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
+    if (!allowedDocMimes.includes(docMimeType)) {
+      return NextResponse.json(
+        { error: "Unsupported verification document format. Upload PDF, PNG, JPG, or WebP." },
+        { status: 400 }
+      );
+    }
+    if (docDataUrl.length > 3 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: "Verification document is too large (max 2 MB)." },
+        { status: 400 }
+      );
+    }
+
+    // 1. Find or create MARKETPLACE OWNER bound to the signed-in user's verified account
+    const cleanPhone = String(phone).trim();
+    const validUserId = await resolveMarketplaceDbUserId(auth);
+
     let owner = await db
       .select()
       .from(marketplaceOwners)
-      .where(or(eq(marketplaceOwners.email, email.trim().toLowerCase()), eq(marketplaceOwners.phone, phone.trim())))
+      .where(eq(marketplaceOwners.email, cleanEmail))
       .limit(1)
       .then((rows) => rows[0]);
 
@@ -78,10 +144,11 @@ export async function POST(req: Request) {
       const [newOwner] = await db
         .insert(marketplaceOwners)
         .values({
-          companyName: companyName ? String(companyName).trim() : brandName ? String(brandName).trim() : "Independent Host",
+          userId: validUserId,
+          companyName: companyName ? String(companyName).trim() : brandName ? String(brandName).trim() : String(contactName).trim(),
           contactName: String(contactName).trim(),
-          email: String(email).trim().toLowerCase(),
-          phone: String(phone).trim(),
+          email: cleanEmail,
+          phone: cleanPhone,
           roleType: "MARKETPLACE_OWNER",
           operatorType: String(operatorType),
           status: "active",
@@ -89,6 +156,13 @@ export async function POST(req: Request) {
         })
         .returning();
       owner = newOwner;
+    } else if (validUserId && !owner.userId) {
+      const [linked] = await db
+        .update(marketplaceOwners)
+        .set({ userId: validUserId, updatedAt: new Date() })
+        .where(eq(marketplaceOwners.id, owner.id))
+        .returning();
+      if (linked) owner = linked;
     }
 
     // 2. Generate unique slug
@@ -133,7 +207,7 @@ export async function POST(req: Request) {
     } else if (vertical === "managed_office") {
       startingPrice = pricingPlans.managedOfficeMonthly || 12000;
       startingPriceUnit = "per_seat_month";
-    } else if (vertical === "commercial") {
+    } else if (["commercial", "full_building", "retail", "warehouse"].includes(vertical)) {
       startingPrice = pricingPlans.rentPerSqft || 85;
       startingPriceUnit = "per_sqft_month";
     } else if (vertical === "meeting_room") {
@@ -147,6 +221,33 @@ export async function POST(req: Request) {
     // Filter valid photos (exclude mock unsplash URLs if user passed empty)
     const validPhotos = Array.isArray(photos) ? photos.filter((p: string) => typeof p === "string" && p.trim().length > 0) : [];
     const featuredImage = validPhotos[0] || null;
+
+    // Attach documented property & commercial terms (S02-02 / S01-03)
+    pricingPlans.specs = {
+      floorNumber: floorNumber ? String(floorNumber).trim() : null,
+      totalFloors: totalFloors ? Number(totalFloors) : null,
+      carpetAreaSqft: carpetAreaSqft ? Number(carpetAreaSqft) : null,
+      powerBackupKva: powerBackupKva ? Number(powerBackupKva) : null,
+      parkingSlots: parkingSlots ? Number(parkingSlots) : null,
+      camPerSqft: camPerSqft ? Number(camPerSqft) : null,
+      escalationPct: escalationPct !== undefined && escalationPct !== "" ? Number(escalationPct) : null,
+      availableFrom: availableFrom ? String(availableFrom).trim() : null,
+      ocAvailable: Boolean(ocAvailable),
+      fireNocAvailable: Boolean(fireNocAvailable),
+    };
+
+    // Attach host role & private compliance proof metadata
+    pricingPlans.ownerType = String(operatorType);
+    pricingPlans.complianceDocs = {
+      ownershipDoc: {
+        docType,
+        fileName: docFileName,
+        mimeType: docMimeType,
+        dataUrl: docDataUrl,
+        uploadedAt: new Date().toISOString(),
+        verifiedByAdmin: false,
+      },
+    };
 
     // Attach moderation audit metadata
     pricingPlans.moderation = {
@@ -180,11 +281,19 @@ export async function POST(req: Request) {
         microMarket: locality ? String(locality).trim() : null,
         fullAddress: fullAddress ? String(fullAddress).trim() : `${locality || ""}, ${city}`,
         pincode: pincode ? String(pincode).trim() : null,
+        latitude: latitude !== undefined && latitude !== null && String(latitude).trim() !== "" ? String(latitude).trim() : null,
+        longitude: longitude !== undefined && longitude !== null && String(longitude).trim() !== "" ? String(longitude).trim() : null,
+        nearestMetro: nearestMetro ? String(nearestMetro).trim() : null,
+        metroDistance: metroDistance ? String(metroDistance).trim() : null,
         totalAreaSqft: totalAreaSqft ? Number(totalAreaSqft) : null,
         totalSeats: totalSeats ? Number(totalSeats) : null,
         buildingGrade: String(buildingGrade),
         buildingType: String(buildingType),
-        furnishingStatus: "Furnished",
+        furnishingStatus: furnishingStatus
+          ? String(furnishingStatus).trim()
+          : ["commercial", "full_building", "retail", "warehouse"].includes(String(vertical))
+          ? "Warm Shell"
+          : "Fully Furnished",
         images: validPhotos,
         featuredImage: featuredImage,
         amenities: Array.isArray(amenities) ? amenities : [],
@@ -196,10 +305,10 @@ export async function POST(req: Request) {
           monSat: "09:00 AM - 08:00 PM",
           sun: "Closed"
         },
-        avgRating: "4.80",
-        totalReviews: 1,
-        consultantName: contactName ? String(contactName) : "OfficeX Marketplace Team",
-        consultantPhone: phone ? String(phone) : "+91 98200 12345",
+        avgRating: "0.00",
+        totalReviews: 0,
+        consultantName: contactName ? String(contactName) : "Property Host",
+        consultantPhone: cleanPhone,
         source: "partner_submission",
         marketplaceOwnerId: owner.id
       })

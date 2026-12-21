@@ -604,7 +604,7 @@ export default function StackingPlanPage() {
                   <div className="pt-4 border-t border-slate-200 flex gap-3">
                     {selectedUnit.contract_id && (
                       <a
-                        href={`/operate/contracts?id=${selectedUnit.contract_id}`}
+                        href={`/contracts/${selectedUnit.contract_id}`}
                         className="flex-1 py-2.5 px-4 bg-[#0D7B6C] hover:bg-[#09574C] text-white text-xs font-bold rounded-xl text-center flex items-center justify-center gap-1.5 shadow-sm"
                       >
                         <FileText size={14} /> Open Lease Contract

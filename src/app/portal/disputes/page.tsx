@@ -176,8 +176,8 @@ export default function TenantDisputesPage() {
     }
   }
 
-  const openDisputes = disputes.filter((d) => d.dispute_status !== "resolved");
-  const resolvedDisputes = disputes.filter((d) => d.dispute_status === "resolved");
+  const openDisputes = disputes.filter((d) => d.dispute_status === "open" || d.dispute_status === "in_review");
+  const resolvedDisputes = disputes.filter((d) => d.dispute_status === "resolved" || d.dispute_status === "rejected");
 
   const displayedDisputes =
     activeTab === "all"

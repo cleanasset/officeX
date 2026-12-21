@@ -100,43 +100,56 @@ export default function BillingRunsPage() {
     }
   };
 
+  const preCheckDetails = data?.pre_checks_details || {};
+  const preCheckArray: Array<{ id?: string; name?: string; passed?: boolean; detail?: string }> =
+    Array.isArray(data?.pre_checks) ? data.pre_checks : [];
+  const seatCountWarn = (preCheckDetails?.unapproved_seat_counts?.length || 0) > 0;
+  const meterWarn = (preCheckDetails?.unlogged_active_meters?.length || 0) > 0;
+  const gstinWarn = (preCheckDetails?.occupants_missing_gstin?.length || 0) > 0;
+  const escCheck = preCheckArray.find((c) => String(c.id || c.name || "").toLowerCase().includes("escalat"));
+
   const preChecks: PreCheckItem[] = [
     {
       id: "al-14",
       name: "Flex Monthly Seat Counts (Cutoff Lock)",
       code: "AL-14",
-      status: (data?.pre_checks?.unapproved_seat_counts?.length || 0) > 0 ? "warn" : "pass",
-      detail:
-        (data?.pre_checks?.unapproved_seat_counts?.length || 0) > 0
-          ? `${data.pre_checks.unapproved_seat_counts.length} seat counts pending approval for ${period}`
+      status: !data ? "warn" : seatCountWarn ? "warn" : "pass",
+      detail: !data
+        ? `Loading pre-checks for ${period}...`
+        : seatCountWarn
+          ? `${preCheckDetails.unapproved_seat_counts.length} seat counts pending approval for ${period}`
           : "All active managed office occupant seat counts approved",
     },
     {
       id: "al-15",
       name: "Sub-Meter Electricity / Water Readings",
       code: "AL-15",
-      status: (data?.pre_checks?.unlogged_active_meters?.length || 0) > 0 ? "warn" : "pass",
-      detail:
-        (data?.pre_checks?.unlogged_active_meters?.length || 0) > 0
-          ? `${data.pre_checks.unlogged_active_meters.length} active meters missing readings for ${period}`
+      status: !data ? "warn" : meterWarn ? "warn" : "pass",
+      detail: !data
+        ? `Loading meter readings status for ${period}...`
+        : meterWarn
+          ? `${preCheckDetails.unlogged_active_meters.length} active meters missing readings for ${period}`
           : "All active physical & virtual meters logged with valid kWh/kL",
     },
     {
       id: "gstin-b2b",
       name: "B2B GSTIN Statutory Registration Check",
       code: "RULE-46",
-      status: (data?.pre_checks?.occupants_missing_gstin?.length || 0) > 0 ? "warn" : "pass",
-      detail:
-        (data?.pre_checks?.occupants_missing_gstin?.length || 0) > 0
-          ? `${data.pre_checks.occupants_missing_gstin.length} occupants missing valid GSTIN (B2C invoicing fallback)`
-          : "100% of corporate occupants verified with valid GSTIN state codes",
+      status: !data ? "warn" : gstinWarn ? "warn" : "pass",
+      detail: !data
+        ? `Verifying occupant GSTIN registrations...`
+        : gstinWarn
+          ? `${preCheckDetails.occupants_missing_gstin.length} occupants missing valid GSTIN (B2C invoicing fallback)`
+          : "All corporate occupants verified with valid GSTIN state codes",
     },
     {
       id: "escalations",
       name: "Rent Step Escalations Scheduled for Period",
       code: "D-21",
-      status: "pass",
-      detail: "No overdue unapplied lease escalations found for this billing cycle",
+      status: !data ? "warn" : escCheck && escCheck.passed === false ? "warn" : "pass",
+      detail: !data
+        ? `Checking escalation schedules...`
+        : escCheck?.detail || "Escalation status checked for this billing cycle",
     },
   ];
 
@@ -399,44 +412,44 @@ export default function BillingRunsPage() {
                 </span>
               </div>
               <div className="text-2xl font-black text-slate-900">
-                ₹{(data?.summary?.rent_subtotal || 2424200).toLocaleString("en-IN")}
+                ₹{Number(data?.summary?.total_taxable || 0).toLocaleString("en-IN")}
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                SAC 997212 &middot; 10% TDS (Sec 194-I)
+                Taxable Subtotal &middot; {Number(data?.summary?.total_invoices || 0)} invoices
               </div>
             </div>
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                  CAM Invoices
+                  GST Total
                 </span>
                 <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-amber-50 text-amber-700 rounded">
-                  INV-CAM-
+                  TAX
                 </span>
               </div>
               <div className="text-2xl font-black text-slate-900">
-                ₹{(data?.summary?.cam_subtotal || 238000).toLocaleString("en-IN")}
+                ₹{Number(data?.summary?.total_gst || 0).toLocaleString("en-IN")}
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                FM Entity &middot; 2% TDS (Sec 194-C)
+                CGST + SGST / IGST per invoice
               </div>
             </div>
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                  Metered Utilities
+                  Generated This Period
                 </span>
                 <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 rounded">
-                  INV-UTIL-
+                  LIVE
                 </span>
               </div>
               <div className="text-2xl font-black text-slate-900">
-                ₹{(data?.summary?.utility_subtotal || 142500).toLocaleString("en-IN")}
+                {Number(data?.summary?.generated_invoices_count || 0)}
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                SAC 9969 &middot; Electricity / Water
+                Reconciliation Diff: ₹{Number(data?.summary?.reconciliation_diff || 0).toLocaleString("en-IN")}
               </div>
             </div>
 
@@ -446,20 +459,14 @@ export default function BillingRunsPage() {
                   Gross Run Total
                 </span>
                 <span className="px-2 py-0.5 text-[10px] font-bold bg-emerald-500/20 text-emerald-300 rounded">
-                  18% GST incl.
+                  GST incl.
                 </span>
               </div>
               <div className="text-2xl font-black text-white">
-                ₹{(
-                  (data?.summary?.gross_total || 2804700) * 1.18
-                ).toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+                ₹{Number(data?.summary?.total_gross || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
               </div>
               <div className="text-xs text-slate-400 mt-1">
-                Net Receivable after TDS: ₹
-                {(
-                  (data?.summary?.gross_total || 2804700) * 1.18 -
-                  (data?.summary?.rent_subtotal || 2424200) * 0.1
-                ).toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+                Computed directly from live ledger invoices
               </div>
             </div>
           </div>
@@ -524,7 +531,7 @@ export default function BillingRunsPage() {
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-left font-mono text-xs text-slate-700 space-y-1">
             <div>&bull; Billing Run Period: {period}</div>
             <div>&bull; Mode: {splitMode ? "Split (INV-RENT-, INV-CAM-, INV-UTIL-)" : "Consolidated"}</div>
-            <div>&bull; Invoices Issued: {issuedSummary?.invoices_issued_count || issuedSummary?.invoices_created_count || "All Active Occupants"}</div>
+            <div>&bull; Invoices Issued: {issuedSummary?.count ?? issuedSummary?.invoices_created ?? 0}</div>
             <div>&bull; Statutory Compliance: 100% Indian GST Rule 46</div>
           </div>
 

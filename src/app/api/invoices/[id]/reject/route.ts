@@ -21,7 +21,20 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_INV_REJECT_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "approver",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_INV_REJECT_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Role cannot reject invoices" }, { status: 403 });
     }
     const { id } = await params;
@@ -42,6 +55,13 @@ export async function POST(
 
     if (!existing) {
       return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
+    }
+
+    if (existing.status !== "draft") {
+      return NextResponse.json(
+        { error: `Only 'draft' invoices can be rejected (current status: '${existing.status}'). Use a credit note for issued invoices.` },
+        { status: 400 }
+      );
     }
 
     const [rejectedInvoice] = await db

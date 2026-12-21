@@ -145,6 +145,12 @@ export default function CamPoolsPage() {
 
   const handleExecuteTrueUp = async () => {
     if (!selectedPool) return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(`Execute permanent CAM Year-End True-Up for "${selectedPool.pool_name}"? This issues balancing debit/credit notes and locks the pool as reconciled.`)
+    ) {
+      return;
+    }
     setExecutingTrueUp(true);
     try {
       const res = await fetch(`/api/cam-pools/${selectedPool.id}/true-up`, {

@@ -18,6 +18,7 @@ export type SpecRoleKey =
   | "admin_ops"
   | "platform_support"
   | "legal_counsel"
+  | "broker"
   | "vendor";
 
 // §5.14 Permissions Matrix Mapping
@@ -94,6 +95,13 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     "advance_deal",
     "view_expiry_pipeline",
     "view_arrears_flag",
+  ],
+  broker: [
+    "view_marketplace",
+    "register_client_lead",
+    "schedule_site_visit",
+    "advance_broker_deal",
+    "view_brokerage",
   ],
   facility_manager: [
     "view_fm_tasks",
@@ -201,11 +209,12 @@ export function normalizeRoleKey(rawRole?: string | null): SpecRoleKey {
   if (norm === "finance_manager" || norm === "finance" || norm.includes("finance")) {
     return "finance_manager";
   }
+  if (norm === "broker" || norm === "channel_partner" || norm.includes("broker")) {
+    return "broker";
+  }
   if (
     norm === "leasing_manager" ||
     norm === "leasing" ||
-    norm === "broker" ||
-    norm === "channel_partner" ||
     norm.includes("leasing")
   ) {
     return "leasing_manager";
@@ -261,6 +270,8 @@ export function getRoleHomeDashboard(rawRole?: string | null): string {
       return "/portal";
     case "vendor":
       return "/vendor";
+    case "broker":
+      return "/broker";
     case "owner":
     case "org_admin":
     case "client_principal":
@@ -284,6 +295,7 @@ export function isRestrictedDelegatedRole(rawRole?: string | null): boolean {
     "tenant",
     "occupant",
     "vendor",
+    "broker",
   ].includes(key);
 }
 
@@ -320,6 +332,8 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
     "/support",
     "/marketplace/*",
     "/fm-marketplace",
+    "/broker/register",
+    "/vendor/register",
     "/public/*",
     "/dashboard",
   ];
@@ -528,6 +542,16 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
       "/vc/compliance/vendor",
       "/vc/compliance/permits",
       "/vc/compliance/evidence",
+    ]);
+  }
+
+  if (key === "broker") {
+    return matchesPrefix(clean, [
+      "/broker",
+      "/broker/*",
+      "/marketplace",
+      "/marketplace/*",
+      "/public/*",
     ]);
   }
 

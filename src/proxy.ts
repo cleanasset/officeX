@@ -66,10 +66,13 @@ const PUBLIC_PATH_PREFIXES = [
   '/day-pass',
   '/audiences/',
   '/resources/',
-  '/vendor/register',
   '/vendor/quote',
   '/operate/pricing',
   '/operate/rent-roll/pricing',
+];
+
+const PROTECTED_UNDER_PUBLIC_PREFIXES = [
+  '/marketplace/list-space',
 ];
 
 // ─── Public API routes ──────────────────────────────────────────────────────
@@ -80,7 +83,8 @@ const PUBLIC_API_PREFIXES = [
   '/api/marketplace/listings',
   '/api/marketplace/detect-location',
   '/api/marketplace/enquiries',
-  '/api/marketplace/list-space',
+  '/api/marketplace/bookings',
+  '/api/marketplace/requirements',
   '/api/geocode',
   '/api/verify-gst',
   '/api/v1/auth/',
@@ -90,6 +94,9 @@ const PUBLIC_API_PREFIXES = [
 
 function isPublicPath(pathname: string): boolean {
   const clean = pathname.replace(/\/$/, '') || '/';
+  for (const prefix of PROTECTED_UNDER_PUBLIC_PREFIXES) {
+    if (clean === prefix || pathname.startsWith(`${prefix}/`)) return false;
+  }
   if (PUBLIC_EXACT_PATHS.has(clean) || PUBLIC_EXACT_PATHS.has(pathname)) return true;
   for (const prefix of PUBLIC_PATH_PREFIXES) {
     if (pathname.startsWith(prefix) || clean.startsWith(prefix)) return true;

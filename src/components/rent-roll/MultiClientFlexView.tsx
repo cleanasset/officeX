@@ -59,8 +59,7 @@ export default function MultiClientFlexView({
   async function loadClients() {
     try {
       const authHeaders = getClientAuthHeaders();
-      const res = await fetch("/api/rent-roll/occupants", { headers: authHeaders });
-      // Also fetch properties to get client accounts
+      // Fetch multi-client owner statement directly (removed dead /api/rent-roll/occupants call)
       const stmtRes = await fetch("/api/multi-client/owner-statement", { headers: authHeaders });
       const stmtJson = await stmtRes.json();
       if (stmtJson.success && stmtJson.statement) {

@@ -14,8 +14,12 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot access bank reconciliation" }, { status: 403 });
+    const ALLOWED_RECON_READ = new Set([
+      "owner", "org_admin", "owner_principal", "client_principal", "asset_manager",
+      "property_manager", "finance_manager", "finance_checker", "finance_controller", "finance", "auditor", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_RECON_READ.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot access bank reconciliation" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
 
@@ -50,6 +54,8 @@ export async function GET(req: Request) {
           date: payment.payment_date,
           amount: payment.amount_inr,
           utr: payment.payment_ref,
+          isMatched: payment.is_matched,
+          paymentStatus: payment.payment_status,
           occupantName: occupant.occupant_name,
         })
         .from(payment)
@@ -69,20 +75,25 @@ export async function GET(req: Request) {
     } catch (e) {}
 
     let totalCredits = 0;
+    let matchedCredits = 0;
+    let unmatchedCredits = 0;
     const transactions = livePayments.map((p, idx) => {
       const amt = parseFloat(String(p.amount || 0));
       totalCredits += amt;
+      const isMatched = Boolean(p.isMatched || String(p.paymentStatus || "").toLowerCase() === "reconciled");
+      if (isMatched) matchedCredits += amt;
+      else unmatchedCredits += amt;
       return {
         id: p.id,
         date: p.date || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
         narration: `Bank Credit - UTR: ${p.utr || "Direct Credit"} - ${p.occupantName || "Tenant"}`,
         credit_amount: amt,
         utr_number: p.utr || `UTR-${idx + 1}`,
-        matched_invoice: "Matched",
+        matched_invoice: isMatched ? "Allocated" : "Unallocated",
         occupant_name: p.occupantName || "Tenant",
-        match_confidence: "100% (Matched)",
-        status: "reconciled",
-        allocation_rule: "auto_fifo",
+        match_confidence: isMatched ? "Verified Allocation" : "Pending Allocation",
+        status: isMatched ? "reconciled" : "unmatched",
+        allocation_rule: isMatched ? "auto_fifo" : "manual_review",
       };
     });
 
@@ -92,9 +103,9 @@ export async function GET(req: Request) {
       statement_period: period,
       total_credits_inr: totalCredits,
       total_transactions: transactions.length,
-      auto_matched_amount_inr: totalCredits,
-      unmatched_amount_inr: 0,
-      reconciliation_efficiency_pct: transactions.length > 0 ? 100.0 : 0,
+      auto_matched_amount_inr: matchedCredits,
+      unmatched_amount_inr: unmatchedCredits,
+      reconciliation_efficiency_pct: totalCredits > 0 ? Math.round((matchedCredits / totalCredits) * 1000) / 10 : 0,
       transactions,
     };
 
@@ -113,7 +124,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_RECON_WRITE = new Set([
+      "owner", "org_admin", "owner_principal", "client_principal", "asset_manager",
+      "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_RECON_WRITE.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to reconcile bank statements" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);

@@ -318,11 +318,17 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
     if (p === "/operate" || p.startsWith("/operate")) {
       return { href: "/dashboard?context=operate", label: "Open SaaS Workspaces Hub", sub: "Select Commercial SaaS Tool" };
     }
-    if (p.includes("/marketplace") && !p.includes("/fm-marketplace")) {
-      return { href: "/marketplace", label: "Open Office Marketplace", sub: "Commercial Listings & Leads" };
+    if (p.startsWith("/broker")) {
+      return { href: "/broker", label: "Open Broker Portal", sub: "Client Leads, Visits & Brokerage" };
+    }
+    if (p.startsWith("/vendor")) {
+      return { href: "/vendor", label: "Open Vendor Hub", sub: "RFQs, Work Orders & Payouts" };
     }
     if (p.includes("/fm-marketplace")) {
-      return { href: "/fm-marketplace", label: "Open FM Procurement Desk", sub: "RFQs, Vendor Bids & Work Orders" };
+      return { href: "/fm-marketplace/rfq", label: "Open FM Procurement Desk", sub: "RFQs, Vendor Bids & Work Orders" };
+    }
+    if (p.includes("/marketplace")) {
+      return { href: "/marketplace/dashboard", label: "Open Host Dashboard", sub: "Commercial Listings, Visits & LOIs" };
     }
     return { href: "/dashboard", label: "Go to My Dashboard", sub: "Choose Your Active Workspace" };
   };

@@ -140,7 +140,7 @@ export async function GET(req: Request) {
             ? new Date(m.updatedAt).toLocaleString("en-IN")
             : "Active",
         status: isPending ? "pending" : m.status || "active",
-        invite_url: isPending ? inviteUrl : undefined,
+        has_pending_invite: isPending,
       };
     });
 
@@ -169,7 +169,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+    const ALLOWED_USER_ADMIN_ROLES = new Set(["owner", "org_admin", "owner_principal", "super_admin"]);
+    if (!auth.isSuperAdmin && (isRestrictedDelegatedRole(auth.role) || !ALLOWED_USER_ADMIN_ROLES.has(auth.role))) {
       return NextResponse.json({ error: "Forbidden: Only owners or administrators can invite users." }, { status: 403 });
     }
 
@@ -191,6 +192,19 @@ export async function POST(req: Request) {
     const validRoleCodes = new Set(ALL_ROLES_LIST.map((r) => r.code));
     if (!validRoleCodes.has(role)) {
       return NextResponse.json({ error: `Invalid operational role '${role}'.` }, { status: 400 });
+    }
+    const PRIVILEGED_PLATFORM_ROLES = new Set([
+      "super_admin",
+      "platform_support",
+      "support_breakglass",
+      "org_admin",
+      "owner_principal",
+    ]);
+    if (!auth.isSuperAdmin && PRIVILEGED_PLATFORM_ROLES.has(role)) {
+      return NextResponse.json(
+        { error: `Forbidden: Cannot assign privileged role '${role}'.` },
+        { status: 403 }
+      );
     }
 
     await ensureTenantOrgRecord(auth.orgId, auth.clientAccountId, auth.userEmail);
@@ -290,7 +304,8 @@ export async function POST(req: Request) {
       .limit(1);
 
     let membershipId = existingMembership?.id;
-    const statusVal = isActivatedUser ? "active" : "pending";
+    // Always require invite acceptance for newly invited users rather than attaching existing global accounts as active without consent
+    const statusVal = existingMembership && isActivatedUser ? "active" : "pending";
 
     if (existingMembership) {
       await db

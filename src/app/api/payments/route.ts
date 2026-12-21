@@ -17,6 +17,27 @@ export async function GET(req: NextRequest) {
     }
 
     const auth = getAuthContext(req);
+    const isTenant = auth.role === "occupant" || auth.role === "tenant";
+    const ALLOWED_PAYMENTS_READ_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "auditor",
+      "super_admin",
+    ]);
+    if (!isTenant && !auth.isSuperAdmin && !ALLOWED_PAYMENTS_READ_ROLES.has(auth.role)) {
+      return NextResponse.json(
+        { error: "Forbidden: Role is not authorized to view payment records" },
+        { status: 403 }
+      );
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
 
@@ -24,7 +45,6 @@ export async function GET(req: NextRequest) {
     const propertyId = searchParams.get("property_id");
     const status = searchParams.get("status");
     const isMatched = searchParams.get("is_matched");
-    const isTenant = auth.role === "occupant" || auth.role === "tenant";
 
     const conditions = [isNull(payment.deleted_at)];
     let accessible: Awaited<ReturnType<typeof resolveScopedAccessTargets>> | null = null;

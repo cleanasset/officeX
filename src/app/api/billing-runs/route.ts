@@ -174,11 +174,13 @@ async function computeContractPeriodCharges(params: {
       const cycleMonths =
         escFreq === "Quarterly"
           ? 3
-          : escFreq === "Biannual"
-            ? 24
-            : escFreq === "Triennial"
-              ? 36
-              : 12;
+          : escFreq === "Biannual" || escFreq === "Semi-annual" || escFreq === "Half-yearly"
+            ? 6
+            : escFreq === "Biennial"
+              ? 24
+              : escFreq === "Triennial"
+                ? 36
+                : 12;
       const anchor = meta.escalation_anchor === "rcd" && rentStartDate ? rentStartDate : c.start_date;
       let cursor = addMonthsYmd(anchor, cycleMonths);
       while (cursor && cursor <= pEnd) {

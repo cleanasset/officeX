@@ -31,11 +31,8 @@ const RealGoogleMap = dynamic(() => import("@/components/RealGoogleMap"), {
 
 import {
   LIVE_MARKETPLACE_CITIES,
-  COMING_SOON_METROS,
-  COMING_SOON_CITIES,
   isCityLive,
-  TOP_METROS,
-  ALL_MARKETPLACE_CITIES,
+  clampToLiveCity,
   CITY_COORDS,
   getLocalitiesForCity,
 } from "@/data/marketplace-cities";
@@ -49,6 +46,9 @@ const PRODUCTS = [
   { id: "coworking", label: "Coworking Space", title: "Coworking Spaces" },
   { id: "managed", label: "Managed Office", title: "Managed Offices" },
   { id: "commercial", label: "Commercial Office", title: "Commercial Office Spaces" },
+  { id: "full_building", label: "Full Building / Floor", title: "Full Buildings & Floor Plates" },
+  { id: "retail", label: "Retail / Showroom", title: "Retail & Showroom Spaces" },
+  { id: "warehouse", label: "Warehouse / Industrial", title: "Warehouses & Industrial Spaces" },
   { id: "day_pass", label: "Day Pass", title: "Day Pass Workspaces" },
   { id: "meeting_room", label: "Meeting Rooms", title: "Meeting & Training Rooms" },
   { id: "virtual_office", label: "Virtual Office", title: "Virtual Offices" },
@@ -73,12 +73,10 @@ function MarketplaceSearchContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  // URL Query Parameters - strictly restricted to 4 live activated cities
+  // URL Query Parameters - strictly clamps non-explicit stored city to 4 active launch cities
   const rawCityParam = searchParams?.get("city");
   const storedCity = typeof window !== "undefined" ? localStorage.getItem("officex_marketplace_city") : null;
-  const initialCity = (rawCityParam && isCityLive(rawCityParam))
-    ? rawCityParam
-    : (storedCity && isCityLive(storedCity) ? storedCity : "Delhi NCR");
+  const initialCity = rawCityParam || clampToLiveCity(storedCity) || "Delhi NCR";
   const initialQ = searchParams?.get("q") || "";
   const initialLocality = searchParams?.get("locality") || "";
   const initialVertical = searchParams?.get("vertical") || searchParams?.get("type") || "all";
@@ -141,38 +139,28 @@ function MarketplaceSearchContent() {
     }
   };
 
-  // Clean up any stale non-live city from previous browser sessions
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const stored = localStorage.getItem("officex_marketplace_city");
-      if (stored && !isCityLive(stored)) {
-        try { localStorage.removeItem("officex_marketplace_city"); } catch {}
-      }
-    }
-  }, []);
-
-  // Sync state with URL params if they change externally (strictly limited to 4 live activated cities)
+  // Sync state with URL params if they change externally
   useEffect(() => {
     if (searchParams) {
       const c = searchParams.get("city");
       if (c) {
-        const liveC = isCityLive(c) ? c : "Delhi NCR";
-        if (liveC !== city) setCity(liveC);
+        if (c !== city) setCity(c);
       } else {
-        // No city specified in URL: check if user explicitly picked a live city in this session, otherwise auto-detect
+        // No city specified in URL: check if user explicitly picked an active city in this session, otherwise auto-detect
         const sessionManual = typeof window !== "undefined" ? sessionStorage.getItem("officex_manual_city_chosen") : null;
-        if (sessionManual && isCityLive(sessionManual) && sessionManual !== city) {
-          setCity(sessionManual);
+        if (sessionManual && isCityLive(sessionManual)) {
+          const normalized = clampToLiveCity(sessionManual);
+          if (normalized !== city) setCity(normalized);
         } else {
-          // Auto-detect visitor location dynamically (restricted strictly to 4 live activated cities)
+          // Auto-detect visitor location dynamically (clamped to active launch cities)
           fetch("/api/marketplace/detect-location")
             .then((res) => res.json())
             .then((data) => {
-              const liveDetected = isCityLive(data?.city) ? data.city : "Delhi NCR";
-              if (liveDetected && liveDetected !== city) {
-                setCity(liveDetected);
+              const detected = clampToLiveCity(data?.city);
+              if (detected && detected !== city) {
+                setCity(detected);
                 try {
-                  localStorage.setItem("officex_marketplace_city", liveDetected);
+                  localStorage.setItem("officex_marketplace_city", detected);
                 } catch {}
               }
             })
@@ -209,14 +197,16 @@ function MarketplaceSearchContent() {
     }
   }, [city, selectedProduct, selectedLocality, searchQuery, selectedPriceRange, selectedBrand, sortBy]);
 
-  // Fetch Listings from API with all active filters
+  // Fetch Listings from API with all active filters (short-circuit inactive cities)
   useEffect(() => {
     let isCancelled = false;
     async function fetchResults() {
       if (!isCityLive(city)) {
-        setIsLoading(false);
-        setListings([]);
-        setTotalCount(0);
+        if (!isCancelled) {
+          setListings([]);
+          setTotalCount(0);
+          setIsLoading(false);
+        }
         return;
       }
       setIsLoading(true);
@@ -330,20 +320,21 @@ function MarketplaceSearchContent() {
         body: JSON.stringify({
           listingId: activeModalProperty?.id || null,
           listingSlug: activeModalProperty?.slug || null,
-          propertyName: activeModalProperty?.name || "Marketplace Requirement",
-          name: leadForm.name,
-          email: leadForm.email,
-          phone: leadForm.phone,
-          companyName: "Private Client",
-          teamSize: leadForm.teamSize,
+          listingName: activeModalProperty?.name || "Marketplace Requirement",
+          seekerName: leadForm.name,
+          seekerEmail: leadForm.email,
+          seekerPhone: leadForm.phone,
+          companyName: leadForm.name,
+          seatsRequired: leadForm.teamSize,
           moveInDate: leadForm.moveInDate,
-          city: city,
-          budgetMonthly: activeModalProperty?.startingPrice || null,
+          city: activeModalProperty?.city || city,
+          budget: activeModalProperty?.startingPrice || null,
           notes: leadForm.message || "Office quotation inquiry from OfficeX search"
         })
       });
 
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setEnquirySuccess(true);
         setTimeout(() => {
           setActiveModalProperty(null);
@@ -358,7 +349,7 @@ function MarketplaceSearchContent() {
           });
         }, 2200);
       } else {
-        alert("Unable to send request. Please try again.");
+        alert(data?.error || "Unable to send request. Please try again.");
       }
     } catch (err) {
       console.error("Enquiry submission error:", err);
@@ -381,25 +372,26 @@ function MarketplaceSearchContent() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          propertyName: `Workspace Advisory Desk (${city})`,
-          name: sidebarForm.name,
-          phone: sidebarForm.phone,
-          companyName: "Private Client",
-          teamSize: sidebarForm.teamSize,
+          listingName: `Workspace Advisory Desk (${city})`,
+          seekerName: sidebarForm.name,
+          seekerPhone: sidebarForm.phone,
+          companyName: sidebarForm.name,
+          seatsRequired: sidebarForm.teamSize,
           moveInDate: "Immediate",
           city: city,
           notes: `Direct proposal inquiry from OfficeX search page sidebar (${city})`
         })
       });
 
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setSidebarSuccess(true);
         setTimeout(() => {
           setSidebarSuccess(false);
           setSidebarForm({ name: "", phone: "", teamSize: "5-15 seats" });
         }, 3000);
       } else {
-        alert("Unable to submit proposal request. Please try again.");
+        alert(data?.error || "Unable to submit proposal request. Please try again.");
       }
     } catch (err) {
       console.error("Sidebar enquiry error:", err);
@@ -547,14 +539,22 @@ function MarketplaceSearchContent() {
               </p>
             </div>
 
-            <button
-              onClick={() => {
-                setActiveModalProperty({ name: `General Office Consultation in ${city}` });
-              }}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#192A56] hover:bg-[#122044] text-white font-extrabold text-xs shadow-sm hover:shadow transition-all cursor-pointer shrink-0 self-start sm:self-auto"
-            >
-              <span>Request Callback</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+              <Link
+                href="/marketplace/my-requests"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs shadow-2xs transition-all"
+              >
+                <span>My Bookings &amp; Visits</span>
+              </Link>
+              <button
+                onClick={() => {
+                  setActiveModalProperty({ name: `General Office Consultation in ${city}` });
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#192A56] hover:bg-[#122044] text-white font-extrabold text-xs shadow-sm hover:shadow transition-all cursor-pointer"
+              >
+                <span>Request Callback</span>
+              </button>
+            </div>
           </div>
 
           {/* 4. Filter Bar - Crisp Two-Tier Select Cards matching reference */}
@@ -606,24 +606,10 @@ function MarketplaceSearchContent() {
                 }}
                 className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
               >
-                <optgroup label="🟢 Active Locations (Live Now)">
+                <optgroup label="🟢 Active Launch Cities (Live Now)">
                   {LIVE_MARKETPLACE_CITIES.map((c) => (
                     <option key={c.name} value={c.name}>
                       {c.name} ({c.count} spaces)
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="🚀 Other Metros (Coming Soon)">
-                  {COMING_SOON_METROS.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name} (Coming Soon)
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="📍 All Other Cities (Coming Soon)">
-                  {COMING_SOON_CITIES.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name} (Coming Soon)
                     </option>
                   ))}
                 </optgroup>
@@ -849,7 +835,7 @@ function MarketplaceSearchContent() {
 
       {/* 7. Main Body Layout */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 pb-20 flex-1 w-full">
-        {!isCityLive(city) ? (
+        {!isLoading && !isCityLive(city) ? (
           <div className="py-14 px-6 sm:px-12 text-center bg-white rounded-3xl border border-slate-200 max-w-3xl mx-auto shadow-sm space-y-6">
             <div className="w-16 h-16 rounded-3xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto border border-amber-200 shadow-xs">
               <Sparkles size={32} />
@@ -885,19 +871,23 @@ function MarketplaceSearchContent() {
                     const name = (formEl.elements.namedItem("name") as HTMLInputElement)?.value;
                     const contact = (formEl.elements.namedItem("contact") as HTMLInputElement)?.value;
                     const seats = (formEl.elements.namedItem("seats") as HTMLSelectElement)?.value;
-                    await fetch("/api/marketplace/enquiries", {
+                    const res = await fetch("/api/marketplace/enquiries", {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({
-                        fullName: name || "Waitlist Prospect",
-                        phone: contact && !contact.includes("@") ? contact : "",
-                        email: contact && contact.includes("@") ? contact : "prospect@scalezix.com",
-                        teamSize: seats || "10-25 seats",
+                        seekerName: name || "Waitlist Prospect",
+                        seekerPhone: contact && !contact.includes("@") ? contact : "",
+                        seekerEmail: contact && contact.includes("@") ? contact : "",
+                        listingName: `City Expansion Priority Waitlist (${city})`,
+                        city,
+                        seatsRequired: seats || "10-25 seats",
                         notes: `Priority Waitlist Pre-Registration for ${city}`,
-                        moveInTimeline: "Expansion Launch",
+                        moveInDate: "Expansion Launch",
                       }),
                     });
-                    setEnquirySuccess(true);
+                    if (res.ok) {
+                      setEnquirySuccess(true);
+                    }
                   } catch (err) {
                     console.error(err);
                   } finally {
@@ -1288,7 +1278,7 @@ function MarketplaceSearchContent() {
                 const numPrice = Number(space.startingPrice || 8500);
                 const formattedPrice = "₹" + Math.round(numPrice).toLocaleString("en-IN");
                 let priceSuffix = "/ seat / month";
-                if (space.startingPriceUnit === "per_sqft_month" || space.vertical === "commercial") {
+                if (space.startingPriceUnit === "per_sqft_month" || ["commercial", "full_building", "retail", "warehouse"].includes(String(space.vertical || "").toLowerCase())) {
                   priceSuffix = "/ sq.ft. / month";
                 } else if (space.startingPriceUnit === "per_day" || space.vertical === "day_pass") {
                   priceSuffix = "/ day";
@@ -1519,6 +1509,14 @@ function MarketplaceSearchContent() {
                             >
                               <span>Explore</span>
                             </Link>
+                            {["day_pass", "meeting_room", "virtual_office", "coworking"].includes(String(space.vertical || "").toLowerCase()) && (
+                              <Link
+                                href={`/marketplace/${space.slug || space.id}?book=1`}
+                                className="hidden md:inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 hover:bg-teal-100 font-bold text-xs text-[#0F8B7D] transition-all cursor-pointer"
+                              >
+                                <span>Book Pass</span>
+                              </Link>
+                            )}
 
                             <button
                               type="button"

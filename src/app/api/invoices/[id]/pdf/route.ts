@@ -203,11 +203,12 @@ export async function GET(
         ? "/portal/invoices"
         : "/operate/invoices";
 
-    // 1. Fetch Invoice
+    // 1. Fetch Invoice (avoid UUID cast 500 when caller passes invoice_number like INV-... or CN-...)
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
     const [inv] = await db
       .select()
       .from(invoice)
-      .where(sql`${invoice.id} = ${id} OR ${invoice.invoice_number} = ${id}`)
+      .where(isUuid ? sql`${invoice.id} = ${id} OR ${invoice.invoice_number} = ${id}` : eq(invoice.invoice_number, id))
       .limit(1);
 
     if (!inv) {
@@ -548,7 +549,7 @@ export async function GET(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Tax Invoice - ${inv.invoice_number}</title>
+  <title>Tax Invoice - ${String(inv.invoice_number || "").replace(/[<>&"']/g, "")}</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {

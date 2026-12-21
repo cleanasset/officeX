@@ -281,30 +281,39 @@ export async function PATCH(req: NextRequest) {
       .where(eq(dispute.id, id))
       .returning();
 
-    // If dispute is resolved or rejected, update the underlying invoice status
-    if (dispute_status === "resolved") {
+    // If dispute is resolved or rejected, restore accurate underlying invoice status (never fake 'paid' with zero payment or 'cancelled' without a Credit Note)
+    const [invRow] = await db
+      .select({
+        invoice_number: invoice.invoice_number,
+        amount_paid: invoice.amount_paid,
+        balance_due: invoice.balance_due,
+        due_date: invoice.due_date,
+      })
+      .from(invoice)
+      .where(eq(invoice.id, existing.invoice_id))
+      .limit(1);
+
+    if (dispute_status === "resolved" || dispute_status === "rejected") {
+      const paidAmt = parseFloat(invRow?.amount_paid || "0");
+      const balDue = parseFloat(invRow?.balance_due || "0");
+      const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+      const isPastDue = Boolean(invRow?.due_date && String(invRow.due_date).slice(0, 10) < todayIst);
+      const nextInvStatus =
+        balDue <= 0.01 && paidAmt > 0
+          ? "paid"
+          : paidAmt > 0
+            ? "partially_paid"
+            : isPastDue
+              ? "overdue"
+              : "issued";
       await db
         .update(invoice)
         .set({
-          status: issue_credit_note ? "cancelled" : "paid",
-          updated_at: new Date(),
-        })
-        .where(eq(invoice.id, existing.invoice_id));
-    } else if (dispute_status === "rejected") {
-      await db
-        .update(invoice)
-        .set({
-          status: "issued", // back to active/unpaid
+          status: nextInvStatus,
           updated_at: new Date(),
         })
         .where(eq(invoice.id, existing.invoice_id));
     }
-
-    const [invRow] = await db
-      .select({ invoice_number: invoice.invoice_number })
-      .from(invoice)
-      .where(eq(invoice.id, existing.invoice_id))
-      .limit(1);
 
     await notifyOnDisputeUpdated({
       disputeId: updated.id,

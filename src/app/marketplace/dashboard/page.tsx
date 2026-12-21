@@ -31,15 +31,74 @@ import {
   X,
   Check,
   FileText,
-  Image as ImageIcon
+  Image as ImageIcon,
+  LayoutDashboard,
+  Pencil,
+  LogOut,
+  Handshake,
+  Receipt
 } from "lucide-react";
+import { performClientLogout } from "@/lib/auth-client";
+
+type OwnerTab =
+  | "overview"
+  | "listings"
+  | "enquiries"
+  | "visits"
+  | "pipeline"
+  | "lois"
+  | "brokerage"
+  | "bookings";
 
 export default function MarketplaceOwnerDashboard() {
-  const [activeTab, setActiveTab] = useState<"listings" | "enquiries" | "visits" | "pipeline">("listings");
+  const [activeTab, setActiveTab] = useState<OwnerTab>("overview");
+  const [ownerUser, setOwnerUser] = useState<{ fullName: string; email: string } | null>(null);
+  const [editingListing, setEditingListing] = useState<any | null>(null);
+  const [editForm, setEditForm] = useState({
+    name: "",
+    startingPrice: "",
+    totalAreaSqft: "",
+    totalSeats: "",
+    furnishingStatus: "Warm Shell",
+    description: "",
+  });
+  const [editSaving, setEditSaving] = useState(false);
   const [listings, setListings] = useState<any[]>([]);
   const [enquiries, setEnquiries] = useState<any[]>([]);
+  const [visits, setVisits] = useState<any[]>([]);
+  const [deals, setDeals] = useState<any[]>([]);
+  const [bookings, setBookings] = useState<any[]>([]);
+  const [authRequired, setAuthRequired] = useState(false);
   const [loading, setLoading] = useState(true);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [convertingDealId, setConvertingDealId] = useState<string | null>(null);
+
+  // Standalone Pillar 1 LOI & Lease modal state
+  const [loiModalDeal, setLoiModalDeal] = useState<any | null>(null);
+  const [loiForm, setLoiForm] = useState({
+    monthlyRent: "",
+    areaSqft: "",
+    seats: "",
+    depositMonths: "3",
+    lockInMonths: "12",
+    leaseTermMonths: "36",
+    escalationPct: "5",
+    commissionRate: "",
+    possessionDate: new Date(Date.now() + 330 * 60 * 1000 + 7 * 86400000).toISOString().split("T")[0],
+    specialTerms: "",
+  });
+  const [loiSubmitting, setLoiSubmitting] = useState(false);
+
+  // Site Visit Feedback Modal (S02-05)
+  const [visitModalItem, setVisitModalItem] = useState<any | null>(null);
+  const [visitFeedback, setVisitFeedback] = useState("");
+  const [visitRating, setVisitRating] = useState("5");
+
+  // Compliance Checkpoint Modal before Lease Finalization (S02-06)
+  const [leaseModalDeal, setLeaseModalDeal] = useState<any | null>(null);
+  const [ocVerified, setOcVerified] = useState(false);
+  const [insuranceVerified, setInsuranceVerified] = useState(false);
+  const [complianceNotes, setComplianceNotes] = useState("");
 
   // Moderation & Batch Resubmission state
   const [resubmittingListing, setResubmittingListing] = useState<any | null>(null);
@@ -141,11 +200,22 @@ export default function MarketplaceOwnerDashboard() {
 
   async function loadData() {
     setLoading(true);
+    setAuthRequired(false);
     try {
       const [listRes, enqRes] = await Promise.all([
-        fetch("/api/marketplace/listings?status=all&limit=50"),
+        fetch("/api/marketplace/listings?scope=mine&status=all&limit=50"),
         fetch("/api/marketplace/enquiries")
       ]);
+
+      if (listRes.status === 401 || enqRes.status === 401) {
+        setAuthRequired(true);
+        setListings([]);
+        setEnquiries([]);
+        setVisits([]);
+        setDeals([]);
+        setBookings([]);
+        return;
+      }
 
       if (listRes.ok) {
         const lData = await listRes.json();
@@ -155,6 +225,9 @@ export default function MarketplaceOwnerDashboard() {
       if (enqRes.ok) {
         const eData = await enqRes.json();
         setEnquiries(eData.enquiries || []);
+        setVisits(eData.visits || []);
+        setDeals(eData.deals || []);
+        setBookings(eData.bookings || []);
       }
     } catch (err) {
       console.error("Failed to load marketplace dashboard data:", err);
@@ -163,60 +236,381 @@ export default function MarketplaceOwnerDashboard() {
     }
   }
 
+  function daysSince(dateStr?: string | null): number {
+    if (!dateStr) return 0;
+    const ms = Date.now() - new Date(dateStr).getTime();
+    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 86400000) : 0;
+  }
+
+  async function patchCrmRecord(
+    type: "enquiry" | "visit" | "deal",
+    id: string,
+    status: string,
+    extra?: { feedback?: string; rating?: number }
+  ) {
+    setUpdatingId(id);
+    try {
+      const res = await fetch("/api/marketplace/enquiries", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type, id, status, ...(extra || {}) })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast(
+          type === "visit" && status === "completed"
+            ? "Site visit completed & feedback saved! Deal moved to Visit Completed."
+            : `Updated ${type} status to ${status.replace(/_/g, " ")}.`
+        );
+        await loadData();
+      } else {
+        showToast(data.error || `Failed to update ${type}.`, "error");
+      }
+    } catch {
+      showToast("Network error updating record.", "error");
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  async function handleSubmitVisitCompletion(e: React.FormEvent) {
+    e.preventDefault();
+    if (!visitModalItem) return;
+    await patchCrmRecord("visit", visitModalItem.id, "completed", {
+      feedback: visitFeedback.trim(),
+      rating: Number(visitRating) || 5,
+    });
+    setVisitModalItem(null);
+    setVisitFeedback("");
+    setVisitRating("5");
+  }
+
+  function openLoiModal(deal: any) {
+    const existing = deal.loiData;
+    const defaultMonthly = existing?.monthlyRent
+      ? String(existing.monthlyRent)
+      : deal.dealValue
+        ? String(Math.round(Number(deal.dealValue) / 12))
+        : "";
+    setLoiForm({
+      monthlyRent: defaultMonthly,
+      areaSqft: existing?.areaSqft ? String(existing.areaSqft) : "",
+      seats: existing?.seats ? String(existing.seats) : "",
+      depositMonths: String(existing?.depositMonths ?? 3),
+      lockInMonths: String(existing?.lockInMonths ?? 12),
+      leaseTermMonths: String(existing?.leaseTermMonths ?? 36),
+      escalationPct: String(existing?.escalationPct ?? 5),
+      commissionRate: deal.brokerEmail ? String(deal.commissionRate ?? 10) : "0",
+      possessionDate:
+        existing?.possessionDate ||
+        new Date(Date.now() + 330 * 60 * 1000 + 7 * 86400000).toISOString().split("T")[0],
+      specialTerms: existing?.specialTerms || "",
+    });
+    setLoiModalDeal(deal);
+  }
+
+  async function handleIssueLoi(e: React.FormEvent) {
+    e.preventDefault();
+    if (!loiModalDeal) return;
+    if (!loiForm.monthlyRent || Number(loiForm.monthlyRent) <= 0) {
+      showToast("Enter a valid monthly rent amount.", "error");
+      return;
+    }
+    setLoiSubmitting(true);
+    try {
+      const res = await fetch(`/api/marketplace/deals/${encodeURIComponent(loiModalDeal.id)}/loi`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "issue_loi",
+          monthlyRent: Number(loiForm.monthlyRent),
+          areaSqft: loiForm.areaSqft ? Number(loiForm.areaSqft) : null,
+          seats: loiForm.seats ? Number(loiForm.seats) : null,
+          depositMonths: Number(loiForm.depositMonths || 3),
+          lockInMonths: Number(loiForm.lockInMonths || 12),
+          leaseTermMonths: Number(loiForm.leaseTermMonths || 36),
+          escalationPct: Number(loiForm.escalationPct || 5),
+          commissionRate: loiModalDeal.brokerEmail && loiForm.commissionRate !== "" ? Number(loiForm.commissionRate) : undefined,
+          possessionDate: loiForm.possessionDate,
+          specialTerms: loiForm.specialTerms,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast(`LOI ${data.loi?.loiRef || ""} issued to seeker for acceptance.`);
+        setLoiModalDeal(null);
+        await loadData();
+      } else {
+        showToast(data.error || "Failed to issue LOI.", "error");
+      }
+    } catch {
+      showToast("Network error issuing LOI.", "error");
+    } finally {
+      setLoiSubmitting(false);
+    }
+  }
+
+  async function handleFinalizeMarketplaceLease(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!leaseModalDeal) return;
+    const dealId = leaseModalDeal.id;
+    setUpdatingId(dealId);
+    try {
+      const res = await fetch(`/api/marketplace/deals/${encodeURIComponent(dealId)}/loi`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "finalize_lease",
+          ocVerified,
+          insuranceVerified,
+          complianceNotes: complianceNotes.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast(`Marketplace Lease ${data.lease?.leaseRef || ""} finalized!`);
+        setLeaseModalDeal(null);
+        setOcVerified(false);
+        setInsuranceVerified(false);
+        setComplianceNotes("");
+        await loadData();
+      } else {
+        showToast(data.error || "Unable to finalize lease.", "error");
+      }
+    } catch {
+      showToast("Network error finalizing lease.", "error");
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  async function convertDealToRentRoll(dealId: string) {
+    setConvertingDealId(dealId);
+    try {
+      const res = await fetch(`/api/marketplace/deals/${encodeURIComponent(dealId)}/convert-to-lease`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast(`Converted to Rent Roll contract ${data.contractCode}!`);
+        await loadData();
+      } else {
+        showToast(data.error || "Conversion failed.", "error");
+      }
+    } catch {
+      showToast("Network error converting deal to Rent Roll.", "error");
+    } finally {
+      setConvertingDealId(null);
+    }
+  }
+
+  async function handleSaveListingEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingListing) return;
+    setEditSaving(true);
+    try {
+      const res = await fetch(`/api/marketplace/listings/${encodeURIComponent(editingListing.slug || editingListing.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editForm.name.trim(),
+          startingPrice: editForm.startingPrice ? Number(editForm.startingPrice) : undefined,
+          totalAreaSqft: editForm.totalAreaSqft ? Number(editForm.totalAreaSqft) : undefined,
+          totalSeats: editForm.totalSeats ? Number(editForm.totalSeats) : undefined,
+          furnishingStatus: editForm.furnishingStatus,
+          description: editForm.description.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast("Property updated cleanly.");
+        setListings((prev) =>
+          prev.map((l) => (l.id === editingListing.id ? (data.listing || { ...l, ...editForm }) : l))
+        );
+        setEditingListing(null);
+      } else {
+        showToast(data.error || "Failed to update property.", "error");
+      }
+    } catch {
+      showToast("Network error updating property.", "error");
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
   useEffect(() => {
     loadData();
+    fetch("/api/users/me", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((me) => {
+        if (me?.user?.email) {
+          setOwnerUser({
+            fullName: me.user.fullName || me.user.email.split("@")[0],
+            email: me.user.email,
+          });
+        }
+      })
+      .catch(() => {});
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("submitted") === "1") {
+        setActiveTab("listings");
+        showToast("Listing submitted! It is pending Admin approval and will go live once verified.");
+      }
+    }
   }, []);
 
+  const activeCount = listings.filter((l) => l.status === "active").length;
+  const pendingCount = listings.filter((l) => ["pending_review", "pending", "resubmitted"].includes(l.status)).length;
+  const revisionsCount = listings.filter((l) => l.status === "changes_requested").length;
+  const loiLeaseDeals = deals.filter((d) => Boolean(d.loiData || d.leaseData || ["loi_issued", "closed_won", "contract_signed"].includes(String(d.dealStage || ""))));
+  const brokerDeals = deals.filter((d) => Boolean(d.brokerEmail));
+  const totalBrokerageOwed = brokerDeals.reduce((sum, d) => sum + Number(d.commissionAmount || 0), 0);
+
+  const navItems: Array<{ id: OwnerTab; label: string; icon: React.ElementType; count?: number }> = [
+    { id: "overview", label: "Overview", icon: LayoutDashboard },
+    { id: "listings", label: "My Properties", icon: Building2, count: listings.length },
+    { id: "enquiries", label: "Inbound Leads", icon: Users, count: enquiries.length },
+    { id: "visits", label: "Site Visits", icon: Calendar, count: visits.length },
+    { id: "pipeline", label: "Deals Pipeline", icon: TrendingUp, count: deals.length },
+    { id: "lois", label: "LOIs & Leases", icon: FileText, count: loiLeaseDeals.length },
+    { id: "brokerage", label: "Brokerage & Fees", icon: Handshake, count: brokerDeals.length },
+    { id: "bookings", label: "Instant Bookings", icon: Receipt, count: bookings.length },
+  ];
+
   return (
-    <div className="min-h-screen bg-slate-50 font-sans flex flex-col">
-      {/* Top Navbar */}
-      <header className="bg-slate-900 text-white border-b border-slate-800 px-4 sm:px-8 py-3.5 flex items-center justify-between sticky top-0 z-30">
-        <div className="flex items-center gap-3">
-          <Link href="/marketplace" className="flex items-center gap-2 font-black text-base text-white tracking-tight">
+    <div className="min-h-screen bg-slate-50 font-sans flex">
+      {/* Left Sidebar */}
+      <aside className="hidden md:flex w-64 shrink-0 bg-slate-900 text-white flex-col border-r border-slate-800 sticky top-0 h-screen">
+        <div className="px-5 py-5 border-b border-slate-800">
+          <Link href="/marketplace" className="flex items-center gap-2.5 font-black text-base text-white tracking-tight">
             <span className="w-8 h-8 rounded-lg bg-[#0F8B7D] flex items-center justify-center text-white font-extrabold text-sm shadow-sm">
               OX
             </span>
-            <span>OFFICEX <span className="text-teal-400 font-medium text-xs">Marketplace</span></span>
+            <span className="leading-tight">
+              <span className="block text-sm font-black">OfficeX</span>
+              <span className="block text-[10px] font-bold text-teal-400 uppercase tracking-wider">Property Owner Portal</span>
+            </span>
           </Link>
-          <span className="text-xs px-2.5 py-0.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-teal-300 font-bold">
-            Partner Operator Portal
-          </span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto text-xs font-bold">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition cursor-pointer ${
+                  isActive
+                    ? "bg-[#0F8B7D] text-white shadow-sm"
+                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon size={15} />
+                  <span>{item.label}</span>
+                </span>
+                {typeof item.count === "number" && (
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                    isActive ? "bg-white/20 text-white" : "bg-slate-800 text-slate-300"
+                  }`}>
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-800 space-y-3 text-xs">
+          {ownerUser && (
+            <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700">
+              <p className="font-bold text-white truncate">{ownerUser.fullName}</p>
+              <p className="text-[11px] text-slate-400 truncate">{ownerUser.email}</p>
+            </div>
+          )}
+          <Link
+            href="/marketplace/search"
+            className="flex items-center justify-between px-3 py-2 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white font-semibold"
+          >
+            <span>Browse Marketplace</span>
+            <ExternalLink size={13} />
+          </Link>
           <Link
             href="/operate/rent-roll"
-            className="px-3.5 py-1.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition"
+            className="flex items-center justify-between px-3 py-2 rounded-lg text-teal-300 hover:bg-slate-800 hover:text-teal-200 font-semibold text-[11px]"
           >
-            <span>Switch to Rent Roll SaaS</span>
-            <ArrowRight size={13} className="text-teal-400" />
+            <span>Optional: OfficeX.PRO SaaS</span>
+            <ArrowRight size={13} />
           </Link>
-
-          <Link
-            href="/marketplace/list-space"
-            className="px-3.5 py-1.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+          <button
+            type="button"
+            onClick={() => performClientLogout("/marketplace")}
+            className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-rose-300 hover:bg-rose-950/50 hover:text-rose-200 font-bold cursor-pointer"
           >
-            <Plus size={14} />
-            <span>List Space</span>
-          </Link>
+            <LogOut size={14} />
+            <span>Sign Out</span>
+          </button>
         </div>
-      </header>
+      </aside>
 
-      {/* Critical Role Separation Notice Banner */}
-      <div className="bg-teal-900/40 border-b border-teal-500/20 px-4 sm:px-8 py-2.5 flex items-center justify-between text-xs text-teal-200">
-        <div className="flex items-center gap-2">
-          <Sparkles size={14} className="text-teal-400 shrink-0" />
-          <span>
-            <b>Marketplace Lister Dashboard:</b> You are managing space discovery, inbound inquiries, and site visits for your listed centers.
-          </span>
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clean Single Top Bar */}
+        <header className="bg-white border-b border-gray-200 px-4 sm:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20">
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-black text-slate-900 truncate">
+              {navItems.find((n) => n.id === activeTab)?.label || "Property Owner Dashboard"}
+            </h1>
+            <p className="text-[11px] text-slate-500 truncate">
+              {ownerUser ? `Account: ${ownerUser.email}` : "Property Marketplace · Standalone Owner Console"}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={loadData}
+              className="px-3 py-1.5 rounded-xl border border-gray-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+            <Link
+              href="/marketplace/list-space"
+              className="px-4 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+            >
+              <Plus size={14} />
+              <span>List New Property</span>
+            </Link>
+          </div>
+        </header>
+
+        {/* Mobile Tab Strip */}
+        <div className="md:hidden flex overflow-x-auto gap-1.5 px-4 py-2 bg-white border-b border-gray-200 text-xs font-bold">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                  isActive ? "bg-[#0F8B7D] text-white" : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                <Icon size={13} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </div>
-        <Link
-          href="/operate/rent-roll"
-          className="underline font-bold text-teal-300 hover:text-white shrink-0 ml-2"
-        >
-          Manage Lease Contracts &amp; Collections in Rent Roll →
-        </Link>
-      </div>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 space-y-6">
         {/* Moderation Alert Banners for Operator */}
@@ -314,41 +708,132 @@ export default function MarketplaceOwnerDashboard() {
                 <Users size={15} />
               </div>
             </div>
-            <p className="text-2xl font-black text-slate-900">{enquiries.length > 0 ? enquiries.length : 8}</p>
+            <p className="text-2xl font-black text-slate-900">{enquiries.length}</p>
             <span className="text-[11px] text-slate-500 font-medium">Corporate inquiries</span>
           </div>
         </div>
 
-        {/* Tab Navigation */}
-        <div className="flex items-center gap-2 border-b border-gray-200 pb-2 text-xs font-bold">
-          {[
-            { id: "listings", label: `My Listings (${listings.length})`, icon: Building2 },
-            { id: "enquiries", label: `Inbound Inquiries (${enquiries.length})`, icon: Users },
-            { id: "visits", label: "Site Visit Schedule", icon: Calendar },
-            { id: "pipeline", label: "Deals Pipeline Kanban", icon: TrendingUp }
-          ].map((t) => {
-            const Icon = t.icon;
-            const isActive = activeTab === t.id;
-            return (
-              <button
-                key={t.id}
-                onClick={() => setActiveTab(t.id as any)}
-                className={`px-4 py-2 rounded-xl flex items-center gap-2 transition-all cursor-pointer ${
-                  isActive
-                    ? "bg-[#0F8B7D] text-white shadow-xs"
-                    : "text-slate-600 hover:text-slate-900 hover:bg-white"
-                }`}
-              >
-                <Icon size={14} />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {authRequired && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 text-center space-y-2">
+            <h3 className="text-sm font-bold text-amber-900">Sign in to manage your Marketplace Partner portfolio</h3>
+            <p className="text-xs text-amber-800">Host listings, seeker leads, scheduled tours, and Day Pass payouts are strictly scoped to your authenticated account.</p>
+            <Link
+              href="/login?redirect=/marketplace/dashboard"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-900 text-white text-xs font-bold"
+            >
+              Sign In to Property Owner Portal <ArrowRight size={13} />
+            </Link>
+          </div>
+        )}
+
+        {/* Overview Tab */}
+        {activeTab === "overview" && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-200 p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-black text-slate-900">Quick Actions</h2>
+                    <p className="text-xs text-slate-500">Manage your properties, enquiries, visits, LOIs, and leases in one place.</p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <Link
+                    href="/marketplace/list-space"
+                    className="p-4 rounded-xl border border-teal-200 bg-teal-50/60 hover:bg-teal-100/60 transition space-y-1"
+                  >
+                    <Plus size={18} className="text-[#0F8B7D]" />
+                    <p className="font-bold text-slate-900">List a Property</p>
+                    <p className="text-[11px] text-slate-600">Submit specs, pricing &amp; proof for Admin review</p>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("enquiries")}
+                    className="p-4 rounded-xl border border-gray-200 hover:bg-slate-50 text-left transition space-y-1 cursor-pointer"
+                  >
+                    <Users size={18} className="text-blue-600" />
+                    <p className="font-bold text-slate-900">Review Leads ({enquiries.length})</p>
+                    <p className="text-[11px] text-slate-600">Direct (0% fee) &amp; broker enquiries</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("lois")}
+                    className="p-4 rounded-xl border border-gray-200 hover:bg-slate-50 text-left transition space-y-1 cursor-pointer"
+                  >
+                    <FileText size={18} className="text-indigo-600" />
+                    <p className="font-bold text-slate-900">LOIs &amp; Leases ({loiLeaseDeals.length})</p>
+                    <p className="text-[11px] text-slate-600">Issue LOIs &amp; finalize leases</p>
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-gray-200 p-6 space-y-3 text-xs">
+                <h2 className="text-sm font-black text-slate-900">Portfolio Summary</h2>
+                <div className="flex justify-between py-1.5 border-b border-gray-100">
+                  <span className="text-slate-500">Live Properties</span>
+                  <span className="font-bold text-emerald-700">{activeCount}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-gray-100">
+                  <span className="text-slate-500">Pending Admin Review</span>
+                  <span className="font-bold text-amber-700">{pendingCount}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-gray-100">
+                  <span className="text-slate-500">Revisions Needed</span>
+                  <span className="font-bold text-rose-700">{revisionsCount}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-gray-100">
+                  <span className="text-slate-500">Active Site Visits</span>
+                  <span className="font-bold text-slate-900">{visits.filter((v) => v.status === "scheduled").length}</span>
+                </div>
+                <div className="flex justify-between py-1.5">
+                  <span className="text-slate-500">Est. Broker Commission</span>
+                  <span className="font-bold text-indigo-700">₹{Math.round(totalBrokerageOwed).toLocaleString("en-IN")}</span>
+                </div>
+              </div>
+            </div>
+
+            {listings.length === 0 && !loading && (
+              <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-teal-50 text-[#0F8B7D] flex items-center justify-center mx-auto">
+                  <Building2 size={24} />
+                </div>
+                <h3 className="text-base font-black text-slate-900">No properties listed under your account yet</h3>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  {ownerUser
+                    ? `Signed in as ${ownerUser.email}. Submit your first commercial property and it will appear here right away as Pending Admin Verification.`
+                    : "Submit your first commercial property to start receiving direct corporate enquiries and site visits."}
+                </p>
+                <Link
+                  href="/marketplace/list-space"
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-sm"
+                >
+                  <Plus size={14} /> List Your First Property
+                </Link>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Tab 1: My Listings */}
         {activeTab === "listings" && (
           <div className="space-y-4">
+            {listings.length === 0 && !loading ? (
+              <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-teal-50 text-[#0F8B7D] flex items-center justify-center mx-auto">
+                  <Building2 size={24} />
+                </div>
+                <h3 className="text-base font-black text-slate-900">You haven&apos;t listed any property yet</h3>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  {ownerUser ? `Account: ${ownerUser.email}. ` : ""}Once submitted, your listing appears here as <b>Pending Admin Verification</b> until approved for public search.
+                </p>
+                <Link
+                  href="/marketplace/list-space"
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-sm"
+                >
+                  <Plus size={14} /> List Your First Property
+                </Link>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {listings.map((item) => {
                 const mod = item.pricingPlans?.moderation;
@@ -533,13 +1018,34 @@ export default function MarketplaceOwnerDashboard() {
                     <div className="p-3 bg-slate-50 border-t border-gray-100 flex items-center justify-between">
                       {isActive ? (
                         <>
-                          <span className="text-[10px] font-bold text-slate-500">Rating: {item.avgRating || "4.8"} ★</span>
-                          <Link
-                            href={`/marketplace/${item.slug || item.id}`}
-                            className="inline-flex items-center gap-1 text-xs font-bold text-[#0F8B7D] hover:underline"
-                          >
-                            View Live Listing <ArrowUpRight size={13} />
-                          </Link>
+                          <span className="text-[10px] font-bold text-slate-500">
+                            {Number(item.avgRating || 0) > 0 ? `Rating: ${item.avgRating} ★` : "New Listing"}
+                          </span>
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingListing(item);
+                                setEditForm({
+                                  name: item.name || "",
+                                  startingPrice: String(item.startingPrice || ""),
+                                  totalAreaSqft: String(item.totalAreaSqft || ""),
+                                  totalSeats: String(item.totalSeats || ""),
+                                  furnishingStatus: item.furnishingStatus || "Warm Shell",
+                                  description: item.description || "",
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                            >
+                              <Pencil size={12} /> Edit
+                            </button>
+                            <Link
+                              href={`/marketplace/${item.slug || item.id}`}
+                              className="inline-flex items-center gap-1 text-xs font-bold text-[#0F8B7D] hover:underline"
+                            >
+                              View Live <ArrowUpRight size={13} />
+                            </Link>
+                          </div>
                         </>
                       ) : isChangesReq ? (
                         <>
@@ -562,13 +1068,32 @@ export default function MarketplaceOwnerDashboard() {
                           <span className="text-[10px] font-bold text-amber-700 flex items-center gap-1">
                             <ShieldCheck size={12} className="text-amber-500" /> Awaiting Clearance
                           </span>
-                          <button
-                            onClick={() => setPreviewListing(item)}
-                            className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
-                          >
-                            <span>Preview Details</span>
-                            <Eye size={12} />
-                          </button>
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingListing(item);
+                                setEditForm({
+                                  name: item.name || "",
+                                  startingPrice: String(item.startingPrice || ""),
+                                  totalAreaSqft: String(item.totalAreaSqft || ""),
+                                  totalSeats: String(item.totalSeats || ""),
+                                  furnishingStatus: item.furnishingStatus || "Warm Shell",
+                                  description: item.description || "",
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-bold text-[#0F8B7D] hover:underline cursor-pointer"
+                            >
+                              <Pencil size={12} /> Edit
+                            </button>
+                            <button
+                              onClick={() => setPreviewListing(item)}
+                              className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                            >
+                              <span>Preview</span>
+                              <Eye size={12} />
+                            </button>
+                          </div>
                         </>
                       )}
                     </div>
@@ -576,6 +1101,7 @@ export default function MarketplaceOwnerDashboard() {
                 );
               })}
             </div>
+            )}
           </div>
         )}
 
@@ -600,44 +1126,53 @@ export default function MarketplaceOwnerDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {(enquiries.length > 0 ? enquiries : [
-                    {
-                      id: "enq-1",
-                      seekerName: "Rohan Varma",
-                      companyName: "FinScale Technologies",
-                      seekerEmail: "rohan@finscale.io",
-                      seekerPhone: "+91 98450 11223",
-                      listingName: "Executive Hub - Connaught Place",
-                      seatsRequired: 35,
-                      moveInDate: "Immediate",
-                      status: "new"
-                    },
-                    {
-                      id: "enq-2",
-                      seekerName: "Priya Nair",
-                      companyName: "Cognitive AI Labs",
-                      seekerEmail: "priya@cognitive.ai",
-                      seekerPhone: "+91 97120 44556",
-                      listingName: "Apex Workspaces - GolfLinks Tech Park",
-                      seatsRequired: 50,
-                      moveInDate: "Next Month",
-                      status: "visit_scheduled"
-                    }
-                  ]).map((lead: any) => (
+                  {enquiries.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center text-slate-500">
+                        No corporate inquiries logged yet for your active listings.
+                      </td>
+                    </tr>
+                  ) : enquiries.map((lead: any) => {
+                    const staleDays = daysSince(lead.updatedAt || lead.createdAt);
+                    const isStale = ["new", "contacted", "visit_scheduled"].includes(String(lead.status || "new").toLowerCase()) && staleDays >= 7;
+                    return (
                     <tr key={lead.id} className="hover:bg-slate-50/60 transition">
                       <td className="p-3.5 pl-5">
                         <p className="font-bold text-slate-900">{lead.companyName || lead.seekerName}</p>
                         <p className="text-[11px] text-slate-500">{lead.seekerName} · {lead.seekerPhone}</p>
+                        {lead.brokerEmail ? (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold">
+                            Broker: {lead.brokerName || lead.brokerEmail}
+                          </span>
+                        ) : (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-teal-50 text-[#0F8B7D] text-[9px] font-bold">
+                            Direct (0% Fee)
+                          </span>
+                        )}
+                        {isStale && (
+                          <span className="inline-block ml-1 mt-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-black uppercase">
+                            Stale · {staleDays}d
+                          </span>
+                        )}
                       </td>
                       <td className="p-3.5 font-semibold text-slate-800">{lead.listingName || "Commercial Space"}</td>
                       <td className="p-3.5">
-                        <span className="font-bold text-slate-900">{lead.seatsRequired || 20} Seats</span>
+                        <span className="font-bold text-slate-900">{lead.seatsRequired ? `${lead.seatsRequired} Seats` : "Custom Req."}</span>
                       </td>
                       <td className="p-3.5 text-slate-600">{lead.moveInDate || "Immediate"}</td>
                       <td className="p-3.5">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-[#0F8B7D]">
-                          {lead.status.toUpperCase()}
-                        </span>
+                        <select
+                          value={lead.status || "new"}
+                          disabled={updatingId === lead.id}
+                          onChange={(e) => patchCrmRecord("enquiry", lead.id, e.target.value)}
+                          className="px-2 py-1 rounded-lg border border-gray-200 bg-teal-50 text-[#0F8B7D] font-bold text-[11px] uppercase"
+                        >
+                          <option value="new">NEW</option>
+                          <option value="contacted">CONTACTED</option>
+                          <option value="visit_scheduled">VISIT SCHEDULED</option>
+                          <option value="converted">CONVERTED</option>
+                          <option value="archived">ARCHIVED</option>
+                        </select>
                       </td>
                       <td className="p-3.5 pr-5 text-right space-x-2">
                         <a
@@ -654,7 +1189,8 @@ export default function MarketplaceOwnerDashboard() {
                         </a>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -667,91 +1203,565 @@ export default function MarketplaceOwnerDashboard() {
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Scheduled Space Tours &amp; Site Visits</h3>
-                <p className="text-xs text-slate-500">Corporate client visits booked for your centers.</p>
+                <p className="text-xs text-slate-500">Corporate client visits booked for your centers ({visits.length} total).</p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-4 rounded-2xl bg-teal-50/50 border border-teal-100 space-y-2 text-xs">
-                <div className="flex justify-between items-center">
-                  <span className="px-2 py-0.5 rounded-full bg-teal-600 text-white font-bold text-[10px]">Today · 11:30 AM</span>
-                  <span className="font-bold text-emerald-700">Confirmed</span>
-                </div>
-                <h4 className="font-bold text-slate-900 text-sm">FinScale Technologies (35 Seats)</h4>
-                <p className="text-slate-600 flex items-center gap-1"><MapPin size={12} className="text-[#0F8B7D]" /> Executive Suites - 4th Floor</p>
-                <p className="text-slate-500 text-[11px]">Visitor: Rohan Varma (+91 98450 11223)</p>
+            {visits.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                No guided site visits scheduled for your listings yet.
               </div>
-
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                <div className="flex justify-between items-center">
-                  <span className="px-2 py-0.5 rounded-full bg-slate-700 text-white font-bold text-[10px]">Tomorrow · 03:00 PM</span>
-                  <span className="font-bold text-teal-700">Scheduled</span>
-                </div>
-                <h4 className="font-bold text-slate-900 text-sm">Cognitive AI Labs (50 Seats)</h4>
-                <p className="text-slate-600 flex items-center gap-1"><MapPin size={12} className="text-[#0F8B7D]" /> Prime Workspaces - Tower B</p>
-                <p className="text-slate-500 text-[11px]">Visitor: Priya Nair (+91 97120 44556)</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {visits.map((v: any) => {
+                  const dateLabel = v.scheduledDate || v.visitDate || "TBD";
+                  const timeLabel = v.scheduledTime || v.visitTime || "11:00 AM";
+                  const visitorName = v.visitorName || v.seekerName || "Visitor";
+                  const visitorContact = v.visitorPhone || v.seekerPhone || v.visitorEmail || v.seekerEmail || "—";
+                  const propLabel = v.hostName || v.listingName || "Workspace Tour";
+                  return (
+                  <div key={v.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                    <div className="flex justify-between items-center">
+                      <span className="px-2 py-0.5 rounded-full bg-teal-600 text-white font-bold text-[10px]">
+                        {dateLabel} · {timeLabel}
+                      </span>
+                      <span className="font-bold uppercase text-teal-800 text-[10px]">{v.status}</span>
+                    </div>
+                    <h4 className="font-bold text-slate-900 text-sm">{visitorName}</h4>
+                    <p className="text-slate-600 flex items-center gap-1">
+                      <MapPin size={12} className="text-[#0F8B7D]" /> {propLabel}
+                    </p>
+                    <p className="text-slate-500 text-[11px]">
+                      Contact: {visitorContact}
+                      {v.brokerEmail ? ` · Broker: ${v.brokerEmail}` : ""}
+                    </p>
+                    {(v.rating || v.feedback) && (
+                      <div className="p-2 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-700">
+                        {v.rating ? <span className="font-bold text-amber-600 mr-1.5">{"★".repeat(v.rating)} ({v.rating}/5)</span> : null}
+                        {v.feedback ? <span>{v.feedback}</span> : null}
+                      </div>
+                    )}
+                    <div className="flex gap-2 pt-1">
+                      {v.status !== "completed" && v.status !== "cancelled" && (
+                        <button
+                          type="button"
+                          disabled={updatingId === v.id}
+                          onClick={() => {
+                            setVisitModalItem(v);
+                            setVisitFeedback(v.feedback || "");
+                            setVisitRating(String(v.rating || 5));
+                          }}
+                          className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 cursor-pointer"
+                        >
+                          Log Feedback &amp; Complete
+                        </button>
+                      )}
+                      {v.status !== "cancelled" && v.status !== "completed" && (
+                        <button
+                          type="button"
+                          disabled={updatingId === v.id}
+                          onClick={() => patchCrmRecord("visit", v.id, "cancelled")}
+                          className="px-3 py-1 rounded-lg border border-gray-300 text-slate-700 text-[11px] font-bold hover:bg-white cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  );
+                })}
               </div>
-            </div>
+            )}
           </div>
         )}
 
-        {/* Tab 4: Pipeline Kanban */}
+        {/* Tab 4: Standalone Pillar 1 Pipeline (Deal -> LOI -> Lease) */}
         {activeTab === "pipeline" && (
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
-            {/* Stage 1 */}
-            <div className="bg-slate-100/70 rounded-2xl p-3 space-y-3">
-              <div className="flex justify-between items-center px-1">
-                <span className="font-bold text-slate-700">Inbound Leads</span>
-                <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-[10px]">3</span>
-              </div>
-              <div className="p-3 bg-white rounded-xl border border-gray-200 shadow-2xs space-y-1.5">
-                <span className="text-[10px] font-bold text-teal-700">Executive Hub CP</span>
-                <p className="font-bold text-slate-900">Apex Global Logistics</p>
-                <p className="text-slate-500 text-[11px]">25 Seats · ₹2.1L/mo</p>
-              </div>
-            </div>
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs">
+            {[
+              { key: "inquiry", label: "1. Leads", matchStages: ["inquiry", "new_lead", "lead"] },
+              { key: "visit_scheduled", label: "2. Site Visit", matchStages: ["visit_scheduled", "visit_completed", "site_visit"] },
+              { key: "negotiation", label: "3. Deal", matchStages: ["negotiation", "proposal"] },
+              { key: "loi_issued", label: "4. LOI", matchStages: ["loi_issued", "loi"] },
+              { key: "closed_won", label: "5. Lease", matchStages: ["closed_won", "contract_signed", "won"] },
+            ].map((col) => {
+              const colDeals = deals.filter((d: any) =>
+                col.matchStages.includes(String(d.dealStage || "inquiry").toLowerCase())
+              );
+              return (
+                <div key={col.key} className="bg-slate-100/70 rounded-2xl p-3 space-y-3">
+                  <div className="flex justify-between items-center px-1">
+                    <span className="font-bold text-slate-700">{col.label}</span>
+                    <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] ${
+                      col.key === "closed_won" ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-700"
+                    }`}>
+                      {colDeals.length}
+                    </span>
+                  </div>
+                  {colDeals.length === 0 ? (
+                    <div className="p-3 bg-white/60 rounded-xl border border-dashed border-slate-300 text-slate-400 text-center text-[11px]">
+                      No deals here
+                    </div>
+                  ) : colDeals.map((d: any) => {
+                    const loi = d.loiData;
+                    const lease = d.leaseData;
+                    return (
+                      <div key={d.id} className="p-3 bg-white rounded-xl border border-gray-200 shadow-2xs space-y-2">
+                        <span className="text-[10px] font-bold text-teal-700 block truncate">
+                          {d.listingName || d.notes || "Marketplace Property"}
+                        </span>
+                        <p className="font-bold text-slate-900">{d.clientName}</p>
+                        <p className="text-slate-500 text-[11px]">
+                          {d.dealValue ? `₹${Number(d.dealValue).toLocaleString("en-IN")}/yr` : "Value pending"}
+                          {d.intentType ? ` · ${String(d.intentType).toUpperCase()}` : ""}
+                        </p>
+                        {(() => {
+                          const age = daysSince(d.updatedAt || d.createdAt);
+                          const isNegotiatingSla = ["negotiation", "loi_issued"].includes(String(d.dealStage || "")) && age >= 14;
+                          const isLeadStale = ["inquiry", "visit_scheduled"].includes(String(d.dealStage || "")) && age >= 7;
+                          return (
+                            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                              {d.brokerEmail ? (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
+                                  Broker: {d.commissionRate ?? 10}%
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-teal-50 text-[#0F8B7D] font-bold">
+                                  Direct · 0%
+                                </span>
+                              )}
+                              {isNegotiatingSla && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-black uppercase">
+                                  SLA &gt;14d ({age}d)
+                                </span>
+                              )}
+                              {isLeadStale && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-black uppercase">
+                                  Stale ({age}d)
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
 
-            {/* Stage 2 */}
-            <div className="bg-slate-100/70 rounded-2xl p-3 space-y-3">
-              <div className="flex justify-between items-center px-1">
-                <span className="font-bold text-slate-700">Site Visit</span>
-                <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-[10px]">2</span>
-              </div>
-              <div className="p-3 bg-white rounded-xl border border-gray-200 shadow-2xs space-y-1.5">
-                <span className="text-[10px] font-bold text-teal-700">Apex GolfLinks</span>
-                <p className="font-bold text-slate-900">FinScale Technologies</p>
-                <p className="text-slate-500 text-[11px]">35 Seats · Tour Today</p>
-              </div>
-            </div>
+                        {loi && (
+                          <div className={`px-2 py-1 rounded-lg text-[10px] font-bold border ${
+                            loi.status === "accepted"
+                              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                              : loi.status === "revision_requested"
+                                ? "bg-rose-50 border-rose-200 text-rose-800"
+                                : "bg-amber-50 border-amber-200 text-amber-800"
+                          }`}>
+                            <div>{loi.loiRef} · {loi.status.replace(/_/g, " ").toUpperCase()}</div>
+                            {loi.revisionNote && (
+                              <div className="font-normal mt-0.5 italic">&ldquo;{loi.revisionNote}&rdquo;</div>
+                            )}
+                          </div>
+                        )}
 
-            {/* Stage 3 */}
-            <div className="bg-slate-100/70 rounded-2xl p-3 space-y-3">
-              <div className="flex justify-between items-center px-1">
-                <span className="font-bold text-slate-700">Negotiation / LOI</span>
-                <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-[10px]">1</span>
-              </div>
-              <div className="p-3 bg-white rounded-xl border border-gray-200 shadow-2xs space-y-1.5">
-                <span className="text-[10px] font-bold text-teal-700">Indiranagar Center</span>
-                <p className="font-bold text-slate-900">Zeta Robotics</p>
-                <p className="text-slate-500 text-[11px]">60 Seats · LOI Drafted</p>
-              </div>
-            </div>
+                        {lease && (
+                          <div className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[10px] font-bold">
+                            Lease: <span className="font-mono">{lease.leaseRef}</span>
+                            <div className="font-normal text-emerald-700">
+                              {lease.commencementDate} → {lease.endDate}
+                            </div>
+                          </div>
+                        )}
 
-            {/* Stage 4 */}
-            <div className="bg-slate-100/70 rounded-2xl p-3 space-y-3">
-              <div className="flex justify-between items-center px-1">
-                <span className="font-bold text-slate-700">Closed Won</span>
-                <span className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-[10px]">1</span>
+                        {d.dealStage !== "closed_won" && d.dealStage !== "contract_signed" && (
+                          <select
+                            value={d.dealStage || "inquiry"}
+                            disabled={updatingId === d.id}
+                            onChange={(e) => patchCrmRecord("deal", d.id, e.target.value)}
+                            className="w-full px-2 py-1 rounded-lg border border-gray-200 text-[11px] font-semibold bg-slate-50"
+                          >
+                            <option value="inquiry">1. Inbound Lead</option>
+                            <option value="visit_scheduled">2. Site Visit Scheduled</option>
+                            <option value="visit_completed">2. Site Visit Completed</option>
+                            <option value="negotiation">3. Deal Negotiation</option>
+                            <option value="loi_issued">4. LOI Issued</option>
+                            <option value="closed_lost">Closed Lost</option>
+                          </select>
+                        )}
+
+                        {d.dealStage !== "closed_won" && d.dealStage !== "contract_signed" ? (
+                          <div className="space-y-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openLoiModal(d)}
+                              className="w-full py-1.5 rounded-lg bg-[#192A56] hover:bg-[#122044] text-white font-bold text-[11px] cursor-pointer"
+                            >
+                              {loi ? (loi.status === "revision_requested" ? "Revise & Re-Issue LOI" : "Edit LOI Terms") : "Draft & Issue LOI"}
+                            </button>
+                            {loi?.status === "accepted" && (
+                              <button
+                                type="button"
+                                disabled={updatingId === d.id}
+                                onClick={() => {
+                                  setLeaseModalDeal(d);
+                                  setOcVerified(false);
+                                  setInsuranceVerified(false);
+                                  setComplianceNotes("");
+                                }}
+                                className="w-full py-1.5 rounded-lg bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-[11px] cursor-pointer disabled:opacity-60"
+                              >
+                                {updatingId === d.id ? "Finalizing..." : "Finalize Marketplace Lease"}
+                              </button>
+                            )}
+                          </div>
+                        ) : lease?.rentRollContractCode ? (
+                          <Link
+                            href="/operate/rent-roll/register"
+                            className="block text-center py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px] hover:bg-slate-200"
+                          >
+                            Synced to OfficeX.PRO ({lease.rentRollContractCode}) →
+                          </Link>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={convertingDealId === d.id}
+                            onClick={() => convertDealToRentRoll(d.id)}
+                            className="w-full py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-[10px] cursor-pointer disabled:opacity-60"
+                          >
+                            {convertingDealId === d.id ? "Syncing..." : "Optional: Send to OfficeX.PRO →"}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Tab: LOIs & Leases */}
+        {activeTab === "lois" && (
+          <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-2xs text-xs">
+            <div className="p-4 border-b border-gray-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Letters of Intent (LOI) &amp; Finalized Leases</h3>
+                <p className="text-[11px] text-slate-500">Issue LOIs, review seeker revisions, verify OC/Insurance, and finalize standalone Marketplace Leases.</p>
               </div>
-              <div className="p-3 bg-white rounded-xl border border-emerald-200 shadow-2xs space-y-1.5">
-                <span className="text-[10px] font-bold text-emerald-700">Lease Signed</span>
-                <p className="font-bold text-slate-900">CloudSync Systems</p>
-                <p className="text-slate-500 text-[11px]">40 Seats · Move-in 1st Nov</p>
+              <span className="text-xs text-slate-500">{loiLeaseDeals.length} Records</span>
+            </div>
+            {loiLeaseDeals.length === 0 ? (
+              <div className="p-10 text-center text-slate-500">
+                No LOIs or finalized leases yet. Advance an enquiry in <b>Deals Pipeline</b> to issue your first LOI.
               </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-400 border-b border-gray-200">
+                    <tr>
+                      <th className="p-3.5 pl-5">Client / Property</th>
+                      <th className="p-3.5">LOI Ref &amp; Status</th>
+                      <th className="p-3.5">Monthly Rent</th>
+                      <th className="p-3.5">Lease Ref &amp; Compliance</th>
+                      <th className="p-3.5 pr-5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {loiLeaseDeals.map((d: any) => {
+                      const loi = d.loiData;
+                      const lease = d.leaseData;
+                      return (
+                        <tr key={d.id}>
+                          <td className="p-3.5 pl-5">
+                            <p className="font-bold text-slate-900">{d.clientName}</p>
+                            <p className="text-[11px] text-slate-500">{d.listingName || "Marketplace Property"}</p>
+                          </td>
+                          <td className="p-3.5">
+                            {loi ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                {loi.loiRef} · {String(loi.status).replace(/_/g, " ")}
+                              </span>
+                            ) : "—"}
+                          </td>
+                          <td className="p-3.5 font-bold text-slate-900">
+                            {loi?.monthlyRent ? `₹${Number(loi.monthlyRent).toLocaleString("en-IN")}/mo` : "—"}
+                          </td>
+                          <td className="p-3.5">
+                            {lease ? (
+                              <div className="space-y-0.5">
+                                <span className="font-mono font-bold text-emerald-700">{lease.leaseRef}</span>
+                                <p className="text-[10px] text-slate-500">
+                                  {lease.ocVerified ? "OC ✓" : "OC Pending"} · {lease.insuranceVerified ? "Insurance ✓" : "Ins. Pending"}
+                                </p>
+                              </div>
+                            ) : <span className="text-slate-400">Pending acceptance</span>}
+                          </td>
+                          <td className="p-3.5 pr-5 text-right">
+                            {!lease ? (
+                              <div className="inline-flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openLoiModal(d)}
+                                  className="px-3 py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 font-bold text-[11px] cursor-pointer"
+                                >
+                                  {loi ? "Revise LOI" : "Issue LOI"}
+                                </button>
+                                {loi?.status === "accepted" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLeaseModalDeal(d);
+                                      setOcVerified(false);
+                                      setInsuranceVerified(false);
+                                      setComplianceNotes("");
+                                    }}
+                                    className="px-3 py-1 rounded-lg bg-[#0F8B7D] text-white font-bold text-[11px] cursor-pointer"
+                                  >
+                                    Finalize Lease
+                                  </button>
+                                )}
+                              </div>
+                            ) : lease.rentRollContractCode ? (
+                              <Link href="/operate/rent-roll/register" className="text-[11px] font-bold text-[#0F8B7D] hover:underline">
+                                Synced ({lease.rentRollContractCode}) →
+                              </Link>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={convertingDealId === d.id}
+                                onClick={() => convertDealToRentRoll(d.id)}
+                                className="px-3 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-[11px] cursor-pointer"
+                              >
+                                Send to OfficeX.PRO →
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab: Brokerage & Fees */}
+        {activeTab === "brokerage" && (
+          <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-2xs text-xs">
+            <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Broker Attribution &amp; Commission Ledger</h3>
+                <p className="text-[11px] text-slate-500">Direct no-broker enquiries carry 0% brokerage. Broker-attributed deals appear below.</p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-800 font-bold text-[11px] border border-indigo-200">
+                Total Est. Brokerage: ₹{Math.round(totalBrokerageOwed).toLocaleString("en-IN")}
+              </span>
+            </div>
+            {deals.length === 0 ? (
+              <div className="p-10 text-center text-slate-500">
+                No deals recorded yet. Direct enquiries will show as <b>0% Brokerage</b>; verified broker leads will list the agreed rate.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-400 border-b border-gray-200">
+                    <tr>
+                      <th className="p-3.5 pl-5">Client / Property</th>
+                      <th className="p-3.5">Channel / Broker</th>
+                      <th className="p-3.5">Annual Deal Value</th>
+                      <th className="p-3.5">Commission Rate</th>
+                      <th className="p-3.5">Fee Amount</th>
+                      <th className="p-3.5 pr-5">Payout Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {deals.map((d: any) => (
+                      <tr key={d.id}>
+                        <td className="p-3.5 pl-5">
+                          <p className="font-bold text-slate-900">{d.clientName}</p>
+                          <p className="text-[11px] text-slate-500">{d.listingName || "Marketplace Property"}</p>
+                        </td>
+                        <td className="p-3.5">
+                          {d.brokerEmail ? (
+                            <div>
+                              <p className="font-bold text-indigo-700">{d.brokerName || "Verified Broker"}</p>
+                              <p className="text-[11px] text-slate-500">{d.brokerEmail}</p>
+                            </div>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-teal-50 text-[#0F8B7D] font-bold text-[10px]">
+                              Direct Owner (0% Fee)
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3.5 font-semibold text-slate-800">
+                          {d.dealValue ? `₹${Number(d.dealValue).toLocaleString("en-IN")}` : "—"}
+                        </td>
+                        <td className="p-3.5 font-bold">{Number(d.commissionRate || 0)}%</td>
+                        <td className="p-3.5 font-bold text-slate-900">
+                          ₹{Math.round(Number(d.commissionAmount || 0)).toLocaleString("en-IN")}
+                        </td>
+                        <td className="p-3.5 pr-5 uppercase font-bold text-[10px] text-slate-600">
+                          {d.brokerEmail ? (d.commissionPayoutStatus || "pending") : "n/a"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 5: Instant Bookings (Day Pass / Meeting Room / Virtual Office) */}
+        {activeTab === "bookings" && (
+          <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-2xs">
+            <div className="p-4 border-b border-gray-100 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Instant Day Passes, Meeting Rooms &amp; Virtual Office Bookings</h3>
+              <span className="text-xs text-slate-500">{bookings.length} Bookings</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-400 border-b border-gray-200">
+                  <tr>
+                    <th className="p-3.5 pl-5">Booking / Pass</th>
+                    <th className="p-3.5">Workspace</th>
+                    <th className="p-3.5">Member</th>
+                    <th className="p-3.5">Date &amp; Qty</th>
+                    <th className="p-3.5">Total (Net Payout)</th>
+                    <th className="p-3.5">Status</th>
+                    <th className="p-3.5 pr-5 text-right">Pass Receipt</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {bookings.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-slate-500">
+                        No instant passes or room bookings recorded yet.
+                      </td>
+                    </tr>
+                  ) : bookings.map((b: any) => (
+                    <tr key={b.id} className="hover:bg-slate-50/60">
+                      <td className="p-3.5 pl-5">
+                        <p className="font-bold text-slate-900">{b.bookingCode}</p>
+                        <p className="text-[11px] font-mono text-[#0F8B7D]">{b.passCode || "PENDING"}</p>
+                      </td>
+                      <td className="p-3.5">
+                        <p className="font-semibold text-slate-800">{b.listingName}</p>
+                        <p className="text-[10px] uppercase text-slate-400">{String(b.bookingType || "").replace(/_/g, " ")}</p>
+                      </td>
+                      <td className="p-3.5">
+                        <p className="font-semibold text-slate-800">{b.seekerName}</p>
+                        <p className="text-[11px] text-slate-500">{b.seekerEmail}</p>
+                      </td>
+                      <td className="p-3.5 text-slate-700">{b.bookingDate} · Qty {b.quantity}</td>
+                      <td className="p-3.5">
+                        <p className="font-bold text-slate-900">₹{Number(b.totalInr || 0).toLocaleString("en-IN")}</p>
+                        <p className="text-[10px] text-emerald-700">Host Net: ₹{Number(b.hostPayoutInr || 0).toLocaleString("en-IN")}</p>
+                      </td>
+                      <td className="p-3.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                          b.paymentStatus === "paid" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"
+                        }`}>
+                          {b.bookingStatus} ({b.paymentStatus})
+                        </span>
+                      </td>
+                      <td className="p-3.5 pr-5 text-right">
+                        <a
+                          href={`/api/marketplace/bookings/${b.id}/pass`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-3 py-1 rounded-lg bg-[#0F8B7D] text-white text-[11px] font-bold hover:bg-[#0D7A6E]"
+                        >
+                          Open Pass
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
       </main>
+      </div>
+
+      {/* Edit Property Modal */}
+      {editingListing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <form onSubmit={handleSaveListingEdit} className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">Edit Property Listing</h3>
+                <p className="text-[11px] text-slate-500">{editingListing.city}</p>
+              </div>
+              <button type="button" onClick={() => setEditingListing(null)} className="p-1 text-slate-500 cursor-pointer"><X size={16} /></button>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Property Name *</label>
+              <input
+                type="text"
+                required
+                value={editForm.name}
+                onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Starting Price (₹)</label>
+                <input
+                  type="number"
+                  value={editForm.startingPrice}
+                  onChange={(e) => setEditForm({ ...editForm, startingPrice: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Area (sq.ft.)</label>
+                <input
+                  type="number"
+                  value={editForm.totalAreaSqft}
+                  onChange={(e) => setEditForm({ ...editForm, totalAreaSqft: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Seats</label>
+                <input
+                  type="number"
+                  value={editForm.totalSeats}
+                  onChange={(e) => setEditForm({ ...editForm, totalSeats: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Furnishing Status</label>
+              <select
+                value={editForm.furnishingStatus}
+                onChange={(e) => setEditForm({ ...editForm, furnishingStatus: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+              >
+                <option value="Bare Shell">Bare Shell</option>
+                <option value="Warm Shell">Warm Shell</option>
+                <option value="Semi-Furnished">Semi-Furnished</option>
+                <option value="Fully Furnished">Fully Furnished</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Description</label>
+              <textarea
+                rows={3}
+                value={editForm.description}
+                onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditingListing(null)} className="px-4 py-2 rounded-xl border border-gray-200 font-bold cursor-pointer">Cancel</button>
+              <button type="submit" disabled={editSaving} className="px-5 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold cursor-pointer disabled:opacity-60">
+                {editSaving ? "Saving..." : "Save Changes"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Host Document Re-upload & Batch Resubmission Modal */}
       {resubmittingListing && (
@@ -1006,6 +2016,261 @@ export default function MarketplaceOwnerDashboard() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Issue LOI Modal (Standalone Pillar 1) */}
+      {loiModalDeal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleIssueLoi}
+            className="bg-white rounded-3xl border border-gray-200 shadow-2xl max-w-lg w-full p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider text-[#0F8B7D]">
+                  Pillar 1 · Letter of Intent (LOI)
+                </span>
+                <h3 className="text-base font-black text-slate-900 mt-0.5">
+                  Issue LOI for {loiModalDeal.clientName}
+                </h3>
+                <p className="text-[11px] text-slate-500">{loiModalDeal.listingName || "Marketplace Property"}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLoiModalDeal(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Monthly Rent (INR) *</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={loiForm.monthlyRent}
+                  onChange={(e) => setLoiForm({ ...loiForm, monthlyRent: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50 font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Possession Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={loiForm.possessionDate}
+                  onChange={(e) => setLoiForm({ ...loiForm, possessionDate: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50 font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Seats</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={loiForm.seats}
+                  onChange={(e) => setLoiForm({ ...loiForm, seats: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Area (sq.ft.)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={loiForm.areaSqft}
+                  onChange={(e) => setLoiForm({ ...loiForm, areaSqft: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Deposit (months)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={loiForm.depositMonths}
+                  onChange={(e) => setLoiForm({ ...loiForm, depositMonths: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Lock-in (months)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={loiForm.lockInMonths}
+                  onChange={(e) => setLoiForm({ ...loiForm, lockInMonths: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Lease Term (months)</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={loiForm.leaseTermMonths}
+                  onChange={(e) => setLoiForm({ ...loiForm, leaseTermMonths: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Escalation (% / yr)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.5"
+                  value={loiForm.escalationPct}
+                  onChange={(e) => setLoiForm({ ...loiForm, escalationPct: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+                />
+              </div>
+              {loiModalDeal.brokerEmail && (
+                <div className="col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Broker Commission Rate (% of Annual Rent) — Attributed to {loiModalDeal.brokerEmail}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step="0.25"
+                    value={loiForm.commissionRate}
+                    onChange={(e) => setLoiForm({ ...loiForm, commissionRate: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50 font-semibold"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Special Terms / Fit-Out Notes</label>
+              <textarea
+                rows={2}
+                value={loiForm.specialTerms}
+                onChange={(e) => setLoiForm({ ...loiForm, specialTerms: e.target.value })}
+                placeholder="e.g. 30-day rent-free fit-out period, 4 reserved parking bays included"
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setLoiModalDeal(null)}
+                className="px-4 py-2 rounded-xl border border-gray-200 text-slate-700 font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={loiSubmitting}
+                className="px-5 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold cursor-pointer disabled:opacity-60"
+              >
+                {loiSubmitting ? "Issuing LOI..." : "Issue LOI to Seeker"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Site Visit Feedback Modal (S02-05) */}
+      {visitModalItem && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitVisitCompletion}
+            className="bg-white rounded-3xl border border-gray-200 shadow-2xl max-w-md w-full p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider text-[#0F8B7D]">S02-05 · Site Visit Feedback</span>
+                <h3 className="text-base font-black text-slate-900 mt-0.5">Complete Visit &amp; Log Feedback</h3>
+              </div>
+              <button type="button" onClick={() => setVisitModalItem(null)} className="p-1 text-slate-500 cursor-pointer"><X size={16} /></button>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Client Interest Rating (1–5)</label>
+              <select
+                value={visitRating}
+                onChange={(e) => setVisitRating(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50 font-bold"
+              >
+                <option value="5">5 ★ — Very Interested / Hot Lead</option>
+                <option value="4">4 ★ — Positive / Shortlisted</option>
+                <option value="3">3 ★ — Neutral / Needs Follow-up</option>
+                <option value="2">2 ★ — Unlikely</option>
+                <option value="1">1 ★ — Not a Fit</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Feedback &amp; Follow-up Notes</label>
+              <textarea
+                rows={3}
+                value={visitFeedback}
+                onChange={(e) => setVisitFeedback(e.target.value)}
+                placeholder="e.g. Client liked Floor 4 layout, requested 30-day fit-out LOI."
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setVisitModalItem(null)} className="px-4 py-2 rounded-xl border border-gray-200 font-bold cursor-pointer">Cancel</button>
+              <button type="submit" disabled={updatingId === visitModalItem.id} className="px-5 py-2 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">
+                {updatingId === visitModalItem.id ? "Saving..." : "Mark Visit Completed"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Lease Compliance Checkpoint Modal (S02-06) */}
+      {leaseModalDeal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleFinalizeMarketplaceLease}
+            className="bg-white rounded-3xl border border-gray-200 shadow-2xl max-w-md w-full p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider text-[#0F8B7D]">S02-06 · Compliance Checkpoint</span>
+                <h3 className="text-base font-black text-slate-900 mt-0.5">Finalize Lease for {leaseModalDeal.clientName}</h3>
+              </div>
+              <button type="button" onClick={() => setLeaseModalDeal(null)} className="p-1 text-slate-500 cursor-pointer"><X size={16} /></button>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              Confirm statutory compliance readiness before issuing the standalone Marketplace Lease (<code>OXL-...</code>):
+            </p>
+            <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+              <input type="checkbox" checked={ocVerified} onChange={(e) => setOcVerified(e.target.checked)} className="w-4 h-4 accent-[#0F8B7D]" />
+              <span className="font-bold text-slate-800">Occupancy Certificate (OC) / Fire NOC verified</span>
+            </label>
+            <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+              <input type="checkbox" checked={insuranceVerified} onChange={(e) => setInsuranceVerified(e.target.checked)} className="w-4 h-4 accent-[#0F8B7D]" />
+              <span className="font-bold text-slate-800">Building Insurance Policy verified</span>
+            </label>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Compliance Reference Notes (Optional)</label>
+              <input
+                type="text"
+                value={complianceNotes}
+                onChange={(e) => setComplianceNotes(e.target.value)}
+                placeholder="e.g. OC Ref #OC-2026-441, Policy valid till 2028"
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setLeaseModalDeal(null)} className="px-4 py-2 rounded-xl border border-gray-200 font-bold cursor-pointer">Cancel</button>
+              <button
+                type="submit"
+                disabled={updatingId === leaseModalDeal.id}
+                className="px-5 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold cursor-pointer disabled:opacity-60"
+              >
+                {updatingId === leaseModalDeal.id ? "Finalizing..." : "Confirm & Finalize Lease"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

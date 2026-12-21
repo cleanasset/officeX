@@ -702,14 +702,14 @@ export default function SignupForm({ initialRole, initialIntent, initialModule, 
     const workspaceUrl = isRentRoll 
       ? "/properties/rent-roll" 
       : selectedRole === "owner" 
-      ? (isMarketplace ? "/properties/add" : "/properties") 
+      ? (isMarketplace ? "/marketplace/list-space" : "/properties") 
       : selectedRole === "broker" 
-      ? "/leasing" 
+      ? "/broker/register" 
       : selectedRole === "vendor" 
       ? "/vendor" 
       : selectedRole === "pm" 
       ? "/ops" 
-      : (isMarketplace ? "/marketplace" : "/tenant");
+      : (isMarketplace ? "/marketplace" : "/portal");
 
     if (typeof window !== "undefined") {
       localStorage.setItem("officex_active_org", orgLegalName.trim() || effectivePropName);

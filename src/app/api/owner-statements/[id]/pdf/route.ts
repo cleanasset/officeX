@@ -37,6 +37,23 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const auth = getAuthContext(req);
+  const ALLOWED_STMT_ROLES = new Set([
+    "owner",
+    "org_admin",
+    "owner_principal",
+    "client_principal",
+    "asset_manager",
+    "property_manager",
+    "finance_manager",
+    "finance_checker",
+    "finance_controller",
+    "finance",
+    "auditor",
+    "super_admin",
+  ]);
+  if (!auth.isSuperAdmin && !ALLOWED_STMT_ROLES.has(auth.role)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
   const scope = await resolveWorkspaceDelegationScope(auth);
   const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
 
@@ -180,13 +197,13 @@ export async function GET(
     ? realInvoices
         .map(
           (inv) => `<tr>
-        <td>${inv.number || "—"}</td>
-        <td>${inv.date || "—"}</td>
-        <td>${inv.occupant || "—"}</td>
+        <td>${escHtml(inv.number || "—")}</td>
+        <td>${escHtml(inv.date || "—")}</td>
+        <td>${escHtml(inv.occupant || "—")}</td>
         <td>Demised Premises</td>
         <td style="text-align: right;">₹${Number(inv.gross || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
         <td style="text-align: right; font-weight: 600;">₹${Number(inv.collected || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
-        <td><span style="color: ${inv.status === "paid" ? "#047857" : "#b45309"}; font-weight: 700;">${inv.status || "draft"}</span></td>
+        <td><span style="color: ${inv.status === "paid" ? "#047857" : "#b45309"}; font-weight: 700;">${escHtml(inv.status || "draft")}</span></td>
       </tr>`
         )
         .join("\n")
@@ -196,7 +213,7 @@ export async function GET(
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Owner Statement — ${clientName} — ${period}</title>
+  <title>Owner Statement — ${escHtml(clientName)} — ${escHtml(period)}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 40px; color: #1e293b; line-height: 1.5; font-size: 13px; }
     .header { border-bottom: 2px solid #0f172a; padding-bottom: 15px; margin-bottom: 25px; display: flex; justify-content: space-between; align-items: flex-start; }
@@ -226,17 +243,17 @@ export async function GET(
       <div style="margin-top: 8px;"><span class="badge">STATEMENT STATUS: ${statementRecord?.remittanceStatus ? "FROZEN & ISSUED" : "DRAFT"}</span></div>
     </div>
     <div style="text-align: right;">
-      <div style="font-weight: 700; font-size: 15px;">${stmtNumber}</div>
-      <div style="color: #64748b; margin-top: 3px;">Date: ${stmtDate}</div>
-      <div style="color: #64748b;">Period: ${period}</div>
+      <div style="font-weight: 700; font-size: 15px;">${escHtml(stmtNumber)}</div>
+      <div style="color: #64748b; margin-top: 3px;">Date: ${escHtml(stmtDate)}</div>
+      <div style="color: #64748b;">Period: ${escHtml(period)}</div>
     </div>
   </div>
 
   <div class="grid">
     <div class="card">
       <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Owner Client Account</div>
-      <div style="font-weight: 700; font-size: 15px; margin-top: 4px; color: #0f172a;">${clientName}</div>
-      <div style="color: #475569; margin-top: 3px;">Entity: ${clientRecord?.accountCode || "Primary Account"}</div>
+      <div style="font-weight: 700; font-size: 15px; margin-top: 4px; color: #0f172a;">${escHtml(clientName)}</div>
+      <div style="color: #475569; margin-top: 3px;">Entity: ${escHtml(clientRecord?.accountCode || "Primary Account")}</div>
     </div>
     <div class="card">
       <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Managing Operator</div>
@@ -328,7 +345,7 @@ export async function GET(
     </div>
     <div class="sign-line">
       Remittance Acknowledged by:<br>
-      ${clientName} Principal
+      ${escHtml(clientName)} Principal
     </div>
   </div>
 

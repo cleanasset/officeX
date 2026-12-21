@@ -33,6 +33,17 @@ export function isCityLive(cityName: string | null | undefined): boolean {
   );
 }
 
+// Normalize any alias to one of the 4 canonical live launch cities; fallback to Delhi NCR
+export function clampToLiveCity(cityName?: string | null): string {
+  if (!cityName) return "Delhi NCR";
+  const c = cityName.trim().toLowerCase();
+  if (c === "faridabad" || c.includes("faridabad")) return "Faridabad";
+  if (c === "noida" || c === "greater noida" || c.includes("noida")) return "Noida";
+  if (c === "gurgaon" || c === "gurugram" || c.includes("gurgaon") || c.includes("gurugram")) return "Gurgaon";
+  if (c === "delhi ncr" || c === "ncr" || c === "delhi" || c === "new delhi" || c.includes("delhi")) return "Delhi NCR";
+  return "Delhi NCR";
+}
+
 // Major Metros Expanding Soon to OfficeX
 export const COMING_SOON_METROS: CityOption[] = [
   { name: "Bangalore", count: 1543 },

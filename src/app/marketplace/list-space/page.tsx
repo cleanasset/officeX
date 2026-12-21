@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -26,6 +26,8 @@ import {
 } from "lucide-react";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
 import Footer from "@/components/Footer";
+import GoogleAddressAutocomplete from "@/components/common/GoogleAddressAutocomplete";
+import { normalizeToLaunchCity, validateLaunchCityPincode } from "@/lib/marketplace-pincode";
 
 export default function ListSpacePage() {
   const router = useRouter();
@@ -36,32 +38,51 @@ export default function ListSpacePage() {
   // Form State
   const [formData, setFormData] = useState({
     // Step 1: Owner & Operator Info
-    operatorType: "coworking_operator",
+    operatorType: "commercial_landlord",
     companyName: "",
     brandName: "",
     contactName: "",
     email: "",
     phone: "",
-    city: "Bangalore",
+    city: "Delhi NCR",
     
     // Step 2: Space Details
     spaceName: "",
-    vertical: "coworking",
+    vertical: "commercial",
     locality: "",
     fullAddress: "",
     pincode: "",
+    latitude: null as number | null,
+    longitude: null as number | null,
+    nearestMetro: "",
+    metroDistance: "",
+    floorNumber: "",
+    totalFloors: "",
+    carpetAreaSqft: "",
+    powerBackupKva: "",
+    parkingSlots: "",
     totalAreaSqft: "12000",
     totalSeats: "120",
     buildingGrade: "Grade A",
     buildingType: "Commercial Tech Park",
+    furnishingStatus: "Warm Shell",
     
     // Step 3: Commercials & Pricing
+    rentPerSqft: "85",
+    camPerSqft: "",
+    escalationPct: "5",
+    availableFrom: "",
+    ocAvailable: false,
+    fireNocAvailable: false,
+    managedOfficeMonthly: "12000",
     dedicatedDeskMonthly: "8500",
     privateCabinMonthly: "12500",
     hotDeskMonthly: "6500",
     virtualOfficeMonthly: "1200",
-    lockInMonths: "3",
-    depositMonths: "2",
+    meetingRoomHourly: "750",
+    dayPassPrice: "499",
+    lockInMonths: "12",
+    depositMonths: "3",
     
     // Amenities
     amenities: [
@@ -73,12 +94,37 @@ export default function ListSpacePage() {
       "Meeting & Conference Rooms"
     ],
     
-    // Step 4: Photo URLs
-    photos: [] as string[]
+    // Step 4: Photo URLs & Ownership / NOC Verification Document
+    photos: [] as string[],
+    ownershipDoc: null as null | {
+      docType: "ownership_deed" | "property_tax" | "utility_bill" | "sublease_noc" | "authorization_letter";
+      fileName: string;
+      mimeType: string;
+      dataUrl: string;
+    }
   });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [docErrorMsg, setDocErrorMsg] = useState<string | null>(null);
   const [photoUrlInput, setPhotoUrlInput] = useState("");
   const [isUploading, setIsUploading] = useState(false);
+  const [lockedEmail, setLockedEmail] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/users/me", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((me) => {
+        if (me?.user?.email) {
+          setFormData((prev) => ({
+            ...prev,
+            email: me.user.email,
+            contactName: prev.contactName || me.user.fullName || "",
+          }));
+          setLockedEmail(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Handle direct file upload via FileReader (converts to base64 data URLs)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -171,8 +217,48 @@ export default function ListSpacePage() {
     }));
   };
 
+  const handleOwnershipDocUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    setDocErrorMsg(null);
+    if (!file) return;
+    const allowedTypes = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
+    if (!allowedTypes.includes(file.type)) {
+      setDocErrorMsg("Please upload a PDF, PNG, JPG, or WebP document.");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setDocErrorMsg("Document must be 2 MB or smaller.");
+      return;
+    }
+    const defaultType =
+      formData.operatorType === "commercial_landlord" ? "ownership_deed" : "sublease_noc";
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setFormData((prev) => ({
+          ...prev,
+          ownershipDoc: {
+            docType: prev.ownershipDoc?.docType || defaultType,
+            fileName: file.name,
+            mimeType: file.type,
+            dataUrl: reader.result as string,
+          },
+        }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.ownershipDoc?.dataUrl) {
+      setErrorMsg(
+        formData.operatorType === "commercial_landlord"
+          ? "Please upload Ownership Proof (Sale Deed / Property Tax / Utility Bill) in Step 4 before submitting."
+          : "Please upload Landlord Sub-Lease Authorization / NOC in Step 4 before submitting."
+      );
+      return;
+    }
     setIsSubmitting(true);
     setErrorMsg(null);
 
@@ -187,6 +273,9 @@ export default function ListSpacePage() {
         throw new Error(data.error || "Failed to submit space listing application.");
       }
       setSubmitted(true);
+      setTimeout(() => {
+        router.push("/marketplace/dashboard?submitted=1");
+      }, 1400);
     } catch (err: any) {
       console.error("List space error:", err);
       setErrorMsg(err.message || "Failed to submit listing. Please try again.");
@@ -224,8 +313,8 @@ export default function ListSpacePage() {
             </div>
             <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 backdrop-blur-md">
               <span className="text-[10px] font-bold text-teal-400 uppercase tracking-wider block">CITIES COVERED</span>
-              <p className="text-xl font-black text-white mt-0.5">25+ Metros</p>
-              <span className="text-[11px] text-slate-300">Pan-India coverage</span>
+              <p className="text-xl font-black text-white mt-0.5">4 NCR Cities</p>
+              <span className="text-[11px] text-slate-300">Delhi NCR · Noida · Gurgaon · Faridabad</span>
             </div>
             <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 backdrop-blur-md">
               <span className="text-[10px] font-bold text-teal-400 uppercase tracking-wider block">COMMISSION</span>
@@ -249,9 +338,9 @@ export default function ListSpacePage() {
               <CheckCircle2 size={36} />
             </div>
             <div className="space-y-2">
-              <h2 className="text-2xl font-black text-slate-900">Workspace Listing Application Submitted!</h2>
+              <h2 className="text-2xl font-black text-slate-900">Listing Submitted — Redirecting to Your Dashboard...</h2>
               <p className="text-sm text-slate-600 max-w-md mx-auto">
-                Thank you for listing <b>{formData.spaceName || formData.brandName || "your workspace"}</b> with OfficeX. Our partner acquisition team will review your photos and specs within 4 business hours.
+                Thank you for listing <b>{formData.spaceName || formData.brandName || "your property"}</b> with OfficeX. Taking you to your Property Owner Dashboard to manage listings, leads, visits, LOIs, and leases.
               </p>
             </div>
 
@@ -275,7 +364,7 @@ export default function ListSpacePage() {
                 href="/marketplace/dashboard"
                 className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5"
               >
-                Go to Partner Operator Console <ArrowRight size={14} />
+                Go to Property Owner Dashboard <ArrowRight size={14} />
               </Link>
               <Link
                 href="/marketplace/search"
@@ -290,10 +379,10 @@ export default function ListSpacePage() {
             {/* Step Progress Stepper */}
             <div className="flex items-center justify-between border-b border-gray-100 pb-5">
               {[
-                { s: 1, label: "Operator Info" },
+                { s: 1, label: "Owner Info" },
                 { s: 2, label: "Space Specs" },
                 { s: 3, label: "Pricing & Plans" },
-                { s: 4, label: "Photos & Media" },
+                { s: 4, label: "Photos & Proof" },
                 { s: 5, label: "Review & Submit" }
               ].map((item) => (
                 <div key={item.s} className="flex items-center gap-2">
@@ -319,52 +408,65 @@ export default function ListSpacePage() {
             {step === 1 && (
               <div className="space-y-5 animate-in fade-in duration-150">
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Operator &amp; Business Information</h3>
-                  <p className="text-xs text-slate-500">Tell us about your organization or property ownership entity.</p>
+                  <h3 className="text-base font-bold text-slate-900">Property Owner &amp; Space Host Details</h3>
+                  <p className="text-xs text-slate-500">
+                    Enter your ownership or workspace brand details to list your property on OfficeX.
+                  </p>
                 </div>
 
                 <div className="space-y-4 text-xs">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1.5">Operator Category *</label>
+                    <label className="block font-bold text-slate-700 mb-1.5">Property Owner / Host Type *</label>
                     <select
                       value={formData.operatorType}
-                      onChange={(e) => setFormData({ ...formData, operatorType: e.target.value })}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        setFormData((prev) => ({
+                          ...prev,
+                          operatorType: nextType,
+                          ...(nextType === "commercial_landlord"
+                            ? { brandName: "", companyName: "", vertical: "commercial", furnishingStatus: "Warm Shell" }
+                            : { vertical: "coworking", furnishingStatus: "Fully Furnished" }),
+                        }));
+                      }}
                       className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                     >
+                      <option value="commercial_landlord">Commercial Building Owner / Landlord</option>
                       <option value="coworking_operator">Coworking &amp; Flex Space Operator</option>
                       <option value="managed_provider">Managed Office &amp; Enterprise Suite Provider</option>
-                      <option value="commercial_landlord">Commercial Building Owner / Asset Landlord</option>
                       <option value="business_center">Executive Business Center / Virtual Office Host</option>
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Brand / Center Display Name *</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="e.g. WorkNest Coworking"
-                        value={formData.brandName}
-                        onChange={(e) => setFormData({ ...formData, brandName: e.target.value })}
-                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
-                      />
+                  {formData.operatorType !== "commercial_landlord" ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1.5">Brand / Center Name *</label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. WorkNest Coworking"
+                          value={formData.brandName}
+                          onChange={(e) => setFormData({ ...formData, brandName: e.target.value })}
+                          className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1.5">Company / LLP Name (Optional)</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. WorkNest Spaces Pvt Ltd"
+                          value={formData.companyName}
+                          onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
+                          className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Legal Entity / Company Name</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. WorkNest Real Estate Pvt Ltd"
-                        value={formData.companyName}
-                        onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
-                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
-                      />
-                    </div>
-                  </div>
+                  ) : null}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Contact Person *</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">Your Name *</label>
                       <input
                         type="text"
                         required
@@ -375,49 +477,28 @@ export default function ListSpacePage() {
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Official Email *</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">Email *</label>
                       <input
                         type="email"
                         required
-                        placeholder="partner@worknest.in"
+                        readOnly={lockedEmail}
+                        placeholder="you@example.com"
                         value={formData.email}
-                        onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                        onChange={(e) => !lockedEmail && setFormData({ ...formData, email: e.target.value })}
+                        className={`w-full p-3 rounded-xl border border-gray-200 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none ${lockedEmail ? "bg-slate-100 text-slate-600 cursor-not-allowed" : "bg-slate-50/50"}`}
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Contact Mobile Number *</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">Mobile Number *</label>
                       <input
                         type="tel"
                         required
-                        placeholder="+91 98200 12345"
+                        placeholder="+91 98765 43210"
                         value={formData.phone}
                         onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                         className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                       />
                     </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1.5">Primary Operating Metro City *</label>
-                    <select
-                      value={formData.city}
-                      onChange={(e) => setFormData({ ...formData, city: e.target.value })}
-                      className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
-                    >
-                      <option value="Bangalore">Bangalore (Bengaluru)</option>
-                      <option value="Gurgaon">Gurgaon (Gurugram)</option>
-                      <option value="Mumbai">Mumbai</option>
-                      <option value="Pune">Pune</option>
-                      <option value="Hyderabad">Hyderabad</option>
-                      <option value="Noida">Noida</option>
-                      <option value="Delhi">Delhi NCR</option>
-                      <option value="Chennai">Chennai</option>
-                      <option value="Kolkata">Kolkata</option>
-                      <option value="Ahmedabad">Ahmedabad</option>
-                      <option value="Jaipur">Jaipur</option>
-                      <option value="Chandigarh">Chandigarh</option>
-                    </select>
                   </div>
                 </div>
 
@@ -425,15 +506,20 @@ export default function ListSpacePage() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!formData.brandName || !formData.contactName || !formData.email) {
-                        alert("Please fill in the required brand name, contact name, and email.");
+                      const needsBrand = formData.operatorType !== "commercial_landlord";
+                      if ((needsBrand && !formData.brandName.trim()) || !formData.contactName.trim() || !formData.email.trim() || !formData.phone.trim()) {
+                        alert(
+                          needsBrand
+                            ? "Please fill in brand name, your name, email, and mobile number."
+                            : "Please fill in your name, email, and mobile number."
+                        );
                         return;
                       }
                       setStep(2);
                     }}
-                    className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm"
+                    className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
-                    Next: Space Specifications <ArrowRight size={13} />
+                    Next: Property Details <ArrowRight size={13} />
                   </button>
                 </div>
               </div>
@@ -450,40 +536,126 @@ export default function ListSpacePage() {
                 <div className="space-y-4 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Center / Building Name *</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">Building / Space Name *</label>
                       <input
                         type="text"
                         required
-                        placeholder="e.g. WorkNest Nexus Tower"
+                        placeholder="e.g. Apex Corporate Plaza"
                         value={formData.spaceName}
                         onChange={(e) => setFormData({ ...formData, spaceName: e.target.value })}
                         className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Product Vertical *</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">Space Type *</label>
                       <select
                         value={formData.vertical}
                         onChange={(e) => setFormData({ ...formData, vertical: e.target.value })}
                         className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                       >
-                        <option value="coworking">Coworking Space (Dedicated Desks &amp; Cabins)</option>
-                        <option value="managed_office">Enterprise Managed Office (Custom Floors)</option>
-                        <option value="commercial">Commercial Warm / Bare Shell (Direct Lease)</option>
-                        <option value="virtual_office">Virtual Office (Business Registration &amp; GST)</option>
-                        <option value="meeting_room">Meeting &amp; Conference Rooms</option>
-                        <option value="day_pass">On-Demand Day Pass Facility</option>
+                        {formData.operatorType === "commercial_landlord" ? (
+                          <>
+                            <option value="commercial">Commercial Office Floor</option>
+                            <option value="full_building">Full Building / Independent Floor Plate</option>
+                            <option value="managed_office">Plug &amp; Play / Managed Office</option>
+                            <option value="retail">Retail / Showroom</option>
+                            <option value="warehouse">Warehouse / Industrial</option>
+                          </>
+                        ) : (
+                          <>
+                            <option value="coworking">Coworking Space (Desks &amp; Cabins)</option>
+                            <option value="managed_office">Managed Office (Ready Floor)</option>
+                            <option value="virtual_office">Virtual Office (GST &amp; Address)</option>
+                            <option value="meeting_room">Meeting &amp; Conference Rooms</option>
+                            <option value="day_pass">Day Pass Facility</option>
+                          </>
+                        )}
                       </select>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Google Maps Address Search Bar */}
+                  <div className="p-4 rounded-2xl bg-teal-50/40 border border-teal-100 space-y-2">
+                    <GoogleAddressAutocomplete
+                      label="Search Property on Google Maps"
+                      required
+                      value={formData.fullAddress}
+                      placeholder="Search building name, sector, street, or landmark in Delhi NCR..."
+                      hint="Select a suggestion to autofill Address, Locality, City, Pincode & GPS coordinates."
+                      onChange={(val) => {
+                        setFormData((prev) => ({ ...prev, fullAddress: val }));
+                        setLocationError(null);
+                      }}
+                      onAddressSelect={(res) => {
+                        const mappedCity = normalizeToLaunchCity(res.city);
+                        if (res.city && !mappedCity) {
+                          setLocationError(
+                            `OfficeX is currently live only in Delhi NCR, Noida, Gurgaon, and Faridabad. Selected location is in ${res.city}${res.pincode ? ` (PIN ${res.pincode})` : ""}.`
+                          );
+                          setFormData((prev) => ({
+                            ...prev,
+                            fullAddress: res.fullAddress || res.streetAddress,
+                            locality: res.microMarket || prev.locality,
+                            pincode: res.pincode || "",
+                            latitude: res.latitude,
+                            longitude: res.longitude,
+                          }));
+                          return;
+                        }
+                        const nextCity = mappedCity || formData.city;
+                        const nextPin = res.pincode || formData.pincode;
+                        const pinCheck = nextPin ? validateLaunchCityPincode(nextCity, nextPin) : { valid: true };
+                        setLocationError(pinCheck.valid ? null : pinCheck.error || null);
+                        setFormData((prev) => ({
+                          ...prev,
+                          fullAddress: res.fullAddress || res.streetAddress,
+                          locality: res.microMarket || prev.locality,
+                          city: nextCity,
+                          pincode: res.pincode || prev.pincode,
+                          latitude: res.latitude,
+                          longitude: res.longitude,
+                        }));
+                      }}
+                    />
+                    {formData.latitude !== null && formData.longitude !== null && !locationError && (
+                      <p className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
+                        <MapPin size={12} /> GPS Pinned: {formData.latitude.toFixed(5)}, {formData.longitude.toFixed(5)}
+                      </p>
+                    )}
+                    {locationError && (
+                      <p className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-1.5">
+                        {locationError}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Locality / Micro-Market *</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">City *</label>
+                      <select
+                        value={formData.city}
+                        onChange={(e) => {
+                          const nextCity = e.target.value;
+                          setFormData((prev) => ({ ...prev, city: nextCity }));
+                          if (formData.pincode.length === 6) {
+                            const check = validateLaunchCityPincode(nextCity, formData.pincode);
+                            setLocationError(check.valid ? null : check.error || null);
+                          }
+                        }}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                      >
+                        <option value="Delhi NCR">Delhi NCR</option>
+                        <option value="Gurgaon">Gurgaon (Gurugram)</option>
+                        <option value="Noida">Noida</option>
+                        <option value="Faridabad">Faridabad</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Area / Locality *</label>
                       <input
                         type="text"
                         required
-                        placeholder="e.g. Koramangala / Indiranagar / BKC"
+                        placeholder="e.g. Sector 62 / Cyber City"
                         value={formData.locality}
                         onChange={(e) => setFormData({ ...formData, locality: e.target.value })}
                         className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
@@ -494,10 +666,20 @@ export default function ListSpacePage() {
                       <input
                         type="text"
                         required
-                        placeholder="560034"
+                        maxLength={6}
+                        placeholder="201301"
                         value={formData.pincode}
-                        onChange={(e) => setFormData({ ...formData, pincode: e.target.value })}
-                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                        onChange={(e) => {
+                          const pin = e.target.value.replace(/\D/g, "").slice(0, 6);
+                          setFormData((prev) => ({ ...prev, pincode: pin }));
+                          if (pin.length === 6) {
+                            const check = validateLaunchCityPincode(formData.city, pin);
+                            setLocationError(check.valid ? null : check.error || null);
+                          } else {
+                            setLocationError(null);
+                          }
+                        }}
+                        className={`w-full p-3 rounded-xl border font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none ${locationError ? "border-rose-400 bg-rose-50/40" : "border-gray-200 bg-slate-50/50"}`}
                       />
                     </div>
                   </div>
@@ -507,14 +689,90 @@ export default function ListSpacePage() {
                     <textarea
                       rows={2}
                       required
-                      placeholder="e.g. 4th Floor, Nexus Koramangala Tower, 80 Feet Road, 7th Block..."
+                      placeholder="e.g. 4th Floor, Apex Corporate Plaza, Sector 62, Noida"
                       value={formData.fullAddress}
                       onChange={(e) => setFormData({ ...formData, fullAddress: e.target.value })}
                       className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {/* Additional Documented Specs (S02-02 / S01-03) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Carpet Area (sq.ft.)</label>
+                      <input
+                        type="number"
+                        placeholder="9500"
+                        value={formData.carpetAreaSqft}
+                        onChange={(e) => setFormData({ ...formData, carpetAreaSqft: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Floor / Total Floors</label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          placeholder="4th"
+                          value={formData.floorNumber}
+                          onChange={(e) => setFormData({ ...formData, floorNumber: e.target.value })}
+                          className="w-1/2 p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                        />
+                        <input
+                          type="number"
+                          placeholder="12"
+                          value={formData.totalFloors}
+                          onChange={(e) => setFormData({ ...formData, totalFloors: e.target.value })}
+                          className="w-1/2 p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Power Backup (KVA)</label>
+                      <input
+                        type="number"
+                        placeholder="500"
+                        value={formData.powerBackupKva}
+                        onChange={(e) => setFormData({ ...formData, powerBackupKva: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Parking Slots</label>
+                      <input
+                        type="number"
+                        placeholder="20"
+                        value={formData.parkingSlots}
+                        onChange={(e) => setFormData({ ...formData, parkingSlots: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Nearest Metro Station</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Noida Sector 62 Metro"
+                        value={formData.nearestMetro}
+                        onChange={(e) => setFormData({ ...formData, nearestMetro: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Distance from Metro</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. 400 m / 5 min walk"
+                        value={formData.metroDistance}
+                        onChange={(e) => setFormData({ ...formData, metroDistance: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div>
                       <label className="block font-bold text-slate-700 mb-1.5">Total Area (sq.ft.)</label>
                       <input
@@ -526,7 +784,7 @@ export default function ListSpacePage() {
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Total Workstations / Seats</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">Workstations / Seats</label>
                       <input
                         type="number"
                         placeholder="120"
@@ -534,6 +792,19 @@ export default function ListSpacePage() {
                         onChange={(e) => setFormData({ ...formData, totalSeats: e.target.value })}
                         className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                       />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Furnishing Status *</label>
+                      <select
+                        value={formData.furnishingStatus}
+                        onChange={(e) => setFormData({ ...formData, furnishingStatus: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                      >
+                        <option value="Bare Shell">Bare Shell</option>
+                        <option value="Warm Shell">Warm Shell</option>
+                        <option value="Semi-Furnished">Semi-Furnished</option>
+                        <option value="Fully Furnished">Fully Furnished / Plug &amp; Play</option>
+                      </select>
                     </div>
                     <div>
                       <label className="block font-bold text-slate-700 mb-1.5">Building Grade</label>
@@ -561,10 +832,16 @@ export default function ListSpacePage() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!formData.locality || !formData.fullAddress) {
-                        alert("Please provide the locality and complete physical address.");
+                      if (!formData.spaceName.trim() || !formData.locality.trim() || !formData.fullAddress.trim()) {
+                        setLocationError("Please enter Building Name, Locality, and Complete Physical Address.");
                         return;
                       }
+                      const pinCheck = validateLaunchCityPincode(formData.city, formData.pincode);
+                      if (!pinCheck.valid) {
+                        setLocationError(pinCheck.error || "Invalid city/pincode for active NCR launch markets.");
+                        return;
+                      }
+                      setLocationError(null);
                       setStep(3);
                     }}
                     className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm"
@@ -584,71 +861,212 @@ export default function ListSpacePage() {
                 </div>
 
                 <div className="space-y-5 text-xs">
-                  {/* Pricing Inputs */}
+                  {/* Dynamic Pricing Inputs Matched to Space Type */}
+                  {["commercial", "full_building", "retail", "warehouse"].includes(formData.vertical) ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="p-3.5 rounded-2xl bg-teal-50/60 border border-teal-100/80">
+                        <label className="block font-extrabold text-teal-900 mb-1">Asking Rent (₹ / sq.ft. / mo) *</label>
+                        <input
+                          type="number"
+                          placeholder="85"
+                          value={formData.rentPerSqft}
+                          onChange={(e) => setFormData({ ...formData, rentPerSqft: e.target.value })}
+                          className="w-full p-2.5 rounded-lg border border-teal-200 bg-white font-bold text-teal-800 text-sm focus:outline-none"
+                        />
+                        {Number(formData.totalAreaSqft) > 0 && Number(formData.rentPerSqft) > 0 && (
+                          <span className="block text-[10px] text-teal-700 mt-1 font-semibold">
+                            Est. Monthly: ₹{(Number(formData.totalAreaSqft) * Number(formData.rentPerSqft)).toLocaleString("en-IN")}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <label className="block font-bold text-slate-800 mb-1">Security Deposit (Months)</label>
+                        <input
+                          type="number"
+                          placeholder="3"
+                          value={formData.depositMonths}
+                          onChange={(e) => setFormData({ ...formData, depositMonths: e.target.value })}
+                          className="w-full p-2.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-800 text-sm focus:outline-none"
+                        />
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <label className="block font-bold text-slate-800 mb-1">Lock-in Period (Months)</label>
+                        <input
+                          type="number"
+                          placeholder="12"
+                          value={formData.lockInMonths}
+                          onChange={(e) => setFormData({ ...formData, lockInMonths: e.target.value })}
+                          className="w-full p-2.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-800 text-sm focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  ) : formData.vertical === "managed_office" ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="p-3.5 rounded-2xl bg-teal-50/60 border border-teal-100/80">
+                        <label className="block font-extrabold text-teal-900 mb-1">Price per Seat (₹ / mo) *</label>
+                        <input
+                          type="number"
+                          placeholder="12000"
+                          value={formData.managedOfficeMonthly}
+                          onChange={(e) => setFormData({ ...formData, managedOfficeMonthly: e.target.value })}
+                          className="w-full p-2.5 rounded-lg border border-teal-200 bg-white font-bold text-teal-800 text-sm focus:outline-none"
+                        />
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <label className="block font-bold text-slate-800 mb-1">Security Deposit (Months)</label>
+                        <input
+                          type="number"
+                          placeholder="3"
+                          value={formData.depositMonths}
+                          onChange={(e) => setFormData({ ...formData, depositMonths: e.target.value })}
+                          className="w-full p-2.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-800 text-sm focus:outline-none"
+                        />
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <label className="block font-bold text-slate-800 mb-1">Lock-in Period (Months)</label>
+                        <input
+                          type="number"
+                          placeholder="12"
+                          value={formData.lockInMonths}
+                          onChange={(e) => setFormData({ ...formData, lockInMonths: e.target.value })}
+                          className="w-full p-2.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-800 text-sm focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div className="p-3.5 rounded-2xl bg-teal-50/60 border border-teal-100/80">
+                          <label className="block font-extrabold text-teal-900 mb-1">Dedicated Desk (₹/mo)</label>
+                          <input
+                            type="number"
+                            placeholder="8500"
+                            value={formData.dedicatedDeskMonthly}
+                            onChange={(e) => setFormData({ ...formData, dedicatedDeskMonthly: e.target.value })}
+                            className="w-full p-2.5 rounded-lg border border-teal-200 bg-white font-bold text-teal-800 text-sm focus:outline-none"
+                          />
+                        </div>
+                        <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                          <label className="block font-bold text-slate-800 mb-1">Private Cabin (₹/seat/mo)</label>
+                          <input
+                            type="number"
+                            placeholder="12500"
+                            value={formData.privateCabinMonthly}
+                            onChange={(e) => setFormData({ ...formData, privateCabinMonthly: e.target.value })}
+                            className="w-full p-2.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-800 text-sm focus:outline-none"
+                          />
+                        </div>
+                        <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                          <label className="block font-bold text-slate-800 mb-1">Hot Desk (₹/mo)</label>
+                          <input
+                            type="number"
+                            placeholder="6500"
+                            value={formData.hotDeskMonthly}
+                            onChange={(e) => setFormData({ ...formData, hotDeskMonthly: e.target.value })}
+                            className="w-full p-2.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-800 text-sm focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1.5">Virtual Office (₹/mo)</label>
+                          <input
+                            type="number"
+                            placeholder="1200"
+                            value={formData.virtualOfficeMonthly}
+                            onChange={(e) => setFormData({ ...formData, virtualOfficeMonthly: e.target.value })}
+                            className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1.5">Meeting Room (₹/hr)</label>
+                          <input
+                            type="number"
+                            placeholder="750"
+                            value={formData.meetingRoomHourly}
+                            onChange={(e) => setFormData({ ...formData, meetingRoomHourly: e.target.value })}
+                            className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1.5">Day Pass (₹/day)</label>
+                          <input
+                            type="number"
+                            placeholder="499"
+                            value={formData.dayPassPrice}
+                            onChange={(e) => setFormData({ ...formData, dayPassPrice: e.target.value })}
+                            className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1.5">Deposit (Months)</label>
+                          <input
+                            type="number"
+                            placeholder="2"
+                            value={formData.depositMonths}
+                            onChange={(e) => setFormData({ ...formData, depositMonths: e.target.value })}
+                            className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Additional Commercial & Statutory Terms (S01-03 / S02-02) */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="p-3.5 rounded-2xl bg-teal-50/60 border border-teal-100/80">
-                      <label className="block font-extrabold text-teal-900 mb-1">Dedicated Desk (₹/mo)</label>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Maintenance / CAM (₹/sq.ft./mo)</label>
                       <input
                         type="number"
-                        placeholder="8500"
-                        value={formData.dedicatedDeskMonthly}
-                        onChange={(e) => setFormData({ ...formData, dedicatedDeskMonthly: e.target.value })}
-                        className="w-full p-2.5 rounded-lg border border-teal-200 bg-white font-bold text-teal-800 text-sm focus:outline-none"
+                        placeholder="14"
+                        value={formData.camPerSqft}
+                        onChange={(e) => setFormData({ ...formData, camPerSqft: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                       />
                     </div>
-                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-                      <label className="block font-bold text-slate-800 mb-1">Private Cabin (₹/seat/mo)</label>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Annual Escalation (%)</label>
                       <input
                         type="number"
-                        placeholder="12500"
-                        value={formData.privateCabinMonthly}
-                        onChange={(e) => setFormData({ ...formData, privateCabinMonthly: e.target.value })}
-                        className="w-full p-2.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-800 text-sm focus:outline-none"
+                        min={0}
+                        max={25}
+                        placeholder="5"
+                        value={formData.escalationPct}
+                        onChange={(e) => setFormData({ ...formData, escalationPct: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                       />
                     </div>
-                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-                      <label className="block font-bold text-slate-800 mb-1">Hot Desk (₹/mo)</label>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">Available From</label>
                       <input
-                        type="number"
-                        placeholder="6500"
-                        value={formData.hotDeskMonthly}
-                        onChange={(e) => setFormData({ ...formData, hotDeskMonthly: e.target.value })}
-                        className="w-full p-2.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-800 text-sm focus:outline-none"
+                        type="date"
+                        value={formData.availableFrom}
+                        onChange={(e) => setFormData({ ...formData, availableFrom: e.target.value })}
+                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                       />
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Virtual Office (₹/mo)</label>
+                  <div className="flex flex-wrap gap-4 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                    <label className="flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
                       <input
-                        type="number"
-                        placeholder="1200"
-                        value={formData.virtualOfficeMonthly}
-                        onChange={(e) => setFormData({ ...formData, virtualOfficeMonthly: e.target.value })}
-                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                        type="checkbox"
+                        checked={formData.ocAvailable}
+                        onChange={(e) => setFormData({ ...formData, ocAvailable: e.target.checked })}
+                        className="w-4 h-4 accent-[#0F8B7D]"
                       />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Security Deposit (Months)</label>
+                      Occupancy Certificate (OC) Available
+                    </label>
+                    <label className="flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
                       <input
-                        type="number"
-                        placeholder="2"
-                        value={formData.depositMonths}
-                        onChange={(e) => setFormData({ ...formData, depositMonths: e.target.value })}
-                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                        type="checkbox"
+                        checked={formData.fireNocAvailable}
+                        onChange={(e) => setFormData({ ...formData, fireNocAvailable: e.target.checked })}
+                        className="w-4 h-4 accent-[#0F8B7D]"
                       />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Lock-in Period (Months)</label>
-                      <input
-                        type="number"
-                        placeholder="3"
-                        value={formData.lockInMonths}
-                        onChange={(e) => setFormData({ ...formData, lockInMonths: e.target.value })}
-                        className="w-full p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
-                      />
-                    </div>
+                      Fire NOC Available
+                    </label>
                   </div>
 
                   {/* Amenities Checklist */}
@@ -799,6 +1217,99 @@ export default function ListSpacePage() {
                   </div>
                 )}
 
+                {/* Ownership Proof / Sub-Lease Authorization NOC (Required for Admin Verification) */}
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-5 space-y-3 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                        <ShieldCheck size={15} className="text-[#0F8B7D]" />
+                        {formData.operatorType === "commercial_landlord"
+                          ? "Ownership Proof Verification (Required) *"
+                          : "Landlord Sub-Lease Authorization / NOC (Required) *"}
+                      </h4>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {formData.operatorType === "commercial_landlord"
+                          ? "Reviewed privately by OfficeX Admin before publishing (Sale Deed, Property Tax Receipt, or latest Utility Bill)."
+                          : "Proves you are legally authorized to sub-lease or list this workspace (Head-Lease extract or Landlord NOC)."}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Document Type *</label>
+                      <select
+                        value={
+                          formData.ownershipDoc?.docType ||
+                          (formData.operatorType === "commercial_landlord" ? "ownership_deed" : "sublease_noc")
+                        }
+                        onChange={(e) => {
+                          const docType = e.target.value as
+                            | "ownership_deed"
+                            | "property_tax"
+                            | "utility_bill"
+                            | "sublease_noc"
+                            | "authorization_letter";
+                          setFormData((prev) => ({
+                            ...prev,
+                            ownershipDoc: prev.ownershipDoc
+                              ? { ...prev.ownershipDoc, docType }
+                              : { docType, fileName: "", mimeType: "", dataUrl: "" },
+                          }));
+                        }}
+                        className="w-full p-2.5 rounded-xl border border-gray-200 bg-white font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                      >
+                        {formData.operatorType === "commercial_landlord" ? (
+                          <>
+                            <option value="ownership_deed">Sale Deed / Title Document</option>
+                            <option value="property_tax">Property Tax Receipt</option>
+                            <option value="utility_bill">Latest Electricity / Utility Bill</option>
+                          </>
+                        ) : (
+                          <>
+                            <option value="sublease_noc">Landlord Sub-Lease NOC</option>
+                            <option value="authorization_letter">Operator Authorization Letter</option>
+                            <option value="ownership_deed">Head-Lease / Title Extract</option>
+                          </>
+                        )}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Upload PDF / Image (Max 2 MB) *</label>
+                      <label className="flex items-center justify-center gap-2 p-2.5 rounded-xl border border-dashed border-[#0F8B7D]/60 bg-white hover:bg-teal-50/40 cursor-pointer font-bold text-[#0F8B7D]">
+                        <Upload size={14} />
+                        <span className="truncate">
+                          {formData.ownershipDoc?.fileName || "Choose Proof Document"}
+                        </span>
+                        <input
+                          type="file"
+                          accept=".pdf,image/png,image/jpeg,image/webp"
+                          onChange={handleOwnershipDocUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {formData.ownershipDoc?.dataUrl && (
+                    <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px]">
+                      <span className="font-bold truncate">✓ Attached: {formData.ownershipDoc.fileName}</span>
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({ ...prev, ownershipDoc: null }))}
+                        className="text-rose-600 font-bold hover:underline ml-2 shrink-0 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+
+                  {docErrorMsg && (
+                    <p className="text-[11px] font-bold text-rose-600">{docErrorMsg}</p>
+                  )}
+                </div>
+
                 <div className="flex justify-between pt-4">
                   <button
                     type="button"
@@ -809,7 +1320,18 @@ export default function ListSpacePage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setStep(5)}
+                    onClick={() => {
+                      if (!formData.ownershipDoc?.dataUrl) {
+                        setDocErrorMsg(
+                          formData.operatorType === "commercial_landlord"
+                            ? "Upload Ownership Proof before continuing."
+                            : "Upload Landlord Sub-Lease NOC / Authorization before continuing."
+                        );
+                        return;
+                      }
+                      setDocErrorMsg(null);
+                      setStep(5);
+                    }}
                     className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     Next: Review &amp; Submit <ArrowRight size={13} />
@@ -833,19 +1355,72 @@ export default function ListSpacePage() {
                       <span className="font-bold text-slate-900">{formData.spaceName || formData.brandName}</span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block font-semibold">Brand / Operator</span>
-                      <span className="font-bold text-slate-900">{formData.brandName}</span>
+                      <span className="text-slate-400 block font-semibold">Owner / Host</span>
+                      <span className="font-bold text-slate-900">{formData.brandName || formData.contactName}</span>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 border-b border-slate-200 pb-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 border-b border-slate-200 pb-2">
                     <div>
                       <span className="text-slate-400 block font-semibold">Location</span>
-                      <span className="font-bold text-slate-900">{formData.locality}, {formData.city}</span>
+                      <span className="font-bold text-slate-900">
+                        {formData.locality}, {formData.city}{formData.pincode ? ` (${formData.pincode})` : ""}
+                      </span>
+                      {formData.latitude !== null && formData.longitude !== null && (
+                        <span className="block text-[10px] text-emerald-700 font-semibold">
+                          GPS: {formData.latitude.toFixed(4)}, {formData.longitude.toFixed(4)}
+                        </span>
+                      )}
                     </div>
                     <div>
-                      <span className="text-slate-400 block font-semibold">Starting Dedicated Desk</span>
-                      <span className="font-bold text-[#0F8B7D]">₹{Number(formData.dedicatedDeskMonthly).toLocaleString("en-IN")}/mo</span>
+                      <span className="text-slate-400 block font-semibold">Space Type &amp; Furnishing</span>
+                      <span className="font-bold text-slate-900 capitalize">
+                        {formData.vertical.replace(/_/g, " ")} · {formData.furnishingStatus}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block font-semibold">Asking Price</span>
+                      <span className="font-bold text-[#0F8B7D]">
+                        {["commercial", "full_building", "retail", "warehouse"].includes(formData.vertical)
+                          ? `₹${Number(formData.rentPerSqft || 0).toLocaleString("en-IN")} / sq.ft. / mo`
+                          : formData.vertical === "managed_office"
+                          ? `₹${Number(formData.managedOfficeMonthly || 0).toLocaleString("en-IN")} / seat / mo`
+                          : formData.vertical === "virtual_office"
+                          ? `₹${Number(formData.virtualOfficeMonthly || 0).toLocaleString("en-IN")} / mo`
+                          : formData.vertical === "meeting_room"
+                          ? `₹${Number(formData.meetingRoomHourly || 0).toLocaleString("en-IN")} / hr`
+                          : formData.vertical === "day_pass"
+                          ? `₹${Number(formData.dayPassPrice || 0).toLocaleString("en-IN")} / day`
+                          : `₹${Number(formData.dedicatedDeskMonthly || 0).toLocaleString("en-IN")} / desk / mo`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 border-b border-slate-200 pb-2 text-[11px]">
+                    <div>
+                      <span className="text-slate-400 block font-semibold">Area / Floor</span>
+                      <span className="font-bold text-slate-900">
+                        {formData.totalAreaSqft || "—"} sq.ft.
+                        {formData.floorNumber ? ` · Floor ${formData.floorNumber}${formData.totalFloors ? `/${formData.totalFloors}` : ""}` : ""}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block font-semibold">CAM / Escalation</span>
+                      <span className="font-bold text-slate-900">
+                        {formData.camPerSqft ? `₹${formData.camPerSqft}/sq.ft.` : "—"} · {formData.escalationPct || "0"}%/yr
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block font-semibold">Power / Parking</span>
+                      <span className="font-bold text-slate-900">
+                        {formData.powerBackupKva ? `${formData.powerBackupKva} KVA` : "—"} · {formData.parkingSlots || "0"} Slots
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block font-semibold">Statutory</span>
+                      <span className="font-bold text-slate-900">
+                        {formData.ocAvailable ? "OC ✓" : "OC —"} · {formData.fireNocAvailable ? "Fire NOC ✓" : "Fire NOC —"}
+                      </span>
                     </div>
                   </div>
 
@@ -859,6 +1434,20 @@ export default function ListSpacePage() {
                           </div>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {formData.ownershipDoc?.dataUrl && (
+                    <div className="border-b border-slate-200 pb-2 flex items-center justify-between">
+                      <div>
+                        <span className="text-slate-400 block font-semibold">Verification Document</span>
+                        <span className="font-bold text-emerald-700">
+                          ✓ {formData.ownershipDoc.fileName} ({formData.ownershipDoc.docType.replace(/_/g, " ")})
+                        </span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                        Private · Admin Only
+                      </span>
                     </div>
                   )}
 
@@ -883,7 +1472,7 @@ export default function ListSpacePage() {
                     className="mt-0.5 rounded text-[#0F8B7D] focus:ring-[#0F8B7D]"
                   />
                   <label htmlFor="partnerAgreement" className="cursor-pointer">
-                    I confirm that I am an authorized representative of <b>{formData.brandName || "the workspace"}</b> and all stated details, address, and pricing are accurate. I accept the OfficeX Marketplace Partner Terms.
+                    I confirm that I am an authorized representative of <b>{formData.brandName || formData.spaceName || formData.contactName || "this property"}</b> and all stated details, address, and pricing are accurate. I accept the OfficeX Marketplace Partner Terms.
                   </label>
                 </div>
 

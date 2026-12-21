@@ -55,7 +55,21 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_HL_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "auditor",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_HL_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -193,17 +207,21 @@ export async function GET(req: Request) {
         (r.contract.direction as string) !== "payable"
     );
 
-    // Fetch settled head-lease audit trail
+    // Fetch settled head-lease audit trail strictly scoped to authorized orgs
     const settlementLogs = await db
       .select()
       .from(auditLogs)
       .where(sql`${auditLogs.traceId} LIKE 'HEADLEASE-SETTLED-%'`)
       .orderBy(desc(auditLogs.createdAt))
       .limit(200);
+    const allowedOrgSet = new Set(scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : (auth.orgId ? [auth.orgId] : []));
     const settlementByPayableId = new Map<string, { ref: string; paidDate: string }>();
     for (const log of settlementLogs) {
       try {
         const parsed = JSON.parse(log.action);
+        if (!auth.isSuperAdmin && (!parsed.org_id || !allowedOrgSet.has(parsed.org_id))) {
+          continue;
+        }
         if (parsed.payable_id && !settlementByPayableId.has(parsed.payable_id)) {
           settlementByPayableId.set(parsed.payable_id, {
             ref: parsed.payment_reference || "RTGS-SETTLED",
@@ -453,7 +471,20 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_HL_WRITE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_HL_WRITE_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -647,36 +678,53 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: true, data: hlContract }, { status: 201 });
     }
 
-    // Mark payable obligation as settled and persist audit trail
+    // Mark payable obligation as settled and persist audit trail (strictly scoped to caller org)
     const { payable_id, payment_reference, paid_date } = body;
     if (!payable_id) {
       return NextResponse.json({ error: "payable_id or create_head_lease action is required" }, { status: 400 });
     }
-    let actorId = auth.userId;
+    const cleanPayableId = String(payable_id).trim();
+    const cleanRef = String(payment_reference || "").trim();
+    if (!cleanRef) {
+      return NextResponse.json({ error: "A valid payment / UTR reference is required to settle a head lease payable." }, { status: 400 });
+    }
+    // Verify referenced head-lease contract belongs to caller org if payable_id encodes a UUID
+    const hlIdMatch = cleanPayableId.match(/^pay-(?:rent|cam)-([0-9a-f-]{36})-/i);
+    if (hlIdMatch) {
+      const targetContractId = hlIdMatch[1];
+      const [hlRow] = await db
+        .select({ id: contract.id, org_id: contract.org_id })
+        .from(contract)
+        .where(and(eq(contract.id, targetContractId), sql`${contract.deleted_at} IS NULL`))
+        .limit(1);
+      if (!hlRow) {
+        return NextResponse.json({ error: "Head lease contract not found" }, { status: 404 });
+      }
+      if (!auth.isSuperAdmin && hlRow.org_id !== auth.orgId && !scope.authorizedOrgIds.includes(hlRow.org_id)) {
+        return NextResponse.json({ error: "Forbidden: Head lease belongs to another organization" }, { status: 403 });
+      }
+    }
+    let actorId: string | null = null;
     try {
       const [uMatch] = await db.select({ id: users.id }).from(users).where(eq(users.id, auth.userId)).limit(1);
-      if (uMatch?.id) {
-        actorId = uMatch.id;
-      } else {
-        const [fallbackUser] = await db.select({ id: users.id }).from(users).limit(1);
-        if (fallbackUser?.id) actorId = fallbackUser.id;
-      }
+      if (uMatch?.id) actorId = uMatch.id;
     } catch {}
     await db.insert(auditLogs).values({
       actorId,
-      traceId: `HEADLEASE-SETTLED-${payable_id}-${Date.now()}`,
+      traceId: `HEADLEASE-SETTLED-${auth.orgId}-${cleanPayableId}-${Date.now()}`,
       module: "Head Leases Payable",
       action: JSON.stringify({
-        payable_id,
-        payment_reference: payment_reference || "RTGS-CONFIRMED",
-        paid_date: paid_date || new Date().toISOString().split("T")[0],
+        org_id: auth.orgId,
+        payable_id: cleanPayableId,
+        payment_reference: cleanRef,
+        paid_date: paid_date || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
       }),
       severity: "info",
     });
 
     return NextResponse.json({
       success: true,
-      message: `Payable ${payable_id} marked as settled with reference ${payment_reference || "RTGS-CONFIRMED"}`,
+      message: `Payable ${cleanPayableId} marked as settled with reference ${cleanRef}`,
     });
   } catch (err: any) {
     return NextResponse.json(

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 
 export const revalidate = 0;
 
@@ -119,11 +120,15 @@ export async function GET(req: Request) {
       { id: "tax-tds-194c", section: "194C", name: "TDS on Works / Maintenance (CAM)", rate_pct: 2.0, threshold_inr: 100000 },
     ];
 
+    const savedCharges = auth.orgId
+      ? await readOrgKv<{ charges?: any[]; tax_profiles?: any[] } | null>("org_charges", auth.orgId, null)
+      : null;
+
     return NextResponse.json({
       success: true,
       data: {
-        charges: chargeCatalog,
-        tax_profiles: taxProfiles,
+        charges: Array.isArray(savedCharges?.charges) && savedCharges.charges.length > 0 ? savedCharges.charges : chargeCatalog,
+        tax_profiles: Array.isArray(savedCharges?.tax_profiles) && savedCharges.tax_profiles.length > 0 ? savedCharges.tax_profiles : taxProfiles,
       },
     });
   } catch (err: any) {
@@ -140,13 +145,24 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && !["owner", "org_admin", "admin", "client_admin", "finance"].includes(auth.role)) {
+    if (
+      !auth.isSuperAdmin &&
+      !["owner", "org_admin", "owner_principal", "client_principal", "finance_manager", "finance_controller", "finance"].includes(auth.role)
+    ) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to update charge catalog" }, { status: 403 });
     }
+    if (!auth.orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
     const body = await req.json();
+    await writeOrgKv("org_charges", auth.orgId, {
+      charges: Array.isArray(body?.charges) ? body.charges : undefined,
+      tax_profiles: Array.isArray(body?.tax_profiles) ? body.tax_profiles : undefined,
+      updatedAt: new Date().toISOString(),
+    });
     return NextResponse.json({
       success: true,
-      message: "Charge catalog type and tax profile updated successfully.",
+      message: "Charge catalog type and tax profile saved successfully.",
       data: body,
     });
   } catch (err: any) {

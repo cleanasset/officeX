@@ -1390,7 +1390,7 @@ export default function HelpdeskCommandCentre() {
 
             <div className="flex items-center justify-between pt-2 border-t border-gray-100">
               <Link
-                href="/marketplace/create-rfq"
+                href="/fm-marketplace/create-rfq"
                 className="text-xs font-bold text-[#0F8B7D] hover:underline flex items-center gap-1"
               >
                 <Wrench size={13} /> Post External Vendor RFQ

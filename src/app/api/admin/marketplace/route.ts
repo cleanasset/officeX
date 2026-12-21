@@ -5,11 +5,19 @@ import {
   marketplaceEnquiries, 
   marketplaceSiteVisits, 
   marketplaceDeals, 
-  marketplaceOwners 
+  marketplaceOwners,
+  marketplaceBookings,
+  marketplaceRequirements,
+  vendorApplications,
+  brokerApplications,
 } from "@/db/marketplace-schema";
-import { eq, or, ilike, sql, desc } from "drizzle-orm";
+import { documents } from "@/db/schema";
+import { eq, or, ilike, sql, desc, inArray } from "drizzle-orm";
 import { requireAdmin } from "@/lib/api-auth-guard";
 import { validateCsrf } from "@/lib/csrf";
+import { readPlatformKv, writePlatformKv } from "@/lib/org-kv-store";
+
+const MP_SETTINGS_KV_KEY = "marketplace_settings_v1";
 
 // Launch city & marketplace operational rules
 const SEED_MARKETPLACE_SETTINGS = {
@@ -214,19 +222,44 @@ export async function GET(request: NextRequest) {
     // 5. REQUEST APPROVALS VIEW
     if (view === "approvals") {
       try {
-        const pendingSpaces = await db
+        const rawPendingSpaces = await db
           .select({
             id: marketplaceListings.id,
             title: marketplaceListings.name,
             requesterName: marketplaceListings.brandName,
-            requesterRole: sql<string>`'Coworking Operator'`,
             details: sql<string>`concat(coalesce(total_seats::text, '0'), ' Seats · ', coalesce(total_area_sqft::text, '0'), ' sqft · ', coalesce(city, ''))`,
             status: marketplaceListings.status,
-            category: sql<string>`'Space Inventory Approval'`
+            pricingPlans: marketplaceListings.pricingPlans,
+            ownerType: marketplaceOwners.operatorType,
+            ownerEmail: marketplaceOwners.email,
           })
           .from(marketplaceListings)
-          .where(eq(marketplaceListings.status, "pending"))
+          .leftJoin(marketplaceOwners, eq(marketplaceListings.marketplaceOwnerId, marketplaceOwners.id))
+          .where(inArray(marketplaceListings.status, ["pending", "pending_review", "resubmitted"]))
           .limit(50);
+
+        const roleLabelMap: Record<string, string> = {
+          commercial_landlord: "Building Owner / Landlord",
+          coworking_operator: "Coworking & Flex Operator",
+          managed_provider: "Managed Office Provider",
+          business_center: "Business Center / Virtual Office Host",
+        };
+
+        const pendingSpaces = rawPendingSpaces.map((row) => {
+          const plans = (row.pricingPlans as any) || {};
+          const rawType = String(plans.ownerType || row.ownerType || "commercial_landlord");
+          return {
+            id: row.id,
+            title: row.title,
+            requesterName: row.requesterName,
+            requesterRole: roleLabelMap[rawType] || rawType,
+            ownerEmail: row.ownerEmail || null,
+            details: row.details,
+            status: row.status,
+            category: "Space Inventory Approval",
+            complianceDocs: plans.complianceDocs || null,
+          };
+        });
 
         return NextResponse.json({
           success: true,
@@ -243,12 +276,57 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // 6. MARKETPLACE SETTINGS VIEW
+    // 5b. BOOKINGS VIEW (Day Pass / Meeting Room / Virtual Office)
+    if (view === "bookings") {
+      const bookings = await db
+        .select()
+        .from(marketplaceBookings)
+        .orderBy(desc(marketplaceBookings.createdAt))
+        .limit(limit)
+        .offset(offset);
+      return NextResponse.json({ success: true, view: "bookings", bookings });
+    }
+
+    // 5c. REQUIREMENTS VIEW
+    if (view === "requirements") {
+      const requirements = await db
+        .select()
+        .from(marketplaceRequirements)
+        .orderBy(desc(marketplaceRequirements.createdAt))
+        .limit(limit)
+        .offset(offset);
+      return NextResponse.json({ success: true, view: "requirements", requirements });
+    }
+
+    // 5d. VENDOR KYC APPLICATIONS VIEW (Track B)
+    if (view === "vendors") {
+      const vendors = await db
+        .select()
+        .from(vendorApplications)
+        .orderBy(desc(vendorApplications.createdAt))
+        .limit(limit)
+        .offset(offset);
+      return NextResponse.json({ success: true, view: "vendors", vendors });
+    }
+
+    // 5e. BROKER RERA KYC APPLICATIONS VIEW
+    if (view === "brokers") {
+      const brokers = await db
+        .select()
+        .from(brokerApplications)
+        .orderBy(desc(brokerApplications.createdAt))
+        .limit(limit)
+        .offset(offset);
+      return NextResponse.json({ success: true, view: "brokers", brokers });
+    }
+
+    // 6. MARKETPLACE SETTINGS VIEW (Persisted in Postgres Platform KV)
     if (view === "settings") {
+      const persisted = await readPlatformKv(MP_SETTINGS_KV_KEY, SEED_MARKETPLACE_SETTINGS);
       return NextResponse.json({
         success: true,
         view: "settings",
-        settings: SEED_MARKETPLACE_SETTINGS
+        settings: persisted,
       });
     }
 
@@ -527,7 +605,7 @@ export async function PUT(request: NextRequest) {
     const body = await request.json();
     const { view = "listing", id } = body;
 
-    if (!id) {
+    if (!id && !(view === "assign_lead" && body.enquiryId) && view !== "settings") {
       return NextResponse.json({ error: "ID is required" }, { status: 400 });
     }
 
@@ -600,6 +678,89 @@ export async function PUT(request: NextRequest) {
         console.warn("DB owner update notice:", err);
       }
       return NextResponse.json({ success: true, id, verified: body.verified });
+    }
+
+    // Admin Vendor KYC Approval / Rejection (Track B)
+    if (view === "vendor_kyc") {
+      const kycStatus = String(body.kycStatus || (body.action === "approve" ? "approved" : body.action === "reject" ? "rejected" : "pending_review"));
+      const [updated] = await db
+        .update(vendorApplications)
+        .set({
+          kycStatus,
+          adminNotes: body.adminNotes !== undefined ? String(body.adminNotes) : undefined,
+          reviewedBy: guard.userEmail || "super_admin",
+          reviewedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(vendorApplications.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Vendor application not found" }, { status: 404 });
+      }
+      if (updated.organizationId && (kycStatus === "approved" || kycStatus === "rejected")) {
+        await db
+          .update(documents)
+          .set({
+            verificationStatus: kycStatus === "approved" ? "verified" : "rejected",
+            reviewComment: body.adminNotes ? String(body.adminNotes) : undefined,
+            updatedAt: new Date(),
+          })
+          .where(eq(documents.organizationId, updated.organizationId))
+          .catch(() => {});
+      }
+      return NextResponse.json({ success: true, vendor: updated });
+    }
+
+    // Admin Broker RERA KYC Approval / Rejection
+    if (view === "broker_kyc") {
+      const kycStatus = String(body.kycStatus || (body.action === "approve" ? "approved" : body.action === "reject" ? "rejected" : "pending_review"));
+      const [updated] = await db
+        .update(brokerApplications)
+        .set({
+          kycStatus,
+          adminNotes: body.adminNotes !== undefined ? String(body.adminNotes) : undefined,
+          reviewedBy: guard.userEmail || "super_admin",
+          reviewedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(brokerApplications.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Broker application not found" }, { status: 404 });
+      }
+      if (updated.organizationId && (kycStatus === "approved" || kycStatus === "rejected")) {
+        await db
+          .update(documents)
+          .set({
+            verificationStatus: kycStatus === "approved" ? "verified" : "rejected",
+            reviewComment: body.adminNotes ? String(body.adminNotes) : undefined,
+            updatedAt: new Date(),
+          })
+          .where(eq(documents.organizationId, updated.organizationId))
+          .catch(() => {});
+      }
+      return NextResponse.json({ success: true, broker: updated });
+    }
+
+    // Admin Brokerage Commission Settlement
+    if (view === "brokerage") {
+      const payoutStatus = String(body.commissionPayoutStatus || "paid");
+      const txId = body.commissionTxId
+        ? String(body.commissionTxId).trim()
+        : `BRK-${Date.now().toString(36).toUpperCase()}`;
+      const [updated] = await db
+        .update(marketplaceDeals)
+        .set({
+          commissionPayoutStatus: payoutStatus,
+          commissionTxId: payoutStatus === "paid" ? txId : undefined,
+          updatedAt: new Date(),
+        })
+        .where(eq(marketplaceDeals.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Marketplace deal not found" }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, deal: updated });
     }
 
     // Admin Property Listing Moderation (Approval / Reversion Workflow)
@@ -705,12 +866,102 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ success: true, id, status: body.status });
     }
 
-    // Update Settings
-    if (view === "settings") {
-      if (body.settings) {
-        Object.assign(SEED_MARKETPLACE_SETTINGS, body.settings);
+    // Admin manual lead assignment (Proposal Sec. 6.2 & 9 / S02-03)
+    if (view === "assign_lead") {
+      const enquiryId = String(body.enquiryId || id || "").trim();
+      const targetBrokerEmail = String(body.brokerEmail || "").trim().toLowerCase();
+      if (!enquiryId) {
+        return NextResponse.json({ error: "enquiryId is required." }, { status: 400 });
       }
-      return NextResponse.json({ success: true, settings: SEED_MARKETPLACE_SETTINGS });
+      const [enq] = await db
+        .select()
+        .from(marketplaceEnquiries)
+        .where(eq(marketplaceEnquiries.id, enquiryId))
+        .limit(1);
+      if (!enq) {
+        return NextResponse.json({ error: "Enquiry not found." }, { status: 404 });
+      }
+
+      let assignedBrokerId: string | null = null;
+      let assignedBrokerEmail: string | null = null;
+      let assignedBrokerName: string | null = null;
+      let commRate = 0;
+
+      if (targetBrokerEmail) {
+        const [broker] = await db
+          .select()
+          .from(brokerApplications)
+          .where(eq(brokerApplications.email, targetBrokerEmail))
+          .limit(1);
+        if (!broker || broker.kycStatus !== "approved") {
+          return NextResponse.json(
+            { error: "Selected broker must exist and have approved RERA KYC." },
+            { status: 400 }
+          );
+        }
+        assignedBrokerId = broker.id;
+        assignedBrokerEmail = broker.email.trim().toLowerCase();
+        assignedBrokerName = broker.companyName || broker.contactPerson || assignedBrokerEmail;
+        const mpSettings = await readPlatformKv<any>(MP_SETTINGS_KV_KEY, SEED_MARKETPLACE_SETTINGS);
+        const stdPct = Number(mpSettings?.commissionRules?.standardBrokeragePct ?? 10);
+        commRate = Number.isFinite(stdPct) && stdPct >= 0 && stdPct <= 50 ? stdPct : 10;
+      }
+
+      const [updatedEnq] = await db
+        .update(marketplaceEnquiries)
+        .set({
+          brokerId: assignedBrokerId,
+          brokerEmail: assignedBrokerEmail,
+          brokerName: assignedBrokerName,
+          updatedAt: new Date(),
+        })
+        .where(eq(marketplaceEnquiries.id, enquiryId))
+        .returning();
+
+      await db
+        .update(marketplaceSiteVisits)
+        .set({
+          brokerId: assignedBrokerId,
+          brokerEmail: assignedBrokerEmail,
+        })
+        .where(eq(marketplaceSiteVisits.enquiryId, enquiryId));
+
+      const linkedDeals = await db
+        .select()
+        .from(marketplaceDeals)
+        .where(eq(marketplaceDeals.enquiryId, enquiryId));
+
+      for (const d of linkedDeals) {
+        const dv = Number(d.dealValue || 0);
+        const commAmt = assignedBrokerEmail && dv > 0 ? (dv * commRate) / 100 : 0;
+        await db
+          .update(marketplaceDeals)
+          .set({
+            brokerId: assignedBrokerId,
+            brokerEmail: assignedBrokerEmail,
+            brokerName: assignedBrokerName,
+            commissionRate: commRate.toFixed(2),
+            commissionAmount: commAmt.toFixed(2),
+            updatedAt: new Date(),
+          })
+          .where(eq(marketplaceDeals.id, d.id));
+      }
+
+      return NextResponse.json({
+        success: true,
+        enquiry: updatedEnq,
+        assignedBroker: assignedBrokerEmail
+          ? { id: assignedBrokerId, email: assignedBrokerEmail, name: assignedBrokerName, commissionRate: commRate }
+          : null,
+      });
+    }
+
+    // Update Settings (Persisted in Postgres Platform KV)
+    if (view === "settings") {
+      const current = await readPlatformKv(MP_SETTINGS_KV_KEY, SEED_MARKETPLACE_SETTINGS);
+      const nextSettings = body.settings ? { ...current, ...body.settings } : current;
+      await writePlatformKv(MP_SETTINGS_KV_KEY, nextSettings);
+      return NextResponse.json({ success: true, settings: nextSettings });
     }
 
     // Update Listing Details

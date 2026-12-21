@@ -199,10 +199,10 @@ export default function SeatCountsPage() {
   const totalOccupiedCount = rows.reduce((s, r) => s + r.occupied_seats, 0);
   const totalBillableCount = rows.reduce((s, r) => s + r.billable_seats, 0);
   const totalPeriodRevenue = rows.reduce((s, r) => s + r.amount, 0);
-  const totalCapacityCount = summary?.total_capacity || 240;
+  const totalCapacityCount = summary?.total_capacity || 0;
   const currentOccupancyPct = totalCapacityCount > 0 ? ((totalOccupiedCount / totalCapacityCount) * 100).toFixed(1) : "0.0";
 
-  const isApproved = summary?.status === "approved" || rows.every((r) => r.status === "approved");
+  const isApproved = summary?.status === "approved" || (rows.length > 0 && rows.every((r) => r.status === "approved"));
 
   return (
     <div className="min-h-screen bg-slate-50/60 p-3 sm:p-6 pb-28 md:pb-16 space-y-4 sm:space-y-6">

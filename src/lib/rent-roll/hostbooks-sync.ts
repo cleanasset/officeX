@@ -54,17 +54,31 @@ export function validateHostBooksEndpointUrl(rawUrl: string): { valid: boolean; 
   if (parsed.protocol !== "https:") {
     return { valid: false, error: "Endpoint URL must use https://" };
   }
-  const host = parsed.hostname.toLowerCase();
+  const rawHost = parsed.hostname.toLowerCase().trim();
+  // Strip IPv6 brackets (`[::1]` -> `::1`) so loopback/private IPv6 checks cannot be bypassed
+  const host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
   if (
+    !host ||
     host === "localhost" ||
     host === "127.0.0.1" ||
     host === "::1" ||
+    host === "::" ||
     host === "0.0.0.0" ||
     host.endsWith(".local") ||
+    host.endsWith(".internal") ||
     host.startsWith("10.") ||
+    host.startsWith("127.") ||
     host.startsWith("192.168.") ||
     host.startsWith("169.254.") ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    host.startsWith("0.") ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^(fc|fd)[0-9a-f]{2}:/i.test(host) ||
+    /^fe[89ab][0-9a-f]:/i.test(host) ||
+    host.startsWith("::ffff:") ||
+    /^\d+$/.test(host) || // Reject decimal IPv4 encodings (e.g. 2130706433)
+    /^0x[0-9a-f]+$/i.test(host) || // Reject hex IPv4 encodings
+    /^0\d+\./.test(host) // Reject octal IPv4 encodings
   ) {
     return { valid: false, error: "Private or local network URLs are not permitted" };
   }
@@ -150,6 +164,7 @@ export async function pushHostBooksEvent(params: {
         data: params.payload,
       }),
       signal: AbortSignal.timeout(8000),
+      redirect: "error",
     });
 
     const text = (await res.text().catch(() => "")).slice(0, 300);

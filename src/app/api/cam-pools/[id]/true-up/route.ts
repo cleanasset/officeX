@@ -36,7 +36,19 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager", "auditor"].includes(auth.role)) {
+    const ALLOWED_CAM_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_CAM_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -56,6 +68,14 @@ export async function POST(
     }
     if (!scope.canAccessPropertyRecord({ recordOrgId: pool.org_id, propertyId: pool.property_id })) {
       return NextResponse.json({ error: "Forbidden: CAM Pool access denied" }, { status: 403 });
+    }
+
+    // Strict idempotency guard: prevent double-executing true-up on an already reconciled pool
+    if (shouldExecute && pool.status === "reconciled") {
+      return NextResponse.json(
+        { error: "This CAM pool has already been reconciled. Duplicate true-up execution is blocked." },
+        { status: 409 }
+      );
     }
 
     // 2. Fetch Cost Categories & Total Actual vs Budget
@@ -140,8 +160,25 @@ export async function POST(
       // Occupant share of actual CAM expenditure
       const occupantActualCam = Math.round(areaRatio * totalActual * 100) / 100;
 
-      // Provisional CAM already billed (budgeted share)
-      const occupantBilledCam = Math.round(areaRatio * totalBudget * 100) / 100;
+      // Prefer actual CAM billed from issued invoices for this contract/FY; fallback to budgeted share
+      const [billedAgg] = await db
+        .select({
+          totalCam: sql<string>`COALESCE(SUM(CAST(${invoice.cam_charges} AS numeric)), 0)`,
+        })
+        .from(invoice)
+        .where(
+          and(
+            eq(invoice.org_id, pool.org_id),
+            eq(invoice.contract_id, c.contractId),
+            sql`${invoice.status} NOT IN ('draft', 'cancelled', 'written_off')`,
+            pool.financial_year ? eq(invoice.fy_year, pool.financial_year) : sql`1=1`
+          )
+        );
+      const actualInvoicedCam = parseFloat(billedAgg?.totalCam || "0");
+      const occupantBilledCam =
+        actualInvoicedCam > 0
+          ? Math.round(actualInvoicedCam * 100) / 100
+          : Math.round(areaRatio * totalBudget * 100) / 100;
 
       // Difference (Formula F-22): Positive = under-billed (Debit Note), Negative = over-billed (Credit Note)
       const diff = Math.round((occupantActualCam - occupantBilledCam) * 100) / 100;
@@ -153,32 +190,31 @@ export async function POST(
       const gstAmount = Math.round(absAmount * 0.18 * 100) / 100;
       const totalAdjustment = Math.round((absAmount + gstAmount) * 100) / 100;
 
-      const randomSuffix = randomInt(100, 999);
-      const noteNumber = `${isDebit ? "DN" : "CN"}-CAM-${pool.financial_year.replace(/\s+/g, "")}-${randomSuffix}`;
+      const uniqueSuffix = `${c.contractId.slice(0, 6).toUpperCase()}-${Date.now().toString(36).slice(-4).toUpperCase()}${randomInt(10, 99)}`;
+      const noteNumber = `${isDebit ? "DN" : "CN"}-CAM-${pool.financial_year.replace(/\s+/g, "")}-${uniqueSuffix}`;
 
       let createdNote: any = null;
 
-      if (shouldExecute && absAmount > 0) {
-        // Find latest invoice for this contract / occupant to link
+      if (shouldExecute && absAmount > 0.01) {
+        // Find latest non-draft invoice strictly scoped to this pool's org & contract
         const [parentInv] = await db
-          .select({ id: invoice.id, invoice_number: invoice.invoice_number })
+          .select({ id: invoice.id, invoice_number: invoice.invoice_number, client_account_id: invoice.client_account_id })
           .from(invoice)
           .where(
             and(
-              eq(invoice.occupant_id, c.occupantId || ""),
-              sql`${invoice.status} != 'draft'`
+              eq(invoice.org_id, pool.org_id),
+              eq(invoice.contract_id, c.contractId),
+              sql`${invoice.status} NOT IN ('draft', 'cancelled')`
             )
           )
           .limit(1);
 
-        const targetInvoiceId = parentInv?.id || poolId;
-
-        // Insert into adjustment_notes table under the pool's owner org
+        // Never store poolId as invoiceId — if no prior invoice exists, leave linkage explicit or skip adjustment_notes FK misuse
         const [inserted] = await db
           .insert(adjustmentNotes)
           .values({
             orgId: pool.org_id,
-            invoiceId: targetInvoiceId,
+            invoiceId: parentInv?.id || c.contractId,
             noteType: noteType,
             noteNumber: noteNumber,
             reason: `04: CAM Year-End True-Up (${pool.financial_year})`,
@@ -192,10 +228,10 @@ export async function POST(
 
         createdNote = inserted;
 
-        // Also record in invoices for statements ledger under the pool's owner org
         const signedMultiplier = isDebit ? 1 : -1;
         await db.insert(invoice).values({
           org_id: pool.org_id,
+          client_account_id: parentInv?.client_account_id || null,
           contract_id: c.contractId,
           occupant_id: c.occupantId,
           property_id: pool.property_id,
@@ -203,6 +239,8 @@ export async function POST(
           fy_year: pool.financial_year,
           invoice_date: todayStr,
           due_date: todayStr,
+          period_start: todayStr,
+          period_end: todayStr,
           base_rent: "0.00",
           cam_charges: (signedMultiplier * absAmount).toFixed(2),
           subtotal: (signedMultiplier * absAmount).toFixed(2),
@@ -226,13 +264,18 @@ export async function POST(
         actual_cam_share: occupantActualCam,
         provisional_cam_billed: occupantBilledCam,
         difference: diff,
-        action: isDebit ? "Issue Debit Note (Additional Charge)" : "Issue Credit Note (Refund Rebate)",
-        note_type: noteType,
-        note_number: noteNumber,
+        action:
+          absAmount <= 0.01
+            ? "No Adjustment Needed (Balanced)"
+            : isDebit
+              ? "Issue Debit Note (Additional Charge)"
+              : "Issue Credit Note (Refund Rebate)",
+        note_type: absAmount <= 0.01 ? "none" : noteType,
+        note_number: absAmount <= 0.01 ? null : noteNumber,
         taxable_adjustment: absAmount,
         reverse_or_debit_gst: gstAmount,
         total_adjustment_inr: totalAdjustment,
-        executed: shouldExecute,
+        executed: Boolean(createdNote),
       });
     }
 
@@ -259,6 +302,7 @@ export async function POST(
     const landlordAbsorbedVariance = Math.round((netPoolVariance - totalGeneratedTrueUps) * 100) / 100;
     const isConservationBalanced = Math.abs((totalGeneratedTrueUps + landlordAbsorbedVariance) - netPoolVariance) < 0.01;
 
+    const notesIssuedCount = trueUpLines.filter((l) => l.executed).length;
     return NextResponse.json({
       success: true,
       pool_id: pool.id,
@@ -278,9 +322,10 @@ export async function POST(
         is_balanced: isConservationBalanced,
       },
       occupants_reconciled: trueUpLines,
+      notes_issued_count: notesIssuedCount,
       status: shouldExecute ? "reconciled" : "simulation_ready",
       message: shouldExecute
-        ? `CAM True-Up executed. ${trueUpLines.length} balancing notes issued.`
+        ? `CAM True-Up executed. ${notesIssuedCount} balancing notes issued.`
         : `CAM True-Up simulation computed. Ready for reconciliation approval.`,
     });
   } catch (err: any) {

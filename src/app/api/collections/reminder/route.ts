@@ -15,7 +15,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+    const ALLOWED_REMINDER_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_REMINDER_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -107,31 +120,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const finalTargetEmail = (body.recipient_email || body.email || occupantEmail || "").trim();
-    const finalTargetPhone = (body.recipient_phone || body.phone || occupantPhone || "").trim();
+    // Security: never overwrite occupant.email/phone in DB from reminder dispatch payloads
+    // (mutating occupant.email would hijack Tenant Portal identity matching).
+    const finalTargetEmail = (occupantEmail || "").trim();
+    const finalTargetPhone = (occupantPhone || "").trim();
     const channel = body.channel || "both"; // 'email' | 'whatsapp' | 'both'
     const now = new Date();
-
-    // Persist updated email or phone to occupant record if provided
-    if (inv.occupant_id && (body.recipient_email || body.recipient_phone)) {
-      try {
-        const updateFields: Record<string, any> = { updated_at: now };
-        if (body.recipient_email && body.recipient_email.trim() !== occupantEmail) {
-          updateFields.email = body.recipient_email.trim();
-        }
-        if (body.recipient_phone && body.recipient_phone.trim() !== occupantPhone) {
-          updateFields.phone = body.recipient_phone.trim();
-        }
-        if (Object.keys(updateFields).length > 1) {
-          await db
-            .update(occupant)
-            .set(updateFields)
-            .where(eq(occupant.id, inv.occupant_id));
-        }
-      } catch (errOcc) {
-        console.warn("Could not update occupant email/phone:", errOcc);
-      }
-    }
 
     // Build WhatsApp direct message link if requested
     const cleanPhone = finalTargetPhone.replace(/[^0-9]/g, "");

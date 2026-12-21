@@ -246,7 +246,7 @@ export default function SettingsSuitePage() {
     try {
       const res = await fetch("/api/settings/billing-entities", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify(newBillingEntity),
       });
       const data = await res.json();

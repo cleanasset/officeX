@@ -78,9 +78,11 @@ export async function PATCH(
         space_name: body.space_name,
         chargeable_area_sqft: body.chargeable_area_sqft !== undefined ? String(body.chargeable_area_sqft) : undefined,
         carpet_area_sqft:
-          body.carpet_area_sqft !== undefined && String(body.carpet_area_sqft).trim() !== ""
-            ? String(body.carpet_area_sqft)
-            : null,
+          body.carpet_area_sqft === undefined
+            ? undefined
+            : String(body.carpet_area_sqft).trim() !== ""
+              ? String(body.carpet_area_sqft)
+              : null,
         occupancy_status: body.occupancy_status,
         updated_by: access.auth.userId,
         updated_at: new Date(),

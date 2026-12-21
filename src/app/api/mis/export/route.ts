@@ -383,8 +383,13 @@ export async function GET(req: Request) {
     };
 
     if (format === "csv") {
-      const headers = Object.keys(rentRollRows[0] || {}).join(",");
-      const lines = rentRollRows.map((r) => Object.values(r).join(",")).join("\n");
+      const csvEsc = (v: unknown) => {
+        const s = String(v ?? "");
+        const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
+      const headers = Object.keys(rentRollRows[0] || {}).map(csvEsc).join(",");
+      const lines = rentRollRows.map((r) => Object.values(r).map(csvEsc).join(",")).join("\n");
       const csv = `${headers}\n${lines}`;
 
       return new Response(csv, {

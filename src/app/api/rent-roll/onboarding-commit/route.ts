@@ -42,7 +42,20 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+    const ALLOWED_ONBOARD_CALLERS = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "facility_manager",
+      "finance_manager",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_ONBOARD_CALLERS.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions for workspace onboarding" }, { status: 403 });
     }
 
@@ -63,6 +76,23 @@ export async function POST(req: Request) {
     const ALLOWED_ONBOARDING_ROLES = ["owner", "property_manager", "facility_manager", "managed_service_provider", "flex_operator", "finance", "operations", "leasing_manager"];
     const userRole = ALLOWED_ONBOARDING_ROLES.includes(requestedRole) ? requestedRole : "owner";
 
+    // Never self-activate paid subscriptions during onboarding — check verified entitlements by orgId server-side
+    const { entitlements } = await import("@/db/schema");
+    let hasVerifiedEntitlement = auth.isSuperAdmin;
+    if (!hasVerifiedEntitlement && targetOrgId) {
+      try {
+        const [ent] = await db
+          .select({ id: entitlements.id })
+          .from(entitlements)
+          .where(sql`${entitlements.orgId} = ${targetOrgId} AND ${entitlements.status} = 'active'`)
+          .limit(1);
+        hasVerifiedEntitlement = Boolean(ent);
+      } catch {
+        hasVerifiedEntitlement = false;
+      }
+    }
+    const initialSubStatus: "active" | "suspended" = hasVerifiedEntitlement ? "active" : "suspended";
+
     // 2. Ensure Organization exists
     const orgSlug = `${companyName.toLowerCase().replace(/[^a-z0-9]/g, "-").slice(0, 30)}-${targetOrgId.slice(0, 6)}`;
     await db
@@ -73,7 +103,7 @@ export async function POST(req: Request) {
         client_account_id: targetClientAccountId,
         name: companyName,
         slug: orgSlug,
-        subscription_status: "active",
+        subscription_status: initialSubStatus,
         workspace_name: brandName,
       })
       .onConflictDoUpdate({
@@ -89,21 +119,30 @@ export async function POST(req: Request) {
     try {
       await db.execute(sql`
         INSERT INTO organizations (id, name, slug, subscription_status, workspace_name)
-        VALUES (${targetOrgId}, ${companyName}, ${orgSlug}, 'active', ${brandName})
+        VALUES (${targetOrgId}, ${companyName}, ${orgSlug}, ${initialSubStatus}, ${brandName})
         ON CONFLICT (id) DO UPDATE SET name = ${companyName}, workspace_name = ${brandName}
       `);
     } catch (e) {
       // Ignore if column mismatch
     }
 
-    // 3. Ensure Client Account exists
+    // 3. Ensure Client Account exists (prevent cross-org overwrite via spoofed clientAccountId)
     const clientCode = `CLI-${targetOrgId.slice(0, 6).toUpperCase()}`;
+    const [existingClient] = await db
+      .select({ id: client_account.id, org_id: client_account.org_id })
+      .from(client_account)
+      .where(eq(client_account.id, targetClientAccountId))
+      .limit(1);
+    const safeClientAccountId =
+      existingClient && existingClient.org_id !== targetOrgId
+        ? getDeterministicClientAccountId(effectiveEmail)
+        : targetClientAccountId;
     await db
       .insert(client_account)
       .values({
-        id: targetClientAccountId,
+        id: safeClientAccountId,
         org_id: targetOrgId,
-        client_account_id: targetClientAccountId,
+        client_account_id: safeClientAccountId,
         client_name: `${companyName} Portfolio`,
         client_code: clientCode,
         is_self: businessModel === "owner",
@@ -114,6 +153,7 @@ export async function POST(req: Request) {
           client_name: `${companyName} Portfolio`,
           updated_at: new Date(),
         },
+        where: eq(client_account.org_id, targetOrgId),
       });
 
     try {

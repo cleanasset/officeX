@@ -168,7 +168,7 @@ function FMMarketplaceContent() {
       icon: Sparkles,
       image: "/images/showcase_hvac_hd.jpg",
       desc: "Centrifugal chiller overhauls, VRV/VRF multi-splits, cooling towers, duct sanitization & IAQ air balancing",
-      cities: ["Mumbai", "Bengaluru", "Delhi NCR", "Ahmedabad", "Pune", "Hyderabad"],
+      cities: ["Delhi NCR", "Gurgaon", "Noida", "Faridabad"],
       contractType: "Annual AMC & On-Demand",
       sla: "< 30m Emergency SLA",
       popularServices: ["Chiller Overhauls", "VRV/VRF Balancing", "Cooling Towers"]
@@ -181,7 +181,7 @@ function FMMarketplaceContent() {
       icon: Zap,
       image: "/images/showcase_mep_hd.jpg",
       desc: "33kV substations, DG synchronization, HT/LT panel maintenance, power factor compensation & thermography audits",
-      cities: ["Mumbai", "Bengaluru", "Delhi NCR", "Ahmedabad", "Pune", "Hyderabad"],
+      cities: ["Delhi NCR", "Gurgaon", "Noida", "Faridabad"],
       contractType: "Annual AMC & Emergency",
       sla: "< 25m Emergency SLA",
       popularServices: ["33kV Substation", "DG Synchronization", "HT/LT Panels"]
@@ -194,7 +194,7 @@ function FMMarketplaceContent() {
       icon: Sparkles,
       image: "/images/showcase_cleaning_hd.jpg",
       desc: "BMU cradle high-rise facade cleaning, robotic floor scrubbers, cleanroom sanitization & automated waste stewardship",
-      cities: ["Mumbai", "Bengaluru", "Delhi NCR", "Ahmedabad", "Pune", "Hyderabad"],
+      cities: ["Delhi NCR", "Gurgaon", "Noida", "Faridabad"],
       contractType: "Daily Facility AMC",
       sla: "< 45m Dispatch SLA",
       popularServices: ["High-Rise Facades", "Robotic Scrubbers", "Restroom Hygiene"]
@@ -207,7 +207,7 @@ function FMMarketplaceContent() {
       icon: ShieldCheck,
       image: "/images/showcase_security_guards.jpg",
       desc: "PSARA licensed manned guarding, optical speed-gate turnstiles, 24/7 central CCTV command room & perimeter surveillance",
-      cities: ["Mumbai", "Bengaluru", "Delhi NCR", "Ahmedabad", "Pune", "Hyderabad"],
+      cities: ["Delhi NCR", "Gurgaon", "Noida", "Faridabad"],
       contractType: "24/7 Guarding AMC",
       sla: "< 15m Command SLA",
       popularServices: ["PSARA Vetted Guards", "Biometric Access", "24/7 CCTV Monitoring"]
@@ -220,7 +220,7 @@ function FMMarketplaceContent() {
       icon: Flame,
       image: "/images/showcase_fire_hd.jpg",
       desc: "Wet riser hydrant lines, addressable smoke dampers, automatic sprinkler arrays & CFO / DGMS Fire NOC renewals",
-      cities: ["Mumbai", "Bengaluru", "Delhi NCR", "Ahmedabad", "Pune", "Hyderabad"],
+      cities: ["Delhi NCR", "Gurgaon", "Noida", "Faridabad"],
       contractType: "Quarterly Audit & AMC",
       sla: "< 20m Emergency SLA",
       popularServices: ["Hydrant Audits", "Fire NOC Renewals", "Sprinkler Overhauls"]
@@ -233,7 +233,7 @@ function FMMarketplaceContent() {
       icon: Building2,
       image: "/images/showcase_lifts_hd.jpg",
       desc: "High-speed traction elevators, automated rescue devices (ARD), escalator maintenance & certified annual load testing",
-      cities: ["Mumbai", "Bengaluru", "Delhi NCR", "Ahmedabad", "Hyderabad"],
+      cities: ["Delhi NCR", "Gurgaon", "Noida", "Faridabad"],
       contractType: "OEM Comprehensive AMC",
       sla: "< 20m Trap Rescue SLA",
       popularServices: ["Passenger Lift AMC", "Rescue Devices ARD", "Load Testing"]
@@ -246,7 +246,7 @@ function FMMarketplaceContent() {
       icon: CheckCircle2,
       image: "/images/showcase_landscaping_hd.jpg",
       desc: "Double-height atrium living walls, biophilic office greenery, rooftop garden terraces & IoT smart automated drip irrigation",
-      cities: ["Mumbai", "Bengaluru", "Delhi NCR", "Ahmedabad", "Pune"],
+      cities: ["Delhi NCR", "Gurgaon", "Noida", "Faridabad"],
       contractType: "Monthly Horticulture AMC",
       sla: "Scheduled Weekly Care",
       popularServices: ["Living Green Walls", "Biophilic Terraces", "Smart IoT Drip"]
@@ -259,7 +259,7 @@ function FMMarketplaceContent() {
       icon: Bug,
       image: "/images/showcase_pest_hd.jpg",
       desc: "Integrated pest management (IPM), ultrasonic rodent repellent arrays, odorless gel baiting & commercial HACCP compliance",
-      cities: ["Mumbai", "Bengaluru", "Delhi NCR", "Ahmedabad", "Pune", "Hyderabad"],
+      cities: ["Delhi NCR", "Gurgaon", "Noida", "Faridabad"],
       contractType: "Quarterly Scheduled AMC",
       sla: "< 2hr Dispatch SLA",
       popularServices: ["Ultrasonic Barriers", "Gel Baiting", "HACCP Audits"]
@@ -276,9 +276,9 @@ function FMMarketplaceContent() {
       rating: 4.95,
       reviewsCount: 168,
       yearsInBusiness: "16+ years",
-      phone: "+91 22 4982 1100",
-      city: "Mumbai",
-      location: "BKC, Mumbai",
+      phone: "+91 11 4982 1100",
+      city: "Delhi NCR",
+      location: "Connaught Place, Delhi NCR",
       verified: true,
       tier: "Elite Partner",
       description: "Master electromechanical contractors specializing in 33kV substation overhauls, centrifugal chiller plant AMCs, and pressure booster pump banks for Tier-1 commercial towers.",
@@ -296,9 +296,9 @@ function FMMarketplaceContent() {
       rating: 4.92,
       reviewsCount: 134,
       yearsInBusiness: "14+ years",
-      phone: "+91 80 6710 4420",
-      city: "Bengaluru",
-      location: "Outer Ring Road, Bengaluru",
+      phone: "+91 124 6710 4420",
+      city: "Gurgaon",
+      location: "Golf Course Road, Gurgaon",
       verified: true,
       tier: "Verified Partner",
       description: "Authorized central HVAC engineers specializing in multi-tier VRV/VRF systems, chilled water balancing, cleanroom duct acoustics, and IoT energy optimization for IT tech parks.",
@@ -336,9 +336,9 @@ function FMMarketplaceContent() {
       rating: 4.86,
       reviewsCount: 198,
       yearsInBusiness: "11+ years",
-      phone: "+91 20 6640 2210",
-      city: "Pune",
-      location: "Hinjewadi, Pune",
+      phone: "+91 120 6640 2210",
+      city: "Noida",
+      location: "Sector 62, Noida",
       verified: true,
       tier: "Verified Partner",
       description: "Grade-A corporate facility cleaning, robotic auto-scrubbers, BMU cradle high-rise facade washing, bio-enzyme restroom hygiene, and Green Seal sustainable consumables.",
@@ -356,9 +356,9 @@ function FMMarketplaceContent() {
       rating: 4.94,
       reviewsCount: 102,
       yearsInBusiness: "15+ years",
-      phone: "+91 40 4488 3320",
-      city: "Hyderabad",
-      location: "HITEC City, Hyderabad",
+      phone: "+91 129 4488 3320",
+      city: "Faridabad",
+      location: "Mathura Road, Faridabad",
       verified: true,
       tier: "Institutional",
       description: "Multi-brand elevator maintenance, high-speed passenger hoistways, automated rescue devices (ARD), certified annual load testing, and 24/7 rapid technician dispatch.",
@@ -376,9 +376,9 @@ function FMMarketplaceContent() {
       rating: 4.91,
       reviewsCount: 126,
       yearsInBusiness: "13+ years",
-      phone: "+91 79 4022 8840",
-      city: "Ahmedabad",
-      location: "SG Highway, Ahmedabad",
+      phone: "+91 11 4022 8840",
+      city: "Delhi NCR",
+      location: "Nehru Place, Delhi NCR",
       verified: true,
       tier: "Elite Partner",
       description: "Complete commercial fire protection: certified wet riser hydrant networks, addressable smoke dampers, automatic sprinkler arrays, and CFO Fire NOC statutory renewals.",
@@ -396,9 +396,9 @@ function FMMarketplaceContent() {
       rating: 4.87,
       reviewsCount: 118,
       yearsInBusiness: "10+ years",
-      phone: "+91 44 2855 7760",
-      city: "Bengaluru",
-      location: "Whitefield, Bengaluru",
+      phone: "+91 120 2855 7760",
+      city: "Noida",
+      location: "Noida Expressway, Noida",
       verified: true,
       tier: "Verified Partner",
       description: "Turnkey biophilic design, double-height atrium living walls, rooftop garden terraces, and automated IoT smart drip irrigation for green-certified LEED Platinum buildings.",
@@ -416,9 +416,9 @@ function FMMarketplaceContent() {
       rating: 4.89,
       reviewsCount: 140,
       yearsInBusiness: "12+ years",
-      phone: "+91 22 2840 9930",
-      city: "Mumbai",
-      location: "Andheri East, Mumbai",
+      phone: "+91 124 2840 9930",
+      city: "Gurgaon",
+      location: "Udyog Vihar, Gurgaon",
       verified: true,
       tier: "Verified Partner",
       description: "HACCP compliant corporate integrated pest management (IPM), ultrasonic rodent barriers for server rooms, odorless gel baiting, and subterranean termite barrier treatments.",
@@ -1451,13 +1451,11 @@ function FMMarketplaceContent() {
               aria-label="Filter contractors by city"
               className="px-3 py-2 rounded-xl text-xs font-bold bg-white border border-slate-200 text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0F8B7D]"
             >
-              <option value="All Cities">All Metro Cities</option>
-              <option value="Mumbai">Mumbai</option>
-              <option value="Bengaluru">Bengaluru</option>
+              <option value="All Cities">All Active Cities</option>
               <option value="Delhi NCR">Delhi NCR</option>
-              <option value="Ahmedabad">Ahmedabad</option>
-              <option value="Pune">Pune</option>
-              <option value="Hyderabad">Hyderabad</option>
+              <option value="Noida">Noida</option>
+              <option value="Gurgaon">Gurgaon</option>
+              <option value="Faridabad">Faridabad</option>
             </select>
           </div>
         </div>
@@ -2098,7 +2096,7 @@ function FMMarketplaceContent() {
                     <input
                       type="text"
                       required
-                      placeholder="e.g. Prestige Tech Park, Tower B (Bengaluru)"
+                      placeholder="e.g. DLF Cyber Hub, Tower B (Gurgaon)"
                       className="w-full text-xs font-bold text-slate-900 border border-slate-200 rounded-xl px-3 py-2.5 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F8B7D]"
                     />
                   </div>

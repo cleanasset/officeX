@@ -320,12 +320,12 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
 
   // FM MARKETPLACE BUYER
   marketplace: [
-    { name: "Marketplace Directory", href: "/marketplace", icon: Building },
-    { name: "RFQ Directory", href: "/marketplace/rfq", icon: ClipboardList },
-    { name: "Create RFQ", href: "/marketplace/create-rfq", icon: FileText },
-    { name: "Quote Comparison", href: "/marketplace/compare", icon: Award },
-    { name: "Active Work Orders", href: "/marketplace/work-orders", icon: Truck },
-    { name: "Escrow Payments", href: "/marketplace/payments", icon: DollarSign }
+    { name: "FM Marketplace", href: "/fm-marketplace", icon: Building },
+    { name: "RFQ Directory", href: "/fm-marketplace/rfq", icon: ClipboardList },
+    { name: "Create RFQ", href: "/fm-marketplace/create-rfq", icon: FileText },
+    { name: "Quote Comparison", href: "/fm-marketplace/compare", icon: Award },
+    { name: "Active Work Orders", href: "/fm-marketplace/work-orders", icon: Truck },
+    { name: "Escrow Payments", href: "/fm-marketplace/payments", icon: DollarSign }
   ],
 
   // PUBLIC DISCOVERY (MARKETPLACE)
@@ -521,7 +521,7 @@ const roleHomes: Record<string, { label: string; roleName: string; route: string
   ops: { label: "Facility Management", roleName: "Facility Management", route: "/dashboard/fm" },
   vendor: { label: "Facility Services", roleName: "Facility Services", route: "/vendor" },
   leasing: { label: "Commercial Leasing", roleName: "Commercial Leasing", route: "/dashboard/leasing" },
-  marketplace: { label: "FM Procurement", roleName: "FM Procurement", route: "/marketplace" },
+  marketplace: { label: "FM Procurement", roleName: "FM Procurement", route: "/fm-marketplace/rfq" },
   reporting: { label: "Workplace Analytics", roleName: "Workplace Analytics", route: "/reporting" },
   public: { label: "Commercial Discovery", roleName: "Commercial Discovery", route: "/marketplace/search" }
 };
@@ -536,7 +536,7 @@ const pathPortalAliases: Record<string, string> = {
   "operations": "facility_manager",
   "reports": "reporting",
   "discover": "public",
-  "calq": "leasing_manager",
+  "calq": "public",
   "operate": "owner"
 };
 
@@ -572,7 +572,8 @@ function SidebarInner() {
     if (path.startsWith("/portal") || path.startsWith("/tenant")) return "tenant";
     if (path.startsWith("/ops")) return "facility_manager";
     if (path.startsWith("/leasing")) return "leasing_manager";
-    if (path.startsWith("/marketplace")) return "marketplace";
+    if (path.startsWith("/fm-marketplace")) return "marketplace";
+    if (path.startsWith("/marketplace")) return "public";
     if (path.startsWith("/vendor")) return "vendor";
     if (path.startsWith("/admin")) return "admin";
     if (path.startsWith("/public")) return "public";

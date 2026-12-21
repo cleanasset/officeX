@@ -316,8 +316,8 @@ function WorkspaceHubContent() {
       title: "Visitor Flow & Reception Kiosk",
       tag: "Access Control",
       desc: "Instant guest check-in via WhatsApp QR passes, turnstile speed-gate relay, and lobby badges.",
-      activeHref: "/visitors",
-      freeHref: "/visitors",
+      activeHref: "/vc/dashboard",
+      freeHref: "/operate/visitors",
       icon: Users,
       color: "from-blue-600 to-indigo-700",
       isSubscribed: userModules.visitors || userModules.allInOne,
@@ -826,7 +826,7 @@ function WorkspaceHubContent() {
                     </Link>
                     <span className="text-slate-300">·</span>
                     <Link
-                      href="/visitors"
+                      href="/operate/visitors"
                       className="text-slate-600 hover:text-slate-900 hover:underline"
                     >
                       Visitor Flow →
@@ -908,10 +908,10 @@ function WorkspaceHubContent() {
 
                 <div className="pt-6 border-t border-slate-100 mt-6 space-y-2">
                   <Link
-                    href="/marketplace"
+                    href={hasMarketplaceListings ? "/marketplace/dashboard" : "/marketplace/list-space"}
                     className="w-full py-3.5 px-4 rounded-2xl bg-slate-900 hover:bg-black text-white text-xs font-black uppercase tracking-wider transition shadow-sm hover:shadow flex items-center justify-center gap-2 group/btn text-center"
                   >
-                    <span>List Your Property (Free)</span>
+                    <span>{hasMarketplaceListings ? "Open Host Dashboard" : "List Your Property (Free)"}</span>
                     <ArrowRight size={14} className="group-hover/btn:translate-x-1 transition-transform" />
                   </Link>
                   <span className="block text-center text-[10px] text-slate-600 font-semibold">

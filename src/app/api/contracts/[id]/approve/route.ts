@@ -84,13 +84,44 @@ export async function POST(
       );
     }
 
-    // 1. Maker cannot approve own submission (RR-CON-09)
+    // 1. Maker-Checker (RR-CON-09): enforce strict 4-eyes approval for multi-user teams
+    // or when maker_checker_enabled=true. Allow single-user solo owners to approve their own
+    // submission (with audit marker) so 1-person landlord accounts never deadlock.
     const makerCheck = validateMakerCannotApprove(existing.created_by, auth.userId);
+    let soloOwnerSelfApproved = false;
     if (!makerCheck.isValid) {
-      return NextResponse.json(
-        { error: "Approval failed", details: makerCheck.errors },
-        { status: 403 }
+      const { readOrgKv } = await import("@/lib/org-kv-store");
+      const { organizationMemberships, users } = await import("@/db/schema");
+      const orgSettings = await readOrgKv<{ financial_controls?: { maker_checker_enabled?: boolean } } | null>(
+        "org_settings",
+        existing.org_id,
+        null
       );
+      const makerCheckerRequired = orgSettings?.financial_controls?.maker_checker_enabled === true;
+      const isOwnerRole =
+        auth.isSuperAdmin || ["owner", "owner_principal", "org_admin", "super_admin"].includes(auth.role);
+      const otherMembers = await db
+        .select({ userId: organizationMemberships.userId, email: users.email })
+        .from(organizationMemberships)
+        .leftJoin(users, eq(organizationMemberships.userId, users.id))
+        .where(
+          and(
+            eq(organizationMemberships.organizationId, existing.org_id),
+            eq(organizationMemberships.status, "active")
+          )
+        );
+      const callerEmail = (auth.userEmail || "").toLowerCase().trim();
+      const distinctOtherApprovers = otherMembers.filter(
+        (m) => m.userId !== auth.userId && (!callerEmail || (m.email || "").toLowerCase().trim() !== callerEmail)
+      ).length;
+      if (!makerCheckerRequired && isOwnerRole && distinctOtherApprovers === 0) {
+        soloOwnerSelfApproved = true;
+      } else {
+        return NextResponse.json(
+          { error: "Approval failed", details: makerCheck.errors },
+          { status: 403 }
+        );
+      }
     }
 
     // 2. Determine target status based on dates
@@ -192,7 +223,7 @@ export async function POST(
         db.insert(auditLogs).values({
           traceId: `APPR-${id.slice(0, 8)}-${Date.now()}`,
           module: "Rent Roll Contracts",
-          action: `Contract ${existing.contract_code || id} approved by User ${auth.userId} (Role: ${auth.role}). Target status: ${targetStatus}. Comment: ${comment}`,
+          action: `Contract ${existing.contract_code || id} approved by User ${auth.userId} (Role: ${auth.role}${soloOwnerSelfApproved ? ", soloOwnerSelfApproved: true" : ""}). Target status: ${targetStatus}. Comment: ${comment}`,
           ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
           severity: "info",
         }),
@@ -208,6 +239,7 @@ export async function POST(
             approval_status: "approved",
             contract_status: targetStatus,
             comment,
+            soloOwnerSelfApproved,
             source: "Approvals Inbox",
           },
         }),

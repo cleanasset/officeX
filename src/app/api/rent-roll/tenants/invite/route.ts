@@ -23,7 +23,16 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
+    const ALLOWED_INVITE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_INVITE_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

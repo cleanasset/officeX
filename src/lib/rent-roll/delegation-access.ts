@@ -441,14 +441,42 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
         })
         .from(organizationMemberships)
         .innerJoin(users, eq(organizationMemberships.userId, users.id))
-        .where(eq(users.email, cleanEmail));
+        .where(
+          and(
+            eq(users.email, cleanEmail),
+            eq(organizationMemberships.status, "active")
+          )
+        );
+
+      const WHOLE_ORG_MEMBER_ROLES = new Set([
+        "owner",
+        "org_admin",
+        "owner_principal",
+        "client_principal",
+        "asset_manager",
+        "finance_manager",
+        "finance",
+      ]);
+      const RESTRICTED_RIGHTS_CONFIG: DelegationRightsConfig = {
+        ...DEFAULT_DELEGATION_RIGHTS,
+        leaseIssuance: "requires_approval",
+        monthlyInvoicing: "draft_only",
+        concessionLimit: 0,
+        depositRefunds: "requires_approval",
+        utilitySubmetering: "state_tariff_only",
+      };
 
       for (const mem of memberships) {
         let mMeta: any = {};
         if (mem.designation && mem.designation.startsWith("{")) {
           try { mMeta = JSON.parse(mem.designation); } catch {}
         }
+        const normMemRole = String(mem.role || "").toLowerCase().trim();
+        const isWholeOrgMember = WHOLE_ORG_MEMBER_ROLES.has(normMemRole);
         const propIds: string[] = Array.isArray(mMeta.assigned_property_ids) ? mMeta.assigned_property_ids : [];
+        if (propIds.length === 0 && !isWholeOrgMember) {
+          continue; // Fail closed: un-assigned restricted members do not get whole-org access
+        }
         const scopeProps = await db
           .select({
             id: property.id,
@@ -468,6 +496,7 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
               propIds.length > 0 ? inArray(property.id, propIds) : sql`1=1`
             )
           );
+        const memberRights = isWholeOrgMember ? DEFAULT_DELEGATION_RIGHTS : RESTRICTED_RIGHTS_CONFIG;
         for (const p of scopeProps) {
           if (delegatedProperties.some((d) => d.propertyId === p.id)) continue;
           delegatedProperties.push({
@@ -490,7 +519,7 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
             spvName: null,
             settlementType: "direct_to_owner",
             feeRatePct: null,
-            rightsConfig: DEFAULT_DELEGATION_RIGHTS,
+            rightsConfig: memberRights,
           });
         }
       }
@@ -517,18 +546,28 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
 
     const hasTenantList = del.managedTenantNames.length > 0;
     const hasFloorList = del.managedFloors.length > 0;
-    if (!hasTenantList && !hasFloorList) return true;
+    if (!hasTenantList && !hasFloorList) return false;
 
     const occLower = (opts.occupantName || "").trim().toLowerCase();
-    const flLower = `${opts.floorName || ""} ${opts.spaceName || ""}`.trim().toLowerCase();
+    const floorToken = (opts.floorName || "").trim().toLowerCase();
+    const spaceToken = (opts.spaceName || "").trim().toLowerCase();
     const matchesTenant =
       hasTenantList &&
       Boolean(occLower) &&
-      del.managedTenantNames.some((t) => occLower.includes(t) || t.includes(occLower));
+      del.managedTenantNames.some((t) => {
+        const cleanT = t.trim().toLowerCase();
+        return Boolean(cleanT) && occLower === cleanT;
+      });
     const matchesFloor =
       hasFloorList &&
-      Boolean(flLower) &&
-      del.managedFloors.some((f) => flLower.includes(f));
+      (Boolean(floorToken) || Boolean(spaceToken)) &&
+      del.managedFloors.some((f) => {
+        const cleanF = f.trim().toLowerCase();
+        if (!cleanF) return false;
+        const esc = cleanF.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, "i");
+        return floorToken === cleanF || spaceToken === cleanF || re.test(floorToken) || re.test(spaceToken);
+      });
 
     return matchesTenant || matchesFloor;
   };

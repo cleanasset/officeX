@@ -1,246 +1,370 @@
 "use client";
-import React, { useState } from "react";
-import { CheckCircle, ExternalLink, FileText, X, Download, ShieldCheck } from "lucide-react";
+import React, { useState, useEffect } from "react";
+import { CheckCircle, XCircle, ShieldCheck, Building2, Users, Wrench, Loader2 } from "lucide-react";
 
-export default function VendorKYCDashboard() {
-  const [selectedVendor, setSelectedVendor] = useState("TechServe Solutions");
+type KycTab = "vendors" | "brokers" | "listings" | "leads";
+
+export default function AdminUnifiedKYCDashboard() {
+  const [tab, setTab] = useState<KycTab>("listings");
+  const [vendors, setVendors] = useState<any[]>([]);
+  const [brokers, setBrokers] = useState<any[]>([]);
+  const [listings, setListings] = useState<any[]>([]);
+  const [enquiries, setEnquiries] = useState<any[]>([]);
+  const [assigningId, setAssigningId] = useState<string | null>(null);
+  const [selectedItem, setSelectedItem] = useState<any | null>(null);
   const [notes, setNotes] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [actionLoading, setActionLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [previewDoc, setPreviewDoc] = useState<{ type: string; file: string; size: string } | null>(null);
 
-  const [vendors, setVendors] = useState([
-    { name: "TechServe Solutions", submitted: "22-Aug", category: "Facility Management", status: "Pending", gstin: "27AABCS1420M1Z3", pan: "AABCS1420M", rating: "4.8/5" },
-    { name: "CleanPro Services", submitted: "21-Aug", category: "Housekeeping", status: "Pending", gstin: "24AAACZ1120K1Z9", pan: "AAACZ1120K", rating: "4.6/5" },
-    { name: "SafeSecure Systems", submitted: "20-Aug", category: "Security", status: "Pending", gstin: "27BBBPS9021M2Z1", pan: "BBBPS9021M", rating: "4.9/5" },
-    { name: "GreenScape Ltd", submitted: "19-Aug", category: "Landscaping", status: "Approved", gstin: "27CCCPL3310N1Z4", pan: "CCCPL3310N", rating: "4.7/5" },
-    { name: "PowerLink Electrics", submitted: "18-Aug", category: "Electrical", status: "Approved", gstin: "24DDDPK8890P1Z6", pan: "DDDPK8890P", rating: "4.5/5" }
-  ]);
-
-  const documents = [
-    { type: "Trade License", status: "Valid", approved: true, file: "Municipal_Trade_License_2026.pdf", size: "1.4 MB" },
-    { type: "Labor License", status: "Valid", approved: true, file: "Contract_Labor_Regulation_Certificate.pdf", size: "2.1 MB" },
-    { type: "Insurance Certificate", status: "Valid", approved: true, file: "Workmen_Compensation_Policy_2026.pdf", size: "890 KB" }
-  ];
-
-  const currentVendor = vendors.find(v => v.name === selectedVendor) || vendors[0];
-
-  const handleApprove = () => {
-    setVendors(prev => prev.map(v => v.name === selectedVendor ? { ...v, status: "Approved" } : v));
-    setToast(`Successfully approved ${selectedVendor}! Live vendor badge granted.`);
+  const showToast = (msg: string) => {
+    setToast(msg);
     setTimeout(() => setToast(null), 3500);
   };
 
-  const handleReject = () => {
-    setVendors(prev => prev.map(v => v.name === selectedVendor ? { ...v, status: "Rejected" } : v));
-    setToast(`Application for ${selectedVendor} marked as Rejected.`);
-    setTimeout(() => setToast(null), 3500);
-  };
+  async function loadAllKyc() {
+    setLoading(true);
+    try {
+      const [vRes, bRes, lRes, eRes] = await Promise.all([
+        fetch("/api/admin/marketplace?view=vendors"),
+        fetch("/api/admin/marketplace?view=brokers"),
+        fetch("/api/admin/marketplace?view=approvals"),
+        fetch("/api/admin/marketplace?view=enquiries&limit=100"),
+      ]);
+      const [vData, bData, lData, eData] = await Promise.all([
+        vRes.ok ? vRes.json() : { vendors: [] },
+        bRes.ok ? bRes.json() : { brokers: [] },
+        lRes.ok ? lRes.json() : { approvals: [] },
+        eRes.ok ? eRes.json() : { enquiries: [] },
+      ]);
+      const vList = Array.isArray(vData.vendors) ? vData.vendors : [];
+      const bList = Array.isArray(bData.brokers) ? bData.brokers : [];
+      const lList = Array.isArray(lData.approvals) ? lData.approvals : [];
+      const eList = Array.isArray(eData.enquiries) ? eData.enquiries : [];
+      setVendors(vList);
+      setBrokers(bList);
+      setListings(lList);
+      setEnquiries(eList);
+
+      if (tab === "vendors") setSelectedItem(vList[0] || null);
+      else if (tab === "brokers") setSelectedItem(bList[0] || null);
+      else if (tab === "listings") setSelectedItem(lList[0] || null);
+    } catch {
+      showToast("Failed to load KYC queues.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadAllKyc();
+  }, []);
+
+  const approvedBrokers = brokers.filter((b) => b.kycStatus === "approved");
+
+  async function handleAssignLead(enquiryId: string, brokerEmail: string) {
+    setAssigningId(enquiryId);
+    try {
+      const res = await fetch("/api/admin/marketplace", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ view: "assign_lead", id: enquiryId, enquiryId, brokerEmail }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast(brokerEmail ? `Lead assigned to ${brokerEmail}.` : "Lead unassigned (Direct Owner · 0% Brokerage).");
+        await loadAllKyc();
+      } else {
+        showToast(data.error || "Lead assignment failed.");
+      }
+    } finally {
+      setAssigningId(null);
+    }
+  }
+
+  const currentList = tab === "vendors" ? vendors : tab === "brokers" ? brokers : listings;
+
+  async function handleModeration(action: "approve" | "reject" | "revert") {
+    if (!selectedItem?.id) return;
+    setActionLoading(true);
+    try {
+      const view =
+        tab === "vendors"
+          ? "vendor_kyc"
+          : tab === "brokers"
+          ? "broker_kyc"
+          : "moderation";
+
+      const res = await fetch("/api/admin/marketplace", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          view,
+          id: selectedItem.id,
+          action: action === "reject" && view === "moderation" ? "revert" : action,
+          adminNotes: notes.trim() || undefined,
+          adminRemarks: notes.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast(`KYC ${action.toUpperCase()} completed and saved to PostgreSQL.`);
+        setNotes("");
+        await loadAllKyc();
+      } else {
+        showToast(data.error || "Action failed.");
+      }
+    } catch {
+      showToast("Network error performing KYC action.");
+    } finally {
+      setActionLoading(false);
+    }
+  }
 
   return (
-    <div className="flex gap-0 font-sans h-[calc(100vh-120px)] relative">
+    <div className="flex flex-col gap-5 font-sans max-w-7xl mx-auto pb-10">
       {toast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-gray-900 text-white text-xs font-bold px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2 border border-gray-700 animate-in slide-in-from-bottom duration-200">
+        <div className="fixed bottom-6 right-6 z-50 bg-gray-900 text-white text-xs font-bold px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2">
           <CheckCircle size={16} className="text-emerald-400" />
           <span>{toast}</span>
         </div>
       )}
 
-      {/* Vendor List */}
-      <div className="w-[360px] border-r border-gray-200 p-6 overflow-y-auto bg-slate-50/50 shrink-0">
-        <div className="flex items-center justify-between mb-5">
-          <h2 className="text-xs font-bold text-gray-400 uppercase tracking-wider">KYC Verification</h2>
-          <span className="px-2 py-0.5 rounded-full bg-teal-50 text-[10px] font-bold text-teal-800 border border-teal-200">
-            {vendors.filter(v => v.status === "Pending").length} Pending
-          </span>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl md:text-2xl font-black text-gray-900">Unified KYC &amp; Marketplace Moderation</h1>
+          <p className="text-xs text-gray-500 mt-0.5">Verify FM Vendors, RERA Brokers, and Commercial Space Host Listings.</p>
         </div>
-        <div className="space-y-3">
-          {vendors.map((v) => (
-            <div
-              key={v.name}
-              onClick={() => setSelectedVendor(v.name)}
-              className={`p-4 rounded-xl border cursor-pointer transition-all ${
-                selectedVendor === v.name
-                  ? "border-[#0F8B7D] border-l-4 bg-white shadow-2xs"
-                  : "border-gray-200 bg-white hover:border-gray-300"
-              }`}
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-bold text-gray-900">{v.name}</span>
-                <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
-                  v.status === "Approved" ? "bg-emerald-100 text-emerald-800" :
-                  v.status === "Rejected" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
-                }`}>
-                  {v.status}
-                </span>
-              </div>
-              <p className="text-[10px] text-gray-500">📅 Submitted: {v.submitted}</p>
-              <p className="text-[10px] text-gray-500">🏢 Category: {v.category}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Detail Panel */}
-      <div className="flex-1 p-6 sm:p-8 overflow-y-auto bg-white">
-        <div className="flex items-center justify-between mb-6 pb-4 border-b border-gray-100">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h2 className="text-xl font-black text-gray-900">{currentVendor.name}</h2>
-              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                currentVendor.status === "Approved" ? "bg-emerald-100 text-emerald-800" :
-                currentVendor.status === "Rejected" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
-              }`}>
-                {currentVendor.status}
-              </span>
-            </div>
-            <div className="flex items-center gap-3 mt-1.5">
-              <span className="px-2 py-0.5 rounded-md bg-gray-100 text-[10px] font-bold text-gray-600">{currentVendor.category}</span>
-              <span className="text-xs text-gray-500">⭐ Verified Rating: {currentVendor.rating}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Automated Verifications */}
-        <h3 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-3">1. Automated Database Verification</h3>
-        <div className="grid grid-cols-2 gap-3 mb-6">
-          <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4">
-            <p className="text-xs font-bold text-gray-900 mb-1">GSTIN: {currentVendor.gstin}</p>
-            <p className="text-xs text-emerald-700 flex items-center gap-1 font-semibold"><CheckCircle size={14} /> Checked (Active GSTN match)</p>
-          </div>
-          <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4">
-            <p className="text-xs font-bold text-gray-900 mb-1">PAN: {currentVendor.pan}</p>
-            <p className="text-xs text-emerald-700 flex items-center gap-1 font-semibold"><CheckCircle size={14} /> Checked (Corporate Income Tax match)</p>
-          </div>
-        </div>
-
-        {/* Document Checklist */}
-        <h3 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-3">2. Compliance Document Checklist</h3>
-        <div className="bg-white rounded-xl border border-gray-200 mb-6 overflow-hidden">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-gray-200 bg-gray-50/70 text-[10px] font-bold text-gray-400 uppercase tracking-wider">
-                <th className="py-3 px-4">Document Type</th>
-                <th className="py-3 px-4">File Name</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4">Action</th>
-                <th className="py-3 px-4 text-right">Verification</th>
-              </tr>
-            </thead>
-            <tbody>
-              {documents.map((d) => (
-                <tr key={d.type} className="border-b border-gray-100 text-xs hover:bg-slate-50/60 transition-colors">
-                  <td className="py-3.5 px-4 font-semibold text-gray-900">{d.type}</td>
-                  <td className="py-3.5 px-4 text-gray-500 font-mono text-[11px]">{d.file}</td>
-                  <td className="py-3.5 px-4 font-bold text-emerald-600">{d.status}</td>
-                  <td className="py-3.5 px-4">
-                    <button
-                      onClick={() => setPreviewDoc({ type: d.type, file: d.file, size: d.size })}
-                      className="text-[#0F8B7D] hover:underline text-xs flex items-center gap-1 cursor-pointer font-bold"
-                    >
-                      <FileText size={13} /> View PDF
-                    </button>
-                  </td>
-                  <td className="py-3.5 px-4 text-right">
-                    <div className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center ml-auto">
-                      <CheckCircle size={12} />
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Verification Notes */}
-        <h3 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">3. SuperAdmin Audit Notes</h3>
-        <textarea
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="Add internal notes regarding this vendor verification or bank penny drop remarks..."
-          className="w-full px-4 py-3 rounded-xl border border-gray-200 text-xs resize-none h-20 mb-6 focus:outline-none focus:border-[#0F8B7D]"
-        />
-
-        {/* Actions */}
-        <div className="flex gap-3 justify-end pt-4 border-t border-gray-100">
-          <button
-            onClick={() => {
-              setToast("Requested clarification notice dispatched to vendor.");
-              setTimeout(() => setToast(null), 3000);
-            }}
-            className="px-5 py-2.5 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
-          >
-            Request Clarification
-          </button>
-          <button
-            onClick={handleReject}
-            className="px-5 py-2.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold cursor-pointer"
-          >
-            Reject Application
-          </button>
-          <button
-            onClick={handleApprove}
-            className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shadow-xs flex items-center gap-1.5"
-          >
-            <CheckCircle size={14} /> Approve Vendor Profile
-          </button>
-        </div>
-      </div>
-
-      {/* Document Preview Modal */}
-      {previewDoc && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-gray-200 shadow-2xl max-w-lg w-full p-6 sm:p-7 space-y-4 animate-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <div>
-                <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded border border-teal-200 uppercase">
-                  {previewDoc.type}
-                </span>
-                <h3 className="text-base font-black text-gray-900 mt-1">{previewDoc.file}</h3>
-              </div>
-              <button onClick={() => setPreviewDoc(null)} className="text-gray-400 hover:text-gray-600 p-1">
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-2 font-mono">
-              <div className="flex justify-between">
-                <span className="text-slate-500">File Size</span>
-                <strong className="text-slate-900">{previewDoc.size}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Issuing Authority</span>
-                <span className="text-slate-800">Govt. of Maharashtra / Municipal Corp</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Verification Hash</span>
-                <span className="text-teal-700">SHA-256 Verified ✓</span>
-              </div>
-            </div>
-
-            <div className="border border-gray-200 rounded-2xl p-6 bg-gray-50/50 text-center space-y-2">
-              <FileText size={36} className="mx-auto text-[#0F8B7D]" />
-              <p className="text-xs font-bold text-gray-800">Specimen Document Preview</p>
-              <p className="text-[10px] text-gray-400">Digitally notarized statutory compliance certificate</p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+        <div className="flex gap-2 text-xs font-bold">
+          {[
+            { id: "listings" as KycTab, label: `P1 · Pending Spaces (${listings.length})`, icon: Building2 },
+            { id: "brokers" as KycTab, label: `P1 · Brokers RERA (${brokers.length})`, icon: Users },
+            { id: "leads" as KycTab, label: `P1 · Assign Leads (${enquiries.length})`, icon: Users },
+            { id: "vendors" as KycTab, label: `P2 · FM Vendors (${vendors.length})`, icon: Wrench },
+          ].map((t) => {
+            const Icon = t.icon;
+            return (
               <button
-                onClick={() => setPreviewDoc(null)}
-                className="px-4 py-2 text-xs font-bold text-gray-600 hover:bg-gray-100 rounded-xl"
-              >
-                Close
-              </button>
-              <button
+                key={t.id}
                 onClick={() => {
-                  setToast(`Downloading ${previewDoc.file}...`);
-                  setTimeout(() => setToast(null), 2500);
-                  setPreviewDoc(null);
+                  setTab(t.id);
+                  const next = t.id === "vendors" ? vendors[0] : t.id === "brokers" ? brokers[0] : listings[0];
+                  setSelectedItem(next || null);
                 }}
-                className="px-5 py-2 bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs"
+                className={`px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer ${
+                  tab === t.id ? "bg-[#0F8B7D] text-white" : "bg-white border border-gray-200 text-gray-700"
+                }`}
               >
-                <Download size={13} /> Download File
+                <Icon size={13} /> {t.label}
               </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="py-16 flex items-center justify-center gap-2 text-xs text-gray-500">
+          <Loader2 size={18} className="animate-spin text-[#0F8B7D]" /> Loading live KYC applications...
+        </div>
+      ) : tab === "leads" ? (
+        <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-2xs text-xs">
+          <div className="p-4 border-b border-gray-100 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-black text-gray-900">Pillar 1 · Office Marketplace Lead Assignment</h2>
+              <p className="text-[11px] text-gray-500">Assign direct enquiries to an approved RERA Broker, or leave as Direct Owner (0% Brokerage).</p>
             </div>
+            <span className="text-[11px] font-bold text-[#0F8B7D]">{approvedBrokers.length} Approved Brokers</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left">
+              <thead className="bg-slate-50 text-[10px] uppercase font-bold text-gray-400 border-b border-gray-200">
+                <tr>
+                  <th className="p-3.5 pl-5">Client / Seeker</th>
+                  <th className="p-3.5">Property</th>
+                  <th className="p-3.5">City</th>
+                  <th className="p-3.5">Status</th>
+                  <th className="p-3.5 pr-5">Assigned Handler</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {enquiries.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="p-10 text-center text-gray-400">No Property Marketplace enquiries yet.</td>
+                  </tr>
+                ) : enquiries.map((eqRow) => (
+                  <tr key={eqRow.id}>
+                    <td className="p-3.5 pl-5">
+                      <p className="font-bold text-gray-900">{eqRow.companyName || eqRow.seekerName}</p>
+                      <p className="text-[11px] text-gray-500">{eqRow.seekerEmail} · {eqRow.seekerPhone}</p>
+                    </td>
+                    <td className="p-3.5 font-semibold text-gray-800">{eqRow.listingName || "Marketplace Space"}</td>
+                    <td className="p-3.5 text-gray-600">{eqRow.city || "—"}</td>
+                    <td className="p-3.5 uppercase font-bold text-[10px] text-[#0F8B7D]">{eqRow.status}</td>
+                    <td className="p-3.5 pr-5">
+                      <select
+                        value={eqRow.brokerEmail || ""}
+                        disabled={assigningId === eqRow.id}
+                        onChange={(e) => handleAssignLead(eqRow.id, e.target.value)}
+                        className="px-3 py-1.5 rounded-lg border border-gray-200 bg-slate-50 font-semibold text-xs"
+                      >
+                        <option value="">Direct Owner (0% Brokerage)</option>
+                        {approvedBrokers.map((b) => (
+                          <option key={b.id} value={b.email}>
+                            {b.companyName || b.contactPerson} ({b.email})
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-6">
+          <div className="bg-white rounded-2xl border border-gray-200 p-4 space-y-2.5 max-h-[600px] overflow-y-auto">
+            {currentList.length === 0 ? (
+              <p className="py-10 text-center text-xs text-gray-400">No applications in this queue.</p>
+            ) : (
+              currentList.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => setSelectedItem(item)}
+                  className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer ${
+                    selectedItem?.id === item.id
+                      ? "border-[#0F8B7D] bg-teal-50/40"
+                      : "border-gray-200 hover:bg-gray-50"
+                  }`}
+                >
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-bold text-gray-900 truncate">{item.companyName || item.title}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">
+                      {item.kycStatus || item.status}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-1 truncate">
+                    {item.email || item.requesterName || item.details}
+                  </p>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-gray-200 p-6 space-y-5">
+            {!selectedItem ? (
+              <div className="py-16 text-center text-xs text-gray-400">Select an application from the left queue to inspect credentials.</div>
+            ) : (
+              <>
+                <div className="flex items-start justify-between border-b border-gray-100 pb-4">
+                  <div>
+                    <h2 className="text-lg font-black text-gray-900">{selectedItem.companyName || selectedItem.title}</h2>
+                    <p className="text-xs text-gray-500 mt-0.5">
+                      {selectedItem.contactPerson || selectedItem.requesterName || "Applicant"} · {selectedItem.email || selectedItem.details || ""}
+                    </p>
+                  </div>
+                  <span className="px-3 py-1 rounded-full text-xs font-bold uppercase bg-teal-50 text-[#0F8B7D] border border-teal-200">
+                    {selectedItem.kycStatus || selectedItem.status}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs bg-slate-50 rounded-2xl p-4 border border-slate-200">
+                  {selectedItem.gstin !== undefined && (
+                    <div>
+                      <span className="text-[10px] font-bold text-gray-400 uppercase block">GSTIN</span>
+                      <span className="font-mono font-bold text-gray-900">{selectedItem.gstin || "—"}</span>
+                    </div>
+                  )}
+                  {selectedItem.pan !== undefined && (
+                    <div>
+                      <span className="text-[10px] font-bold text-gray-400 uppercase block">PAN</span>
+                      <span className="font-mono font-bold text-gray-900">{selectedItem.pan || "—"}</span>
+                    </div>
+                  )}
+                  {selectedItem.reraRegistrationNo !== undefined && (
+                    <div>
+                      <span className="text-[10px] font-bold text-gray-400 uppercase block">RERA NO</span>
+                      <span className="font-mono font-bold text-gray-900">{selectedItem.reraRegistrationNo || "Exempt"}</span>
+                    </div>
+                  )}
+                  {selectedItem.bankAccountLast4 !== undefined && (
+                    <div>
+                      <span className="text-[10px] font-bold text-gray-400 uppercase block">BANK / IFSC</span>
+                      <span className="font-mono font-bold text-gray-900">
+                        {selectedItem.bankAccountLast4 ? `*${selectedItem.bankAccountLast4} · ${selectedItem.bankIfsc || ""}` : "—"}
+                      </span>
+                    </div>
+                  )}
+                  {Array.isArray(selectedItem.categories) && (
+                    <div>
+                      <span className="text-[10px] font-bold text-gray-400 uppercase block">TRADES</span>
+                      <span className="font-semibold text-gray-800">{selectedItem.categories.join(", ")}</span>
+                    </div>
+                  )}
+                  {Array.isArray(selectedItem.operatingCities) && (
+                    <div>
+                      <span className="text-[10px] font-bold text-gray-400 uppercase block">CITIES</span>
+                      <span className="font-semibold text-gray-800">{selectedItem.operatingCities.join(", ")}</span>
+                    </div>
+                  )}
+                  {tab === "listings" && (
+                    <div className="col-span-2 sm:col-span-3 pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-bold text-gray-400 uppercase block">
+                          HOST ROLE · OWNERSHIP / SUB-LEASE NOC PROOF
+                        </span>
+                        <span className="font-semibold text-gray-800">
+                          {selectedItem.requesterRole || "Space Host"}
+                          {selectedItem.ownerEmail ? ` · ${selectedItem.ownerEmail}` : ""}
+                        </span>
+                      </div>
+                      {selectedItem.complianceDocs?.ownershipDoc?.dataUrl ? (
+                        <a
+                          href={selectedItem.complianceDocs.ownershipDoc.dataUrl}
+                          download={selectedItem.complianceDocs.ownershipDoc.fileName || "ownership-proof"}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[11px] hover:bg-emerald-100"
+                        >
+                          ✓ Download Proof: {selectedItem.complianceDocs.ownershipDoc.fileName}
+                        </a>
+                      ) : (
+                        <span className="px-3 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
+                          ⚠ No Proof Document Attached
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1.5">ADMIN REVIEWER NOTES / REJECTION REASON</label>
+                  <textarea
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Enter verification audit notes or requested corrections..."
+                    className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-xs h-20 resize-none"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3">
+                  <button
+                    disabled={actionLoading}
+                    onClick={() => handleModeration("reject")}
+                    className="px-5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <XCircle size={14} /> {tab === "listings" ? "Revert for Changes" : "Reject KYC"}
+                  </button>
+                  <button
+                    disabled={actionLoading}
+                    onClick={() => handleModeration("approve")}
+                    className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-md flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ShieldCheck size={14} /> {actionLoading ? "Saving..." : "Approve & Activate"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

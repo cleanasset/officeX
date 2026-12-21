@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 
 export const revalidate = 0;
 
@@ -91,11 +92,15 @@ export async function GET(req: Request) {
       warning_on_unallocated_payments_days: 7,
     };
 
+    const savedNumbering = auth.orgId
+      ? await readOrgKv<{ sequences?: any[]; controls?: Record<string, any> } | null>("org_numbering", auth.orgId, null)
+      : null;
+
     return NextResponse.json({
       success: true,
       data: {
-        sequences: numberingSeries,
-        controls: financialControls,
+        sequences: Array.isArray(savedNumbering?.sequences) && savedNumbering.sequences.length > 0 ? savedNumbering.sequences : numberingSeries,
+        controls: savedNumbering?.controls ? { ...financialControls, ...savedNumbering.controls } : financialControls,
       },
     });
   } catch (err: any) {
@@ -112,13 +117,24 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && !["owner", "org_admin", "admin", "client_admin", "finance"].includes(auth.role)) {
+    if (
+      !auth.isSuperAdmin &&
+      !["owner", "org_admin", "owner_principal", "client_principal", "finance_manager", "finance_controller", "finance"].includes(auth.role)
+    ) {
       return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can update numbering settings" }, { status: 403 });
     }
+    if (!auth.orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
     const body = await req.json();
+    await writeOrgKv("org_numbering", auth.orgId, {
+      sequences: Array.isArray(body?.sequences) ? body.sequences : undefined,
+      controls: body?.controls && typeof body.controls === "object" ? body.controls : undefined,
+      updatedAt: new Date().toISOString(),
+    });
     return NextResponse.json({
       success: true,
-      message: "Numbering sequences and financial control lock dates updated.",
+      message: "Numbering sequences and financial control lock dates saved.",
       data: body,
     });
   } catch (err: any) {

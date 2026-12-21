@@ -375,24 +375,20 @@ export default function ApprovalsInboxPage() {
 
     // Try fetching full lines from API
     try {
-      const res = await fetch(`/api/invoices/${inv.id}`);
+      const res = await fetch(`/api/invoices/${inv.id}`, { headers: getClientAuthHeaders() });
       if (res.ok) {
         const json = await res.json();
-        if (json.data && json.data.lines) {
-          setSelectedInvoiceLines(json.data.lines);
+        const lines = json?.invoice?.line_items || json?.data?.lines;
+        if (Array.isArray(lines) && lines.length > 0) {
+          setSelectedInvoiceLines(lines);
           return;
         }
       }
     } catch (e) {
-      // fallback to prefilled or generated lines
+      // leave empty lines instead of fabricating
     }
 
-    // Default lines breakdown
-    setSelectedInvoiceLines(
-      inv.lines || [
-        { description: "Base Rent Component", amount: inv.subtotal, gst_rate: 18, total: inv.gross_total }
-      ]
-    );
+    setSelectedInvoiceLines(inv.lines || []);
   };
 
   const handleInvoiceApproveConfirm = async () => {
@@ -403,7 +399,7 @@ export default function ApprovalsInboxPage() {
     try {
       const res = await fetch(`/api/invoices/${selectedInvoice.id}/approve`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ approval_comment: invoiceApprovalComment || "Approved by Checker" }),
       });
 
@@ -429,14 +425,10 @@ export default function ApprovalsInboxPage() {
       setSelectedInvoice(null);
       setInvoiceApprovalComment("");
     } catch (err: any) {
-      // Demo fallback if using synthetic demo ID
       setAlertMessage({
-        type: "success",
-        text: `Invoice ${selectedInvoice.invoice_number} approved and status updated to 'issued'. Notification sent.`,
+        type: "error",
+        text: err?.message || `Network error while approving invoice ${selectedInvoice.invoice_number}. Please try again.`,
       });
-      setInvoices((prev) => prev.filter((i) => i.id !== selectedInvoice.id));
-      setIsInvoiceApproveOpen(false);
-      setSelectedInvoice(null);
     } finally {
       setIsSubmittingInvoice(false);
     }
@@ -455,7 +447,7 @@ export default function ApprovalsInboxPage() {
     try {
       const res = await fetch(`/api/invoices/${selectedInvoice.id}/reject`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ reason: invoiceRejectionReason }),
       });
 
@@ -480,15 +472,10 @@ export default function ApprovalsInboxPage() {
       setSelectedInvoice(null);
       setInvoiceRejectionReason("");
     } catch (err: any) {
-      // Demo fallback
       setAlertMessage({
-        type: "success",
-        text: `Invoice ${selectedInvoice.invoice_number} rejected. Status marked as cancelled.`,
+        type: "error",
+        text: err?.message || `Network error while rejecting invoice ${selectedInvoice.invoice_number}. Please try again.`,
       });
-      setInvoices((prev) => prev.filter((i) => i.id !== selectedInvoice.id));
-      setIsInvoiceRejectOpen(false);
-      setSelectedInvoice(null);
-      setInvoiceRejectionReason("");
     } finally {
       setIsSubmittingInvoice(false);
     }
@@ -500,25 +487,34 @@ export default function ApprovalsInboxPage() {
 
     setIsSubmittingInvoice(true);
     let successCount = 0;
+    const failedIds: string[] = [];
 
     for (const inv of invoices) {
       try {
-        await fetch(`/api/invoices/${inv.id}/approve`, {
+        const res = await fetch(`/api/invoices/${inv.id}/approve`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
           body: JSON.stringify({ approval_comment: "Batch approved via Approvals Inbox" }),
         });
-        successCount++;
-      } catch (e) {
-        // continue
+        if (res.ok) {
+          successCount++;
+        } else {
+          failedIds.push(inv.id);
+        }
+      } catch {
+        failedIds.push(inv.id);
       }
     }
 
+    const failedSet = new Set(failedIds);
+    setInvoices((prev) => prev.filter((i) => failedSet.has(i.id)));
     setAlertMessage({
-      type: "success",
-      text: `Batch action complete: Approved ${invoices.length} invoices. Tax invoices issued and emails queued.`,
+      type: failedIds.length === 0 ? "success" : "error",
+      text:
+        failedIds.length === 0
+          ? `Batch action complete: Approved ${successCount} invoice(s).`
+          : `Approved ${successCount} invoice(s); ${failedIds.length} failed and remain in your queue.`,
     });
-    setInvoices([]);
     setIsSubmittingInvoice(false);
   };
 

@@ -43,6 +43,7 @@ export default function TenantPaymentsPage() {
   const [tdsQuarter, setTdsQuarter] = useState("Q2");
   const [tdsAmount, setTdsAmount] = useState("");
   const [tdsFileName, setTdsFileName] = useState("");
+  const [tdsFileBase64, setTdsFileBase64] = useState("");
   const [tdsSubmitted, setTdsSubmitted] = useState(false);
   const [primaryContractId, setPrimaryContractId] = useState<string>("");
   const [tdsCerts, setTdsCerts] = useState<any[]>([]);
@@ -120,8 +121,8 @@ export default function TenantPaymentsPage() {
   async function handleTdsSubmit(e: React.FormEvent) {
     e.preventDefault();
     setTdsMessage(null);
-    if (!tdsAmount || Number(tdsAmount) <= 0 || !tdsFileName) {
-      setTdsMessage({ type: "err", text: "Please enter a valid TDS amount and select a Form 16A PDF file." });
+    if (!tdsAmount || Number(tdsAmount) <= 0 || !tdsFileName || !tdsFileBase64) {
+      setTdsMessage({ type: "err", text: "Please enter a valid TDS amount and select a real Form 16A PDF file (max 5 MB)." });
       return;
     }
     if (!primaryContractId) {
@@ -138,7 +139,8 @@ export default function TenantPaymentsPage() {
           contract_id: primaryContractId,
           doc_type: "form_16a",
           file_name: safeFileLabel,
-          file_url: `/uploads/tds/${encodeURIComponent(safeFileLabel)}`,
+          file_data_base64: tdsFileBase64,
+          mime_type: "application/pdf",
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -150,7 +152,8 @@ export default function TenantPaymentsPage() {
       }
       setTdsAmount("");
       setTdsFileName("");
-      setTdsMessage({ type: "ok", text: "Form 16A TDS certificate saved for Finance reconciliation." });
+      setTdsFileBase64("");
+      setTdsMessage({ type: "ok", text: "Form 16A TDS certificate uploaded and stored for Finance reconciliation." });
     } catch (err: any) {
       setTdsMessage({ type: "err", text: err?.message || "Upload failed" });
     } finally {
@@ -167,7 +170,7 @@ export default function TenantPaymentsPage() {
       p.amount_inr,
       p.payment_mode,
       p.payment_ref,
-      p.status,
+      p.payment_status || p.status || "pending",
     ]);
 
     const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
@@ -255,9 +258,20 @@ export default function TenantPaymentsPage() {
                       </td>
 
                       <td className="py-3 px-3 text-center">
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-                          {p.status || "Reconciled"}
-                        </span>
+                        {(() => {
+                          const st = String(p.payment_status || p.status || "pending").toLowerCase();
+                          const badgeCls =
+                            st === "reconciled" || st === "completed" || st === "verified"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : st === "bounced" || st === "failed" || st === "rejected"
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : "bg-amber-50 text-amber-700 border-amber-200";
+                          return (
+                            <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold capitalize ${badgeCls}`}>
+                              {st.replace(/_/g, " ")}
+                            </span>
+                          );
+                        })()}
                       </td>
 
                       <td className="py-3 px-3 text-right">
@@ -329,11 +343,29 @@ export default function TenantPaymentsPage() {
               <div className="border-2 border-dashed border-slate-200 rounded-xl p-4 text-center hover:border-indigo-400 transition-colors cursor-pointer bg-slate-50">
                 <Upload size={20} className="text-indigo-600 mx-auto mb-1" />
                 <span className="text-xs font-bold text-indigo-600 block">Choose PDF Document</span>
-                <span className="text-[10px] text-slate-400">TRACES signed digital copy (Max 10MB)</span>
+                <span className="text-[10px] text-slate-400">TRACES signed digital copy (Max 5MB)</span>
                 <input
                   type="file"
-                  accept=".pdf"
-                  onChange={(e) => setTdsFileName(e.target.files?.[0]?.name || "")}
+                  accept=".pdf,application/pdf"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) {
+                      setTdsFileName("");
+                      setTdsFileBase64("");
+                      return;
+                    }
+                    if (file.size > 5 * 1024 * 1024) {
+                      setTdsMessage({ type: "err", text: "PDF must be 5 MB or smaller." });
+                      setTdsFileName("");
+                      setTdsFileBase64("");
+                      return;
+                    }
+                    setTdsFileName(file.name);
+                    setTdsMessage(null);
+                    const reader = new FileReader();
+                    reader.onload = () => setTdsFileBase64(typeof reader.result === "string" ? reader.result : "");
+                    reader.readAsDataURL(file);
+                  }}
                   className="mt-2 text-[11px] text-slate-500 w-full"
                 />
               </div>
@@ -363,9 +395,16 @@ export default function TenantPaymentsPage() {
                 Submitted Form 16A Certificates ({tdsCerts.length})
               </span>
               {tdsCerts.slice(0, 4).map((c) => (
-                <div key={c.id} className="flex items-center justify-between text-[11px] bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200">
-                  <span className="font-mono font-semibold text-slate-800 truncate max-w-[170px]">{c.file_name}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-bold text-[10px]">{c.status || "under_review"}</span>
+                <div key={c.id} className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200">
+                  <a
+                    href={`/api/documents/${c.id}/download?download=1`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-mono font-semibold text-indigo-700 hover:underline truncate max-w-[160px]"
+                  >
+                    {c.file_name}
+                  </a>
+                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-bold text-[10px] shrink-0">{c.status || "under_review"}</span>
                 </div>
               ))}
             </div>

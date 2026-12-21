@@ -20,6 +20,42 @@ function escXml(val: unknown): string {
     .replace(/'/g, "&apos;");
 }
 
+function escCsvCell(val: unknown): string {
+  let s = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+const ALLOWED_TALLY_GET_ROLES = new Set([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "finance_manager",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "auditor",
+  "super_admin",
+]);
+
+const ALLOWED_TALLY_POST_ROLES = new Set([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "finance_manager",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "super_admin",
+]);
+
 function resolvePeriodYm(p: string): string | null {
   if (!p || p.toLowerCase() === "all") return null;
   if (/^\d{4}-\d{2}/.test(p.trim())) return p.trim().slice(0, 7);
@@ -43,7 +79,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
+    if (!auth.isSuperAdmin && !ALLOWED_TALLY_GET_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -282,7 +318,7 @@ export async function GET(req: Request) {
           : "Credit Note";
         return v.entries.map(
           (e: any) =>
-            `"${v.voucher_number}","${v.date}","${vType}","${v.party_ledger}","${v.narration}","${e.ledger}",${e.debit.toFixed(2)},${e.credit.toFixed(2)}`
+            `${escCsvCell(v.voucher_number)},${escCsvCell(v.date)},${escCsvCell(vType)},${escCsvCell(v.party_ledger)},${escCsvCell(v.narration)},${escCsvCell(e.ledger)},${e.debit.toFixed(2)},${e.credit.toFixed(2)}`
         );
       });
 
@@ -316,10 +352,15 @@ export async function POST(req: Request) {
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const body = await req.json();
+    const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && !ALLOWED_TALLY_POST_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to run Tally sync." }, { status: 403 });
+    }
+    const body = await req.json().catch(() => ({}));
     return NextResponse.json({
       success: true,
       message: "Tally Prime ERP journal sync triggered and completed.",
+      org_id: auth.orgId,
       data: body,
     });
   } catch (err: any) {

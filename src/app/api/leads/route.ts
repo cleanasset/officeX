@@ -6,6 +6,26 @@ import { NextResponse } from 'next/server';
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { validateCsrf } from "@/lib/csrf";
 import { getClientIp } from "@/lib/rate-limiter";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
+
+export async function GET(request: Request) {
+  try {
+    if (!isAuthenticated(request)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(request);
+    if (!auth.isSuperAdmin && !["owner", "org_admin", "owner_principal", "client_principal", "asset_manager", "property_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (!auth.orgId) {
+      return NextResponse.json({ success: true, leads: [] });
+    }
+    const leads = await readOrgKv<any[]>("crm_leads", auth.orgId, []);
+    return NextResponse.json({ success: true, leads: Array.isArray(leads) ? leads : [] });
+  } catch {
+    return NextResponse.json({ error: "Failed to fetch leads." }, { status: 500 });
+  }
+}
 
 export async function POST(request: Request) {
   try {
@@ -29,13 +49,36 @@ export async function POST(request: Request) {
       actorUuid = u?.id || null;
     }
 
-    // Insert audit log scoped to caller org
+    const cleanCompany = String(data.companyName).replace(/[\r\n|]+/g, " ").trim().slice(0, 120);
+    const cleanSqft = String(data.desiredSqft).replace(/[\r\n|]+/g, " ").trim().slice(0, 40);
+    const cleanBudget = String(data.budgetRange || "Flexible").replace(/[\r\n|]+/g, " ").trim().slice(0, 60);
+
+    // Persist lead requirement into org-scoped CRM KV store (not only auditLogs)
     const traceId = "TR-" + crypto.randomInt(100000, 999999);
+    const leadRecord = {
+      id: crypto.randomUUID(),
+      traceId,
+      orgId: auth.orgId,
+      companyName: cleanCompany,
+      desiredSqft: cleanSqft,
+      budgetRange: cleanBudget,
+      contactEmail: data.contactEmail ? String(data.contactEmail).replace(/[\r\n|]+/g, "").trim().slice(0, 120) : null,
+      contactPhone: data.contactPhone ? String(data.contactPhone).replace(/[\r\n|]+/g, "").trim().slice(0, 30) : null,
+      city: data.city ? String(data.city).replace(/[\r\n|]+/g, "").trim().slice(0, 80) : null,
+      createdAt: new Date().toISOString(),
+    };
+    if (auth.orgId) {
+      const existingLeads = await readOrgKv<any[]>("crm_leads", auth.orgId, []);
+      const nextLeads = [leadRecord, ...(Array.isArray(existingLeads) ? existingLeads : [])].slice(0, 500);
+      await writeOrgKv("crm_leads", auth.orgId, nextLeads);
+    }
+
+    // Insert audit log scoped to caller org
     await db.insert(auditLogs).values({
       actorId: actorUuid,
       traceId: traceId,
       module: "Leasing CRM",
-      action: `Lead Requirement Logged: ${data.companyName} | SqFt: ${data.desiredSqft} | Budget: ₹${data.budgetRange || "Flexible"} | Org: ${auth.orgId}`,
+      action: `Lead Requirement Logged: ${cleanCompany} | SqFt: ${cleanSqft} | Budget: ₹${cleanBudget} | Org: ${auth.orgId}`,
       ipAddress: getClientIp(request),
       severity: "info"
     });
@@ -43,7 +86,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       traceId: traceId,
-      message: "Lead requirement captured successfully in CRM pipeline."
+      lead: leadRecord,
+      message: "Lead requirement saved to CRM pipeline."
     }, { status: 200 });
 
   } catch (error) {

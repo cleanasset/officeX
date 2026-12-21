@@ -127,7 +127,20 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_ALLOC_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_ALLOC_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Role cannot allocate payments" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -151,6 +164,13 @@ export async function POST(
 
     if (!pmt || (accessible && !(scope.ownOrgId && pmt.org_id === scope.ownOrgId) && !accessible.occupantIds.has(pmt.occupant_id) && !(pmt.contract_id && accessible.contractIds.has(pmt.contract_id)))) {
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });
+    }
+
+    if (["bounced", "failed", "reversed", "cancelled"].includes(String(pmt.payment_status || "").toLowerCase())) {
+      return NextResponse.json(
+        { error: `Cannot allocate a payment with status '${pmt.payment_status}'.` },
+        { status: 400 }
+      );
     }
 
     // Calculate existing total allocated for this payment
@@ -210,7 +230,38 @@ export async function POST(
       return NextResponse.json({ error: "No open invoices or allocations provided" }, { status: 400 });
     }
 
-    const requestedTotal = allocations.reduce((sum, a: any) => sum + (Number(a.amount_allocated ?? a.amount_allocated_inr) || 0), 0);
+    // Validate every allocation line strictly (no negative offsets, NaN, zero, or duplicate invoice IDs)
+    const seenInvoiceIds = new Set<string>();
+    const normalizedAllocations: Array<{ invoice_id: string; amount_allocated: number; notes?: string }> = [];
+    for (const a of allocations as any[]) {
+      const invId = String(a?.invoice_id || "").trim();
+      const rawAmt = Number(a?.amount_allocated ?? a?.amount_allocated_inr);
+      if (!invId) {
+        return NextResponse.json({ error: "Each allocation must include a valid invoice_id." }, { status: 400 });
+      }
+      if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+        return NextResponse.json(
+          { error: "All allocation amounts must be strictly positive numbers." },
+          { status: 400 }
+        );
+      }
+      if (seenInvoiceIds.has(invId)) {
+        return NextResponse.json(
+          { error: `Duplicate allocation entry for invoice ${invId}. Combine into a single line.` },
+          { status: 400 }
+        );
+      }
+      seenInvoiceIds.add(invId);
+      normalizedAllocations.push({
+        invoice_id: invId,
+        amount_allocated: Math.round(rawAmt * 100) / 100,
+        notes: a?.notes,
+      });
+    }
+
+    const requestedTotal = Math.round(
+      normalizedAllocations.reduce((sum, a) => sum + a.amount_allocated, 0) * 100
+    ) / 100;
 
     if (requestedTotal > availableToAllocate + 0.01) {
       return NextResponse.json(
@@ -221,104 +272,133 @@ export async function POST(
       );
     }
 
-    const createdAllocations: any[] = [];
     const today = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
 
-    for (const alloc of allocations as any[]) {
-      const allocAmt = Number(alloc.amount_allocated ?? alloc.amount_allocated_inr);
-      if (allocAmt <= 0) continue;
-
-      // 1. Fetch current invoice balance
-      const [targetInv] = await db
+    // Execute all checks, allocation inserts, invoice updates, and payment status update atomically
+    const txOutcome = await db.transaction(async (tx) => {
+      const [lockedPmt] = await tx
         .select()
-        .from(invoice)
-        .where(and(eq(invoice.id, alloc.invoice_id), eq(invoice.org_id, pmt.org_id)));
-
-      if (!targetInv || (accessible && targetInv.contract_id && !accessible.contractIds.has(targetInv.contract_id))) {
-        return NextResponse.json({ error: `Invoice ${alloc.invoice_id} not found.` }, { status: 404 });
-      }
-      if (["draft", "cancelled", "written_off"].includes(String(targetInv.status || "").toLowerCase())) {
-        return NextResponse.json(
-          { error: `Cannot allocate payment to ${targetInv.status} invoice (${targetInv.invoice_number}).` },
-          { status: 400 }
-        );
-      }
-
-      // Compute current invoice balance BEFORE inserting allocation
-      const currentPaid = parseFloat(targetInv.amount_paid || "0");
-      const grossTotal = parseFloat(targetInv.gross_total || "0");
-      const tdsDeducted = parseFloat(targetInv.tds_deducted || "0");
-      const netCollectible =
-        targetInv.net_payable != null && parseFloat(targetInv.net_payable) > 0
-          ? parseFloat(targetInv.net_payable)
-          : Math.max(0, grossTotal - tdsDeducted);
-      const currentBalance =
-        targetInv.balance_due != null ? parseFloat(targetInv.balance_due) : netCollectible;
-      if (allocAmt > currentBalance + 0.01) {
-        return NextResponse.json(
-          {
-            error: `Allocation (₹${allocAmt.toLocaleString("en-IN")}) exceeds open balance (₹${currentBalance.toLocaleString("en-IN")}) on invoice ${targetInv.invoice_number}.`,
-          },
-          { status: 400 }
-        );
+        .from(payment)
+        .where(eq(payment.id, id))
+        .for("update");
+      const [existingSum] = await tx
+        .select({
+          total: sql<string>`COALESCE(SUM(CAST(${payment_allocation.amount_allocated_inr} AS numeric)), 0)`,
+        })
+        .from(payment_allocation)
+        .where(eq(payment_allocation.payment_id, id));
+      const txAlreadyAlloc = parseFloat(existingSum?.total || "0");
+      const txAvailable = parseFloat(lockedPmt?.amount_inr || "0") - txAlreadyAlloc;
+      if (requestedTotal > txAvailable + 0.01) {
+        return {
+          error: `Total allocation (₹${requestedTotal.toLocaleString("en-IN")}) exceeds available payment balance (₹${txAvailable.toLocaleString("en-IN")})`,
+          status: 400 as const,
+        };
       }
 
-      // 2. Insert payment_allocation row
-      const [newAlloc] = await db
-        .insert(payment_allocation)
-        .values({
-          org_id: pmt.org_id,
-          client_account_id: pmt.client_account_id,
-          payment_id: id,
-          invoice_id: alloc.invoice_id,
-          amount_allocated_inr: String(allocAmt),
-          allocation_date: today,
-          allocated_by: auth.userId,
-          notes: alloc.notes || null,
-          created_by: auth.userId,
+      const created: any[] = [];
+      for (const alloc of normalizedAllocations) {
+        const allocAmt = alloc.amount_allocated;
+
+        const [targetInv] = await tx
+          .select()
+          .from(invoice)
+          .where(and(eq(invoice.id, alloc.invoice_id), eq(invoice.org_id, pmt.org_id)))
+          .for("update");
+
+        if (!targetInv || (accessible && targetInv.contract_id && !accessible.contractIds.has(targetInv.contract_id))) {
+          throw Object.assign(new Error(`Invoice ${alloc.invoice_id} not found.`), { statusCode: 404 });
+        }
+        if (targetInv.occupant_id && pmt.occupant_id && targetInv.occupant_id !== pmt.occupant_id) {
+          throw Object.assign(
+            new Error(`Cannot allocate payment to another tenant's invoice (${targetInv.invoice_number}).`),
+            { statusCode: 403 }
+          );
+        }
+        if (["draft", "cancelled", "written_off"].includes(String(targetInv.status || "").toLowerCase())) {
+          throw Object.assign(
+            new Error(`Cannot allocate payment to ${targetInv.status} invoice (${targetInv.invoice_number}).`),
+            { statusCode: 400 }
+          );
+        }
+
+        const currentPaid = parseFloat(targetInv.amount_paid || "0");
+        const grossTotal = parseFloat(targetInv.gross_total || "0");
+        const tdsDeducted = parseFloat(targetInv.tds_deducted || "0");
+        const netCollectible =
+          targetInv.net_payable != null && parseFloat(targetInv.net_payable) > 0
+            ? parseFloat(targetInv.net_payable)
+            : Math.max(0, grossTotal - tdsDeducted);
+        const currentBalance =
+          targetInv.balance_due != null ? parseFloat(targetInv.balance_due) : netCollectible;
+        if (allocAmt > currentBalance + 0.01) {
+          throw Object.assign(
+            new Error(`Allocation (₹${allocAmt.toLocaleString("en-IN")}) exceeds open balance (₹${currentBalance.toLocaleString("en-IN")}) on invoice ${targetInv.invoice_number}.`),
+            { statusCode: 400 }
+          );
+        }
+
+        const [newAlloc] = await tx
+          .insert(payment_allocation)
+          .values({
+            org_id: pmt.org_id,
+            client_account_id: pmt.client_account_id,
+            payment_id: id,
+            invoice_id: alloc.invoice_id,
+            amount_allocated_inr: allocAmt.toFixed(2),
+            allocation_date: today,
+            allocated_by: auth.userId,
+            notes: alloc.notes || null,
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          })
+          .returning();
+
+        created.push(newAlloc);
+
+        const newPaid = Math.round((currentPaid + allocAmt) * 100) / 100;
+        const newBalance = Math.max(0, Math.round((currentBalance - allocAmt) * 100) / 100);
+        const newStatus = newBalance <= 0.01 ? "paid" : "partially_paid";
+
+        await tx
+          .update(invoice)
+          .set({
+            amount_paid: newPaid.toFixed(2),
+            balance_due: newBalance.toFixed(2),
+            status: newStatus,
+            updated_at: new Date(),
+          })
+          .where(eq(invoice.id, alloc.invoice_id));
+      }
+
+      const remainingUnallocated = Math.max(0, Math.round((txAvailable - requestedTotal) * 100) / 100);
+      const isFullyAllocated = remainingUnallocated <= 0.01;
+
+      let updatedNotes = pmt.notes || "";
+      if (body.remaining_action === "refund_request" && remainingUnallocated > 0) {
+        updatedNotes = `${updatedNotes} [Refund Requested for remaining ₹${remainingUnallocated.toLocaleString("en-IN")}]`.trim();
+      } else if (body.remaining_action === "on_account_credit" && remainingUnallocated > 0) {
+        updatedNotes = `${updatedNotes} [On-Account Credit retained: ₹${remainingUnallocated.toLocaleString("en-IN")}]`.trim();
+      }
+
+      await tx
+        .update(payment)
+        .set({
+          is_matched: true,
+          payment_status: isFullyAllocated ? "reconciled" : "received",
+          notes: updatedNotes || null,
+          updated_at: new Date(),
           updated_by: auth.userId,
         })
-        .returning();
+        .where(eq(payment.id, id));
 
-      createdAllocations.push(newAlloc);
+      return { created, remainingUnallocated, isFullyAllocated };
+    });
 
-      // 3. Update invoice amount_paid and balance_due respecting TDS (net_payable) & credit notes
-      const newPaid = Math.round((currentPaid + allocAmt) * 100) / 100;
-      const newBalance = Math.max(0, Math.round((currentBalance - allocAmt) * 100) / 100);
-      const newStatus = newBalance <= 0.01 ? "paid" : "partially_paid";
-
-      await db
-        .update(invoice)
-        .set({
-          amount_paid: newPaid.toFixed(2),
-          balance_due: newBalance.toFixed(2),
-          status: newStatus,
-          updated_at: new Date(),
-        })
-        .where(eq(invoice.id, alloc.invoice_id));
+    if ("error" in txOutcome) {
+      return NextResponse.json({ error: txOutcome.error }, { status: txOutcome.status });
     }
-
-    // 4. Update payment is_matched = true and payment_status if fully allocated
-    const remainingUnallocated = Math.max(0, availableToAllocate - requestedTotal);
-    const isFullyAllocated = remainingUnallocated <= 0.01;
-
-    let updatedNotes = pmt.notes || "";
-    if (body.remaining_action === "refund_request" && remainingUnallocated > 0) {
-      updatedNotes = `${updatedNotes} [Refund Requested for remaining ₹${remainingUnallocated.toLocaleString("en-IN")}]`.trim();
-    } else if (body.remaining_action === "on_account_credit" && remainingUnallocated > 0) {
-      updatedNotes = `${updatedNotes} [On-Account Credit retained: ₹${remainingUnallocated.toLocaleString("en-IN")}]`.trim();
-    }
-
-    await db
-      .update(payment)
-      .set({
-        is_matched: true,
-        payment_status: isFullyAllocated ? "reconciled" : "received",
-        notes: updatedNotes || null,
-        updated_at: new Date(),
-        updated_by: auth.userId,
-      })
-      .where(eq(payment.id, id));
+    const { created: createdAllocations, remainingUnallocated, isFullyAllocated } = txOutcome;
 
     return NextResponse.json({
       success: true,
@@ -331,7 +411,8 @@ export async function POST(
     });
   } catch (err: any) {
     console.error("Payment allocation failed:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    const code = typeof err?.statusCode === "number" ? err.statusCode : 500;
+    return NextResponse.json({ error: code === 500 ? "Payment allocation failed" : err.message }, { status: code });
   }
 }
 
@@ -347,10 +428,24 @@ export async function DELETE(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_UNALLOC_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_UNALLOC_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Role cannot delete payment allocations" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
+    const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { id } = await params;
     const { searchParams } = new URL(req.url);
 
@@ -381,11 +476,15 @@ export async function DELETE(
 
     const allocAmt = parseFloat(alloc.amount_allocated_inr);
 
-    // 2. Fetch invoice and revert balance
+    // 2. Fetch invoice and revert balance (with delegation check)
     const [targetInv] = await db
       .select()
       .from(invoice)
       .where(eq(invoice.id, alloc.invoice_id));
+
+    if (targetInv && accessible && !(scope.ownOrgId && targetInv.org_id === scope.ownOrgId) && targetInv.contract_id && !accessible.contractIds.has(targetInv.contract_id)) {
+      return NextResponse.json({ error: "Forbidden: Allocation outside delegated property scope" }, { status: 403 });
+    }
 
     if (targetInv) {
       const currentPaid = parseFloat(targetInv.amount_paid || "0");
@@ -399,7 +498,9 @@ export async function DELETE(
         targetInv.balance_due != null ? parseFloat(targetInv.balance_due) : netCollectible;
       const newPaid = Math.max(0, Math.round((currentPaid - allocAmt) * 100) / 100);
       const newBalance = Math.min(netCollectible, Math.round((currentBalance + allocAmt) * 100) / 100);
-      const newStatus = newPaid <= 0 ? "issued" : "partially_paid";
+      const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+      const isPastDue = Boolean(targetInv.due_date && String(targetInv.due_date).slice(0, 10) < todayIst);
+      const newStatus = newPaid <= 0 ? (isPastDue ? "overdue" : "issued") : "partially_paid";
 
       await db
         .update(invoice)
@@ -427,6 +528,7 @@ export async function DELETE(
       .update(payment)
       .set({
         is_matched: hasRemaining,
+        payment_status: hasRemaining ? "received" : "received",
         updated_at: new Date(),
         updated_by: auth.userId,
       })

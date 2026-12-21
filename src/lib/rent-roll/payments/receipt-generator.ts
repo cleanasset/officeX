@@ -32,13 +32,22 @@ export interface ReceiptData {
   }>;
 }
 
+function escHtml(v: unknown): string {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export function generateReceiptHtml(data: ReceiptData): string {
   const allocationRows = data.allocations
     .map(
       (a) => `
       <tr style="border-bottom: 1px solid #e2e8f0;">
-        <td style="padding: 10px; font-family: monospace; font-size: 13px;">${a.invoice_number}</td>
-        <td style="padding: 10px; font-size: 13px;">${a.invoice_date}</td>
+        <td style="padding: 10px; font-family: monospace; font-size: 13px;">${escHtml(a.invoice_number)}</td>
+        <td style="padding: 10px; font-size: 13px;">${escHtml(a.invoice_date)}</td>
         <td style="padding: 10px; text-align: right; font-size: 13px;">₹${a.gross_total.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
         <td style="padding: 10px; text-align: right; font-weight: bold; color: #047857; font-size: 13px;">₹${a.allocated_amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
         <td style="padding: 10px; text-align: right; font-size: 13px; color: ${a.remaining_balance > 0 ? '#b45309' : '#64748b'};">₹${a.remaining_balance.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
@@ -52,7 +61,7 @@ export function generateReceiptHtml(data: ReceiptData): string {
     <html>
     <head>
       <meta charset="utf-8">
-      <title>Payment Receipt — ${data.receipt_number}</title>
+      <title>Payment Receipt — ${escHtml(data.receipt_number)}</title>
       <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1e293b; margin: 0; padding: 40px; background: #fff; }
         .container { max-width: 800px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; padding: 40px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
@@ -72,28 +81,28 @@ export function generateReceiptHtml(data: ReceiptData): string {
       <div class="container">
         <div class="header">
           <div>
-            <div class="logo-box">${data.org_name}</div>
-            <div style="font-size: 13px; color: #64748b; margin-top: 4px;">Managed Portfolio: ${data.client_name || "Enterprise Operations"}</div>
+            <div class="logo-box">${escHtml(data.org_name)}</div>
+            <div style="font-size: 13px; color: #64748b; margin-top: 4px;">Managed Portfolio: ${escHtml(data.client_name || "Enterprise Operations")}</div>
           </div>
           <div style="text-align: right;">
             <div class="receipt-badge">Official Receipt</div>
-            <div style="font-size: 18px; font-weight: 800; font-family: monospace; margin-top: 8px;">${data.receipt_number}</div>
-            <div style="font-size: 12px; color: #64748b;">Date: ${data.payment_date}</div>
+            <div style="font-size: 18px; font-weight: 800; font-family: monospace; margin-top: 8px;">${escHtml(data.receipt_number)}</div>
+            <div style="font-size: 12px; color: #64748b;">Date: ${escHtml(data.payment_date)}</div>
           </div>
         </div>
 
         <div class="info-grid">
           <div>
             <div class="info-label">Received From (Occupant)</div>
-            <div class="info-value" style="font-size: 16px;">${data.occupant_name}</div>
-            ${data.space_code ? `<div style="color: #475569; font-size: 13px; margin-top: 2px;">Space: ${data.space_code} (${data.property_name || ""})</div>` : ""}
-            ${data.occupant_gst ? `<div style="color: #64748b; font-size: 12px;">GSTIN: ${data.occupant_gst}</div>` : ""}
+            <div class="info-value" style="font-size: 16px;">${escHtml(data.occupant_name)}</div>
+            ${data.space_code ? `<div style="color: #475569; font-size: 13px; margin-top: 2px;">Space: ${escHtml(data.space_code)} (${escHtml(data.property_name || "")})</div>` : ""}
+            ${data.occupant_gst ? `<div style="color: #64748b; font-size: 12px;">GSTIN: ${escHtml(data.occupant_gst)}</div>` : ""}
           </div>
           <div>
             <div class="info-label">Payment Information</div>
-            <div style="font-size: 13px;"><strong>Mode:</strong> ${data.payment_mode.replace(/_/g, " ").toUpperCase()}</div>
-            <div style="font-size: 13px; font-family: monospace;"><strong>Ref / Txn ID:</strong> ${data.payment_ref}</div>
-            <div style="font-size: 13px;"><strong>Payment Code:</strong> ${data.payment_code}</div>
+            <div style="font-size: 13px;"><strong>Mode:</strong> ${escHtml(data.payment_mode.replace(/_/g, " ").toUpperCase())}</div>
+            <div style="font-size: 13px; font-family: monospace;"><strong>Ref / Txn ID:</strong> ${escHtml(data.payment_ref)}</div>
+            <div style="font-size: 13px;"><strong>Payment Code:</strong> ${escHtml(data.payment_code)}</div>
           </div>
         </div>
 
