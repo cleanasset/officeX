@@ -1,11 +1,12 @@
 import crypto from "crypto";
 import { db } from "@/db";
-import { auditLogs, billingEntities } from "@/db/schema";
+import { adjustmentNotes, auditLogs, billingEntities } from "@/db/schema";
 import { invoice, occupant, payment, payment_allocation } from "@/db/rent-roll-schema";
-import { readOrgKv } from "@/lib/org-kv-store";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 export const ERP_KV_NS = "erp_integrations";
+export const HOSTBOOKS_SYNCED_NS = "hostbooks_synced";
 
 export interface HostBooksOrgConfig {
   enabled: boolean;
@@ -20,6 +21,99 @@ export interface HostBooksOrgConfig {
   auto_sync: boolean;
   sync_status: "connected" | "ready_csv" | "disconnected";
   last_synced_at: string | null;
+}
+
+export interface HostBooksSyncedLedger {
+  invoiceIds: string[];
+  paymentIds: string[];
+  creditNoteIds: string[];
+}
+
+const INDIAN_STATE_GST_CODES: Record<string, string> = {
+  "jammu and kashmir": "01", "himachal pradesh": "02", "punjab": "03", "chandigarh": "04",
+  "uttarakhand": "05", "haryana": "06", "delhi": "07", "nct of delhi": "07", "new delhi": "07",
+  "rajasthan": "08", "uttar pradesh": "09", "bihar": "10", "sikkim": "11",
+  "arunachal pradesh": "12", "nagaland": "13", "manipur": "14", "mizoram": "15",
+  "tripura": "16", "meghalaya": "17", "assam": "18", "west bengal": "19",
+  "jharkhand": "20", "odisha": "21", "orissa": "21", "chhattisgarh": "22",
+  "madhya pradesh": "23", "gujarat": "24", "dadra and nagar haveli": "26", "daman and diu": "26",
+  "maharashtra": "27", "karnataka": "29", "goa": "30", "lakshadweep": "31",
+  "kerala": "32", "tamil nadu": "33", "puducherry": "34", "pondicherry": "34",
+  "andaman and nicobar": "35", "telangana": "36", "andhra pradesh": "37", "ladakh": "38",
+  // Common 2-letter postal abbreviations mapped to numeric GST codes
+  jk: "01", hp: "02", pb: "03", ch: "04", uk: "05", hr: "06", dl: "07",
+  rj: "08", up: "09", br: "10", sk: "11", ar: "12", nl: "13", mn: "14",
+  mz: "15", tr: "16", ml: "17", as: "18", wb: "19", jh: "20", od: "21",
+  cg: "22", mp: "23", gj: "24", mh: "27", ka: "29", ga: "30", ld: "31",
+  kl: "32", tn: "33", py: "34", ts: "36", ap: "37", la: "38",
+};
+
+/**
+ * Resolves a reliable 2-digit GST state code (e.g. "24", "27", "07") from GSTIN first,
+ * falling back to numeric state code or state name/abbreviation.
+ * Prevents false IGST splits caused by comparing "24" vs "Gu" or "GJ".
+ */
+export function resolveGstStateCode(gstin?: string | null, stateOrCode?: string | null): string {
+  const g = String(gstin || "").trim();
+  if (/^\d{2}[A-Za-z0-9]/.test(g)) return g.slice(0, 2);
+  const s = String(stateOrCode || "").trim();
+  if (/^\d{1,2}$/.test(s)) return s.padStart(2, "0");
+  if (/^\d{2}\s*-/.test(s)) return s.slice(0, 2);
+  const mapped = INDIAN_STATE_GST_CODES[s.toLowerCase()];
+  return mapped || "";
+}
+
+export function splitGstComponents(params: {
+  gstAmount: number;
+  partyGstin?: string | null;
+  partyState?: string | null;
+  ownerGstin?: string | null;
+  ownerStateCode?: string | null;
+}): { cgst: number; sgst: number; igst: number; isInterstate: boolean; placeOfSupply: string } {
+  const gst = Math.round((Number(params.gstAmount) || 0) * 100) / 100;
+  const partyCode = resolveGstStateCode(params.partyGstin, params.partyState);
+  const ownerCode = resolveGstStateCode(params.ownerGstin, params.ownerStateCode);
+  const isInterstate = Boolean(partyCode && ownerCode && partyCode !== ownerCode);
+  if (isInterstate) {
+    return { cgst: 0, sgst: 0, igst: gst, isInterstate: true, placeOfSupply: partyCode || params.partyState || "" };
+  }
+  const cgst = Math.round((gst / 2) * 100) / 100;
+  const sgst = Math.round((gst - cgst) * 100) / 100;
+  return { cgst, sgst, igst: 0, isInterstate: false, placeOfSupply: partyCode || ownerCode || params.partyState || "" };
+}
+
+export function deriveSacCode(row: {
+  base_rent?: unknown;
+  cam_charges?: unknown;
+  utility_charges?: unknown;
+}): string {
+  const rent = Number(row.base_rent || 0);
+  const cam = Number(row.cam_charges || 0);
+  const util = Number(row.utility_charges || 0);
+  // 997212 = Rental/leasing of commercial immovable property; 997221 = Property management / CAM
+  if (rent <= 0 && (cam > 0 || util > 0)) return "997221";
+  return "997212";
+}
+
+export async function getHostBooksSyncedLedger(orgId: string): Promise<HostBooksSyncedLedger> {
+  if (!orgId) return { invoiceIds: [], paymentIds: [], creditNoteIds: [] };
+  const raw = await readOrgKv<Partial<HostBooksSyncedLedger> | null>(HOSTBOOKS_SYNCED_NS, orgId, null);
+  return {
+    invoiceIds: Array.isArray(raw?.invoiceIds) ? raw.invoiceIds : [],
+    paymentIds: Array.isArray(raw?.paymentIds) ? raw.paymentIds : [],
+    creditNoteIds: Array.isArray(raw?.creditNoteIds) ? raw.creditNoteIds : [],
+  };
+}
+
+export async function markHostBooksSynced(
+  orgId: string,
+  bucket: keyof HostBooksSyncedLedger,
+  ids: string[]
+): Promise<void> {
+  if (!orgId || !ids.length) return;
+  const current = await getHostBooksSyncedLedger(orgId);
+  const merged = Array.from(new Set([...ids, ...current[bucket]])).slice(0, 5000);
+  await writeOrgKv(HOSTBOOKS_SYNCED_NS, orgId, { ...current, [bucket]: merged });
 }
 
 export function buildDefaultHostBooksConfig(): HostBooksOrgConfig {
@@ -55,7 +149,6 @@ export function validateHostBooksEndpointUrl(rawUrl: string): { valid: boolean; 
     return { valid: false, error: "Endpoint URL must use https://" };
   }
   const rawHost = parsed.hostname.toLowerCase().trim();
-  // Strip IPv6 brackets (`[::1]` -> `::1`) so loopback/private IPv6 checks cannot be bypassed
   const host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
   if (
     !host ||
@@ -76,9 +169,9 @@ export function validateHostBooksEndpointUrl(rawUrl: string): { valid: boolean; 
     /^(fc|fd)[0-9a-f]{2}:/i.test(host) ||
     /^fe[89ab][0-9a-f]:/i.test(host) ||
     host.startsWith("::ffff:") ||
-    /^\d+$/.test(host) || // Reject decimal IPv4 encodings (e.g. 2130706433)
-    /^0x[0-9a-f]+$/i.test(host) || // Reject hex IPv4 encodings
-    /^0\d+\./.test(host) // Reject octal IPv4 encodings
+    /^\d+$/.test(host) ||
+    /^0x[0-9a-f]+$/i.test(host) ||
+    /^0\d+\./.test(host)
   ) {
     return { valid: false, error: "Private or local network URLs are not permitted" };
   }
@@ -93,9 +186,7 @@ export function sanitizeHostBooksForClient(cfg?: Partial<HostBooksOrgConfig> | n
     ...merged,
     preserve_key: "",
     has_preserve_key: Boolean(rawKey.trim()),
-    preserve_key_preview: rawKey.trim()
-      ? `••••${rawKey.trim().slice(-4)}`
-      : "",
+    preserve_key_preview: rawKey.trim() ? `••••${rawKey.trim().slice(-4)}` : "",
   };
 }
 
@@ -108,12 +199,14 @@ export async function getOrgHostBooksConfig(orgId: string): Promise<HostBooksOrg
 
 /**
  * Dispatches an accounting event payload to the organization's self-configured HostBooks / webhook endpoint.
+ * Sends Idempotency-Key so receivers can safely deduplicate retries.
  * Never fabricates success: returns skipped/error state cleanly when URL is absent or remote server fails.
  */
 export async function pushHostBooksEvent(params: {
   orgId: string;
-  eventType: "invoice.issued" | "payment.verified" | "hostbooks.test";
+  eventType: "invoice.issued" | "payment.verified" | "credit_note.issued" | "hostbooks.test";
   payload: Record<string, unknown>;
+  idempotencyKey?: string;
   forceCfg?: HostBooksOrgConfig;
 }): Promise<{
   sent: boolean;
@@ -136,6 +229,9 @@ export async function pushHostBooksEvent(params: {
     "Content-Type": "application/json",
     "User-Agent": "OfficeX-ERP-Sync/1.0",
   };
+  if (params.idempotencyKey) {
+    headers["Idempotency-Key"] = params.idempotencyKey;
+  }
   if (cfg.preserve_key) {
     headers[headerName] =
       headerName.toLowerCase() === "authorization" && !cfg.preserve_key.toLowerCase().startsWith("bearer ")
@@ -153,6 +249,7 @@ export async function pushHostBooksEvent(params: {
       body: JSON.stringify({
         source: "OfficeX",
         event: params.eventType,
+        idempotency_key: params.idempotencyKey || null,
         timestamp: new Date().toISOString(),
         company_id: cfg.company_id,
         ledgers: {
@@ -189,11 +286,7 @@ export async function pushHostBooksEvent(params: {
       };
     }
 
-    return {
-      sent: true,
-      httpStatus: res.status,
-      responsePreview: text,
-    };
+    return { sent: true, httpStatus: res.status, responsePreview: text };
   } catch (err: any) {
     try {
       await db.insert(auditLogs).values({
@@ -205,15 +298,18 @@ export async function pushHostBooksEvent(params: {
         humanOverrideAction: `HostBooks ${params.eventType} failed: ${err?.message || "Network timeout"}`,
       });
     } catch {}
-    return {
-      sent: false,
-      error: err?.message || "Failed to reach HostBooks endpoint",
-    };
+    return { sent: false, error: err?.message || "Failed to reach HostBooks endpoint" };
   }
 }
 
+/**
+ * Neutralizes CSV formula injection (=, +, -, @, \t, \r) and safely RFC-4180 quotes cells.
+ */
 export function csvEscape(v: unknown): string {
-  const s = v === null || v === undefined ? "" : String(v);
+  let s = v === null || v === undefined ? "" : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -238,6 +334,8 @@ export async function buildHostBooksSalesExport(orgIds: string[], periodYyyyMm?:
       gst_rate: invoice.gst_rate,
       gst_amount: invoice.gst_amount,
       gross_total: invoice.gross_total,
+      tds_deducted: invoice.tds_deducted,
+      net_payable: invoice.net_payable,
       amount_paid: invoice.amount_paid,
       balance_due: invoice.balance_due,
       status: invoice.status,
@@ -260,7 +358,7 @@ export async function buildHostBooksSalesExport(orgIds: string[], periodYyyyMm?:
     .limit(500);
 
   const [primaryBe] = await db
-    .select({ stateCode: billingEntities.stateCode })
+    .select({ stateCode: billingEntities.stateCode, gstin: billingEntities.gstin })
     .from(billingEntities)
     .where(inArray(billingEntities.orgId, orgIds))
     .orderBy(desc(billingEntities.isDefault))
@@ -282,21 +380,38 @@ export async function buildHostBooksSalesExport(orgIds: string[], periodYyyyMm?:
     "IGST Amount (INR)",
     "Total GST (INR)",
     "Gross Total (INR)",
+    "TDS Deducted (INR)",
+    "Net Payable (INR)",
     "Amount Paid (INR)",
     "Balance Due (INR)",
     "Status",
   ];
 
   const csvRows = [header.map(csvEscape).join(",")];
-  for (const r of rawRows) {
-    const gst = Number(r.gst_amount || 0);
-    const partyState = (r.occupant_gstin || "").trim().slice(0, 2);
-    const ownerState = (primaryBe?.stateCode || "").trim().slice(0, 2);
-    const isInterstate = Boolean(partyState && ownerState && partyState !== ownerState);
-    const cgst = isInterstate ? 0 : Math.round((gst / 2) * 100) / 100;
-    const sgst = isInterstate ? 0 : Math.round((gst - cgst) * 100) / 100;
-    const igst = isInterstate ? gst : 0;
+  const enrichedRows = rawRows.map((r) => {
+    const split = splitGstComponents({
+      gstAmount: Number(r.gst_amount || 0),
+      partyGstin: r.occupant_gstin,
+      partyState: r.occupant_state,
+      ownerGstin: primaryBe?.gstin,
+      ownerStateCode: primaryBe?.stateCode,
+    });
+    const sacCode = deriveSacCode(r);
+    const tds = Number(r.tds_deducted || 0);
+    const netPayable = Number(r.net_payable ?? Number(r.gross_total || 0) - tds);
+    return {
+      ...r,
+      cgst_amount: split.cgst,
+      sgst_amount: split.sgst,
+      igst_amount: split.igst,
+      place_of_supply: split.placeOfSupply,
+      sac_code: sacCode,
+      tds_deducted_num: tds,
+      net_payable_num: netPayable,
+    };
+  });
 
+  for (const r of enrichedRows) {
     csvRows.push(
       [
         cfg.company_id || "",
@@ -305,15 +420,17 @@ export async function buildHostBooksSalesExport(orgIds: string[], periodYyyyMm?:
         r.due_date,
         r.occupant_name || "Corporate Tenant",
         r.occupant_gstin || "",
-        r.occupant_state || ownerState || "",
+        r.place_of_supply,
         cfg.sales_ledger,
-        "997212",
+        r.sac_code,
         Number(r.subtotal || 0).toFixed(2),
-        cgst.toFixed(2),
-        sgst.toFixed(2),
-        igst.toFixed(2),
-        gst.toFixed(2),
+        r.cgst_amount.toFixed(2),
+        r.sgst_amount.toFixed(2),
+        r.igst_amount.toFixed(2),
+        Number(r.gst_amount || 0).toFixed(2),
         Number(r.gross_total || 0).toFixed(2),
+        r.tds_deducted_num.toFixed(2),
+        r.net_payable_num.toFixed(2),
         Number(r.amount_paid || 0).toFixed(2),
         Number(r.balance_due || 0).toFixed(2),
         r.status,
@@ -323,7 +440,7 @@ export async function buildHostBooksSalesExport(orgIds: string[], periodYyyyMm?:
     );
   }
 
-  return { rows: rawRows, csv: csvRows.join("\r\n") };
+  return { rows: enrichedRows, csv: csvRows.join("\r\n") };
 }
 
 export async function buildHostBooksReceiptsExport(orgIds: string[], periodYyyyMm?: string | null) {
@@ -414,4 +531,108 @@ export async function buildHostBooksReceiptsExport(orgIds: string[], periodYyyyM
   }
 
   return { rows: rawPayments, csv: csvRows.join("\r\n") };
+}
+
+export async function buildHostBooksCreditNotesExport(orgIds: string[], periodYyyyMm?: string | null) {
+  if (!orgIds.length) return { rows: [], csv: "" };
+
+  const cfg = await getOrgHostBooksConfig(orgIds[0]);
+  const rawNotes = await db
+    .select({
+      id: adjustmentNotes.id,
+      note_number: adjustmentNotes.noteNumber,
+      note_type: adjustmentNotes.noteType,
+      issued_date: adjustmentNotes.issuedDate,
+      reason: adjustmentNotes.reason,
+      amount: adjustmentNotes.amount,
+      gst_amount: adjustmentNotes.gstAmount,
+      total_adjustment: adjustmentNotes.totalAdjustment,
+      status: adjustmentNotes.status,
+      invoice_number: invoice.invoice_number,
+      occupant_name: occupant.occupant_name,
+      occupant_gstin: occupant.gst_number,
+      occupant_state: occupant.state,
+    })
+    .from(adjustmentNotes)
+    .leftJoin(invoice, eq(adjustmentNotes.invoiceId, invoice.id))
+    .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
+    .where(
+      and(
+        inArray(adjustmentNotes.orgId, orgIds),
+        periodYyyyMm ? sql`to_char(${adjustmentNotes.issuedDate}::date, 'YYYY-MM') = ${periodYyyyMm}` : sql`1=1`
+      )
+    )
+    .orderBy(desc(adjustmentNotes.issuedDate))
+    .limit(500);
+
+  const [primaryBe] = await db
+    .select({ stateCode: billingEntities.stateCode, gstin: billingEntities.gstin })
+    .from(billingEntities)
+    .where(inArray(billingEntities.orgId, orgIds))
+    .orderBy(desc(billingEntities.isDefault))
+    .limit(1);
+
+  const header = [
+    "HostBooks Company ID",
+    "Note Number",
+    "Note Type",
+    "Issued Date",
+    "Original Invoice Number",
+    "Party Name",
+    "Party GSTIN",
+    "Place of Supply",
+    "Reason",
+    "Taxable Adjustment (INR)",
+    "CGST Amount (INR)",
+    "SGST Amount (INR)",
+    "IGST Amount (INR)",
+    "Total GST (INR)",
+    "Total Adjustment (INR)",
+    "Status",
+  ];
+
+  const enrichedNotes = rawNotes.map((n) => {
+    const split = splitGstComponents({
+      gstAmount: Number(n.gst_amount || 0),
+      partyGstin: n.occupant_gstin,
+      partyState: n.occupant_state,
+      ownerGstin: primaryBe?.gstin,
+      ownerStateCode: primaryBe?.stateCode,
+    });
+    return {
+      ...n,
+      cgst_amount: split.cgst,
+      sgst_amount: split.sgst,
+      igst_amount: split.igst,
+      place_of_supply: split.placeOfSupply,
+    };
+  });
+
+  const csvRows = [header.map(csvEscape).join(",")];
+  for (const n of enrichedNotes) {
+    csvRows.push(
+      [
+        cfg.company_id || "",
+        n.note_number,
+        n.note_type,
+        n.issued_date,
+        n.invoice_number || "",
+        n.occupant_name || "Corporate Tenant",
+        n.occupant_gstin || "",
+        n.place_of_supply,
+        n.reason,
+        Number(n.amount || 0).toFixed(2),
+        n.cgst_amount.toFixed(2),
+        n.sgst_amount.toFixed(2),
+        n.igst_amount.toFixed(2),
+        Number(n.gst_amount || 0).toFixed(2),
+        Number(n.total_adjustment || 0).toFixed(2),
+        n.status,
+      ]
+        .map(csvEscape)
+        .join(",")
+    );
+  }
+
+  return { rows: enrichedNotes, csv: csvRows.join("\r\n") };
 }

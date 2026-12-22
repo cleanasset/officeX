@@ -4,7 +4,7 @@ import { alertNotifications } from "@/db/schema";
 import { payment, payment_allocation, invoice, occupant } from "@/db/rent-roll-schema";
 import { sendUtrConfirmationEmail } from "@/lib/email-service";
 import { getCanonicalAppUrl } from "@/lib/app-url";
-import { getOrgHostBooksConfig, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
+import { getOrgHostBooksConfig, markHostBooksSynced, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
@@ -315,9 +315,10 @@ export async function PATCH(
         }
         const hbCfg = await getOrgHostBooksConfig(pmt.org_id);
         if (hbCfg.enabled && hbCfg.auto_sync && hbCfg.api_base_url) {
-          await pushHostBooksEvent({
+          const hbRes = await pushHostBooksEvent({
             orgId: pmt.org_id,
             eventType: "payment.verified",
+            idempotencyKey: `officex:${pmt.org_id}:payment.verified:${pmt.id}`,
             forceCfg: hbCfg,
             payload: {
               payment_id: pmt.id,
@@ -329,6 +330,9 @@ export async function PATCH(
               allocations: approvalResult.allocationsCreated,
             },
           });
+          if (hbRes.sent) {
+            await markHostBooksSynced(pmt.org_id, "paymentIds", [pmt.id]);
+          }
         }
       } catch {}
 

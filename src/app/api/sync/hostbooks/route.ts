@@ -7,10 +7,13 @@ import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-acce
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import {
+  buildHostBooksCreditNotesExport,
   buildHostBooksReceiptsExport,
   buildHostBooksSalesExport,
   ERP_KV_NS,
+  getHostBooksSyncedLedger,
   getOrgHostBooksConfig,
+  markHostBooksSynced,
   pushHostBooksEvent,
   sanitizeHostBooksForClient,
   validateHostBooksEndpointUrl,
@@ -20,7 +23,7 @@ export const revalidate = 0;
 
 /**
  * GET /api/sync/hostbooks
- * Self-serve HostBooks integration status + downloadable Sales Invoices & Net Banking Receipts CSVs.
+ * Self-serve HostBooks integration status + downloadable Sales Invoices, Credit Notes, & Receipts CSVs.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -54,7 +57,7 @@ export async function GET(req: NextRequest) {
         : [];
     const primaryOrgId = auth.orgId || allowedOrgIds[0] || "";
 
-    const type = req.nextUrl.searchParams.get("type") || "sales"; // sales | receipts
+    const type = req.nextUrl.searchParams.get("type") || "sales"; // sales | receipts | credit_notes
     const format = req.nextUrl.searchParams.get("format") || "json"; // csv | json
     const period = req.nextUrl.searchParams.get("period") || null;
 
@@ -67,6 +70,19 @@ export async function GET(req: NextRequest) {
             "Content-Type": "text/csv; charset=utf-8",
             "Content-Disposition": `attachment; filename="hostbooks-receipts-${period || "all"}.csv"`,
             "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      if (type === "credit_notes") {
+        const { csv } = await buildHostBooksCreditNotesExport(allowedOrgIds, period);
+        return new NextResponse(csv, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="hostbooks-credit-notes-${period || "all"}.csv"`,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
           },
         });
       }
@@ -78,14 +94,17 @@ export async function GET(req: NextRequest) {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": `attachment; filename="hostbooks-sales-invoices-${period || "all"}.csv"`,
           "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
         },
       });
     }
 
     const cfg = await getOrgHostBooksConfig(primaryOrgId);
-    const [salesData, receiptsData, recentLogs] = await Promise.all([
+    const [salesData, receiptsData, creditNotesData, syncedLedger, recentLogs] = await Promise.all([
       buildHostBooksSalesExport(allowedOrgIds, period),
       buildHostBooksReceiptsExport(allowedOrgIds, period),
+      buildHostBooksCreditNotesExport(allowedOrgIds, period),
+      getHostBooksSyncedLedger(primaryOrgId),
       db
         .select({
           id: auditLogs.id,
@@ -107,6 +126,10 @@ export async function GET(req: NextRequest) {
         sales_invoices_count: salesData.rows.length,
         receipts_count: receiptsData.rows.length,
         verified_receipts_count: receiptsData.rows.filter((r) => r.is_matched).length,
+        credit_notes_count: creditNotesData.rows.length,
+        synced_invoices_count: syncedLedger.invoiceIds.length,
+        synced_receipts_count: syncedLedger.paymentIds.length,
+        synced_credit_notes_count: syncedLedger.creditNoteIds.length,
       },
       recent_logs: recentLogs,
     });
@@ -121,7 +144,8 @@ export async function GET(req: NextRequest) {
 
 /**
  * POST /api/sync/hostbooks
- * Pushes real issued invoices & verified Net Banking receipts to the organization's self-configured HostBooks API/webhook URL.
+ * Pushes unsynced issued invoices, verified receipts, and credit notes to the org's HTTPS webhook URL.
+ * Tracks synced IDs in orgKvStore so re-clicking Sync Now never sends duplicates (pass { force: true } to re-push).
  */
 export async function POST(req: NextRequest) {
   try {
@@ -142,8 +166,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const scope = await resolveWorkspaceDelegationScope(auth);
-    // Restrict webhook push strictly to caller's own org so delegated users cannot exfiltrate another org's ledger
     const primaryOrgId = auth.orgId || "";
     if (!primaryOrgId) {
       return NextResponse.json({ error: "Organization context required" }, { status: 403 });
@@ -170,20 +192,35 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const syncType = body.type || "all"; // sales | receipts | all
+    const syncType = body.type || "all"; // sales | receipts | credit_notes | all
     const period = body.period || null;
+    const force = body.force === true;
+
+    const syncedLedger = await getHostBooksSyncedLedger(primaryOrgId);
+    const syncedInvSet = new Set(syncedLedger.invoiceIds);
+    const syncedPmtSet = new Set(syncedLedger.paymentIds);
+    const syncedCnSet = new Set(syncedLedger.creditNoteIds);
 
     let pushedInvoices = 0;
     let pushedReceipts = 0;
+    let pushedCreditNotes = 0;
+    let skippedAlreadySynced = 0;
     let failed = 0;
     const errors: string[] = [];
+    const newlySyncedInvIds: string[] = [];
+    const newlySyncedPmtIds: string[] = [];
+    const newlySyncedCnIds: string[] = [];
 
     if (syncType === "sales" || syncType === "all") {
       const { rows } = await buildHostBooksSalesExport(allowedOrgIds, period);
-      for (const inv of rows.slice(0, 50)) {
+      const pending = force ? rows : rows.filter((inv) => !syncedInvSet.has(inv.id));
+      skippedAlreadySynced += rows.length - pending.length;
+
+      for (const inv of pending.slice(0, 50)) {
         const res = await pushHostBooksEvent({
           orgId: primaryOrgId,
           eventType: "invoice.issued",
+          idempotencyKey: `officex:${primaryOrgId}:invoice.issued:${inv.id}`,
           forceCfg: cfg,
           payload: {
             invoice_id: inv.id,
@@ -192,16 +229,24 @@ export async function POST(req: NextRequest) {
             due_date: inv.due_date,
             party_name: inv.occupant_name,
             party_gstin: inv.occupant_gstin,
-            sac_code: "997212",
+            place_of_supply: inv.place_of_supply,
+            sac_code: inv.sac_code,
             subtotal: Number(inv.subtotal || 0),
+            cgst_amount: inv.cgst_amount,
+            sgst_amount: inv.sgst_amount,
+            igst_amount: inv.igst_amount,
             gst_amount: Number(inv.gst_amount || 0),
             gross_total: Number(inv.gross_total || 0),
+            tds_deducted: inv.tds_deducted_num,
+            net_payable: inv.net_payable_num,
             balance_due: Number(inv.balance_due || 0),
             status: inv.status,
           },
         });
-        if (res.sent) pushedInvoices += 1;
-        else {
+        if (res.sent) {
+          pushedInvoices += 1;
+          newlySyncedInvIds.push(inv.id);
+        } else {
           failed += 1;
           if (res.error && errors.length < 5) errors.push(`${inv.invoice_number}: ${res.error}`);
         }
@@ -210,10 +255,15 @@ export async function POST(req: NextRequest) {
 
     if (syncType === "receipts" || syncType === "all") {
       const { rows } = await buildHostBooksReceiptsExport(allowedOrgIds, period);
-      for (const p of rows.filter((r) => r.is_matched).slice(0, 50)) {
+      const matched = rows.filter((r) => r.is_matched);
+      const pending = force ? matched : matched.filter((p) => !syncedPmtSet.has(p.id));
+      skippedAlreadySynced += matched.length - pending.length;
+
+      for (const p of pending.slice(0, 50)) {
         const res = await pushHostBooksEvent({
           orgId: primaryOrgId,
           eventType: "payment.verified",
+          idempotencyKey: `officex:${primaryOrgId}:payment.verified:${p.id}`,
           forceCfg: cfg,
           payload: {
             payment_id: p.id,
@@ -226,13 +276,59 @@ export async function POST(req: NextRequest) {
             amount_inr: Number(p.amount_inr || 0),
           },
         });
-        if (res.sent) pushedReceipts += 1;
-        else {
+        if (res.sent) {
+          pushedReceipts += 1;
+          newlySyncedPmtIds.push(p.id);
+        } else {
           failed += 1;
           if (res.error && errors.length < 5) errors.push(`${p.payment_code}: ${res.error}`);
         }
       }
     }
+
+    if (syncType === "credit_notes" || syncType === "all") {
+      const { rows } = await buildHostBooksCreditNotesExport(allowedOrgIds, period);
+      const pending = force ? rows : rows.filter((n) => !syncedCnSet.has(n.id));
+      skippedAlreadySynced += rows.length - pending.length;
+
+      for (const n of pending.slice(0, 50)) {
+        const res = await pushHostBooksEvent({
+          orgId: primaryOrgId,
+          eventType: "credit_note.issued",
+          idempotencyKey: `officex:${primaryOrgId}:credit_note.issued:${n.id}`,
+          forceCfg: cfg,
+          payload: {
+            credit_note_id: n.id,
+            note_number: n.note_number,
+            note_type: n.note_type,
+            issued_date: n.issued_date,
+            original_invoice_number: n.invoice_number,
+            party_name: n.occupant_name,
+            party_gstin: n.occupant_gstin,
+            place_of_supply: n.place_of_supply,
+            reason: n.reason,
+            amount: Number(n.amount || 0),
+            cgst_amount: n.cgst_amount,
+            sgst_amount: n.sgst_amount,
+            igst_amount: n.igst_amount,
+            gst_amount: Number(n.gst_amount || 0),
+            total_adjustment: Number(n.total_adjustment || 0),
+            status: n.status,
+          },
+        });
+        if (res.sent) {
+          pushedCreditNotes += 1;
+          newlySyncedCnIds.push(n.id);
+        } else {
+          failed += 1;
+          if (res.error && errors.length < 5) errors.push(`${n.note_number}: ${res.error}`);
+        }
+      }
+    }
+
+    if (newlySyncedInvIds.length) await markHostBooksSynced(primaryOrgId, "invoiceIds", newlySyncedInvIds);
+    if (newlySyncedPmtIds.length) await markHostBooksSynced(primaryOrgId, "paymentIds", newlySyncedPmtIds);
+    if (newlySyncedCnIds.length) await markHostBooksSynced(primaryOrgId, "creditNoteIds", newlySyncedCnIds);
 
     const nowIso = new Date().toISOString();
     const saved = (await readOrgKv<any | null>(ERP_KV_NS, primaryOrgId, null)) || {};
@@ -241,21 +337,27 @@ export async function POST(req: NextRequest) {
       hostbooks: { ...cfg, last_synced_at: nowIso },
     });
 
+    const totalPushed = pushedInvoices + pushedReceipts + pushedCreditNotes;
     return NextResponse.json({
-      success: failed === 0 || pushedInvoices + pushedReceipts > 0,
+      success: failed === 0,
+      partial: failed > 0 && totalPushed > 0,
       pushed_invoices: pushedInvoices,
       pushed_receipts: pushedReceipts,
+      pushed_credit_notes: pushedCreditNotes,
+      skipped_already_synced: skippedAlreadySynced,
       failed,
       errors,
       timestamp: nowIso,
       message:
-        pushedInvoices + pushedReceipts > 0
-          ? `Pushed ${pushedInvoices} invoice(s) and ${pushedReceipts} verified UTR receipt(s) to HostBooks.${
-              failed > 0 ? ` (${failed} failed)` : ""
-            }`
+        totalPushed > 0
+          ? `Pushed ${pushedInvoices} invoice(s), ${pushedReceipts} receipt(s), and ${pushedCreditNotes} credit note(s) to HostBooks.${
+              skippedAlreadySynced > 0 ? ` (${skippedAlreadySynced} already synced skipped)` : ""
+            }${failed > 0 ? ` (${failed} failed)` : ""}`
           : failed > 0
             ? `Sync failed: ${errors[0] || "Remote endpoint rejected payload."}`
-            : "No issued invoices or verified receipts found to sync.",
+            : skippedAlreadySynced > 0
+              ? `Everything is up to date (${skippedAlreadySynced} already synced).`
+              : "No issued invoices, verified receipts, or credit notes found to sync.",
     });
   } catch (err: any) {
     console.error("POST /api/sync/hostbooks error:", err);

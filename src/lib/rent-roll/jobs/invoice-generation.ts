@@ -512,6 +512,41 @@ export async function generateInvoicesBatch(
 
       result.invoices_created++;
       result.total_amount += calcResult.gross_total;
+
+      // Auto-push newly issued invoice to HostBooks when org enabled live auto_sync (non-blocking)
+      if (initialStatus === "issued" && c.org_id) {
+        try {
+          const { getOrgHostBooksConfig, markHostBooksSynced, pushHostBooksEvent, deriveSacCode } = await import("@/lib/rent-roll/hostbooks-sync");
+          const hbCfg = await getOrgHostBooksConfig(c.org_id);
+          if (hbCfg.enabled && hbCfg.auto_sync && hbCfg.api_base_url) {
+            const hbRes = await pushHostBooksEvent({
+              orgId: c.org_id,
+              eventType: "invoice.issued",
+              idempotencyKey: `officex:${c.org_id}:invoice.issued:${newInvoice.id}`,
+              forceCfg: hbCfg,
+              payload: {
+                invoice_id: newInvoice.id,
+                invoice_number: invoiceNumber,
+                invoice_date: todayYmdIst,
+                due_date: dueDateStr,
+                party_name: occ?.occupant_name || "Unknown Occupant",
+                party_gstin: occ?.gst_number || null,
+                sac_code: deriveSacCode({ base_rent: calcResult.base_rent, cam_charges: calcResult.cam_charges, utility_charges: calcResult.utility_charges }),
+                subtotal: calcResult.subtotal,
+                gst_amount: calcResult.gst_amount,
+                gross_total: calcResult.gross_total,
+                tds_deducted: calcResult.tds_deducted,
+                net_payable: calcResult.net_receivable,
+                status: "issued",
+              },
+            });
+            if (hbRes.sent) {
+              await markHostBooksSynced(c.org_id, "invoiceIds", [newInvoice.id]);
+            }
+          }
+        } catch {}
+      }
+
       result.created_invoices.push({
         id: newInvoice.id,
         invoice_number: invoiceNumber,

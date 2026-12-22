@@ -89,6 +89,8 @@ export default function OwnerBankingAndERPPage() {
     sales_invoices_count: number;
     receipts_count: number;
     verified_receipts_count: number;
+    credit_notes_count?: number;
+    synced_invoices_count?: number;
   } | null>(null);
 
   // Tally Prime State (clean unconfigured defaults — no fake enabled state)
@@ -472,9 +474,15 @@ export default function OwnerBankingAndERPPage() {
     }
   };
 
-  const handleDownloadHostBooksCsv = (type: "sales" | "receipts") => {
+  const handleDownloadHostBooksCsv = (type: "sales" | "receipts" | "credit_notes") => {
     window.open(`/api/sync/hostbooks?type=${type}&format=csv`, "_blank");
-    showToast(`Downloading HostBooks ${type === "sales" ? "Sales Invoices" : "Net Banking Receipts"} CSV...`);
+    const label =
+      type === "sales"
+        ? "Sales Invoices"
+        : type === "credit_notes"
+          ? "Credit Notes"
+          : "Net Banking Receipts";
+    showToast(`Downloading HostBooks ${label} CSV...`);
   };
 
   const handleDownloadTallyXML = () => {
@@ -1102,7 +1110,7 @@ export default function OwnerBankingAndERPPage() {
             <div className="flex items-center gap-2">
               {hostbooksSummary && (
                 <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-900">
-                  {hostbooksSummary.sales_invoices_count} Invoices · {hostbooksSummary.verified_receipts_count} Verified UTRs
+                  {hostbooksSummary.sales_invoices_count} Invoices · {hostbooksSummary.verified_receipts_count} Verified UTRs · {hostbooksSummary.credit_notes_count || 0} CNs
                 </span>
               )}
               <button
@@ -1227,6 +1235,14 @@ export default function OwnerBankingAndERPPage() {
               >
                 <Download size={12} />
                 <span>HostBooks Receipts (UTR) CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadHostBooksCsv("credit_notes")}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download size={12} />
+                <span>HostBooks Credit Notes CSV</span>
               </button>
             </div>
           </div>

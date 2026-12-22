@@ -8,7 +8,7 @@ import {
   resolvePropertyRightsForScope,
 } from "@/lib/rent-roll/delegation-access";
 import { issueAndNotifyInvoice } from "@/lib/rent-roll/billing/auto-billing-engine";
-import { getOrgHostBooksConfig, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
+import { getOrgHostBooksConfig, markHostBooksSynced, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
 import { eq, and, inArray, sql } from "drizzle-orm";
 
 /**
@@ -159,9 +159,10 @@ export async function POST(
       if (existing.org_id) {
         const hbCfg = await getOrgHostBooksConfig(existing.org_id);
         if (hbCfg.enabled && hbCfg.auto_sync && hbCfg.api_base_url) {
-          await pushHostBooksEvent({
+          const hbRes = await pushHostBooksEvent({
             orgId: existing.org_id,
             eventType: "invoice.issued",
+            idempotencyKey: `officex:${existing.org_id}:invoice.issued:${existing.id}`,
             forceCfg: hbCfg,
             payload: {
               invoice_id: existing.id,
@@ -173,9 +174,14 @@ export async function POST(
               subtotal: Number(existing.subtotal || 0),
               gst_amount: Number(existing.gst_amount || 0),
               gross_total: Number(existing.gross_total || 0),
+              tds_deducted: Number(existing.tds_deducted || 0),
+              net_payable: Number(existing.net_payable ?? existing.gross_total ?? 0),
               status: "issued",
             },
           });
+          if (hbRes.sent) {
+            await markHostBooksSynced(existing.org_id, "invoiceIds", [existing.id]);
+          }
         }
       }
     } catch {}
