@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import { detectIdentifierType, maskIdentifier, normalizeIdentifier } from '@/lib/auth-utils';
 import { generateAndStoreOtp } from '@/lib/otp-store';
 import { sendOtpEmail } from '@/lib/email-service';
-import { createEphemeralSupabaseClient } from '@/lib/supabase';
 import { validateCsrf } from '@/lib/csrf';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
 import { db } from '@/db';
@@ -80,14 +79,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: otpError }, { status: 429 });
       }
 
-      try {
-        await createEphemeralSupabaseClient().auth.resetPasswordForEmail(normalized, {
-          redirectTo: `${process.env.NEXT_PUBLIC_APP_URL || 'https://www.officex.pro'}/login?reset=true`,
-        });
-      } catch (e) {
-        console.warn('[RECOVER] Supabase reset exception:', e);
-      }
-
+      // Send ONLY the 6-digit recovery code email (do not also send Supabase's separate reset-link email)
       const emailRes = await sendOtpEmail({
         to: normalized,
         otp,

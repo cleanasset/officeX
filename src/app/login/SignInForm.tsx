@@ -165,12 +165,14 @@ export default function SignInForm({
   const [userNotFound, setUserNotFound] = useState(false);
   const [notFoundEmail, setNotFoundEmail] = useState("");
   const [signupRedirectUrl, setSignupRedirectUrl] = useState("");
-  const [signupCountdown, setSignupCountdown] = useState(3);
+  const [signupCountdown, setSignupCountdown] = useState(10);
   const [isGoogleAccount, setIsGoogleAccount] = useState(false);
 
   const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const mfaInputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const oauthHandledRef = useRef(false);
+  const isRecoveryFlowRef = useRef(false);
+  const [isRecoveryLinkMode, setIsRecoveryLinkMode] = useState(false);
 
   // Timer countdown for redirecting unregistered user to signup
   useEffect(() => {
@@ -236,9 +238,38 @@ export default function SignInForm({
 
   // Listen for Supabase active session (Google OAuth redirect & recovery link)
   useEffect(() => {
+    const initialSearch = typeof window !== "undefined" ? window.location.search : "";
+    const initialHash = typeof window !== "undefined" ? window.location.hash : "";
+    const initialParams = new URLSearchParams(initialSearch);
+    const hashParams = new URLSearchParams(initialHash.replace(/^#/, ""));
+    const hashAccessToken = hashParams.get("access_token") || "";
+    const hashRefreshToken = hashParams.get("refresh_token") || "";
+    const hashType = hashParams.get("type") || "";
+    const isRecoveryLanding =
+      initialParams.get("reset") === "true" ||
+      hashType === "recovery" ||
+      initialHash.includes("type=recovery");
+
+    if (isRecoveryLanding) {
+      isRecoveryFlowRef.current = true;
+      setIsRecoveryLinkMode(true);
+      setIsRecoveryOpen(true);
+      setRecoveryStep(3);
+      if (typeof window !== "undefined" && initialHash) {
+        window.history.replaceState(null, "", `${window.location.pathname}${initialSearch}`);
+      }
+    }
+
     const completeSupabaseOAuth = async (session: any) => {
+      // Never auto-login when user is resetting their password via a recovery link
+      if (isRecoveryFlowRef.current) return;
       if (!session?.user || oauthHandledRef.current) return;
       oauthHandledRef.current = true;
+
+      if (typeof window !== "undefined" && window.location.hash) {
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+      }
+
       const u = session.user;
       const cleanEmail = (u.email || "").toLowerCase();
       const fullName = u.user_metadata?.full_name || u.user_metadata?.name || "";
@@ -322,10 +353,45 @@ export default function SignInForm({
     };
 
     const checkSupabaseAuth = async () => {
+      if (isRecoveryFlowRef.current) {
+        try {
+          if (hashAccessToken && hashRefreshToken) {
+            const { data } = await supabase.auth.setSession({
+              access_token: hashAccessToken,
+              refresh_token: hashRefreshToken,
+            });
+            if (data?.session?.user?.email) {
+              setRecoveryIdentifier(data.session.user.email);
+            }
+          } else {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (session?.user?.email) {
+              setRecoveryIdentifier(session.user.email);
+            }
+          }
+        } catch {}
+        return;
+      }
+
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) {
           await completeSupabaseOAuth(session);
+          return;
+        }
+        // Fallback: if Supabase returned tokens in the URL hash before detectSessionInUrl settled
+        if (hashAccessToken && hashRefreshToken && hashType !== "recovery") {
+          const { data: restored, error: restoreErr } = await supabase.auth.setSession({
+            access_token: hashAccessToken,
+            refresh_token: hashRefreshToken,
+          });
+          if (!restoreErr && restored?.session?.user) {
+            await completeSupabaseOAuth(restored.session);
+            return;
+          }
+        }
+        if (typeof window !== "undefined" && window.location.hash === "#") {
+          window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
         }
       } catch (e) {
         console.error("Supabase session check error:", e);
@@ -335,14 +401,18 @@ export default function SignInForm({
     checkSupabaseAuth();
 
     const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === "SIGNED_IN" && session?.user) {
-        await completeSupabaseOAuth(session);
-      } else if (event === "PASSWORD_RECOVERY") {
+      if (event === "PASSWORD_RECOVERY") {
+        isRecoveryFlowRef.current = true;
+        setIsRecoveryLinkMode(true);
         setIsRecoveryOpen(true);
         setRecoveryStep(3);
         if (session?.user?.email) {
           setRecoveryIdentifier(session.user.email);
         }
+        return;
+      }
+      if ((event === "SIGNED_IN" || event === "INITIAL_SESSION") && session?.user && !isRecoveryFlowRef.current) {
+        await completeSupabaseOAuth(session);
       }
     });
 
@@ -393,7 +463,7 @@ export default function SignInForm({
         if (res.status === 404 || data.not_registered || data.user_exists === false) {
           setUserNotFound(true);
           setNotFoundEmail(clean);
-          setSignupCountdown(3);
+          setSignupCountdown(10);
           try { sessionStorage.setItem("officex_signup_email", clean); } catch {}
           const signupTarget = isRentRollContext
             ? `/signup?context=rent-roll&redirect=${encodeURIComponent(safeRedirect)}`
@@ -1501,27 +1571,40 @@ export default function SignInForm({
     setInfoMessage("");
 
     try {
-      const res = await fetch("/api/auth/recover/confirm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          identifier: recoveryIdentifier.trim(),
-          code: recoveryCode.trim(),
-          new_password: newPassword,
-          revoke_others: revokeOtherSessions
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Password reset failed.");
-        setIsLoading(false);
-        return;
-      }
+      // If user arrived via a legacy Supabase password recovery link, update password directly via Supabase session
+      if (isRecoveryLinkMode && !recoveryCode.trim()) {
+        const { error: updErr } = await supabase.auth.updateUser({ password: newPassword });
+        if (updErr) {
+          setError(updErr.message || "Recovery link expired or invalid. Please request a new 6-digit recovery code.");
+          setIsLoading(false);
+          return;
+        }
+        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+        isRecoveryFlowRef.current = false;
+        setIsRecoveryLinkMode(false);
+      } else {
+        const res = await fetch("/api/auth/recover/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            identifier: recoveryIdentifier.trim(),
+            code: recoveryCode.trim(),
+            new_password: newPassword,
+            revoke_others: revokeOtherSessions
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error || "Password reset failed.");
+          setIsLoading(false);
+          return;
+        }
 
-      try {
-        await supabase.auth.updateUser({ password: newPassword });
-      } catch (e) {
-        // Non-blocking
+        try {
+          await supabase.auth.updateUser({ password: newPassword });
+        } catch (e) {
+          // Non-blocking
+        }
       }
 
       setIsRecoveryOpen(false);
@@ -1530,7 +1613,7 @@ export default function SignInForm({
       setNewPassword("");
       setConfirmPassword("");
       setInfoMessage(lang === "hi" ? "पासवर्ड सफलतापूर्वक अपडेट हो गया! अब आप साइन इन कर सकते हैं।" : "Password reset successfully! You can now sign in.");
-      setIdentifier(recoveryIdentifier.trim());
+      if (recoveryIdentifier.trim()) setIdentifier(recoveryIdentifier.trim());
       setStep("password");
     } catch (err) {
       setError("Error updating password.");
@@ -1769,26 +1852,16 @@ export default function SignInForm({
                         </span>
                       </div>
                       <p className="text-xs text-amber-900 mt-1.5 leading-relaxed font-medium">
-                        No registered account found with email <strong className="font-bold text-slate-900 underline">{notFoundEmail}</strong>. You must have a registered email address to log in to OfficeX.
+                        No registered account found for <strong className="font-bold text-slate-900 underline">{notFoundEmail}</strong>. Please create a new account to continue.
                       </p>
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <div className="mt-3">
                         <Link
                           href={signupRedirectUrl || "/signup"}
-                          className="px-3.5 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7064] text-white font-bold text-xs transition-all shadow-xs cursor-pointer"
                         >
                           <span>Sign Up / Create Account</span>
                           <ArrowRight size={13} />
                         </Link>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUserNotFound(false);
-                            setError("");
-                          }}
-                          className="px-3 py-2 rounded-xl bg-white hover:bg-amber-100/50 border border-amber-300 text-amber-900 text-xs font-semibold transition-colors cursor-pointer"
-                        >
-                          Change Email
-                        </button>
                       </div>
                     </div>
                   </div>
@@ -1906,12 +1979,12 @@ export default function SignInForm({
                       className="text-blue-600 hover:text-blue-700 font-bold hover:underline transition-colors inline-block whitespace-nowrap"
                     >
                       {isRentRollContext
-                        ? "New Property Owner? Set up Rent Roll\u00A0→"
+                        ? "Set up Rent Roll\u00A0→"
                         : isOperateContext
-                          ? "New to OfficeX Operate? Request Access\u00A0→"
+                          ? "Request Access for Operate\u00A0→"
                           : isFmContext
-                            ? "Join as Vendor or Client? Register\u00A0→"
-                            : "New to OfficeX? Register for Marketplace\u00A0→"}
+                            ? "Register as Vendor or Client\u00A0→"
+                            : "Create an Account\u00A0→"}
                     </Link>
                   </div>
                 </div>

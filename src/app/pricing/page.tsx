@@ -121,16 +121,16 @@ function PricingPageContent() {
 
       {/* Hero */}
       <HeroSection
-        badge="OFFICIAL PRICING ANNOUNCEMENT"
-        headline="Commercial Plans & Pricing — Coming Soon"
-        subheadline="We are currently curating tailored pricing structures for commercial property portfolios, occupiers, and FM contractors. In the interim, bespoke commercial proposals and early pilot access are available on request."
-        primaryCta={{ label: "Request Custom Proposal", href: "#custom-quote" }}
-        secondaryCta={{ label: "Schedule a Call", onClick: () => setSlideInOpen(true) }}
+        badge="OFFICEX PLATFORM PRICING"
+        headline="Pricing Across OfficeX Platforms"
+        subheadline="Explore live module-wise and package-wise pricing for OfficeX Operate (Rent Roll & CAFM). Office Marketplace and FM Marketplace are currently free during launch while long-term plans are finalized."
+        primaryCta={{ label: "View Operate Pricing", href: "/operate/pricing" }}
+        secondaryCta={{ label: "Request Custom Proposal", href: "#custom-quote" }}
         bgImage="/images/work_pricing_agreement.jpg"
         visualMetrics={[
-          { label: "Custom Proposals", value: "Available Now" },
-          { label: "Charter Privileges", value: "Active" },
-          { label: "Public Rates", value: "Coming Soon" }
+          { label: "OfficeX Operate", value: "Live Plans" },
+          { label: "Office Marketplace", value: "Free · TBD" },
+          { label: "FM Marketplace", value: "Free · TBD" }
         ]}
       />
 
@@ -240,220 +240,222 @@ function PricingPageContent() {
             );
           })()}
 
-          {/* 3 Stakeholder Proposal Cards */}
+          {/* 3 Official OfficeX Pillar Pricing Cards */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 md:gap-8 items-stretch max-w-6xl mx-auto">
-            
-            {/* Card 1: Property Owners & Asset Managers */}
-            <div className="rounded-3xl p-6 sm:p-8 border border-slate-200 bg-white flex flex-col justify-between shadow-xs hover:shadow-xl hover:-translate-y-1 transition-all">
-              <div>
-                <div className="w-10 h-10 rounded-2xl bg-teal-50 border border-teal-100 flex items-center justify-center text-[#0F8B7D] mb-4">
-                  <Building2 size={20} />
-                </div>
-                <div className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-[#0F8B7D] bg-teal-50 px-2.5 py-0.5 rounded-full mb-2">
-                  Owners &amp; Landlords
-                </div>
-                <h3 className="font-extrabold text-slate-900 text-lg sm:text-xl">
-                  Asset &amp; Portfolio Management
-                </h3>
-                <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                  Per-sq.ft. subscription scaled to your gross leasable area, covering rent roll, CAM billing, and compliance vault.
-                </p>
 
-                <div className="my-6 p-4 rounded-2xl bg-slate-50 border border-slate-100">
-                  <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">Pricing Model</div>
-                  <div className="text-base font-black text-slate-900 mt-0.5">
-                    {minPortfolioSqft > 0 ? `₹${minPortfolioSqft.toLocaleString()} / mo (Fixed ₹1/sq.ft)` : "Fixed ₹1.00 / Sq.Ft / mo"}
-                  </div>
-                  <div className="text-[11px] text-teal-800 font-semibold mt-0.5">
-                    {minPortfolioSqft > 0 ? `Covers ${minPortfolioSqft.toLocaleString()} Sq.Ft registered portfolio` : "Single unified commercial license"}
-                  </div>
-                </div>
-                
-                <ul className="space-y-3 text-xs text-slate-600 font-semibold">
-                  <li className="flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Automated rent roll &amp; utility CAM allocations</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Statutory compliance tracker (40+ municipal NOCs)</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Razorpay split online collection engine</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Dedicated Property Director onboarding support</span>
-                  </li>
-                </ul>
-              </div>
-
-              {isSubscribed ? (
-                <div className="space-y-2 mt-8">
-                  <button
-                    type="button"
-                    onClick={() => router.push("/properties/rent-roll")}
-                    className="w-full py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-sm"
-                  >
-                    <CheckCircle2 size={15} />
-                    <span>✓ Active Subscription · Open Dashboard</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => router.push("/operate/rent-roll/pricing")}
-                    className="w-full py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-xs transition-colors cursor-pointer"
-                  >
-                    View Rent Roll Pricing Table
-                  </button>
-                </div>
-              ) : minPortfolioSqft > 0 ? (
-                <div className="space-y-2 mt-8">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      router.push(`/operate/subscription?sqft=${minPortfolioSqft}`);
-                    }}
-                    className="w-full py-3.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white font-black text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-sm"
-                  >
-                    <Sparkles size={14} />
-                    <span>Subscribe ({minPortfolioSqft.toLocaleString()} Sq.Ft)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openAudienceEnquiry("Commercial Property Owners & Asset Managers")}
-                    className="w-full py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-xs transition-colors cursor-pointer"
-                  >
-                    Request Custom Enterprise Proposal
-                  </button>
-                </div>
-              ) : (
-                <button 
-                  onClick={() => openAudienceEnquiry("Commercial Property Owners & Asset Managers")}
-                  className="w-full py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs mt-8 transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-sm"
-                >
-                  <span>Request Owner Proposal</span>
-                  <ArrowRight size={14} />
-                </button>
-              )}
-            </div>
-
-            {/* Card 2: Facility Managers & Corporate Occupiers */}
-            <div className="rounded-3xl p-6 sm:p-8 border-2 border-[#0F8B7D] bg-white flex flex-col justify-between relative shadow-xl scale-100 lg:scale-105 hover:shadow-2xl transition-all">
-              <span className="absolute -top-3 left-1/2 transform -translate-x-1/2 px-4 py-1 rounded-full bg-[#0F8B7D] text-white text-[10px] font-black uppercase tracking-widest shadow-md">
-                HIGH DEMAND
+            {/* Card 1: OfficeX Operate (SaaS Suite — Live Module & Package Pricing) */}
+            <div className="rounded-3xl p-6 sm:p-8 border-2 border-[#0F8B7D] bg-white flex flex-col justify-between relative shadow-xl scale-100 lg:scale-[1.03] hover:shadow-2xl transition-all">
+              <span className="absolute -top-3 left-1/2 transform -translate-x-1/2 px-4 py-1 rounded-full bg-[#0F8B7D] text-white text-[10px] font-black uppercase tracking-widest shadow-md whitespace-nowrap">
+                LIVE PRICING · SAAS SUITE
               </span>
               <div>
                 <div className="w-10 h-10 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center text-[#0F8B7D] mb-4">
                   <Layers size={20} />
                 </div>
                 <div className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-[#0F8B7D] bg-teal-50 px-2.5 py-0.5 rounded-full mb-2">
-                  Facility Managers &amp; Teams
+                  Rent Roll &amp; CAFM Software
                 </div>
                 <h3 className="font-extrabold text-slate-900 text-lg sm:text-xl">
-                  Operate CAFM &amp; Maintenance
+                  OfficeX Operate
                 </h3>
                 <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                  Unified work-order tracking, 52-week automated PPM schedule, and touchless visitor management.
+                  Choose individual standalone SaaS modules or an all-in-one CAFM package scaled to your portfolio area.
                 </p>
 
                 <div className="my-6 p-4 rounded-2xl bg-teal-50/60 border border-teal-100">
                   <div className="text-xs font-bold text-teal-700 uppercase tracking-wider">Pricing Model</div>
-                  <div className="text-base font-black text-slate-900 mt-0.5">Flexible Pilot + Monthly</div>
-                  <div className="text-[11px] text-teal-800 mt-0.5">30-day pilot on qualified properties</div>
+                  <div className="text-base font-black text-slate-900 mt-0.5">
+                    Packages &amp; Modules
+                  </div>
+                  <div className="text-[11px] text-teal-800 font-semibold mt-0.5">
+                    Rent Roll from ₹{adminRate.toFixed(2)} / sq.ft / mo · Bundles available
+                  </div>
                 </div>
-                
+
                 <ul className="space-y-3 text-xs text-slate-600 font-semibold">
                   <li className="flex items-start gap-2">
                     <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Full CAFM with asset QR code registry</span>
+                    <span>Rent Roll, Billing Runs, GST/TDS &amp; Tenant Portal</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>52-week PPM scheduling with automated engineer alerts</span>
+                    <span>52-Week PPM, Asset QR &amp; Preventive Maintenance</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Optical speed-gate turnstile access integration</span>
+                    <span>Visitor Flow, Speed-Gates &amp; Statutory Compliance</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Tenant helpdesk ticketing &amp; meeting room booking</span>
+                    <span>Tenant Helpdesk, Meeting Rooms &amp; CAM True-Up</span>
                   </li>
                 </ul>
               </div>
 
               <div className="flex flex-col gap-2 mt-8">
-                {isSubscribed && (subStatus?.modules?.allInOne || subStatus?.isAdmin) ? (
-                  <button
-                    type="button"
-                    onClick={() => router.push("/dashboard/owner")}
-                    className="w-full py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs transition-colors cursor-pointer shadow-md flex items-center justify-center gap-2"
-                  >
-                    <CheckCircle2 size={15} />
-                    <span>✓ Active CAFM Suite · Open Console</span>
-                  </button>
+                {isSubscribed ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => router.push("/properties/rent-roll")}
+                      className="w-full py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-sm"
+                    >
+                      <CheckCircle2 size={15} />
+                      <span>✓ Active Subscription · Open Dashboard</span>
+                    </button>
+                    <Link
+                      href="/operate/pricing"
+                      className="w-full py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-bold text-xs transition-colors text-center"
+                    >
+                      View All Modules &amp; Packages
+                    </Link>
+                  </>
                 ) : (
-                  <button
-                    onClick={() => openAudienceEnquiry("Facility Operations & CAFM Teams")}
-                    className="w-full py-3.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs transition-colors cursor-pointer shadow-md flex items-center justify-center gap-2"
-                  >
-                    <span>Request Operator Pilot</span>
-                    <ArrowRight size={14} />
-                  </button>
+                  <>
+                    <Link
+                      href="/operate/pricing"
+                      className="w-full py-3.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs transition-colors shadow-md flex items-center justify-center gap-2"
+                    >
+                      <span>View Module &amp; Package Pricing</span>
+                      <ArrowRight size={14} />
+                    </Link>
+                    <Link
+                      href="/operate/rent-roll/pricing"
+                      className="w-full py-2.5 rounded-xl border border-teal-200 bg-teal-50/50 hover:bg-teal-50 text-[#0F8B7D] font-bold text-xs transition-colors text-center"
+                    >
+                      Rent Roll Only (₹{adminRate.toFixed(2)} / sq.ft / mo) →
+                    </Link>
+                  </>
                 )}
               </div>
             </div>
 
-            {/* Card 3: FM Contractors & Service Providers */}
+            {/* Card 2: Office Marketplace (Free / Pricing Not Finalized Yet) */}
             <div className="rounded-3xl p-6 sm:p-8 border border-slate-200 bg-white flex flex-col justify-between shadow-xs hover:shadow-xl hover:-translate-y-1 transition-all">
               <div>
-                <div className="w-10 h-10 rounded-2xl bg-teal-50 border border-teal-100 flex items-center justify-center text-[#0F8B7D] mb-4">
-                  <Wrench size={20} />
+                <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 mb-4">
+                  <Building2 size={20} />
                 </div>
-                <div className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-[#0F8B7D] bg-teal-50 px-2.5 py-0.5 rounded-full mb-2">
-                  FM Vendors &amp; Subcontractors
+                <div className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-full mb-2">
+                  Commercial Space Discovery
                 </div>
                 <h3 className="font-extrabold text-slate-900 text-lg sm:text-xl">
-                  Contractor Partner Network
+                  Office Marketplace
                 </h3>
                 <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                  Marketplace directory presence, direct client RFQ lead routing, and milestone-backed escrow payout guarantees.
+                  Discover, compare, and list commercial offices, coworking suites, and managed workspaces.
                 </p>
 
-                <div className="my-6 p-4 rounded-2xl bg-slate-50 border border-slate-100">
+                <div className="my-6 p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
                   <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">Pricing Model</div>
-                  <div className="text-base font-black text-slate-900 mt-0.5">Charter Partner Tier</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Zero listing fee during launch phase</div>
+                  <div className="text-base font-black text-slate-900 mt-0.5">
+                    Free Access · Plans TBD
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Currently free to browse &amp; list — paid plans not finalized yet
+                  </div>
                 </div>
-                
+
                 <ul className="space-y-3 text-xs text-slate-600 font-semibold">
                   <li className="flex items-start gap-2">
                     <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Verified trade trust badge &amp; compliance check</span>
+                    <span>Free office space search &amp; requirement posting</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Access to high-value commercial RFP tender board</span>
+                    <span>Zero listing fee for property owners &amp; operators</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Guaranteed milestone escrow payout protection</span>
+                    <span>Direct tenant inquiries &amp; site visit coordination</span>
                   </li>
                   <li className="flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
-                    <span>Multi-city corporate vendor listing privileges</span>
+                    <Clock size={15} className="text-slate-400 shrink-0 mt-0.5" />
+                    <span className="text-slate-500">Commercial listing / featured tiers to be announced</span>
                   </li>
                 </ul>
               </div>
 
-              <button 
-                onClick={() => openAudienceEnquiry("FM Contractors & Service Providers")}
-                className="w-full py-3.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0F8B7D] border border-teal-200 font-bold text-xs mt-8 transition-colors cursor-pointer shadow-2xs flex items-center justify-center gap-2"
-              >
-                <span>Join Partner Waitlist</span>
-                <ArrowRight size={14} />
-              </button>
+              <div className="flex flex-col gap-2 mt-8">
+                <Link
+                  href="/marketplace"
+                  className="w-full py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition-colors flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <span>Explore Office Marketplace</span>
+                  <ArrowRight size={14} />
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => openAudienceEnquiry("Office Marketplace")}
+                  className="w-full py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-xs transition-colors cursor-pointer"
+                >
+                  Request Future Plan Updates
+                </button>
+              </div>
+            </div>
+
+            {/* Card 3: FM Marketplace (Free / Pricing Not Finalized Yet) */}
+            <div className="rounded-3xl p-6 sm:p-8 border border-slate-200 bg-white flex flex-col justify-between shadow-xs hover:shadow-xl hover:-translate-y-1 transition-all">
+              <div>
+                <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 mb-4">
+                  <Wrench size={20} />
+                </div>
+                <div className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-full mb-2">
+                  Vendors &amp; Facility RFQs
+                </div>
+                <h3 className="font-extrabold text-slate-900 text-lg sm:text-xl">
+                  FM Marketplace
+                </h3>
+                <p className="text-xs text-slate-500 mt-2 leading-relaxed">
+                  Connect with pre-vetted facility contractors across HVAC, MEP, housekeeping, security, and AMCs.
+                </p>
+
+                <div className="my-6 p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">Pricing Model</div>
+                  <div className="text-base font-black text-slate-900 mt-0.5">
+                    Free Access · Plans TBD
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Currently free for vendors &amp; RFQs — paid plans not finalized yet
+                  </div>
+                </div>
+
+                <ul className="space-y-3 text-xs text-slate-600 font-semibold">
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
+                    <span>Zero listing fee for verified FM contractors</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
+                    <span>Post RFQs &amp; compare quotes across 8 facility trades</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 size={15} className="text-[#0F8B7D] shrink-0 mt-0.5" />
+                    <span>Work-order tracking &amp; milestone escrow readiness</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Clock size={15} className="text-slate-400 shrink-0 mt-0.5" />
+                    <span className="text-slate-500">Vendor commission / partner tiers to be announced</span>
+                  </li>
+                </ul>
+              </div>
+
+              <div className="flex flex-col gap-2 mt-8">
+                <Link
+                  href="/fm-marketplace"
+                  className="w-full py-3.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0F8B7D] border border-teal-200 font-bold text-xs transition-colors shadow-2xs flex items-center justify-center gap-2"
+                >
+                  <span>Explore FM Marketplace</span>
+                  <ArrowRight size={14} />
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => openAudienceEnquiry("FM Marketplace")}
+                  className="w-full py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-xs transition-colors cursor-pointer"
+                >
+                  Request Partner Updates
+                </button>
+              </div>
             </div>
           </div>
 
