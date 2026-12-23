@@ -46,6 +46,7 @@ export default function DashboardLayout({
       }
 
       let isServerAdmin = false;
+      let resolvedServerRoleKey: string | null = null;
       try {
         const meRes = await fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" });
         if (meRes.ok && !cancelled) {
@@ -57,20 +58,18 @@ export default function DashboardLayout({
             return;
           }
           if (user && !isServerAdmin && !isWorkspaceHub) {
-            const rawServerRole = user.roleKey || user.dbRole;
-            if (rawServerRole) {
-              const serverRk = normalizeRoleKey(rawServerRole);
-              if (isRestrictedDelegatedRole(serverRk)) {
-                const changed = localStorage.getItem("officex_active_portal") !== serverRk;
-                localStorage.setItem("officex_active_portal", serverRk);
-                if (changed) {
-                  window.dispatchEvent(new Event("officex-role-change"));
-                }
-                if (pathname && !canRoleAccessPath(serverRk, pathname)) {
-                  router.replace(getRoleHomeDashboard(serverRk));
-                  return;
-                }
-              }
+            const rawServerRole = user.roleKey || user.dbRole || "owner";
+            const serverRk = normalizeRoleKey(rawServerRole);
+            resolvedServerRoleKey = serverRk;
+            // Always synchronize active portal to the authoritative server role (clears any stale tenant flag)
+            const changed = localStorage.getItem("officex_active_portal") !== serverRk;
+            localStorage.setItem("officex_active_portal", serverRk);
+            if (changed) {
+              window.dispatchEvent(new Event("officex-role-change"));
+            }
+            if (isRestrictedDelegatedRole(serverRk) && pathname && !canRoleAccessPath(serverRk, pathname)) {
+              router.replace(getRoleHomeDashboard(serverRk));
+              return;
             }
           }
         }
@@ -102,9 +101,8 @@ export default function DashboardLayout({
         }
       }
 
-      const rkHint = normalizeRoleKey(localStorage.getItem("officex_active_portal") || "owner");
-      if (pathname && !isWorkspaceHub && !isServerAdmin && !canRoleAccessPath(rkHint, pathname)) {
-        router.replace(getRoleHomeDashboard(rkHint));
+      if (pathname && !isWorkspaceHub && !isServerAdmin && resolvedServerRoleKey && !canRoleAccessPath(resolvedServerRoleKey, pathname)) {
+        router.replace(getRoleHomeDashboard(resolvedServerRoleKey));
         return;
       }
 

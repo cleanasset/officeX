@@ -43,6 +43,12 @@ html, body {
   overflow-x: hidden;
 }
 
+/* Hide browser-native duplicate password reveal/clear icons (Edge/IE) so only custom React toggle shows */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}
+
 /* Premium Floating Badge Animation */
 @keyframes float {
   0%, 100% {

@@ -60,21 +60,6 @@ export default function OperateLayout({
       return;
     }
     let cancelled = false;
-    const rawRole = localStorage.getItem("officex_active_portal") || "owner";
-    const rk = normalizeRoleKey(rawRole);
-    const home = getRoleHomeDashboard(rk);
-    setRoleHome(home);
-
-    if (!canRoleAccessPath(rk, cleanPath)) {
-      setAccessChecked(false);
-      router.replace(home);
-      return;
-    }
-
-    if (isRestrictedDelegatedRole(rk)) {
-      setAccessChecked(true);
-    }
-
     const verifyServerRole = async () => {
       try {
         const res = await fetch("/api/users/me", {
@@ -91,26 +76,22 @@ export default function OperateLayout({
           if (!cancelled) setAccessChecked(true);
           return;
         }
-        const rawServerRole = user.roleKey || user.dbRole;
-        if (rawServerRole) {
-          const serverRk = normalizeRoleKey(rawServerRole);
-          if (isRestrictedDelegatedRole(serverRk)) {
-            const serverHome = getRoleHomeDashboard(serverRk);
-            const changed = localStorage.getItem("officex_active_portal") !== serverRk;
-            localStorage.setItem("officex_active_portal", serverRk);
-            if (changed) {
-              window.dispatchEvent(new Event("officex-role-change"));
-            }
-            setRoleHome(serverHome);
-            if (!canRoleAccessPath(serverRk, cleanPath)) {
-              setAccessChecked(false);
-              router.replace(serverHome);
-              return;
-            }
-          }
+        const rawServerRole = user.roleKey || user.dbRole || "owner";
+        const serverRk = normalizeRoleKey(rawServerRole);
+        const changed = localStorage.getItem("officex_active_portal") !== serverRk;
+        localStorage.setItem("officex_active_portal", serverRk);
+        if (changed) {
+          window.dispatchEvent(new Event("officex-role-change"));
+        }
+        const serverHome = getRoleHomeDashboard(serverRk);
+        setRoleHome(serverHome);
+        if (isRestrictedDelegatedRole(serverRk) && !canRoleAccessPath(serverRk, cleanPath)) {
+          setAccessChecked(false);
+          router.replace(serverHome);
+          return;
         }
       } catch {
-        // Ignore transient network errors and rely on synchronous client check
+        // Ignore transient network errors
       }
       if (!cancelled) {
         setAccessChecked(true);

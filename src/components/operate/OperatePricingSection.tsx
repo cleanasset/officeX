@@ -682,7 +682,10 @@ function OperatePricingInner({
                 max={2000000}
                 step={5000}
                 value={propertySqft}
-                onChange={(e) => setPropertySqft(Math.max(1000, Number(e.target.value)))}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  setPropertySqft(Math.min(10000000, Math.max(1000, Number.isFinite(raw) ? raw : 1000)));
+                }}
                 className="w-28 text-base font-black text-slate-900 bg-transparent outline-none font-mono text-right pr-1.5"
               />
               <span className="text-xs font-black text-[#0D7B6C]">sq.ft</span>
@@ -754,20 +757,20 @@ function OperatePricingInner({
               {/* PRICE BOX: MAIN IS PER MONTH, PER SQ FT SHOWN RIGHT BELOW */}
               <div className="my-6 pt-6 border-t border-slate-100">
                 {/* Main: Per Month */}
-                <div className="flex items-baseline gap-1">
-                  <span className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight font-mono">
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                  <span className="text-2xl sm:text-3xl lg:text-[26px] xl:text-3xl font-black text-slate-900 tracking-tight font-mono tabular-nums break-all">
                     ₹{Math.round(cafm.essentialsMonthly * annualMultiplier).toLocaleString("en-IN")}
                   </span>
-                  <span className="text-xs font-semibold text-slate-500">/ month</span>
+                  <span className="text-xs font-semibold text-slate-500 shrink-0">/ month</span>
                 </div>
 
                 {/* Below: Per Sq.Ft Rate */}
-                <div className="flex items-center gap-1.5 mt-2">
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-teal-50 border border-teal-200/90 text-sm font-black font-mono text-[#0D7B6C]">
                     ₹{formatSqftRate(Math.round(cafm.essentialsMonthly * annualMultiplier), Math.min(safeSqft, 25000))}
                   </span>
                   <span className="text-xs font-bold text-slate-700">/ sq.ft / month</span>
-                  <span className="text-[11px] text-slate-400 font-medium">({Math.min(safeSqft, 25000).toLocaleString()} sq.ft)</span>
+                  <span className="text-[11px] text-slate-400 font-medium">({Math.min(safeSqft, 25000).toLocaleString()} sq.ft cap)</span>
                 </div>
 
                 {billingCycle === "annual" && (
@@ -775,7 +778,11 @@ function OperatePricingInner({
                     Billed annually (₹{(Math.round(cafm.essentialsMonthly * annualMultiplier) * 12).toLocaleString("en-IN")}/yr)
                   </div>
                 )}
-                <div className="text-[11px] text-slate-400 mt-1">Fixed rate · Includes all 5 SaaS modules</div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  {safeSqft > 25000
+                    ? "Fixed rate capped at 25,000 sq.ft — choose Pro or Enterprise for larger areas."
+                    : "Fixed rate up to 25,000 sq.ft · Includes all 5 SaaS modules"}
+                </div>
               </div>
 
               <div className="space-y-3 mb-6">
@@ -851,11 +858,17 @@ function OperatePricingInner({
               {/* PRICE BOX: MAIN IS PER MONTH, PER SQ FT SHOWN RIGHT BELOW */}
               <div className="my-6 pt-6 border-t border-teal-200/60">
                 {/* Main: Per Month */}
-                <div className="flex items-baseline gap-1">
-                  <span className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight font-mono">
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                  <span className={`font-black text-slate-900 tracking-tight font-mono tabular-nums break-all ${
+                    calcProPrice() >= 10000000
+                      ? "text-lg sm:text-xl"
+                      : calcProPrice() >= 1000000
+                      ? "text-xl sm:text-2xl"
+                      : "text-2xl sm:text-3xl lg:text-[26px] xl:text-3xl"
+                  }`}>
                     ₹{calcProPrice().toLocaleString("en-IN")}
                   </span>
-                  <span className="text-xs font-semibold text-slate-600">/ month</span>
+                  <span className="text-xs font-semibold text-slate-600 shrink-0">/ month</span>
                 </div>
 
                 {/* Below: Per Sq.Ft Rate */}
@@ -948,11 +961,17 @@ function OperatePricingInner({
               {/* PRICE BOX: MAIN IS PER MONTH, PER SQ FT SHOWN RIGHT BELOW */}
               <div className="my-6 pt-6 border-t border-slate-100">
                 {/* Main: Per Month */}
-                <div className="flex items-baseline gap-1">
-                  <span className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight font-mono">
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                  <span className={`font-black text-slate-900 tracking-tight font-mono tabular-nums break-all ${
+                    calcEnterprisePrice() >= 10000000
+                      ? "text-lg sm:text-xl"
+                      : calcEnterprisePrice() >= 1000000
+                      ? "text-xl sm:text-2xl"
+                      : "text-2xl sm:text-3xl lg:text-[26px] xl:text-3xl"
+                  }`}>
                     ₹{calcEnterprisePrice().toLocaleString("en-IN")}
                   </span>
-                  <span className="text-xs font-semibold text-slate-500">/ month</span>
+                  <span className="text-xs font-semibold text-slate-500 shrink-0">/ month</span>
                 </div>
 
                 {/* Below: Per Sq.Ft Rate */}
@@ -1045,7 +1064,7 @@ function OperatePricingInner({
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs text-slate-600 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Layers className="w-4 h-4 text-teal-600" />
-                <span>Purchase only the specific capability your commercial property needs today. Every module displays both monthly fee and effective <strong>₹ / sq.ft</strong> rate.</span>
+                <span>Purchase only the specific capability your commercial property needs today. Rent Roll scales by <strong>sq.ft</strong>; other modules use simple flat <strong>per-building / per-property</strong> pricing.</span>
               </div>
               <span className="text-[11px] font-bold text-slate-500 hidden sm:inline">Instant Razorpay Activation</span>
             </div>
@@ -1237,13 +1256,12 @@ function OperatePricingInner({
                     </div>
                   </div>
 
-                  {/* Below: Per Sq.Ft Rate */}
+                  {/* Flat per-building note */}
                   <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200/60">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-xs font-black font-mono text-amber-700">
-                      ₹{formatSqftRate(Math.round(standalone.ppm.monthly * annualMultiplier) * ppmPropCount)}
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+                      Flat per building
                     </span>
-                    <span className="text-[11px] font-bold text-slate-700">/ sq.ft / mo</span>
-                    <span className="text-[10px] text-slate-400">({safeSqft.toLocaleString()} sq.ft)</span>
+                    <span className="text-[11px] text-slate-500 font-medium">Independent of sq.ft area</span>
                   </div>
                 </div>
 
@@ -1593,13 +1611,12 @@ function OperatePricingInner({
                     </div>
                   </div>
 
-                  {/* Below: Per Sq.Ft Rate */}
+                  {/* Flat per-building note */}
                   <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200/60">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-50 border border-cyan-200 text-xs font-black font-mono text-cyan-700">
-                      ₹{formatSqftRate(Math.round(standalone.helpdesk.monthly * annualMultiplier) * helpdeskPropCount)}
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-50 border border-cyan-200 text-[11px] font-bold text-cyan-800">
+                      Flat per building
                     </span>
-                    <span className="text-[11px] font-bold text-slate-700">/ sq.ft / mo</span>
-                    <span className="text-[10px] text-slate-400">({safeSqft.toLocaleString()} sq.ft)</span>
+                    <span className="text-[11px] text-slate-500 font-medium">Independent of sq.ft area</span>
                   </div>
                 </div>
 

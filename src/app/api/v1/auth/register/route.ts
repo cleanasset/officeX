@@ -100,7 +100,7 @@ export async function POST(req: Request) {
           });
           if (existingMobile) {
             return NextResponse.json(
-              { error: "Mobile number +91 " + cleanMobile + " is already registered to another account (" + existingMobile.email + "). Please sign in or use a different phone number." },
+              { error: "This mobile number is already registered to another account. Please sign in or use a different mobile number." },
               { status: 409 }
             );
           }

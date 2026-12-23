@@ -6,17 +6,22 @@ export function isAllInOneSuitePlan(planOrName?: string | null): boolean {
   const lower = String(planOrName || "").toLowerCase().trim();
   if (!lower || lower === "none" || lower === "free") return false;
   const isSingleModuleScoped =
+    lower === "commercial-suite" ||
+    lower === "rr" ||
+    lower.includes("rent-roll") ||
+    lower.includes("rentroll") ||
     lower.includes("compliance") ||
     lower.includes("visitor") ||
     lower.includes("front-desk") ||
     lower.includes("speed-gate");
+  if (isSingleModuleScoped) return false;
   return (
     lower.includes("cafm") ||
-    lower.includes("suite") ||
-    lower.includes("commercial-suite") ||
     lower.includes("reit") ||
     lower.includes("sovereign") ||
     lower.includes("all-in-one") ||
-    (!isSingleModuleScoped && lower.includes("enterprise"))
+    lower.includes("all_in_one") ||
+    lower.includes("bundle") ||
+    lower.includes("enterprise")
   );
 }

@@ -240,8 +240,8 @@ export default function UserProfileAndSubscriptionsPage() {
       category: "Asset Management & Billing",
       icon: Building,
       badgeColor: "bg-emerald-50 text-emerald-800 border-emerald-200",
-      planName: isGlobalSubscribed ? (subStatus?.plan_name || "Commercial Suite") : "Not Subscribed",
-      isSubscribed: isGlobalSubscribed || Boolean(subStatus?.modules?.rentRoll),
+      planName: isSuperAdmin || Boolean(subStatus?.modules?.rentRoll) ? (subStatus?.plan_name || "Rent Roll Suite") : "Not Subscribed",
+      isSubscribed: isSuperAdmin || Boolean(subStatus?.modules?.rentRoll),
       daysRemaining: daysLeft,
       capacityText: licensedSqft,
       features: [

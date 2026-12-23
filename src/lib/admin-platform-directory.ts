@@ -23,21 +23,27 @@ export const EMPTY_MODULES: ModuleMap = {
 
 export function resolveModulesFromPlan(planId: string, isSuperAdmin: boolean): ModuleMap {
   const p = String(planId || "").toLowerCase().trim();
+  const isRentRollOnly =
+    p === "rr" ||
+    p === "commercial-suite" ||
+    p.includes("rentroll") ||
+    p.includes("rent-roll");
   const allInOne =
     isSuperAdmin ||
-    p.includes("cafm") ||
-    p.includes("suite") ||
-    p.includes("commercial-suite") ||
-    p.includes("reit") ||
-    p.includes("enterprise");
+    (!isRentRollOnly && (
+      p.includes("cafm") ||
+      p.includes("all-in-one") ||
+      p.includes("all_in_one") ||
+      p.includes("bundle") ||
+      p.includes("reit") ||
+      p === "enterprise"
+    ));
 
   return {
     allInOne,
     rentRoll:
       allInOne ||
-      p === "rr" ||
-      p.includes("rentroll") ||
-      p.includes("rent-roll") ||
+      isRentRollOnly ||
       p.includes("starter") ||
       p.includes("growth") ||
       p.includes("campus") ||

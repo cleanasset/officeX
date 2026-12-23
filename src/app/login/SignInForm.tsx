@@ -2040,10 +2040,30 @@ export default function SignInForm({
                   <ArrowRight size={16} className="text-slate-400 group-hover:text-slate-600 transition-colors" />
                 </button>
 
-                <div className="pt-4 border-t border-slate-200 text-center">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-medium">
-                    <ShieldCheck size={14} className="text-blue-600 shrink-0" />
-                    <span>Compulsory Google Authentication · Passwords &amp; OTPs disabled for security</span>
+                <div className="pt-4 border-t border-slate-200 space-y-2.5 text-center">
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Prefer to sign in with email &amp; password too? Verify your registered email to create a password anytime.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setInfoMessage("");
+                      setRecoveryIdentifier(identifier.trim());
+                      setRecoveryCode("");
+                      setNewPassword("");
+                      setConfirmPassword("");
+                      setRecoveryStep(1);
+                      setIsRecoveryOpen(true);
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <KeyRound size={14} className="text-blue-600" />
+                    <span>Create a Password for Email Login</span>
+                  </button>
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-100 text-slate-500 text-[10px] font-medium">
+                    <ShieldCheck size={12} className="text-blue-600 shrink-0" />
+                    <span>A 6-digit verification code will be sent to {maskedId}</span>
                   </div>
                 </div>
               </div>

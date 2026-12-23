@@ -29,19 +29,26 @@ type ModuleEntitlements = {
 
 function resolveModules(planId: string, isAdmin: boolean): ModuleEntitlements {
   const p = (planId || "").toLowerCase().trim();
+  const isRentRollOnly =
+    p === "rr" ||
+    p === "commercial-suite" ||
+    p.includes("rentroll") ||
+    p.includes("rent-roll");
+
   const isAllInOne =
     isAdmin ||
-    p.includes("cafm") ||
-    p.includes("suite") ||
-    p.includes("commercial-suite") ||
-    p.includes("reit") ||
-    p.includes("enterprise");
+    (!isRentRollOnly && (
+      p.includes("cafm") ||
+      p.includes("all-in-one") ||
+      p.includes("all_in_one") ||
+      p.includes("bundle") ||
+      p.includes("reit") ||
+      p === "enterprise"
+    ));
 
   const isRentRoll =
     isAllInOne ||
-    p === "rr" ||
-    p.includes("rentroll") ||
-    p.includes("rent-roll") ||
+    isRentRollOnly ||
     p.includes("starter") ||
     p.includes("growth") ||
     p.includes("campus") ||

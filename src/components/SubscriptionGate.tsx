@@ -64,8 +64,8 @@ export default function SubscriptionGate({
   const router = useRouter();
   const pathname = usePathname();
 
-  const [isSubscribed, setIsSubscribed] = useState<boolean>(true);
-  const [isChecking, setIsChecking] = useState<boolean>(false);
+  const [isSubscribed, setIsSubscribed] = useState<boolean>(false);
+  const [isChecking, setIsChecking] = useState<boolean>(true);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [userEmail, setUserEmail] = useState("");
   const [userName, setUserName] = useState("");
@@ -318,8 +318,19 @@ export default function SubscriptionGate({
       let role = "Property Owner";
 
       // Resolve authoritative user email, name & role strictly from server session (RR-23)
+      // Run /api/users/me and (if cached email exists) /api/subscription/status in parallel for instant gate check
+      const subPromise = email
+        ? fetch('/api/subscription/status', {
+            headers: {
+              ...getClientAuthHeaders(),
+              'x-user-email': email,
+            },
+            cache: 'no-store',
+          }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+        : Promise.resolve(null);
+
       try {
-        const meRes = await fetch("/api/users/me");
+        const meRes = await fetch("/api/users/me", { cache: "no-store" });
         if (meRes.ok) {
           const meData = await meRes.json();
           if (meData?.user?.email) {
@@ -358,54 +369,40 @@ export default function SubscriptionGate({
         role === "super_admin" ||
         role === "Super Administrator";
 
-      const locallySubscribed =
-        (typeof window !== "undefined" && (
-          localStorage.getItem("officex_subscription") === "active" ||
-          localStorage.getItem("officex_subscription_status") === "active" ||
-          localStorage.getItem("officex_owner_subscribed") === "true" ||
-          localStorage.getItem("officex_rentroll_subscribed") === "true" ||
-          sessionStorage.getItem("officex_subscription") === "active"
-        )) || getCookie("officex_subscription") === "active";
-
       if (isAdmin) {
         verifiedSub = true;
       } else if (email) {
-        // Query server-side subscription database - authoritative check
         try {
-          const res = await fetch('/api/subscription/status', {
+          const prefetched = await subPromise;
+          const data = prefetched ?? (await fetch('/api/subscription/status', {
             headers: {
               ...getClientAuthHeaders(),
               'x-user-email': email,
             },
             cache: 'no-store',
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data?.subscribed && data.plan !== "none" && data.plan !== "free") {
-              verifiedSub = true;
-              if (typeof window !== "undefined") {
-                localStorage.setItem("officex_subscription", "active");
-                localStorage.setItem("officex_owner_subscribed", "true");
-                localStorage.setItem("officex_subscription_status", "active");
-              }
-            } else {
-              // Server confirms NOT subscribed
-              verifiedSub = false;
-              if (typeof window !== "undefined") {
-                localStorage.removeItem("officex_subscription");
-                localStorage.removeItem("officex_owner_subscribed");
-                localStorage.removeItem("officex_subscription_status");
-                localStorage.removeItem("officex_rentroll_subscribed");
-              }
+          }).then((r) => (r.ok ? r.json() : null)).catch(() => null));
+
+          if (data?.subscribed && data.plan !== "none" && data.plan !== "free") {
+            verifiedSub = true;
+            if (typeof window !== "undefined") {
+              localStorage.setItem("officex_subscription", "active");
+              localStorage.setItem("officex_owner_subscribed", "true");
+              localStorage.setItem("officex_subscription_status", "active");
             }
           } else {
             verifiedSub = false;
+            if (typeof window !== "undefined") {
+              localStorage.removeItem("officex_subscription");
+              localStorage.removeItem("officex_owner_subscribed");
+              localStorage.removeItem("officex_subscription_status");
+              localStorage.removeItem("officex_rentroll_subscribed");
+            }
           }
         } catch {
           verifiedSub = false;
         }
       } else {
-        verifiedSub = locallySubscribed;
+        verifiedSub = false;
       }
 
       setIsSubscribed(verifiedSub);
