@@ -16,6 +16,8 @@ import {
 } from "@/db/schema";
 import { validateDepositBounds } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
+import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { verifyApiAuth } from "@/lib/api-auth-guard";
 import { applyContractAmendmentWithRecalculation } from "@/lib/rent-roll/contract-recalculation";
@@ -238,7 +240,7 @@ export async function GET(
   } catch (err: any) {
     console.error("Error fetching contract detail:", err);
     return NextResponse.json(
-      { error: "Failed to fetch contract", message: err.message },
+      { error: "Failed to fetch contract", message: sanitizeApiError(err, "Failed to fetch contract") },
       { status: 500 }
     );
   }
@@ -434,6 +436,16 @@ export async function PATCH(
       if (reDrafted) finalContract = reDrafted;
     }
 
+    await writeRentRollAuditLog({
+      orgId: finalContract.org_id,
+      actorEmail: auth.userEmail,
+      actorRole: auth.role,
+      leaseId: finalContract.id,
+      entityName: `contract:${finalContract.contract_code}`,
+      action: "UPDATE_CONTRACT",
+      newValues: { version: applied.next.version, contract_status: finalContract.contract_status },
+    });
+
     return NextResponse.json({
       success: true,
       message: `Contract updated to version ${applied.next.version} with full schedule recalculation.`,
@@ -445,7 +457,7 @@ export async function PATCH(
   } catch (err: any) {
     console.error("Error updating contract:", err);
     return NextResponse.json(
-      { error: "Failed to update contract", message: err.message },
+      { error: "Failed to update contract", message: sanitizeApiError(err, "Failed to update contract") },
       { status: 500 }
     );
   }
@@ -528,6 +540,16 @@ export async function DELETE(
       })
       .where(eq(contract.id, id));
 
+    await writeRentRollAuditLog({
+      orgId: existing.org_id,
+      actorEmail: auth.userEmail,
+      actorRole: auth.role,
+      leaseId: existing.id,
+      entityName: `contract:${existing.contract_code}`,
+      action: "DELETE_CONTRACT",
+      oldValues: { contract_status: existing.contract_status },
+    });
+
     return NextResponse.json({
       success: true,
       message: "Draft contract deleted successfully",
@@ -535,7 +557,7 @@ export async function DELETE(
   } catch (err: any) {
     console.error("Error deleting contract:", err);
     return NextResponse.json(
-      { error: "Failed to delete contract", message: err.message },
+      { error: "Failed to delete contract", message: sanitizeApiError(err, "Failed to delete contract") },
       { status: 500 }
     );
   }

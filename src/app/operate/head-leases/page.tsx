@@ -473,6 +473,26 @@ export default function HeadLeasesPage() {
                       ₹{data.centre.rent_rate_psf} rent + ₹{data.centre.cam_rate_psf} CAM psf
                     </span>
                   </div>
+                  <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                    <span className="text-slate-500 block">Linked Subleases:</span>
+                    <span className="font-bold text-slate-900 text-sm mt-0.5 block">
+                      {Number((data as any).linked_sublease_count ?? data.member_plans?.length ?? 0)}
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Margin: ₹{Number((data as any).operator_margin_inr ?? data.kpis.centre_contribution ?? 0).toLocaleString("en-IN")}/mo
+                    </span>
+                  </div>
+                  {((data as any).expiry_conflicts?.length > 0 || (data as any).area_conflict) && (
+                    <div className="col-span-2 bg-rose-50 p-3 rounded-lg border border-rose-200 text-rose-800">
+                      <span className="font-bold block">Sublease Conflict Alert</span>
+                      {(data as any).expiry_conflicts?.length > 0 && (
+                        <span className="block text-[11px] mt-0.5">{(data as any).expiry_conflicts.length} sublease(s) expire after the master head-lease end date.</span>
+                      )}
+                      {(data as any).area_conflict && (
+                        <span className="block text-[11px] mt-0.5">Total subleased area exceeds master head-lease demised area.</span>
+                      )}
+                    </div>
+                  )}
 
                   <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
                     <span className="text-slate-500 block">Lock-in / Expiry:</span>

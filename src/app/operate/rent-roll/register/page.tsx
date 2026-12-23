@@ -99,8 +99,8 @@ export default function RentRollRegisterPage() {
   const [dateFrom, setDateFrom] = useState<string>("");
   const [dateTo, setDateTo] = useState<string>("");
 
-  // Sort State
-  const [sortField, setSortField] = useState<string>("contract_code");
+  // Sort State (Oct-RR-49: default ascending by floor: Ground = 0 -> upper floors)
+  const [sortField, setSortField] = useState<string>("floor");
   const [sortAsc, setSortAsc] = useState<boolean>(true);
 
   // Selection & Bulk Actions
@@ -338,38 +338,67 @@ export default function RentRollRegisterPage() {
       return;
     }
 
+    const csvCell = (val: unknown) => {
+      const s = String(val ?? "").replace(/"/g, '""');
+      return `"${s}"`;
+    };
+
     const headers = [
       "Contract Code",
       "Occupant Name",
+      "Trade Name",
+      "PAN",
+      "GSTIN",
       "Property",
+      "Building",
+      "Floor",
       "Space",
-      "Monthly Rent (INR)",
       "Area (sqft)",
+      "Monthly Base Rent (INR)",
+      "CAM Monthly (INR)",
+      "Gross Monthly (INR)",
+      "Deposit Required (INR)",
+      "Deposit Held (INR)",
+      "Deposit Status",
+      "Lock-in End Date",
+      "Escalation",
       "Start Date",
       "End Date",
       "Status",
       "Approval Status",
     ];
 
-    const lines = sourceRows.map((r) => [
-      `"${r.contract_code}"`,
-      `"${r.occupant_name || ""}"`,
-      `"${r.property_name || ""}"`,
-      `"${r.space_name || ""}"`,
-      r.monthly_base_rent || r.asking_rent || 0,
+    const lines = sourceRows.map((r: any) => [
+      csvCell(r.contract_code || ""),
+      csvCell(r.occupant_name || ""),
+      csvCell(r.occupant_trade_name || r.occupant_name || ""),
+      csvCell(r.pan || r.occupant_pan || ""),
+      csvCell(r.gstin || ""),
+      csvCell(r.property_name || ""),
+      csvCell(r.building_name || ""),
+      csvCell(r.floor === 0 ? "0 / G" : (r.floor ?? "")),
+      csvCell(r.space_name || r.space_code || ""),
       r.area_sqft || 0,
-      `"${r.start_date || ""}"`,
-      `"${r.end_date || ""}"`,
-      `"${r.status || ""}"`,
-      `"${r.approval_status || ""}"`,
+      r.monthly_base_rent ?? r.asking_rent ?? 0,
+      r.cam_monthly_inr ?? 0,
+      r.gross_monthly_recurring_inr ?? (Number(r.monthly_base_rent || 0) + Number(r.cam_monthly_inr || 0)),
+      r.deposit_required_amount ?? 0,
+      r.deposit_held_amount ?? 0,
+      csvCell(r.deposit_status || "pending"),
+      csvCell(r.lock_in_end_date || ""),
+      csvCell(r.escalation_summary || ""),
+      csvCell(r.start_date || ""),
+      csvCell(r.end_date || ""),
+      csvCell(r.status || ""),
+      csvCell(r.approval_status || ""),
     ]);
 
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(",")].concat(lines.map((e) => e.join(","))).join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvText =
+      "\uFEFF" + [headers.join(",")].concat(lines.map((e) => e.join(","))).join("\n");
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.setAttribute("href", blobUrl);
     link.setAttribute(
       "download",
       `Rent_Roll_Register_${viewTab}_${new Date().toISOString().slice(0, 10)}.csv`
@@ -377,6 +406,7 @@ export default function RentRollRegisterPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
   };
 
   // Bulk Action 1: Approve All Selected

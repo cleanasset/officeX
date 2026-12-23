@@ -4,6 +4,8 @@ import { building, property } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
+import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc } from "drizzle-orm";
 
@@ -41,7 +43,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json({ success: true, data: list.map(l => ({ ...l.building, property_name: l.property_name })) });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to fetch buildings", message: err.message }, { status: 500 });
+    return NextResponse.json({ error: "Failed to fetch buildings", message: sanitizeApiError(err, "Failed to fetch buildings") }, { status: 500 });
   }
 }
 
@@ -122,8 +124,18 @@ export async function POST(req: Request) {
       })
       .returning();
 
+    await writeRentRollAuditLog({
+      orgId: payload.org_id,
+      actorEmail: auth.userEmail,
+      actorRole: auth.role,
+      entityName: `building:${inserted.building_code || inserted.building_name}`,
+      action: "CREATE_BUILDING",
+      newValues: { id: inserted.id, building_name: inserted.building_name, property_id: inserted.property_id },
+    });
+
     return NextResponse.json({ success: true, data: inserted }, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to create building", message: err.message }, { status: 500 });
+    console.error("POST /api/buildings error:", err);
+    return NextResponse.json({ error: "Failed to create building", message: sanitizeApiError(err, "Failed to create building") }, { status: 500 });
   }
 }

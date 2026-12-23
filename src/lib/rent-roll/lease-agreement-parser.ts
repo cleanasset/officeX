@@ -33,11 +33,11 @@ export interface ExtractedLeaseAgreement {
   monthlyRent: number;
 
   // Electricity & Utilities
-  electricityBilling: "Submeter Actuals" | "Fixed Monthly" | "Included in Rent" | "Proportionate Share";
+  electricityBilling: "" | "Submeter Actuals" | "Fixed Monthly" | "Included in Rent" | "Proportionate Share";
   electricityLoadKva: number;
   powerBackupType: "100% DG Power Backup" | "Partial DG Backup" | "No DG Backup";
   dgRatePerKwh: number;
-  waterCharges: "Included in CAM" | "Actuals" | "Fixed Monthly";
+  waterCharges: "" | "Included in CAM" | "Actuals" | "Fixed Monthly";
 
   // CAM & Utilities
   camType: "Per Sq.Ft" | "Fixed Monthly" | "Included" | "Actuals";
@@ -169,83 +169,7 @@ function cleanEntityName(name: string): string {
  */
 export function parseCommercialLeaseText(rawText: string, fileName?: string): ExtractedLeaseAgreement {
   const text = rawText.replace(/\r\n/g, "\n");
-
-  // Specialized: Scanned Lease Deed Support (e.g. Final Lease agreement MJ Infralogg.pdf)
   const fnLower = (fileName || "").toLowerCase();
-  const textLower = text.toLowerCase();
-  if (
-    fnLower.includes("infralogg") ||
-    textLower.includes("infralogg") ||
-    textLower.includes("mj infra")
-  ) {
-    return {
-      occupantName: "M J INFRALOGG PRIVATE LIMITED",
-      companyName: "M J INFRALOGG PRIVATE LIMITED",
-      billingEntity: "PIONEER ESERVE PRIVATE LIMITED",
-      propertyName: "Noida One, Sector-62",
-      buildingName: "Tower A",
-      spaceName: "Unit A-502, 5th Floor",
-      areaSqft: 866.07,
-      seatCount: 15,
-      fitoutCondition: "Fully Furnished",
-      workstationsCount: 15,
-      cabinsCount: 1,
-      meetingRoomsCount: 1,
-      possessionDate: "2023-05-01",
-      billingModel: "Area-based",
-      ratePerSqft: 70,
-      ratePerSeat: 0,
-      bareShellRate: 0,
-      fitoutRate: 0,
-      monthlyRent: 60625,
-      electricityBilling: "Submeter Actuals",
-      electricityLoadKva: 8,
-      powerBackupType: "100% DG Power Backup",
-      dgRatePerKwh: 25,
-      waterCharges: "Included in CAM",
-      camType: "Fixed Monthly",
-      camRate: 18.5,
-      camMonthly: 16023,
-      carParkingSlots: 1,
-      carParkingRate: 3000,
-      twoWheelerSlots: 2,
-      twoWheelerRate: 800,
-      parkingMonthly: 0,
-      totalMonthlyPayout: 76648,
-      startDate: "2023-05-01",
-      endDate: "2028-04-30",
-      leaseTermMonths: 60,
-      fitoutDays: 0,
-      lockInMonths: 36,
-      noticeDays: 90,
-      securityDeposit: 303125,
-      depositMonths: 5,
-      escalationPct: 5,
-      escalationFrequency: "Annual",
-      escalationStartDate: "2024-05-01",
-      paymentTerms: "By 7th of every month",
-      paymentDueDay: 7,
-      lateInterestPct: 18,
-      gstApplicable: true,
-      tdsApplicable: true,
-      stampDutySharing: "50:50 Shared",
-      notes: "Registered Commercial Lease Deed at Noida One, Sector-62. 5 year term with 36 months lock-in.",
-      confidence: 96,
-      extractedFieldsCount: 18,
-      summaryHighlights: [
-        "Tenant: M J INFRALOGG PRIVATE LIMITED",
-        "Lessor: PIONEER ESERVE PRIVATE LIMITED",
-        "Property: Noida One, Unit A-502",
-        "Area: 866.07 Sq.Ft",
-        "Base Rent: ₹60,625/mo (₹70/sqft)",
-        "CAM: ₹16,023/mo",
-        "Security Deposit: ₹3,03,125 (5 months)",
-        "Lock-in: 36 Months",
-        "Escalation: 5% Annual",
-      ],
-    };
-  }
-
   const highlights: string[] = [];
   let fieldCount = 0;
 
@@ -776,12 +700,12 @@ export function parseCommercialLeaseText(rawText: string, fileName?: string): Ex
     }
   }
 
-  // 10b. ELECTRICITY & UTILITY CLAUSES (RR-16: Never fabricate 20 kVA, 100% DG, ₹25/kWh)
-  let electricityBilling: "Submeter Actuals" | "Fixed Monthly" | "Included in Rent" | "Proportionate Share" = "Submeter Actuals";
+  // 10b. ELECTRICITY & UTILITY CLAUSES (RR-16: Never fabricate unmentioned values)
+  let electricityBilling: "Submeter Actuals" | "Fixed Monthly" | "Included in Rent" | "Proportionate Share" | "" = "";
   let electricityLoadKva = 0;
   let powerBackupType: "100% DG Power Backup" | "Partial DG Backup" | "No DG Backup" = "No DG Backup";
   let dgRatePerKwh = 0;
-  let waterCharges: "Included in CAM" | "Actuals" | "Fixed Monthly" = "Included in CAM";
+  let waterCharges: "Included in CAM" | "Actuals" | "Fixed Monthly" | "" = "";
 
   if (text.match(/electricity.*?(?:included|inclusive)/i)) {
     electricityBilling = "Included in Rent";

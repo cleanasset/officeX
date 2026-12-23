@@ -70,6 +70,7 @@ export async function GET(req: Request) {
       sql`${contract.deleted_at} IS NULL`,
       sql`(${space.id} IS NULL OR ${space.deleted_at} IS NULL)`,
       sql`(${building.id} IS NULL OR ${building.deleted_at} IS NULL)`,
+      sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`,
       sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
       sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
       sql`${contract.contract_status} IN ('active', 'holding_over', 'notice_served')`,
@@ -96,6 +97,7 @@ export async function GET(req: Request) {
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .leftJoin(space, eq(contract.space_id, space.id))
       .leftJoin(building, eq(space.building_id, building.id))
+      .leftJoin(property, eq(building.property_id, property.id))
       .where(and(...contractConditions));
 
     const activeSpaceIds = new Set(activeContracts.map((c) => c.spaceId).filter(Boolean));

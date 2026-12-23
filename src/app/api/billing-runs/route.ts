@@ -7,6 +7,7 @@ import {
   space,
   building,
   property,
+  contractSpace,
   contractCharge,
   concession,
   invoice,
@@ -32,6 +33,7 @@ import {
   computeInvoiceDueDateYmd,
   getCurrentBillingPeriodLabelIst,
   getTodayYmdIst,
+  getCycleMonthsFromFrequency,
   normalizeTdsPolicy,
   parseContractFinancialMeta,
 } from "@/lib/rent-roll/billing/lease-financial-engine";
@@ -106,7 +108,18 @@ async function computeContractPeriodCharges(params: {
   const fitoutDays = Number(meta.fitout_days || 0);
   const escPct = Number(rawMeta.escalation_pct || 0);
   const escFreq = String(rawMeta.escalation_frequency || "Annual");
-  const area = parseFloat(c.area_sqft || "0") || 0;
+  let area = parseFloat(c.area_sqft || "0") || 0;
+  try {
+    const linkedSpaces = await db
+      .select({ area_sqft: space.chargeable_area_sqft })
+      .from(contractSpace)
+      .innerJoin(space, eq(contractSpace.space_id, space.id))
+      .where(and(eq(contractSpace.contract_id, c.id), sql`${contractSpace.deleted_at} IS NULL`));
+    if (linkedSpaces.length > 0) {
+      const summedArea = linkedSpaces.reduce((s, r) => s + (parseFloat(String(r.area_sqft || "0")) || 0), 0);
+      if (summedArea > 0) area = summedArea;
+    }
+  } catch {}
 
   const [charges, fitoutConcs] = await Promise.all([
     db
@@ -171,16 +184,7 @@ async function computeContractPeriodCharges(params: {
       const steppedRate = parseFloat(activeSteps[0].rate);
       if (steppedRate > 0) rate = steppedRate;
     } else if (isRent && escPct > 0 && c.start_date) {
-      const cycleMonths =
-        escFreq === "Quarterly"
-          ? 3
-          : escFreq === "Biannual" || escFreq === "Semi-annual" || escFreq === "Half-yearly"
-            ? 6
-            : escFreq === "Biennial"
-              ? 24
-              : escFreq === "Triennial"
-                ? 36
-                : 12;
+      const cycleMonths = getCycleMonthsFromFrequency(escFreq);
       const anchor = meta.escalation_anchor === "rcd" && rentStartDate ? rentStartDate : c.start_date;
       let cursor = addMonthsYmd(anchor, cycleMonths);
       while (cursor && cursor <= pEnd) {

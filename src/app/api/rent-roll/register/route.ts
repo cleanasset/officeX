@@ -10,6 +10,7 @@ import {
   building,
   property,
   deal,
+  depositTransactions,
 } from "@/db/schema";
 import { invoice, rent_step } from "@/db/rent-roll-schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
@@ -428,6 +429,36 @@ export async function GET(req: Request) {
       }
     }
 
+    // Query real approved deposit receipt transactions per contract (Oct-RR-19)
+    const depositHeldByContract = new Map<string, number>();
+    const contractIdsAll = allContracts.map((c) => c.contract.id).filter(Boolean);
+    if (contractIdsAll.length > 0) {
+      try {
+        const depTxRows = await db
+          .select({
+            contractId: depositTransactions.contractId,
+            transactionType: depositTransactions.transactionType,
+            amount: depositTransactions.amount,
+            status: depositTransactions.status,
+          })
+          .from(depositTransactions)
+          .where(inArray(depositTransactions.contractId, contractIdsAll));
+        for (const tx of depTxRows) {
+          if (!tx.contractId || ["rejected", "pending", "pending_approval", "cancelled"].includes(String(tx.status || "").toLowerCase())) {
+            continue;
+          }
+          const amt = Number(tx.amount || 0);
+          const prev = depositHeldByContract.get(tx.contractId) || 0;
+          const tType = String(tx.transactionType || "").toLowerCase();
+          if (["receipt", "received", "top_up", "topped_up", "bg_received", "bg_submitted"].includes(tType)) {
+            depositHeldByContract.set(tx.contractId, prev + amt);
+          } else if (["refund", "refunded", "forfeiture", "forfeited", "adjustment_against_dues"].includes(tType)) {
+            depositHeldByContract.set(tx.contractId, prev - amt);
+          }
+        }
+      } catch {}
+    }
+
     // 6. Classify contracts as-of date using timezone-safe YYYY-MM-DD calendar arithmetic
     const rows: any[] = [];
     const occupiedSpaceIds = new Set<string>();
@@ -542,11 +573,24 @@ export async function GET(req: Request) {
         // Escalation
         const escData = contractNextEscalationMap[c.contract.id];
 
-        // Deposits (RR-19: Deposit held is 0 while pending receipt)
+        // Deposits (Oct-RR-19: Deposit held comes from real deposit_transactions receipts when present; 0 while pending)
         const depRequired = parseFloat(c.contract.deposit_amount_inr || "0") || monthlyBase * 3;
-        const isDepHeld = (c.contract.deposit_status as string) === "held" || (c.contract.deposit_status as string) === "received";
-        const depHeld = isDepHeld ? parseFloat(c.contract.deposit_amount_inr || "0") : 0;
+        const ledgerHeld = Math.max(0, Math.round((depositHeldByContract.get(c.contract.id) || 0) * 100) / 100);
+        const flagIsHeld = (c.contract.deposit_status as string) === "held" || (c.contract.deposit_status as string) === "received";
+        const depHeld = depositHeldByContract.has(c.contract.id)
+          ? ledgerHeld
+          : flagIsHeld
+            ? parseFloat(c.contract.deposit_amount_inr || "0")
+            : 0;
         const depShortfall = Math.max(0, depRequired - depHeld);
+        const resolvedDepositStatus =
+          depHeld > 0 && depHeld >= depRequired - 0.01
+            ? "held"
+            : depHeld > 0
+              ? "partially_held"
+              : c.contract.deposit_status === "pending" || !c.contract.deposit_status
+                ? "pending"
+                : c.contract.deposit_status;
 
         const spacesToEmit = linkedSpaceIds.length > 0 ? linkedSpaceIds : [c.contract.space_id].filter(Boolean) as string[];
 
@@ -683,7 +727,7 @@ export async function GET(req: Request) {
             deposit_required_amount: isLeasing ? null : Math.round(depRequired * 100) / 100,
             deposit_held_amount: isLeasing ? null : Math.round(depHeld * 100) / 100,
             deposit_shortfall: isLeasing ? null : Math.round(depShortfall * 100) / 100,
-            deposit_status: c.contract.deposit_status || "held",
+            deposit_status: resolvedDepositStatus,
             outstanding_amount_inr: isLeasing ? null : Math.round(rawArrears * 100) / 100,
             has_arrears: hasArrears,
             arrears_status: hasArrears ? "Yes" : "No", // Leasing sees ONLY this boolean indicator

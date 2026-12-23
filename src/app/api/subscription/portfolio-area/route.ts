@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { property, properties } from "@/db/schema";
+import { property, properties, building, space } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { eq, and, sql } from "drizzle-orm";
 
@@ -54,8 +54,32 @@ export async function GET(req: Request) {
             )
           );
 
+        // Sum non-deleted space chargeable area per property so Subscription reconciles with Register/MIS
+        const spaceAreaByProp = new Map<string, number>();
+        try {
+          const spRows = await db
+            .select({
+              propertyId: building.property_id,
+              area: space.chargeable_area_sqft,
+            })
+            .from(space)
+            .innerJoin(building, eq(space.building_id, building.id))
+            .where(
+              and(
+                eq(building.org_id, targetOrgId),
+                sql`${space.deleted_at} IS NULL`,
+                sql`${building.deleted_at} IS NULL`
+              )
+            );
+          for (const sr of spRows) {
+            if (!sr.propertyId) continue;
+            spaceAreaByProp.set(sr.propertyId, (spaceAreaByProp.get(sr.propertyId) || 0) + (Number(sr.area) || 0));
+          }
+        } catch {}
+
         for (const p of rrProps) {
-          const area = Math.round(Number(p.area) || 0);
+          const spSum = spaceAreaByProp.get(p.id) || 0;
+          const area = Math.round(spSum > 0 ? spSum : Number(p.area) || 0);
           if (!seenIds.has(p.id)) {
             seenIds.add(p.id);
             totalArea += area;

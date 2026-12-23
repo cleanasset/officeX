@@ -32,6 +32,53 @@ export default function FlexWorkspacePage() {
   const [data, setData] = useState<FlexPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [quickModal, setQuickModal] = useState<"resource" | "membership" | "booking" | null>(null);
+  const [propId, setPropId] = useState("");
+  const [formName, setFormName] = useState("");
+  const [formSub, setFormSub] = useState("");
+  const [formType, setFormType] = useState("hot_desk");
+  const [formRate, setFormRate] = useState("0");
+  const [formQty, setFormQty] = useState("1");
+  const [savingQuick, setSavingQuick] = useState(false);
+
+  const handleQuickSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickModal || !propId.trim() || !formName.trim()) {
+      setError("Property ID and Name are required.");
+      return;
+    }
+    setSavingQuick(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const payload =
+        quickModal === "resource"
+          ? { action: "create_resource", property_id: propId.trim(), resource_type: formType, name: formName.trim(), capacity: Number(formQty) || 1, hourly_rate: Number(formRate) || 0, daily_rate: Number(formRate) || 0, monthly_rate: Number(formRate) || 0 }
+          : quickModal === "membership"
+            ? { action: "create_membership", property_id: propId.trim(), member_name: formName.trim(), plan_name: formSub.trim() || "Flex Plan", billing_basis: "contracted", contracted_seats: Number(formQty) || 1, seat_rate: Number(formRate) || 0 }
+            : { action: "log_booking", property_id: propId.trim(), booking_type: formType, guest_or_member_name: formName.trim(), quantity: Number(formQty) || 1, unit_rate: Number(formRate) || 0, booking_date: new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10) };
+      const res = await fetch("/api/flex/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || "Action failed.");
+        return;
+      }
+      setNotice(`Saved ${quickModal} successfully.`);
+      setQuickModal(null);
+      setFormName("");
+      setFormSub("");
+      load();
+    } catch {
+      setError("Network error.");
+    } finally {
+      setSavingQuick(false);
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -71,7 +118,10 @@ export default function FlexWorkspacePage() {
             Internal Rent Roll operator view: seat inventory, memberships, day passes, meeting-room overages, and live Centre P&amp;L.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button onClick={() => { setQuickModal("resource"); setFormType("hot_desk"); }} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold cursor-pointer">+ Resource</button>
+          <button onClick={() => setQuickModal("membership")} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold cursor-pointer">+ Membership</button>
+          <button onClick={() => { setQuickModal("booking"); setFormType("day_pass"); }} className="px-2.5 py-1.5 text-xs rounded-lg bg-[#0D7B6C] text-white hover:bg-[#0A6357] font-semibold cursor-pointer">+ Booking / Pass</button>
           <input
             type="month"
             value={period}
@@ -86,6 +136,22 @@ export default function FlexWorkspacePage() {
           </button>
         </div>
       </div>
+
+      {notice && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs">{notice}</div>}
+      {quickModal && (
+        <form onSubmit={handleQuickSubmit} className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs items-end">
+          <div><label className="font-bold block mb-1">Property ID *</label><input value={propId} onChange={(e) => setPropId(e.target.value)} placeholder="Property UUID" className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300" /></div>
+          <div><label className="font-bold block mb-1">{quickModal === "resource" ? "Resource Name *" : quickModal === "membership" ? "Member Name *" : "Guest / Member *"}</label><input value={formName} onChange={(e) => setFormName(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300" /></div>
+          {quickModal === "membership" ? (
+            <div><label className="font-bold block mb-1">Plan Name</label><input value={formSub} onChange={(e) => setFormSub(e.target.value)} placeholder="Dedicated Desk" className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300" /></div>
+          ) : (
+            <div><label className="font-bold block mb-1">Type</label><select value={formType} onChange={(e) => setFormType(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white">{quickModal === "resource" ? (<><option value="hot_desk">Hot Desk</option><option value="dedicated_desk">Dedicated Desk</option><option value="private_cabin">Private Cabin</option><option value="meeting_room">Meeting Room</option></>) : (<><option value="day_pass">Day Pass</option><option value="meeting_room">Meeting Room</option><option value="printing">Printing</option><option value="extra_parking">Extra Parking</option></>)}</select></div>
+          )}
+          <div><label className="font-bold block mb-1">{quickModal === "resource" ? "Capacity" : quickModal === "membership" ? "Seats" : "Qty"}</label><input type="number" min="1" value={formQty} onChange={(e) => setFormQty(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300" /></div>
+          <div><label className="font-bold block mb-1">Rate (₹)</label><input type="number" min="0" step="any" value={formRate} onChange={(e) => setFormRate(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300" /></div>
+          <div className="flex gap-1.5"><button type="submit" disabled={savingQuick} className="flex-1 px-3 py-1.5 rounded-lg bg-[#0D7B6C] text-white font-bold cursor-pointer disabled:opacity-50">{savingQuick ? "…" : "Save"}</button><button type="button" onClick={() => setQuickModal(null)} className="px-2.5 py-1.5 rounded-lg border border-slate-300 cursor-pointer">Cancel</button></div>
+        </form>
+      )}
 
       {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">{error}</div>}
 

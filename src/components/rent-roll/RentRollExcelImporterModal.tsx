@@ -481,12 +481,31 @@ function getRowValidationError(r: any): string | null {
   if (!String(r.propertyName || "").trim()) return "Missing Property Name";
   const areaVal = Number(r.areaSqft);
   if (!Number.isFinite(areaVal) || areaVal <= 0) return "Area must be > 0";
+  if (areaVal > 50_000_000) return "Area exceeds maximum allowed (50M sq ft)";
+  if (r.camRate !== "" && r.camRate !== undefined && r.camRate !== null && Number(r.camRate) < 0) {
+    return "CAM rate cannot be negative";
+  }
+  if (r.securityDeposit !== "" && r.securityDeposit !== undefined && r.securityDeposit !== null && Number(r.securityDeposit) < 0) {
+    return "Security deposit cannot be negative";
+  }
   const hasTenant = Boolean(String(r.tenantName || "").trim());
   if (!hasTenant) {
     if (!String(r.unitNumber || "").trim() && !String(r.floor || "").trim()) {
-      return "Vacant row needs Unit # or Floor";
+      return "Missing Tenant Name (or add Unit/Floor for vacant space)";
     }
     return null;
+  }
+  if (r.tenantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(r.tenantEmail).trim())) {
+    return "Invalid tenant email format";
+  }
+  if (r.tenantPhone && !/^(?:\+?91[\s-]?)?[6-9]\d{9}$/.test(String(r.tenantPhone).replace(/[\s-]/g, ""))) {
+    return "Invalid 10-digit Indian phone number";
+  }
+  if (r.escalationPct !== "" && r.escalationPct !== undefined && r.escalationPct !== null) {
+    const escNum = Number(r.escalationPct);
+    if (!Number.isFinite(escNum) || escNum < 0 || escNum > 50) {
+      return "Escalation % must be between 0 and 50";
+    }
   }
   const rawRent = r.monthlyRent;
   if (rawRent === "" || rawRent === null || rawRent === undefined || Number(rawRent) <= 0 || isNaN(Number(rawRent))) {
@@ -1419,11 +1438,33 @@ export default function RentRollExcelImporterModal({
               </div>
 
               {importStats?.warnings && importStats.warnings.length > 0 && (
-                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 max-w-lg mx-auto text-left space-y-1">
-                  <span className="font-bold flex items-center gap-1.5 text-amber-800">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                    <span>Import Notes ({importStats.warnings.length} items flagged):</span>
-                  </span>
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 max-w-lg mx-auto text-left space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold flex items-center gap-1.5 text-amber-800">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Import Notes ({importStats.warnings.length} items flagged):</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rowsCsv = ["\uFEFFRow Note"].concat(
+                          (importStats.warnings as string[]).map((w) => `"${String(w).replace(/"/g, '""')}"`)
+                        ).join("\n");
+                        const blob = new Blob([rowsCsv], { type: "text/csv;charset=utf-8;" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `Rent_Roll_Import_Issues_${new Date().toISOString().slice(0, 10)}.csv`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      }}
+                      className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 cursor-pointer shrink-0"
+                    >
+                      Download Issues CSV
+                    </button>
+                  </div>
                   <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-800/90 max-h-24 overflow-y-auto">
                     {importStats.warnings.map((w: string, i: number) => (
                       <li key={i}>{w}</li>

@@ -54,7 +54,7 @@ export function checkOwnerTenantIdentityOverlap(
     return {
       hasConflict: true,
       field: "email",
-      message: `Identity Overlap Blocked: Tenant email (${tenant.email?.trim()}) cannot match the property owner / landlord account email.`,
+      message: `Identity Overlap Blocked: Tenant email cannot match the property owner / landlord account email.`,
     };
   }
 
@@ -63,7 +63,7 @@ export function checkOwnerTenantIdentityOverlap(
     return {
       hasConflict: true,
       field: "phone",
-      message: `Identity Overlap Blocked: Tenant phone (${tenant.phone?.trim()}) cannot match the property owner / SPV contact number.`,
+      message: `Identity Overlap Blocked: Tenant phone cannot match the property owner / SPV contact number.`,
     };
   }
 
@@ -72,7 +72,7 @@ export function checkOwnerTenantIdentityOverlap(
     return {
       hasConflict: true,
       field: "phone",
-      message: `Identity Overlap Blocked: Tenant secondary contact phone (${tenant.altPhone?.trim()}) cannot match the property owner / SPV contact number.`,
+      message: `Identity Overlap Blocked: Tenant secondary contact phone cannot match the property owner / SPV contact number.`,
     };
   }
 
@@ -81,7 +81,7 @@ export function checkOwnerTenantIdentityOverlap(
     return {
       hasConflict: true,
       field: "pan",
-      message: `Self-Leasing Blocked: Tenant PAN (${tPan}) matches the property owner / SPV PAN.`,
+      message: `Self-Leasing Blocked: Tenant PAN matches the property owner / SPV PAN.`,
     };
   }
 
@@ -90,7 +90,7 @@ export function checkOwnerTenantIdentityOverlap(
     return {
       hasConflict: true,
       field: "gstin",
-      message: `Self-Leasing Blocked: Tenant GSTIN (${tGstin}) matches the property owner / billing entity GSTIN.`,
+      message: `Self-Leasing Blocked: Tenant GSTIN matches the property owner / billing entity GSTIN.`,
     };
   }
 

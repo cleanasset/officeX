@@ -435,9 +435,9 @@ export async function POST(req: Request) {
     // 8. Auto-generate Physical Spaces (Units / Suites)
     const totalUnits = (isGroundOnly ? 1 : floorsCount) * unitsPerFloor;
     const areaPerUnit = Math.round(totalAreaSqft / totalUnits);
-    const carpetAreaPerUnit = propData.carpetAreaSqft
+    const carpetAreaPerUnit = propData.carpetAreaSqft && Number(propData.carpetAreaSqft) > 0
       ? Math.round(Number(propData.carpetAreaSqft) / totalUnits)
-      : Math.round(areaPerUnit * 0.72);
+      : null;
     const askingRate = propData.askingRatePerSqft && Number(propData.askingRatePerSqft) > 0 
       ? Number(propData.askingRatePerSqft) 
       : null;
@@ -480,8 +480,10 @@ export async function POST(req: Request) {
               floor_name: floorName,
               space_type: "suite",
               chargeable_area_sqft: String(areaPerUnit),
-              carpet_area_sqft: String(carpetAreaPerUnit),
-              super_area_sqft: String(areaPerUnit),
+              carpet_area_sqft: carpetAreaPerUnit !== null ? String(carpetAreaPerUnit) : null,
+              super_area_sqft: propData.superAreaSqft && Number(propData.superAreaSqft) > 0
+                ? String(Math.round(Number(propData.superAreaSqft) / totalUnits))
+                : null,
               area_unit: "sqft",
               is_leasable: true,
               occupancy_status: "vacant",

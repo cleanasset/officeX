@@ -13,6 +13,7 @@ import {
   rentStep,
 } from "@/db/schema";
 import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
+import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import { client_account } from "@/db/rent-roll-schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
@@ -76,6 +77,8 @@ interface ImportRow {
   escalationPct?: number | string;
   escalationFrequencyMonths?: number | string;
 }
+
+export const maxDuration = 300;
 
 const inFlightBatchLocks = new Set<string>();
 const completedIdempotencyCache = new Map<string, { ts: number; payload: any }>();
@@ -273,6 +276,7 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
 
 export async function POST(req: Request) {
   let lockKey = "";
+  let lockOrgId = "";
   try {
     const csrfError = validateCsrfOrResponse(req);
     if (csrfError) return csrfError;
@@ -302,9 +306,19 @@ export async function POST(req: Request) {
     }
 
     if (idempotencyKey) {
-      const cached = completedIdempotencyCache.get(idempotencyKey);
-      if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
-        return NextResponse.json(cached.payload);
+      const memCached = completedIdempotencyCache.get(idempotencyKey);
+      if (memCached && Date.now() - memCached.ts < 5 * 60 * 1000) {
+        return NextResponse.json(memCached.payload);
+      }
+      // Persistent DB-backed idempotency cache (survives serverless restarts / multi-instance)
+      const dbCached = await readOrgKv<{ ts: number; payload: any } | null>(
+        `bulk_import_done:${idempotencyKey}`,
+        auth.orgId,
+        null
+      ).catch(() => null);
+      if (dbCached && Date.now() - Number(dbCached.ts || 0) < 10 * 60 * 1000 && dbCached.payload) {
+        completedIdempotencyCache.set(idempotencyKey, dbCached);
+        return NextResponse.json(dbCached.payload);
       }
     }
 
@@ -315,7 +329,20 @@ export async function POST(req: Request) {
         { status: 409 }
       );
     }
+    const dbLock = await readOrgKv<{ lockedAt: number } | null>(
+      `bulk_import_lock:${lockKey}`,
+      auth.orgId,
+      null
+    ).catch(() => null);
+    if (dbLock && Date.now() - Number(dbLock.lockedAt || 0) < 5 * 60 * 1000) {
+      return NextResponse.json(
+        { error: "An import batch is already running for this portfolio. Please wait for it to finish." },
+        { status: 409 }
+      );
+    }
     inFlightBatchLocks.add(lockKey);
+    lockOrgId = auth.orgId;
+    await writeOrgKv(`bulk_import_lock:${lockKey}`, auth.orgId, { lockedAt: Date.now() }).catch(() => {});
 
     const ensured = await ensureTenantOrgRecord(auth.orgId, auth.clientAccountId, auth.userEmail);
     const clientAccountId = ensured.clientAccountId || auth.clientAccountId || auth.orgId;
@@ -661,7 +688,7 @@ export async function POST(req: Request) {
           }
         }
         if (row.tenantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(row.tenantEmail).trim())) {
-          rowErrors.push(`${rowLabel} rejected: Invalid tenant email '${row.tenantEmail}'.`);
+          rowErrors.push(`${rowLabel} rejected: Invalid tenant email format.`);
           continue;
         }
 
@@ -951,7 +978,7 @@ export async function POST(req: Request) {
                 cin: "",
                 gstin: r.landlordGstin || "",
                 ownership_type: "pvt_ltd",
-                fitout_condition: "Fully Furnished",
+                fitout_condition: "Warm Shell",
                 default_fitout_days: String(r.fitoutDays),
                 floors_count: floorsCount,
                 buildings_count: bldgsCount,
@@ -1107,6 +1134,22 @@ export async function POST(req: Request) {
       }
 
       // Update building & property total areas cleanly when appending to existing structures (RR-47)
+      const affectedBuildingIds = Array.from(new Set(Array.from(bldgIdByKey.values()).filter(Boolean)));
+      for (const bId of affectedBuildingIds) {
+        try {
+          const [bAreaRow] = await tx
+            .select({ total: sql<string>`COALESCE(SUM(${space.chargeable_area_sqft}::numeric), 0)::text` })
+            .from(space)
+            .where(and(eq(space.building_id, bId), sql`${space.deleted_at} IS NULL`));
+          const bSum = parseFloat(bAreaRow?.total || "0") || 0;
+          if (bSum > 0) {
+            await tx
+              .update(building)
+              .set({ total_area_sqft: String(bSum), updated_at: new Date() })
+              .where(eq(building.id, bId));
+          }
+        } catch {}
+      }
       for (const [propKey, propId] of propIdByKey.entries()) {
         const exProp = existingPropByName.get(propKey);
         if (exProp) {
@@ -1491,7 +1534,9 @@ export async function POST(req: Request) {
     };
 
     if (idempotencyKey) {
-      completedIdempotencyCache.set(idempotencyKey, { ts: Date.now(), payload: responsePayload });
+      const entry = { ts: Date.now(), payload: responsePayload };
+      completedIdempotencyCache.set(idempotencyKey, entry);
+      await writeOrgKv(`bulk_import_done:${idempotencyKey}`, auth.orgId, entry).catch(() => {});
     }
 
     return NextResponse.json(responsePayload);
@@ -1507,6 +1552,9 @@ export async function POST(req: Request) {
   } finally {
     if (lockKey) {
       inFlightBatchLocks.delete(lockKey);
+      if (lockOrgId) {
+        await writeOrgKv(`bulk_import_lock:${lockKey}`, lockOrgId, { lockedAt: 0 }).catch(() => {});
+      }
     }
   }
 }

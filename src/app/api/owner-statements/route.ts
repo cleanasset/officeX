@@ -208,7 +208,7 @@ export async function GET(req: Request) {
         )
         .limit(200);
       expBreakdown = expRows
-        .filter((e) => !period || !e.expenseDate || String(e.expenseDate).slice(0, 7) === period)
+        .filter((e) => !periodYm || !e.expenseDate || String(e.expenseDate).slice(0, 7) === periodYm)
         .map((e) => ({
           category: e.expenseCategory,
           description: e.description,

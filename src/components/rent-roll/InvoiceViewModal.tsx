@@ -297,7 +297,7 @@ export default function InvoiceViewModal({ invoice, onClose }: InvoiceViewModalP
                 Statutory TDS Guidance (Section 194-I)
               </span>
               <p className="text-amber-900 leading-snug">
-                TDS @ 10% is deductible on taxable base rent of ₹{taxableAmount.toLocaleString("en-IN")} (deduction: ₹{tdsGuideline.toLocaleString("en-IN")}). Please remit net ₹{(grossTotal - tdsGuideline).toLocaleString("en-IN")} and upload Form 16A TDS certificate.
+                TDS @ 10% is deductible on taxable base rent of ₹{taxableAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (deduction: ₹{tdsGuideline.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}). Please remit net ₹{(grossTotal - tdsGuideline).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} and upload Form 16A TDS certificate.
               </p>
             </div>
 

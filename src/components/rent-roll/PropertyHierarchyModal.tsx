@@ -875,8 +875,8 @@ export default function PropertyHierarchyModal({
     }
     try {
       const ob = JSON.parse(rawOb);
-      const stateMatched = matchCanonicalIndianState(ob.state) || ob.state || "Karnataka";
-      const citiesList = INDIAN_STATES_CITIES[stateMatched] || [];
+      const stateMatched = matchCanonicalIndianState(ob.state) || ob.state || "";
+      const citiesList = stateMatched ? INDIAN_STATES_CITIES[stateMatched] || [] : [];
       if (citiesList.length > 0) {
         setAvailableCities(citiesList);
       }
@@ -886,7 +886,7 @@ export default function PropertyHierarchyModal({
         propertyCode: ob.propertyCode || prev.propertyCode,
         propertyType: ob.propertyType || "Office",
         address: ob.address || "",
-        city: ob.city || (citiesList.length > 0 ? citiesList[0] : "Bengaluru"),
+        city: ob.city || (citiesList.length > 0 ? citiesList[0] : ""),
         state: stateMatched,
         pincode: ob.pincode || "",
         microMarket: ob.microMarket || "",
@@ -1484,7 +1484,7 @@ export default function PropertyHierarchyModal({
       // 4. Fetch tenants strictly scoped to targetPropId AND owner-portfolio directory for cross-building linking (RR-19 & RR-35)
       const tenantQueryParam = targetPropId
         ? `?property_id=${encodeURIComponent(targetPropId)}`
-        : "?property_id=none";
+        : "";
       const mapTenantRow = (t: any) => ({
         id: t.id,
         name: t.tenant_name || t.trade_name,
@@ -2880,6 +2880,7 @@ export default function PropertyHierarchyModal({
     setSelectedContractFloor("");
     setSelectedTenantFloors([]);
     setSelectedTenantSuites([]);
+    setFloorBreakdown([]);
     setTenantsList([]);
     setOrgTenantsList([]);
     setSelectedExistingTenantGst("");
@@ -4148,7 +4149,7 @@ export default function PropertyHierarchyModal({
       startDate: d.startDate || prev.startDate,
       endDate: d.endDate || prev.endDate,
       escalationPct: d.escalationPct !== undefined ? String(d.escalationPct) : prev.escalationPct,
-      escalationFrequency: d.escalationFrequency === "Triennial" ? "Biannual" : (d.escalationFrequency || prev.escalationFrequency),
+      escalationFrequency: d.escalationFrequency || prev.escalationFrequency,
       escalationStartDate: d.escalationStartDate || prev.escalationStartDate,
       billingEntity: d.billingEntity || d.lessorName || prev.billingEntity,
       paymentTerms: d.paymentTerms || prev.paymentTerms,
@@ -4595,7 +4596,7 @@ export default function PropertyHierarchyModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-hidden">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-hidden">
       <div className="relative w-full max-w-3xl max-h-[90vh] flex flex-col rounded-3xl bg-white border border-slate-200 shadow-2xl text-left animate-in fade-in zoom-in-95 duration-150">
         {/* Top Decorative Gradient */}
         <div className="h-2 bg-gradient-to-r from-[#0F8B7D] via-teal-400 to-[#071324] shrink-0 rounded-t-3xl" />
@@ -4826,7 +4827,7 @@ export default function PropertyHierarchyModal({
         <div className="overflow-y-auto px-5 sm:px-8 py-5 flex-1">
           {/* ════════════════ TAB 1: PROPERTY MASTER & LEGAL ENTITY ════════════════ */}
           {activeTab === "property" && (
-            <form onSubmit={handleSaveProperty} className="space-y-5">
+            <form noValidate onSubmit={handleSaveProperty} className="space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
                   <div className="flex items-center gap-2">
@@ -6178,7 +6179,7 @@ export default function PropertyHierarchyModal({
               )}
 
               {/* Add Additional Tower Form */}
-              <form onSubmit={handleSaveBuilding} className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-3.5">
+              <form noValidate onSubmit={handleSaveBuilding} className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-3.5">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <div className="flex items-center gap-2">
                     <span className="w-6 h-6 rounded-lg bg-teal-100 text-teal-800 font-bold text-xs flex items-center justify-center">
@@ -6475,7 +6476,7 @@ export default function PropertyHierarchyModal({
                 )}
 
                 {/* Unit Creation Form */}
-                <form onSubmit={(e) => handleSaveSpace(e, "next_floor")} className="space-y-4">
+                <form noValidate onSubmit={(e) => handleSaveSpace(e, "next_floor")} className="space-y-4">
                   <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-3.5">
                     <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                       <div className="flex items-center gap-2">
@@ -6927,7 +6928,7 @@ export default function PropertyHierarchyModal({
 
           {/* ════════════════ TAB 3: TENANT / OCCUPANT (9 Fields) ════════════════ */}
           {activeTab === "tenant" && (
-            <form onSubmit={handleSaveTenant} className="space-y-4">
+            <form noValidate onSubmit={handleSaveTenant} className="space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                 <span className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">
                   {shouldSkipSpaceStep
@@ -8404,7 +8405,7 @@ export default function PropertyHierarchyModal({
 
           {/* ════════════════ TAB 4: LEASE CONTRACT (COMPULSORY LINKING) ════════════════ */}
           {activeTab === "contract" && (
-            <form onSubmit={handleSaveContract} className="space-y-4">
+            <form noValidate onSubmit={handleSaveContract} className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-2 border-b border-slate-100 gap-1">
                 <div>
                   <div className="flex items-center gap-2">
@@ -10312,7 +10313,8 @@ export default function PropertyHierarchyModal({
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold focus:border-[#0F8B7D] outline-none cursor-pointer bg-white"
                     >
                       <option value="Annual">Annual (Every 12 Months)</option>
-                      <option value="Biannual">Biannual (Every 24 Months)</option>
+                      <option value="Semiannual">Semi-Annual / Biannual (Every 6 Months)</option>
+                      <option value="Biennial">Biennial (Every 24 Months)</option>
                       <option value="Triennial">Triennial (Every 36 Months)</option>
                       <option value="Quarterly">Quarterly (Every 3 Months)</option>
                     </select>
@@ -10996,7 +10998,7 @@ export default function PropertyHierarchyModal({
 
           {/* ════════════════ TAB 5: THIRD-PARTY MANAGEMENT ASSIGNMENT ════════════════ */}
           {activeTab === "delegation" && (
-            <form onSubmit={handleSaveDelegation} className="space-y-4">
+            <form noValidate onSubmit={handleSaveDelegation} className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-2 border-b border-slate-100 gap-1">
                 <div>
                   <div className="flex items-center gap-2">

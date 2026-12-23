@@ -4,6 +4,8 @@ import { space, building, property } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
+import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
@@ -79,7 +81,7 @@ export async function GET(req: Request) {
       }),
     });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to fetch spaces", message: err.message }, { status: 500 });
+    return NextResponse.json({ error: "Failed to fetch spaces", message: sanitizeApiError(err, "Failed to fetch spaces") }, { status: 500 });
   }
 }
 
@@ -253,7 +255,8 @@ export async function POST(req: Request) {
           is_leasable: payload.is_leasable,
           occupancy_status: payload.occupancy_status,
           source_row_id: JSON.stringify({
-            fitout_condition: item.fitout_condition || item.fitout || "Fully Furnished",
+            fitout_condition: item.fitout_condition || item.fitout || "Warm Shell",
+            default_fitout_days: item.default_fitout_days ?? null,
             workstations_count: item.workstations_count ?? item.workstations ?? null,
             cabins_count: item.cabins_count ?? item.cabins ?? null,
             meeting_rooms_count: item.meeting_rooms_count ?? item.meeting_rooms ?? null,
@@ -265,6 +268,14 @@ export async function POST(req: Request) {
         .returning();
 
       insertedSpaces.push(inserted);
+      await writeRentRollAuditLog({
+        orgId: payload.org_id,
+        actorEmail: auth.userEmail,
+        actorRole: auth.role,
+        entityName: `space:${inserted.space_code || inserted.space_name}`,
+        action: "CREATE_SPACE",
+        newValues: { id: inserted.id, building_id: inserted.building_id, chargeable_area_sqft: inserted.chargeable_area_sqft, space_type: inserted.space_type },
+      });
     }
 
     if (rawItems.length === 1 && !Array.isArray(body) && !Array.isArray(body.spaces)) {
@@ -278,6 +289,7 @@ export async function POST(req: Request) {
       message: `Successfully created ${insertedSpaces.length} unit(s)`
     }, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to create space", message: err.message }, { status: 500 });
+    console.error("POST /api/spaces error:", err);
+    return NextResponse.json({ error: "Failed to create space", message: sanitizeApiError(err, "Failed to create space") }, { status: 500 });
   }
 }

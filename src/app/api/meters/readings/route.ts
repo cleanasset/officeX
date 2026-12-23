@@ -102,14 +102,8 @@ export async function GET(req: Request) {
       tariffMap.set(t.utility.toLowerCase(), Number(t.rate));
     });
 
-    // Default tariff fallbacks if not explicitly configured in master
-    const defaultTariffs: Record<string, number> = {
-      electricity: 11.5,
-      dg_backup: 24.0,
-      water: 45.0,
-      gas: 65.0,
-      hvac_btu: 18.0,
-    };
+    // Strict real tariffs only — no fabricated default rates when master tariff is not configured.
+    const defaultTariffs: Record<string, number> = {};
 
     // 3. Fetch existing readings for this period scoped by authorized orgs
     const existingReadings = await db
@@ -154,13 +148,13 @@ export async function GET(req: Request) {
     const rows = activeMeters.map((m) => {
       const pastList = pastReadingsByMeter.get(m.id) || [];
       const prevReadingRecord = pastList[0];
-      const previousClosing = prevReadingRecord ? Number(prevReadingRecord.closing) : 1000;
+      const previousClosing = prevReadingRecord ? Number(prevReadingRecord.closing) : 0;
 
-      // Average past consumption
+      // Average past consumption (0 when no historical readings exist)
       const avgPastConsumption =
         pastList.length > 0
           ? pastList.reduce((sum, r) => sum + Number(r.consumption), 0) / pastList.length
-          : 500;
+          : 0;
 
       const existing = readingMap.get(m.id);
 

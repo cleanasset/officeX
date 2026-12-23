@@ -111,6 +111,22 @@ export async function GET(req: Request) {
         is_system_standard: true,
         status: "active",
       },
+      {
+        id: "chg-marketing-fund",
+        charge_type: "marketing_fund",
+        name: "Retail Marketing & Promotion Fund",
+        description: "Mall / retail centre common marketing, events, and promotional recovery",
+        billing_model: "area",
+        default_unit: "psf_month",
+        hsn_sac_code: "998361",
+        hsn_description: "Advertising and promotional services for retail commercial complexes",
+        gst_rate_pct: 18.0,
+        tds_section: "194C",
+        tds_rate_pct: 2.0,
+        is_taxable: true,
+        is_system_standard: true,
+        status: "active",
+      },
     ];
 
     const taxProfiles = [

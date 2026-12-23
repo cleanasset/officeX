@@ -918,12 +918,26 @@ export default function ContractWizardModal({
                     <option value="entire_property" className="font-bold text-teal-800 bg-teal-50">
                       🏢 Entire Property / Whole Building ({totalPropertyArea.toLocaleString("en-IN")} sq ft • Single-Tenant Anchor Lease)
                     </option>
-                    {spaces.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.space_name} ({s.space_code} • {s.chargeable_area_sqft} sqft • Floor {s.floor_name || "1"})
-                      </option>
-                    ))}
+                    {spaces.map((s) => {
+                      const isOcc = String(s.occupancy_status || "").toLowerCase() === "occupied";
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {isOcc ? "⚠️ Occupied — " : ""}{s.space_name} ({s.space_code} • {s.chargeable_area_sqft} sqft • Floor {s.floor_name || "1"})
+                        </option>
+                      );
+                    })}
                   </select>
+                  {(() => {
+                    const sel = spaces.find((s) => s.id === form.space_id);
+                    if (sel && String(sel.occupancy_status || "").toLowerCase() === "occupied" && form.billing_model !== "seats") {
+                      return (
+                        <p className="mt-1 text-[11px] text-amber-800 font-semibold bg-amber-50 px-2.5 py-1 rounded border border-amber-200">
+                          Occupancy Warning: This space is currently marked Occupied. Overlapping area leases will be blocked unless dates do not overlap.
+                        </p>
+                      );
+                    }
+                    return null;
+                  })()}
                   {form.space_id === "entire_property" && (
                     <p className="mt-1 text-[11px] text-teal-800 font-semibold bg-teal-50 px-2.5 py-1 rounded border border-teal-200">
                       Single-tenant full building lease: All {totalPropertyArea.toLocaleString("en-IN")} sq ft allocated to this contract.

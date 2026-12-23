@@ -4,6 +4,8 @@ import { db } from "@/db";
 import { property, building, space, contract, occupant, properties, invoice, contractCharge } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
+import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import {
   mergePropertyDelegationMeta,
   parsePropertyDelegationMeta,
@@ -100,7 +102,7 @@ export async function GET(
 
     return NextResponse.json({ success: true, data: p });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to fetch property", message: err.message }, { status: 500 });
+    return NextResponse.json({ error: "Failed to fetch property", message: sanitizeApiError(err, "Failed to fetch property") }, { status: 500 });
   }
 }
 
@@ -203,6 +205,15 @@ export async function PATCH(
 
     const parsedUpdatedMeta = parsePropertyDelegationMeta(updated?.source_row_id);
 
+    await writeRentRollAuditLog({
+      orgId: updated.org_id,
+      actorEmail: auth.userEmail,
+      actorRole: auth.role,
+      entityName: `property:${updated.property_code || updated.property_name}`,
+      action: "UPDATE_PROPERTY",
+      newValues: { id: updated.id, property_name: updated.property_name, city: updated.city, state: updated.state },
+    });
+
     return NextResponse.json({
       success: true,
       data: {
@@ -211,7 +222,8 @@ export async function PATCH(
       },
     });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to update property", message: err.message }, { status: 500 });
+    console.error("PATCH /api/rent-roll/properties/[id] error:", err);
+    return NextResponse.json({ error: "Failed to update property", message: sanitizeApiError(err, "Failed to update property") }, { status: 500 });
   }
 }
 
@@ -455,12 +467,22 @@ export async function DELETE(
       await db.delete(properties).where(eq(properties.id, id));
     } catch {}
 
+    await writeRentRollAuditLog({
+      orgId: targetOrgId,
+      actorEmail: auth.userEmail,
+      actorRole: auth.role,
+      entityName: `property:${id}`,
+      action: "DELETE_PROPERTY",
+      oldValues: { id, terminated_contracts_count: activeContracts.length },
+    });
+
     return NextResponse.json({
       success: true,
       message: `Property and ${activeContracts.length} associated tenant contract(s) have been deleted and deactivated successfully.`,
       terminated_contracts_count: activeContracts.length,
     });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to delete property", message: err.message }, { status: 500 });
+    console.error("DELETE /api/rent-roll/properties/[id] error:", err);
+    return NextResponse.json({ error: "Failed to delete property", message: sanitizeApiError(err, "Failed to delete property") }, { status: 500 });
   }
 }

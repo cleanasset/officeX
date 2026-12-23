@@ -23,6 +23,7 @@ import {
   validateChargeDates,
 } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
 import {
   resolveWorkspaceDelegationScope,
@@ -1176,7 +1177,7 @@ export async function POST(req: Request) {
   } catch (err: any) {
     console.error("Error creating contract:", err);
     return NextResponse.json(
-      { error: "Failed to create contract", message: err.message },
+      { error: "Failed to create contract", message: sanitizeApiError(err, "Failed to create contract") },
       { status: 500 }
     );
   }

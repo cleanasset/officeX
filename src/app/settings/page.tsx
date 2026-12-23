@@ -547,6 +547,12 @@ export default function SettingsSuitePage() {
       ) : (
         <>
           {/* TAB S-60: ORGANISATION & BRANDING */}
+          {activeTab === "s60" && !orgData && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600 space-y-2">
+              <p className="font-semibold text-slate-800">Unable to load organization settings.</p>
+              <button type="button" onClick={() => loadTabData("s60")} className="px-4 py-1.5 rounded-lg bg-[#0D7B6C] text-white text-xs font-bold cursor-pointer">Retry</button>
+            </div>
+          )}
           {activeTab === "s60" && orgData && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
@@ -896,6 +902,12 @@ export default function SettingsSuitePage() {
           )}
 
           {/* TAB S-62: CHARGE TYPES & TAX PROFILES */}
+          {activeTab === "s62" && !chargesData && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600 space-y-2">
+              <p className="font-semibold text-slate-800">Unable to load charge catalog.</p>
+              <button type="button" onClick={() => loadTabData("s62")} className="px-4 py-1.5 rounded-lg bg-[#0D7B6C] text-white text-xs font-bold cursor-pointer">Retry</button>
+            </div>
+          )}
           {activeTab === "s62" && chargesData && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-6">
               <div>
@@ -950,6 +962,12 @@ export default function SettingsSuitePage() {
           )}
 
           {/* TAB S-63: NUMBERING & FINANCIAL CONTROLS */}
+          {activeTab === "s63" && !numberingData && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600 space-y-2">
+              <p className="font-semibold text-slate-800">Unable to load numbering controls.</p>
+              <button type="button" onClick={() => loadTabData("s63")} className="px-4 py-1.5 rounded-lg bg-[#0D7B6C] text-white text-xs font-bold cursor-pointer">Retry</button>
+            </div>
+          )}
           {activeTab === "s63" && numberingData && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-6">
               <div>
@@ -1090,6 +1108,12 @@ export default function SettingsSuitePage() {
           )}
 
           {/* TAB S-66: USERS, ROLES & APPROVAL MATRIX */}
+          {activeTab === "s66" && !usersData && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600 space-y-2">
+              <p className="font-semibold text-slate-800">Unable to load team members.</p>
+              <button type="button" onClick={() => loadTabData("s66")} className="px-4 py-1.5 rounded-lg bg-[#0D7B6C] text-white text-xs font-bold cursor-pointer">Retry</button>
+            </div>
+          )}
           {activeTab === "s66" && usersData && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">

@@ -106,7 +106,7 @@ function DelegationContent() {
   const [currentRights, setCurrentRights] = useState<DelegationRights>({
     leaseIssuance: "requires_approval",
     concessionLimit: 5,
-    monthlyInvoicing: "full_authority",
+    monthlyInvoicing: "draft_only",
     depositRefunds: "requires_approval",
     spendingThreshold: 25000,
     utilitySubmetering: "state_tariff_only",
@@ -170,8 +170,9 @@ function DelegationContent() {
 
   const getDelegationLink = (m: DelegationMandate): string => {
     const origin = getCanonicalAppUrl();
-    const activeProp = m.properties?.[0] || "Commercial Property";
-    return `${origin}/invite?role=property_manager&email=${encodeURIComponent(m.manager_contact_email)}&mgr=${encodeURIComponent(m.manager_org_name)}&prop=${encodeURIComponent(activeProp)}&owner_sub=1&invite=act_${Date.now()}`;
+    if ((m as any).invite_link) return (m as any).invite_link;
+    if (createdInviteLink) return createdInviteLink;
+    return `${origin}/invite`;
   };
 
   const getDelegationWhatsAppUrl = (m: DelegationMandate): string => {
@@ -197,8 +198,28 @@ function DelegationContent() {
     return `mailto:${m.manager_contact_email || ""}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   };
 
-  const handleCopyInvite = (m: DelegationMandate) => {
-    const inviteLink = getDelegationLink(m);
+  const handleCopyInvite = async (m: DelegationMandate) => {
+    let inviteLink = (m as any).invite_link || "";
+    if (!inviteLink && m.manager_contact_email) {
+      try {
+        const res = await fetch("/api/invitations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+          body: JSON.stringify({
+            email: m.manager_contact_email,
+            name: m.manager_org_name,
+            role: "property_manager",
+            propertyId: m.propertyId || undefined,
+            propertyName: m.properties?.[0] || undefined,
+          }),
+        });
+        if (res.ok) {
+          const json = await res.json().catch(() => ({}));
+          inviteLink = json?.data?.inviteLink || "";
+        }
+      } catch {}
+    }
+    if (!inviteLink) inviteLink = getDelegationLink(m);
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard.writeText(inviteLink);
       setCopiedMandateId(m.id);
@@ -220,19 +241,10 @@ function DelegationContent() {
       return;
     }
 
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem(`officex_mandate_rights_${m.id}`);
-      if (saved) {
-        try {
-          setCurrentRights(JSON.parse(saved));
-          return;
-        } catch {}
-      }
-    }
     setCurrentRights({
       leaseIssuance: "requires_approval",
       concessionLimit: 5,
-      monthlyInvoicing: "full_authority",
+      monthlyInvoicing: "draft_only",
       depositRefunds: "requires_approval",
       spendingThreshold: 25000,
       utilitySubmetering: "state_tariff_only",
@@ -277,23 +289,6 @@ function DelegationContent() {
           const errJson = await res.json().catch(() => ({}));
           throw new Error(errJson.error || "Failed to persist delegated rights in database");
         }
-      }
-
-      if (typeof window !== "undefined") {
-        localStorage.setItem(
-          `officex_mandate_rights_${selectedMandateDetails.id}`,
-          JSON.stringify(currentRights)
-        );
-        localStorage.setItem(
-          "officex_delegated_rights",
-          JSON.stringify({
-            canIssueLeases: currentRights.leaseIssuance === "full_authority",
-            canApproveConcessions: currentRights.concessionLimit > 0,
-            canIssueInvoices: currentRights.monthlyInvoicing === "full_authority",
-            canRefundDeposits: currentRights.depositRefunds !== "requires_approval",
-            spendingLimit: currentRights.spendingThreshold,
-          })
-        );
       }
 
       setSelectedMandateDetails(null);
@@ -526,73 +521,7 @@ function DelegationContent() {
         });
       }
 
-      // Check localStorage for manager onboarded by the owner
-      if (typeof window !== "undefined") {
-        const hasMgr = localStorage.getItem("officex_has_manager") === "true";
-        const mgrName = localStorage.getItem("officex_manager_name") || "";
-        const mgrEmail = localStorage.getItem("officex_manager_email") || "";
-        const mgrPhone = localStorage.getItem("officex_manager_phone") || "";
-
-        let customServices = ["rent_collection", "cam_billing", "fm_charges", "reporting"];
-        try {
-          const savedRights = JSON.parse(localStorage.getItem("officex_delegated_rights") || "{}");
-          const rightsList: string[] = [];
-          if (savedRights.canIssueLeases) rightsList.push("lease_administration");
-          if (savedRights.canApproveConcessions) rightsList.push("concessions_approval");
-          if (savedRights.canIssueInvoices) rightsList.push("rent_collection", "cam_billing");
-          if (savedRights.canRefundDeposits) rightsList.push("deposit_refunds");
-          if (rightsList.length > 0) customServices = rightsList;
-        } catch {}
-
-        const propAssignments = JSON.parse(localStorage.getItem("officex_property_assignments") || "{}");
-        const assignedEntries = Object.entries(propAssignments);
-
-        if (assignedEntries.length > 0) {
-          // Render precise, per-property delegated mandates
-          assignedEntries.forEach(([propName, assign]: [string, any], idx) => {
-            if (assign && (assign.name || mgrName)) {
-              const mName = assign.name || mgrName;
-              const mEmail = assign.email || mgrEmail || "manager@management.in";
-              const mPhone = assign.phone || mgrPhone;
-              const scopeLabel = assign.scope === "specific_tenants" && assign.managedTenantNames
-                ? `${propName} (${Array.isArray(assign.managedTenantNames) ? assign.managedTenantNames.join(", ") : assign.managedTenantNames})`
-                : `${propName} (Whole Building)`;
-
-              formatted.push({
-                id: `assignment-${idx}-${propName}`,
-                manager_org_name: mName,
-                manager_contact_email: mEmail,
-                manager_contact_phone: mPhone,
-                properties: [scopeLabel],
-                mandate_services: customServices,
-                settlement_model: "direct_to_owner",
-                fee_pct: null,
-                status: "active",
-                created_at: new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
-              });
-            }
-          });
-        } else if (hasMgr && mgrName) {
-          const alreadyExists = formatted.some((m) => m.manager_org_name.toLowerCase() === mgrName.toLowerCase());
-          if (!alreadyExists) {
-            const designatedProp = localStorage.getItem("officex_manager_property") || (activePropNames.length > 0 ? activePropNames[0] : "Assigned Commercial Centre");
-            formatted.unshift({
-              id: "onboarded-mandate",
-              manager_org_name: mgrName,
-              manager_contact_email: mgrEmail || "manager@management.in",
-              manager_contact_phone: mgrPhone,
-              properties: [designatedProp],
-              mandate_services: customServices,
-              settlement_model: "direct_to_owner",
-              fee_pct: null,
-              status: "active",
-              created_at: new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
-            });
-          }
-        }
-      }
-
-      // Strict real data: If none exist, formatted is empty array [] so clean empty state renders!
+      // Strict server-side DB data only: never hydrate delegated rights or assignments from localStorage.
       setMandates(formatted);
     } catch (e) {
       console.error("Failed to load delegation data", e);

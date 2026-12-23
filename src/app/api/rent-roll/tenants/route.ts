@@ -255,12 +255,7 @@ export async function GET(req: Request) {
         }
       }
 
-      // If still unassigned and NOT filtering for a specific property, link to primary property
-      if (!associatedPropName && (!propertyId || propertyId === "all") && orgProperties.length > 0) {
-        associatedPropId = orgProperties[0].id;
-        associatedPropName = orgProperties[0].name;
-      }
-
+      // Keep unassigned tenants strictly unassigned (RR-19: never misattribute to orgProperties[0])
       if (!associatedPropName) {
         associatedPropName = "Unassigned";
       }
@@ -331,11 +326,13 @@ export async function GET(req: Request) {
           ? contractMeta.escalation_frequency ||
             (escalationCycleMonths === 3
               ? "Quarterly"
-              : escalationCycleMonths === 24
-                ? "Biannual"
-                : escalationCycleMonths === 36
-                  ? "Triennial"
-                  : "Annual")
+              : escalationCycleMonths === 6
+                ? "Semiannual"
+                : escalationCycleMonths === 24
+                  ? "Biennial"
+                  : escalationCycleMonths === 36
+                    ? "Triennial"
+                    : "Annual")
           : null;
 
       const resolvedRcdYmd =
@@ -853,13 +850,16 @@ export async function POST(req: Request) {
           id: inserted.id,
           invite_token: createTenantInviteToken(inserted.id, ownerSubActive),
           tenant_name: inserted.occupant_name,
-          trade_name: inserted.occupant_name,
+          trade_name: (body.trade_name || body.brand_name || inserted.occupant_name).trim(),
           occupant_code: inserted.occupant_code,
           pan: inserted.pan_number,
           gstin: inserted.gst_number,
           cin: cinToTest || null,
           cin_number: cinToTest || null,
           signatory_name: body.signatory_name || body.signatory || null,
+          signatory_designation: body.signatory_designation || null,
+          alt_contact_name: body.alt_contact_name || null,
+          alt_contact_phone: body.alt_contact_phone || null,
           city: inserted.city,
           state: inserted.state,
           postal_code: inserted.postal_code,
@@ -903,7 +903,12 @@ export async function PATCH(req: Request) {
 
     const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
     const [existingOcc] = await db
-      .select({ id: occupant.id, org_id: occupant.org_id, occupant_name: occupant.occupant_name })
+      .select({
+        id: occupant.id,
+        org_id: occupant.org_id,
+        occupant_name: occupant.occupant_name,
+        source_row_id: occupant.source_row_id,
+      })
       .from(occupant)
       .where(and(eq(occupant.id, id), sql`${occupant.deleted_at} IS NULL`))
       .limit(1);
@@ -931,7 +936,49 @@ export async function PATCH(req: Request) {
     if (body.pan || body.pan_number) updateFields.pan_number = (body.pan || body.pan_number).trim().toUpperCase();
     if (body.gstin || body.gst_number) updateFields.gst_number = (body.gstin || body.gst_number).trim().toUpperCase();
     if (body.billing_address || body.address) updateFields.address = (body.billing_address || body.address).trim();
-    if (body.property_id !== undefined) updateFields.source_row_id = body.property_id || null;
+    // Merge metadata inside source_row_id safely — never overwrite existing JSON metadata with raw property_id
+    let mergedMeta: Record<string, any> = {};
+    if (existingOcc.source_row_id && typeof existingOcc.source_row_id === "string") {
+      if (existingOcc.source_row_id.trim().startsWith("{")) {
+        try {
+          mergedMeta = JSON.parse(existingOcc.source_row_id);
+        } catch {}
+      } else {
+        mergedMeta.property_id = existingOcc.source_row_id;
+      }
+    }
+    let metaChanged = false;
+    if (body.property_id !== undefined) {
+      mergedMeta.property_id = body.property_id || null;
+      metaChanged = true;
+    }
+    if (body.trade_name !== undefined || body.brand_name !== undefined) {
+      mergedMeta.trade_name = (body.trade_name ?? body.brand_name ?? "").trim() || null;
+      metaChanged = true;
+    }
+    if (body.cin !== undefined || body.cin_number !== undefined) {
+      mergedMeta.cin_number = (body.cin ?? body.cin_number ?? "").trim().toUpperCase() || null;
+      metaChanged = true;
+    }
+    if (body.signatory_name !== undefined || body.signatory !== undefined) {
+      mergedMeta.signatory_name = (body.signatory_name ?? body.signatory ?? "").trim() || null;
+      metaChanged = true;
+    }
+    if (body.signatory_designation !== undefined) {
+      mergedMeta.signatory_designation = String(body.signatory_designation || "").trim() || null;
+      metaChanged = true;
+    }
+    if (body.alt_contact_name !== undefined) {
+      mergedMeta.alt_contact_name = String(body.alt_contact_name || "").trim() || null;
+      metaChanged = true;
+    }
+    if (body.alt_contact_phone !== undefined) {
+      mergedMeta.alt_contact_phone = String(body.alt_contact_phone || "").trim() || null;
+      metaChanged = true;
+    }
+    if (metaChanged) {
+      updateFields.source_row_id = JSON.stringify(mergedMeta);
+    }
 
     // Preserve the existing org_id strictly; never hijack a tenant across organizations.
     const [updated] = await db
@@ -944,17 +991,30 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "Tenant not found or unauthorized" }, { status: 404 });
     }
 
+    let savedMeta: Record<string, any> = {};
+    if (updated.source_row_id && updated.source_row_id.trim().startsWith("{")) {
+      try {
+        savedMeta = JSON.parse(updated.source_row_id);
+      } catch {}
+    }
+
     return NextResponse.json({
       success: true,
       data: {
         id: updated.id,
         tenant_name: updated.occupant_name,
-        trade_name: updated.occupant_name,
+        trade_name: savedMeta.trade_name || updated.occupant_name,
         occupant_code: updated.occupant_code,
         pan: updated.pan_number,
         gstin: updated.gst_number,
+        cin: savedMeta.cin_number || null,
+        cin_number: savedMeta.cin_number || null,
+        signatory_name: savedMeta.signatory_name || null,
+        signatory_designation: savedMeta.signatory_designation || null,
+        alt_contact_name: savedMeta.alt_contact_name || null,
+        alt_contact_phone: savedMeta.alt_contact_phone || null,
         status: updated.occupant_status,
-        property_id: updated.source_row_id || null,
+        property_id: savedMeta.property_id || null,
       },
     });
   } catch (err: any) {

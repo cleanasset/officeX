@@ -4,6 +4,8 @@ import { db } from "@/db";
 import { building } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
+import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { eq, and, sql } from "drizzle-orm";
 
 export async function GET(
@@ -78,9 +80,19 @@ export async function PATCH(
       return NextResponse.json({ error: "Building not found" }, { status: 404 });
     }
 
+    await writeRentRollAuditLog({
+      orgId: updated.org_id,
+      actorEmail: auth.userEmail,
+      actorRole: auth.role,
+      entityName: `building:${updated.building_code || updated.building_name}`,
+      action: "UPDATE_BUILDING",
+      newValues: { id: updated.id, building_name: updated.building_name, floors: updated.floors, total_area_sqft: updated.total_area_sqft },
+    });
+
     return NextResponse.json({ success: true, data: updated });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to update building", message: err.message }, { status: 500 });
+    console.error("PATCH /api/buildings/[id] error:", err);
+    return NextResponse.json({ error: "Failed to update building", message: sanitizeApiError(err, "Failed to update building") }, { status: 500 });
   }
 }
 
@@ -118,8 +130,18 @@ export async function DELETE(
       return NextResponse.json({ error: "Building not found" }, { status: 404 });
     }
 
+    await writeRentRollAuditLog({
+      orgId: auth.orgId,
+      actorEmail: auth.userEmail,
+      actorRole: auth.role,
+      entityName: `building:${id}`,
+      action: "DELETE_BUILDING",
+      oldValues: { id },
+    });
+
     return NextResponse.json({ success: true, message: "Building deleted successfully" });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to delete building", message: err.message }, { status: 500 });
+    console.error("DELETE /api/buildings/[id] error:", err);
+    return NextResponse.json({ error: "Failed to delete building", message: sanitizeApiError(err, "Failed to delete building") }, { status: 500 });
   }
 }

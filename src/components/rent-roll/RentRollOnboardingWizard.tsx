@@ -464,32 +464,41 @@ export default function RentRollOnboardingWizard({
       "Security Deposit (INR)",
       "Lease Start Date (YYYY-MM-DD)",
       "Lease End Date (YYYY-MM-DD)",
-      "Annual Escalation (%)",
+      "Rent-Free Days",
+      "Lock-in (Months)",
+      "Notice Period (Months)",
+      "Escalation (%)",
+      "Escalation Frequency (Months)",
+      "PAN",
       "GSTIN",
     ];
     const row = [
-      propertyName || "Apex Commercial Tower",
+      propertyName || "Commercial Tower",
       buildingName || (propertyName ? `${propertyName} - Main Tower` : "Main Tower"),
       floorsCount === 0 ? "Ground Floor" : "Floor 1",
       floorsCount === 0 ? "G-01" : "101",
-      "Acme Logistics Enterprises",
-      "billing@acme.in",
-      "+91 9876543210",
+      "Example Tenant Pvt Ltd",
+      "billing@example.in",
+      "9876543210",
       areaSqft || "25000",
       askingRatePerSqft ? String(Number(askingRatePerSqft) * (Number(areaSqft) || 1000)) : "85000",
       "15",
       "500000",
       "2026-04-01",
       "2029-03-31",
+      "0",
+      "12",
+      "3",
       "5",
-      gstin || "24AAACS1429B1Z1",
+      "12",
+      "AAACE1234F",
+      gstin || "24AAACE1234F1Z5",
     ];
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(","), row.join(",")].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvText = "\uFEFF" + [headers.join(","), row.join(",")].join("\n");
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.setAttribute("href", blobUrl);
     link.setAttribute(
       "download",
       `${(propertyName || "property").toLowerCase().replace(/[^a-z0-9]/g, "_")}_rent_roll_template.csv`
@@ -497,6 +506,7 @@ export default function RentRollOnboardingWizard({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
   };
 
   // Auto-sync property code & single building name when property name changes

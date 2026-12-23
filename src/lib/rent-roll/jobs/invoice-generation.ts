@@ -18,6 +18,7 @@ import {
   space,
   building,
   property,
+  contractSpace,
   contractCharge,
   rentStep,
   concession,
@@ -219,7 +220,18 @@ export async function generateInvoicesBatch(
   for (const item of contracts) {
     const c = item.contract;
     const occ = item.occupant;
-    const sp = item.space;
+    let sp = item.space;
+    try {
+      const linkedSpaces = await db
+        .select({ area_sqft: space.chargeable_area_sqft })
+        .from(contractSpace)
+        .innerJoin(space, eq(contractSpace.space_id, space.id))
+        .where(and(eq(contractSpace.contract_id, c.id), sql`${contractSpace.deleted_at} IS NULL`));
+      if (linkedSpaces.length > 0 && sp) {
+        const summedArea = linkedSpaces.reduce((s, r) => s + (parseFloat(String(r.area_sqft || "0")) || 0), 0);
+        if (summedArea > 0) sp = { ...sp, chargeable_area_sqft: summedArea.toFixed(2) };
+      }
+    } catch {}
 
     try {
       // Idempotency check: does an invoice already exist for this contract in this billing month?

@@ -397,7 +397,7 @@ export default function GoogleAddressAutocomplete({
           <div className="px-3 py-1.5 bg-slate-50/90 border-b border-slate-100 flex items-center justify-between text-[10px] font-bold text-slate-500">
             <span className="flex items-center gap-1">
               <Sparkles size={11} className="text-teal-600" />
-              Official Google Maps Suggestions
+              Address Suggestions
             </span>
             <span>Click to autofill PIN, City & State</span>
           </div>
@@ -452,7 +452,7 @@ export default function GoogleAddressAutocomplete({
           </div>
 
           <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
-            <span>Powered by Google Maps & Global Geocoding</span>
+            <span>Address Search &amp; Geocoding</span>
             <kbd className="px-1.5 py-0.5 bg-white border border-slate-200 rounded text-[9px] font-mono">
               ESC to close
             </kbd>

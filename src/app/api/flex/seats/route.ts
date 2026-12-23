@@ -15,7 +15,7 @@ import {
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
 /**
  * S-32 Seat Counts (Flex) API
@@ -76,6 +76,7 @@ export async function GET(req: Request) {
       .where(
         and(
           eq(contract.org_id, auth.orgId),
+          inArray(contract.billing_model, ["seats", "hybrid"]),
           sql`${contract.deleted_at} IS NULL`,
           selectedPropId ? eq(building.property_id, selectedPropId) : undefined
         )

@@ -34,6 +34,49 @@ export default function RetailSalesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [showEntryForm, setShowEntryForm] = useState(false);
+  const [entryContractId, setEntryContractId] = useState("");
+  const [entryGross, setEntryGross] = useState("");
+  const [entryDeductions, setEntryDeductions] = useState("0");
+  const [entrySaving, setEntrySaving] = useState(false);
+
+  const handleSubmitSales = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMessage(null);
+    setError(null);
+    if (!entryContractId.trim() || !entryGross || Number(entryGross) < 0) {
+      setError("Enter a valid Contract ID and Gross Sales amount.");
+      return;
+    }
+    setEntrySaving(true);
+    try {
+      const res = await fetch("/api/rent-roll/retail-sales", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          contract_id: entryContractId.trim(),
+          period,
+          gross_sales: Number(entryGross),
+          deductions: Number(entryDeductions) || 0,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || "Failed to record sales declaration.");
+        return;
+      }
+      setMessage("Sales declaration submitted successfully.");
+      setShowEntryForm(false);
+      setEntryContractId("");
+      setEntryGross("");
+      setEntryDeductions("0");
+      load();
+    } catch {
+      setError("Network error submitting sales declaration.");
+    } finally {
+      setEntrySaving(false);
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -104,6 +147,12 @@ export default function RetailSalesPage() {
             className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white font-medium"
           />
           <button
+            onClick={() => setShowEntryForm((v) => !v)}
+            className="px-3 py-1.5 text-xs rounded-lg bg-[#0D7B6C] text-white hover:bg-[#0A6357] font-semibold cursor-pointer"
+          >
+            {showEntryForm ? "Close Form" : "+ Record Sales"}
+          </button>
+          <button
             onClick={load}
             className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold flex items-center gap-1"
           >
@@ -111,6 +160,26 @@ export default function RetailSalesPage() {
           </button>
         </div>
       </div>
+
+      {showEntryForm && (
+        <form onSubmit={handleSubmitSales} className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs items-end">
+          <div>
+            <label className="font-bold text-slate-700 block mb-1">Contract ID *</label>
+            <input type="text" value={entryContractId} onChange={(e) => setEntryContractId(e.target.value)} placeholder="Contract UUID" className="w-full px-3 py-1.5 rounded-lg border border-slate-300" />
+          </div>
+          <div>
+            <label className="font-bold text-slate-700 block mb-1">Gross Sales (₹) *</label>
+            <input type="number" min="0" step="any" value={entryGross} onChange={(e) => setEntryGross(e.target.value)} placeholder="e.g. 2500000" className="w-full px-3 py-1.5 rounded-lg border border-slate-300" />
+          </div>
+          <div>
+            <label className="font-bold text-slate-700 block mb-1">Deductions (₹)</label>
+            <input type="number" min="0" step="any" value={entryDeductions} onChange={(e) => setEntryDeductions(e.target.value)} placeholder="0" className="w-full px-3 py-1.5 rounded-lg border border-slate-300" />
+          </div>
+          <button type="submit" disabled={entrySaving} className="px-4 py-1.5 rounded-lg bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-bold disabled:opacity-50 cursor-pointer">
+            {entrySaving ? "Saving…" : "Submit Declaration"}
+          </button>
+        </form>
+      )}
 
       {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">{error}</div>}
       {message && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs">{message}</div>}

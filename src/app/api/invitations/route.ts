@@ -79,16 +79,10 @@ export async function POST(req: Request) {
     const targetMgr = (name || body.name || "").trim();
     const ownerName = (body.ownerName || body.owner || "Commercial Asset Owner").trim();
 
-    const queryParts = [
-      `token=${token}`,
-      `role=${encodeURIComponent(role)}`,
-      `email=${encodeURIComponent(email)}`,
-      `owner_sub=${ownerSubscribed ? "1" : "0"}`,
-    ];
-    if (targetProp) queryParts.push(`prop=${encodeURIComponent(targetProp)}`);
+    // Carry ONLY the HMAC-signed opaque token (and optional non-sensitive property ID) in the URL.
+    // Role, email, and org are resolved strictly from the verified token on the server.
+    const queryParts = [`token=${encodeURIComponent(token)}`];
     if (body.propertyId) queryParts.push(`prop_id=${encodeURIComponent(body.propertyId)}`);
-    if (targetMgr) queryParts.push(`mgr=${encodeURIComponent(targetMgr)}`);
-    if (ownerName) queryParts.push(`owner=${encodeURIComponent(ownerName)}`);
 
     const inviteLink = `${cleanBase}/invite?${queryParts.join("&")}`;
 

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { space, building, property, contract, occupant, contractCharge } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc, asc, inArray } from "drizzle-orm";
 
@@ -296,6 +297,8 @@ export async function GET(req: Request) {
           totalUnderNoticeArea += area;
           totalMonthlyRentRoll += monthlyRent;
         } else if (statusKey === "fitting_out") {
+          floorOccupiedArea += area;
+          totalOccupiedArea += area;
           totalFittingOutArea += area;
         }
 
@@ -352,6 +355,6 @@ export async function GET(req: Request) {
     });
   } catch (err: any) {
     console.error("[Stacking API Error]", err);
-    return NextResponse.json({ error: "Failed to generate stacking plan", message: err.message }, { status: 500 });
+    return NextResponse.json({ error: "Failed to generate stacking plan", message: sanitizeApiError(err, "Failed to generate stacking plan") }, { status: 500 });
   }
 }

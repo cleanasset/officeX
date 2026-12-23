@@ -101,7 +101,7 @@ export default function PropertyDetailModal({
       "Commercial Asset Owner";
 
     const effMonthlyRent = Number(c.monthly_rent || c.monthlyRent || c.base_rent_rate || 0);
-    const effArea = Number(c.chargeable_area_sqft || c.chargeable_area || property?.total_leasable_area_sqft || property?.area_sqft || 0);
+    const effArea = Number(c.chargeable_area_sqft || c.chargeable_area || 0);
     const effRatePsf = effArea > 0 && effMonthlyRent > 0 ? Number((effMonthlyRent / effArea).toFixed(2)) : undefined;
 
     const data: LeaseContractPdfData = {
@@ -121,7 +121,7 @@ export default function PropertyDetailModal({
       signatoryName: c.signatory_name || c.occupant_name || "",
       propertyName: property?.property_name || property?.name || c.property_name || "Commercial Centre",
       buildingName: c.building_name || "",
-      spaceName: c.space_name || "Entire Building / Designated Space",
+      spaceName: c.space_name || "—",
       chargeableAreaSqft: effArea,
       monthlyRent: effMonthlyRent,
       ratePerSqft: effRatePsf,
@@ -1382,7 +1382,7 @@ export default function PropertyDetailModal({
                       {selectedContractForView.occupant_name || selectedContractForView.tenant_name || "Corporate Tenant"}
                     </div>
                     <div className="text-[11px] text-teal-800">
-                      Demised Space: <strong className="text-teal-950">{selectedContractForView.space_name || "Entire Building / Designated Space"}</strong>
+                      Demised Space: <strong className="text-teal-950">{selectedContractForView.space_name || "—"}</strong>
                     </div>
                     {selectedContractForView.chargeable_area_sqft && (
                       <div className="text-[11px] text-teal-700 font-mono font-bold">

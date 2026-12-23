@@ -152,6 +152,7 @@ export default function OwnerDashboardPage() {
   const [selectedNewManagerEmail, setSelectedNewManagerEmail] = useState("");
   const [showManagerActivationBanner, setShowManagerActivationBanner] = useState(true);
   const [showBankingBanner, setShowBankingBanner] = useState(false);
+  const [erpStatusLabel, setErpStatusLabel] = useState<string | null>(null);
   const [showSettingsBanner, setShowSettingsBanner] = useState(false);
   const [isActionsMenuOpen, setIsActionsMenuOpen] = useState(false);
   const [isRentRollSubscribed, setIsRentRollSubscribed] = useState<boolean>(() => isUserSubscribedSync());
@@ -234,6 +235,18 @@ export default function OwnerDashboardPage() {
             setShowBankingBanner(hasConfiguredBank);
           })
           .catch(() => setShowBankingBanner(false));
+        fetch("/api/settings/erp-integrations", { headers: authHeaders })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((res) => {
+            if (!res) return;
+            const cfg = res.config || res.data || res;
+            const active: string[] = [];
+            if (cfg?.tally?.enabled || cfg?.tally?.configured || cfg?.tally?.server_url) active.push("Tally Prime");
+            if (cfg?.hostbooks?.enabled || cfg?.hostbooks?.company_id) active.push("HostBooks");
+            if (cfg?.zoho?.enabled || cfg?.zoho?.organization_id) active.push("Zoho Books");
+            setErpStatusLabel(active.length > 0 ? `${active.join(" · ")} Connected` : "ERP Not Configured");
+          })
+          .catch(() => setErpStatusLabel("ERP Not Configured"));
       } else {
         setShowBankingBanner(false);
       }
@@ -1005,12 +1018,18 @@ export default function OwnerDashboardPage() {
                 <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200">
                   Remittance Bank Active
                 </span>
-                <span className="text-[10px] text-teal-800 font-bold bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                  Tally Prime &amp; Zoho Books Sync
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                  erpStatusLabel && erpStatusLabel.includes("Connected")
+                    ? "text-emerald-800 bg-emerald-50 border-emerald-200"
+                    : "text-amber-800 bg-amber-50 border-amber-200"
+                }`}>
+                  {erpStatusLabel || "ERP Setup Available"}
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-0.5 truncate">
-                Direct accounting integration active for tenant rent collections and automated tax invoicing.
+                {erpStatusLabel && erpStatusLabel.includes("Connected")
+                  ? "Direct accounting sync is configured for issued invoices and verified UTR receipts."
+                  : "Configure Tally Prime, Zoho Books, or HostBooks sync under Bank & ERP to automate accounting export."}
               </p>
             </div>
           </div>

@@ -321,7 +321,7 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
     // Model & Basis Specific Formula Selection
     const normalizedBasis = (ch.calc_basis || "").toLowerCase();
     const isExplicitFixed = normalizedBasis === "fixed" || normalizedBasis === "lump_sum";
-    if (normalizedBasis === "per_sqft" || normalizedBasis === "per_area" || (!isExplicitFixed && !normalizedBasis && params.billing_model === "area" && ch.invoice_group === "rent")) {
+    if (normalizedBasis === "per_sqft" || normalizedBasis === "per_area" || (!isExplicitFixed && !normalizedBasis && params.billing_model === "area" && (ch.invoice_group === "rent" || ch.invoice_group === "cam"))) {
       // Formula F-11 to F-15: Area-based billing
       quantity = ch.quantity_basis ? Number(ch.quantity_basis) : areaSqft;
       unproratedAmount = monthlyRate * quantity;
