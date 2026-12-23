@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, building, space, properties } from "@/db/schema";
@@ -19,6 +20,7 @@ export async function GET(
 
     const auth = getAuthContext(req);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [p] = await db.select().from(properties).where(eq(properties.id, id));
     if (p) {
@@ -77,6 +79,7 @@ export async function DELETE(
       );
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     // Verify ownership before deleting
     const [existing] = await db

@@ -11,6 +11,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && ["occupant", "tenant"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Tenants cannot view organization overdue collections" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { searchParams } = new URL(req.url);
@@ -25,7 +28,7 @@ export async function GET(req: NextRequest) {
           : eq(invoice.org_id, auth.orgId),
       sql`${invoice.balance_due} > 0`,
       sql`${invoice.due_date} < CURRENT_DATE`,
-      sql`${invoice.status} != 'written_off'`,
+      sql`${invoice.status} NOT IN ('written_off', 'draft', 'cancelled', 'paid')`,
     ];
 
     if (!scope.hasDelegatedAccess && !auth.isSuperAdmin && auth.clientAccountId && auth.clientAccountId !== "all") {

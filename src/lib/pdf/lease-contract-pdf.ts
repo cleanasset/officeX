@@ -211,7 +211,12 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
 
   const noticePeriodDays = data.noticePeriodDays !== undefined ? Math.max(0, Number(data.noticePeriodDays) || 0) : 0;
   const noticeMonths = noticePeriodDays > 0 ? Math.max(1, Math.round(noticePeriodDays / 30)) : 0;
-  const penalInterestPct = Number.isFinite(Number(data.penalInterestPct)) ? Number(data.penalInterestPct) || 18 : 18;
+  const penalInterestPct =
+    data.penalInterestPct !== undefined &&
+    data.penalInterestPct !== null &&
+    Number.isFinite(Number(data.penalInterestPct))
+      ? Math.max(0, Number(data.penalInterestPct))
+      : 18;
   const rawPaymentDue = (data.paymentDueDate || "5th day of each English calendar month").trim();
   const paymentDueDate = escHtml(rawPaymentDue.replace(/^due\s+(on\s+)?/i, "").trim() || rawPaymentDue);
   const stampDutySharing = escHtml(data.stampDutySharing || "Shared equally (50:50) between Lessor and Lessee");
@@ -223,11 +228,13 @@ export function generateLeaseAgreementHtml(data: LeaseContractPdfData): string {
       ? "every year"
       : rawEscFreq.toLowerCase() === "quarterly"
         ? "every quarter"
-        : rawEscFreq.toLowerCase() === "biannual"
-          ? "every 2 years"
-          : rawEscFreq.toLowerCase() === "triennial"
-            ? "every 3 years"
-            : rawEscFreq.toLowerCase()
+        : rawEscFreq.toLowerCase() === "biannual" || rawEscFreq.toLowerCase() === "semi-annual"
+          ? "every 6 months"
+          : rawEscFreq.toLowerCase() === "biennial"
+            ? "every 2 years"
+            : rawEscFreq.toLowerCase() === "triennial"
+              ? "every 3 years"
+              : rawEscFreq.toLowerCase()
   );
 
   // Build exact escalation projection rows aligned with Lease Financial Engine

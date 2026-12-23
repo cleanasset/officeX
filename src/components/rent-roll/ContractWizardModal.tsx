@@ -211,58 +211,49 @@ export default function ContractWizardModal({
           occupant_status: "active",
         }),
       });
-      const data = await res.json();
-      const created = data.data || {
-        id: `occ-${Date.now()}`,
-        occupant_name: cleanName,
-        occupant_code: `TEN-${code}`,
-        gst_number: cleanGstin,
-      };
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.data) {
+        alert(data.error || `Failed to create tenant (HTTP ${res.status}).`);
+        return;
+      }
+      const created = data.data;
       setOccupants((prev) => [created, ...prev]);
       setForm((prev) => ({ ...prev, occupant_id: created.id }));
       setNewTenantName("");
       setNewTenantGstin("");
       setShowQuickAddTenant(false);
-    } catch (err) {
-      const created = {
-        id: `occ-${Date.now()}`,
-        occupant_name: cleanName,
-        occupant_code: `TEN-${Date.now().toString().slice(-4)}`,
-        gst_number: cleanGstin,
-      };
-      setOccupants((prev) => [created, ...prev]);
-      setForm((prev) => ({ ...prev, occupant_id: created.id }));
-      setNewTenantName("");
-      setNewTenantGstin("");
-      setShowQuickAddTenant(false);
+    } catch (err: any) {
+      alert(err?.message || "Network error while creating tenant.");
     }
   }
 
-  // Document Upload and AI clause abstraction (fixes Question 2!)
-  function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  // Real PDF/DOCX agreement extraction via /api/contracts/parse-agreement (no fake Zomato demo data!)
+  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadedFile(file);
     setIsExtracting(true);
-
-    setTimeout(() => {
-      const abstracted = {
-        lesseeName: "Zomato Media Pvt Ltd",
-        contractCode: `CTR-${file.name.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)}-01`,
-        startDate: new Date().toISOString().split("T")[0],
-        endDate: new Date(Date.now() + 3 * 365 * 24 * 3600 * 1000).toISOString().split("T")[0],
-        lockInMonths: 12,
-        noticePeriodDays: 90,
-        baseRent: "85",
-        camRate: "18",
-        escalationPct: "5",
-        escalationMonths: "12",
-        depositMonths: "6",
-        stampDuty: "50000",
-      };
-      setExtractedData(abstracted);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/contracts/parse-agreement", {
+        method: "POST",
+        headers: getClientAuthHeaders(),
+        body: fd,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.extracted) {
+        setExtractedData(null);
+        alert(json.error || "Could not extract terms from this file. Please enter lease terms manually.");
+        return;
+      }
+      setExtractedData(json.extracted);
+    } catch {
+      setExtractedData(null);
+      alert("Upload extraction failed. Please fill lease terms manually.");
+    } finally {
       setIsExtracting(false);
-    }, 1000);
+    }
   }
 
   function applyExtractedTerms() {

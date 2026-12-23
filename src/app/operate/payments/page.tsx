@@ -96,12 +96,12 @@ export default function PaymentCentrePage() {
       if (!isAll && propertyId) params.set("property_id", propertyId);
       const qs = params.toString();
       const res = await fetch(qs ? `/api/payments?${qs}` : "/api/payments", { headers: authHeaders });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success || json.payments) {
         setPayments(json.payments || []);
       }
       const occRes = await fetch(qs ? `/api/occupants?${qs}` : "/api/occupants", { headers: authHeaders });
-      const occJson = await occRes.json();
+      const occJson = await occRes.json().catch(() => ({}));
       const occList = Array.isArray(occJson.occupants)
         ? occJson.occupants
         : Array.isArray(occJson.data)
@@ -144,7 +144,7 @@ export default function PaymentCentrePage() {
           auto_allocate: autoAllocate,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success || json.payment) {
         setIsRecordDrawerOpen(false);
         resetRecordForm();
@@ -174,7 +174,7 @@ export default function PaymentCentrePage() {
       const res = await fetch(`/api/invoices?occupant_id=${payment.occupant_id}&status=unpaid`, {
         headers: getClientAuthHeaders(),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       const invs: OpenInvoice[] = (json.invoices || []).map((inv: any) => ({
         id: inv.id,
         invoice_number: inv.invoice_number,
@@ -231,7 +231,7 @@ export default function PaymentCentrePage() {
         headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ allocations: allocationsPayload }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setIsAllocModalOpen(false);
         fetchPayments();
@@ -259,7 +259,7 @@ export default function PaymentCentrePage() {
           action: approve ? "approve_utr" : "reject_utr",
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         await fetchPayments();
         alert(json.message || (approve ? "UTR verified and allocated." : "UTR rejected."));

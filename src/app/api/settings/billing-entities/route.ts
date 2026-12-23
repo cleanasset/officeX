@@ -145,8 +145,12 @@ export async function POST(req: Request) {
           .returning();
         if (inserted) newId = inserted.id;
       }
-    } catch (beErr) {
-      console.warn("billing_entities persistence notice:", beErr);
+    } catch (beErr: any) {
+      console.error("billing_entities persistence failed:", beErr);
+      return NextResponse.json(
+        { error: "Failed to save billing entity to database.", details: beErr?.message },
+        { status: 500 }
+      );
     }
 
     // Sync verified landlord bank coordinates strictly scoped to auth.orgId

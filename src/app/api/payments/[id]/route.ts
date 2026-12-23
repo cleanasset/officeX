@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { alertNotifications } from "@/db/schema";
@@ -47,6 +48,7 @@ export async function GET(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const { pmt } = await findAuthorizedPayment(req, id);
 
     if (!pmt) {
@@ -106,6 +108,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
     const { auth, pmt } = await findAuthorizedPayment(req, id);
     if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
@@ -200,6 +203,7 @@ export async function PATCH(
                   eq(invoice.org_id, pmt.org_id),
                   eq(invoice.occupant_id, pmt.occupant_id),
                   inArray(invoice.id, targetInvIds),
+                  sql`${invoice.status} IN ('issued', 'partially_paid', 'overdue')`,
                   sql`CAST(${invoice.balance_due} AS numeric) > 0`
                 )
               )
@@ -212,7 +216,7 @@ export async function PATCH(
                   eq(invoice.org_id, pmt.org_id),
                   eq(invoice.occupant_id, pmt.occupant_id),
                   sql`CAST(${invoice.balance_due} AS numeric) > 0`,
-                  sql`${invoice.status} != 'written_off'`
+                  sql`${invoice.status} IN ('issued', 'partially_paid', 'overdue')`
                 )
               )
               .orderBy(asc(invoice.due_date), asc(invoice.created_at));
@@ -382,6 +386,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const { auth, pmt } = await findAuthorizedPayment(req, id);
     if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete payment" }, { status: 403 });

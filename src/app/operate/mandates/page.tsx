@@ -77,7 +77,7 @@ export default function MandatesPage() {
     setLoading(true);
     try {
       const res = await fetch("/api/mandates", { headers: getClientAuthHeaders() });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success && json.data) {
         setClients(json.data);
       }
@@ -106,7 +106,7 @@ export default function MandatesPage() {
           end_date: endDate,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setShowAddModal(false);
         fetchMandates();

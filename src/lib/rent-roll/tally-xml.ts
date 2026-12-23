@@ -261,6 +261,9 @@ export async function buildTallyVouchers(params: {
         .where(
           and(
             sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+            sql`COALESCE(${invoice.invoice_number}, '') NOT LIKE 'CN-%'`,
+            sql`COALESCE(${invoice.invoice_number}, '') NOT LIKE 'DN-%'`,
+            sql`CAST(${invoice.gross_total} AS numeric) > 0`,
             sql`(${contract.id} IS NULL OR COALESCE(${contract.direction}::text, 'receivable') != 'payable')`,
             params.periodYm
               ? sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${params.periodYm}`
@@ -342,6 +345,8 @@ export async function buildTallyVouchers(params: {
         .where(
           and(
             sql`${payment.deleted_at} IS NULL`,
+            sql`(${payment.is_matched} = true OR ${payment.payment_status} = 'reconciled')`,
+            sql`COALESCE(${payment.payment_status}::text, '') NOT IN ('reversed', 'bounced', 'failed', 'rejected')`,
             params.periodYm ? sql`to_char(${payment.payment_date}, 'YYYY-MM') = ${params.periodYm}` : sql`1=1`,
             inArray(payment.org_id, params.orgIds)
           )
@@ -400,6 +405,8 @@ export async function buildTallyVouchers(params: {
         .leftJoin(occupant, eq(invoice.occupant_id, occupant.id))
         .where(
           and(
+            sql`${adjustmentNotes.noteType} = 'credit_note'`,
+            sql`COALESCE(${adjustmentNotes.status}::text, 'issued') NOT IN ('cancelled', 'void', 'rejected')`,
             params.periodYm ? sql`to_char(${adjustmentNotes.issuedDate}::date, 'YYYY-MM') = ${params.periodYm}` : sql`1=1`,
             inArray(adjustmentNotes.orgId, params.orgIds)
           )

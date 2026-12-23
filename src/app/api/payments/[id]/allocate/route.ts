@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice } from "@/db/rent-roll-schema";
@@ -18,6 +19,7 @@ export async function GET(
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [pmt] = await db
       .select({
@@ -146,6 +148,7 @@ export async function POST(
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [pmt] = await db
@@ -447,6 +450,7 @@ export async function DELETE(
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const { searchParams } = new URL(req.url);
 
     const allocationId = searchParams.get("allocation_id");

@@ -752,7 +752,7 @@ export async function DELETE(req: Request) {
           occupantIds = contracts.map((c) => c.occupantId).filter(Boolean) as string[];
         }
 
-        // Cancel and zero-out all associated invoices
+        // Cancel ONLY unpaid/open invoices — preserve historical paid invoices intact for audit & GST
         const invoiceConditions = [eq(invoice.property_id, propId)];
         if (contractIds.length > 0) {
           invoiceConditions.push(sql`${invoice.contract_id} IN ${contractIds}`);
@@ -761,7 +761,7 @@ export async function DELETE(req: Request) {
           status: "cancelled",
           balance_due: "0.00",
           updated_at: new Date(),
-        }).where(or(...invoiceConditions));
+        }).where(and(or(...invoiceConditions), sql`${invoice.status} IN ('draft', 'issued', 'overdue')`));
 
         if (contractIds.length > 0) {
           await db.update(contract).set({ contract_status: "terminated", deleted_at: new Date() }).where(inArray(contract.id, contractIds));

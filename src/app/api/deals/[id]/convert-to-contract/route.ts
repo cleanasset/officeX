@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { deal, contract, space, occupant } from "@/db/schema";
@@ -24,7 +25,11 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && !["owner", "org_admin", "owner_principal", "client_principal", "asset_manager", "property_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to convert deals" }, { status: 403 });
+    }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [d] = await db
       .select({
@@ -45,6 +50,19 @@ export async function POST(
 
     if (!d) {
       return NextResponse.json({ error: "Deal not found" }, { status: 404 });
+    }
+
+    if (d.deal.contract_id) {
+      const [existingCtr] = await db.select().from(contract).where(eq(contract.id, d.deal.contract_id)).limit(1);
+      if (existingCtr) {
+        return NextResponse.json({
+          success: true,
+          already_converted: true,
+          message: "Deal has already been converted to a contract.",
+          contract: existingCtr,
+          deal_id: d.deal.id,
+        });
+      }
     }
 
     const eligibleStages = ["loi", "agreement_drafting", "won"];
@@ -104,23 +122,21 @@ export async function POST(
       });
     }
 
-    // Insert draft contract
-    const [createdContract] = await db
-      .insert(contract)
-      .values(contractPayload)
-      .returning();
-
-    // Update deal stage to won and link contract_id
-    await db
-      .update(deal)
-      .set({
-        deal_stage: "won",
-        probability_percent: 100,
-        contract_id: createdContract.id,
-        updated_by: auth.userId,
-        updated_at: new Date(),
-      })
-      .where(eq(deal.id, id));
+    // Atomic transaction: insert draft contract + link deal
+    const createdContract = await db.transaction(async (tx) => {
+      const [ctr] = await tx.insert(contract).values(contractPayload).returning();
+      await tx
+        .update(deal)
+        .set({
+          deal_stage: "won",
+          probability_percent: 100,
+          contract_id: ctr.id,
+          updated_by: auth.userId,
+          updated_at: new Date(),
+        })
+        .where(eq(deal.id, id));
+      return ctr;
+    });
 
     return NextResponse.json({
       success: true,

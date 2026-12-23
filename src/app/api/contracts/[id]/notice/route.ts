@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, space, building, property, occupant } from "@/db/schema";
@@ -27,8 +28,12 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && ["auditor", "facility_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to serve contract notice" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json().catch(() => ({}));
 
     const { getTodayYmdIst } = await import("@/lib/rent-roll/billing/lease-financial-engine");
@@ -112,10 +117,14 @@ export async function POST(
     }
 
     // Default vacate date based on notice_period_days if not specified
+    const parsedNoticeDate = new Date(notice_date);
+    if (Number.isNaN(parsedNoticeDate.getTime())) {
+      return NextResponse.json({ error: "Invalid notice_date format. Use YYYY-MM-DD." }, { status: 400 });
+    }
     const targetVacateDate =
       vacate_date ||
       (() => {
-        const d = new Date(notice_date);
+        const d = new Date(parsedNoticeDate.getTime());
         const days = existing.notice_period_days || 90;
         d.setDate(d.getDate() + days);
         return d.toISOString().split("T")[0];

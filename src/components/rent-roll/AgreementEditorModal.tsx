@@ -956,7 +956,8 @@ export default function AgreementEditorModal({
                           className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-teal-500"
                         >
                           <option value="Annual">Annual (12M)</option>
-                          <option value="Biannual">Every 2 Years (24M)</option>
+                          <option value="Biannual">Semi-annual / Biannual (6M)</option>
+                          <option value="Biennial">Every 2 Years (24M)</option>
                           <option value="Triennial">Every 3 Years (36M)</option>
                           <option value="Quarterly">Quarterly (3M)</option>
                         </select>

@@ -34,7 +34,7 @@ export default function RevenueForecastPage() {
       const res = await fetch(`/api/forecast?${params.toString()}`, {
         headers: getClientAuthHeaders(),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setData(json);
       }

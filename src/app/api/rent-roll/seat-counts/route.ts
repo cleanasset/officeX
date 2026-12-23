@@ -66,7 +66,7 @@ export async function GET(req: Request) {
           and(
             eq(contract.org_id, orgKey),
             sql`${contract.deleted_at} IS NULL`,
-            sql`${contract.billing_model} IN ('seat', 'seats')`
+            sql`${contract.billing_model} IN ('seats', 'hybrid')`
           )
         )
         .limit(20);

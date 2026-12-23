@@ -74,7 +74,7 @@ export default function CreditNotesPage() {
       if (!isAll && propertyId) params.set("property_id", propertyId);
       const url = params.toString() ? `/api/adjustment-notes?${params.toString()}` : "/api/adjustment-notes";
       const res = await fetch(url, { headers: getClientAuthHeaders() });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setNotes(json.notes || []);
       }
@@ -91,7 +91,7 @@ export default function CreditNotesPage() {
       if (!isAll && propertyId) params.set("property_id", propertyId);
       const url = params.toString() ? `/api/invoices?${params.toString()}` : "/api/invoices";
       const res = await fetch(url, { headers: getClientAuthHeaders() });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.invoices) {
         setInvoices(
           json.invoices.map((inv: any) => ({
@@ -149,7 +149,7 @@ export default function CreditNotesPage() {
           gst_rate: 18,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setIsDrawerOpen(false);
         setAmount("");

@@ -163,8 +163,10 @@ export default function MeterReadingsModal({ isOpen, onClose, onSuccess }: Meter
             <span className="text-base font-black text-teal-700 mt-0.5 block">{totalKwh.toLocaleString("en-IN")} kWh</span>
           </div>
           <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs">
-            <span className="text-[11px] text-slate-500 block">DISCOM Tariff Rate</span>
-            <span className="text-base font-black text-slate-900 mt-0.5 block">₹11.50 / kWh</span>
+            <span className="text-[11px] text-slate-500 block">Avg Tariff Rate</span>
+            <span className="text-base font-black text-slate-900 mt-0.5 block">
+              {totalKwh > 0 ? `₹${(totalAmount / totalKwh).toFixed(2)} / kWh` : "—"}
+            </span>
           </div>
           <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs">
             <span className="text-[11px] text-slate-500 block">Total Billable Pass-Through</span>

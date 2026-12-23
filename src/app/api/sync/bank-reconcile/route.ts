@@ -143,102 +143,152 @@ export async function POST(req: Request) {
     // Parse uploaded CSV content if provided
     if (raw_content && typeof raw_content === "string") {
       const lines = raw_content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      
+      const unmatchedRows: any[] = [];
+      const skippedDuplicates: string[] = [];
+
       // Look for header row: date, utr/ref, amount/credit, occupant/narration
       for (let i = 1; i < lines.length; i++) {
         const parts = lines[i].split(",").map((c) => c.replace(/['"]+/g, "").trim());
-        if (parts.length >= 3) {
-          const dateStr = parts[0];
-          const utr = parts[1];
-          const amount = parseFloat(parts[2].replace(/[^0-9.-]+/g, ""));
-          const party = parts[3] || "";
+        if (parts.length < 3) continue;
+        const dateStr = parts[0];
+        const utr = parts[1];
+        const amount = parseFloat(parts[2].replace(/[^0-9.-]+/g, ""));
+        const party = parts[3] || "";
 
-          if (amount > 0) {
-            // Find open invoice matching amount or party within authorized org scope only
-            const openInvoices = await db
-              .select({
-                id: invoice.id,
-                orgId: invoice.org_id,
-                clientAccountId: invoice.client_account_id,
-                contractId: invoice.contract_id,
-                occupantId: invoice.occupant_id,
-                balanceDue: invoice.balance_due,
-                grossTotal: invoice.gross_total,
-                amountPaid: invoice.amount_paid,
-              })
-              .from(invoice)
-              .where(
-                and(
-                  auth.isSuperAdmin
-                    ? sql`1=1`
-                    : scope.authorizedOrgIds.length > 0
-                      ? inArray(invoice.org_id, scope.authorizedOrgIds)
-                      : eq(invoice.org_id, auth.orgId),
-                  sql`CAST(${invoice.balance_due} AS numeric) > 0`
-                )
-              )
-              .limit(20);
-
-            const matchedInv = openInvoices.find((inv) => Math.abs(parseFloat(String(inv.balanceDue)) - amount) < 1.0) || openInvoices[0];
-
-            if (matchedInv && matchedInv.occupantId) {
-              const payDate = dateStr.includes("-") ? dateStr : new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
-              const safeOrgId = matchedInv.orgId || auth.orgId;
-              const [newPayment] = await db
-                .insert(payment)
-                .values({
-                  org_id: safeOrgId,
-                  client_account_id: matchedInv.clientAccountId,
-                  occupant_id: matchedInv.occupantId,
-                  contract_id: matchedInv.contractId,
-                  payment_code: `PAY-${Date.now().toString().slice(-6)}`,
-                  payment_date: payDate,
-                  amount_inr: amount.toFixed(2),
-                  payment_mode: "bank_transfer",
-                  payment_status: "received",
-                  is_matched: true,
-                  payment_ref: utr,
-                  notes: `Auto-reconciled from statement ${filename || ""}: ${party}`,
-                })
-                .returning();
-
-              // Insert allocation
-              const allocAmount = Math.min(amount, parseFloat(String(matchedInv.balanceDue)));
-              await db.insert(payment_allocation).values({
-                org_id: safeOrgId,
-                payment_id: newPayment.id,
-                invoice_id: matchedInv.id,
-                amount_allocated_inr: allocAmount.toFixed(2),
-                allocation_date: payDate,
-              });
-
-              // Update invoice balances accurately from remaining balance_due (preserves TDS deductions)
-              const currentBalance = parseFloat(String(matchedInv.balanceDue || "0"));
-              const newAmountPaid = parseFloat(String(matchedInv.amountPaid || "0")) + allocAmount;
-              const newBalanceDue = Math.max(0, currentBalance - allocAmount);
-              const newStatus = newBalanceDue <= 0.01 ? "paid" : "partially_paid";
-
-              await db
-                .update(invoice)
-                .set({
-                  amount_paid: newAmountPaid.toFixed(2),
-                  balance_due: (newBalanceDue <= 0.01 ? 0 : newBalanceDue).toFixed(2),
-                  status: newStatus,
-                })
-                .where(and(eq(invoice.id, matchedInv.id), eq(invoice.org_id, safeOrgId)));
-
-              totalMatchedCredits += amount;
-              matchedInvoicesCount++;
-              allocationsGenerated.push({
-                payment_id: newPayment.id,
-                invoice_id: matchedInv.id,
-                utr,
-                allocated_inr: allocAmount,
-              });
-            }
-          }
+        if (!Number.isFinite(amount) || amount <= 0 || !utr) {
+          unmatchedRows.push({ row: i + 1, utr, amount, party, reason: "Invalid UTR or amount" });
+          continue;
         }
+
+        // Duplicate-UTR idempotency guard within authorized org scope
+        const [dupPmt] = await db
+          .select({ id: payment.id })
+          .from(payment)
+          .where(
+            and(
+              auth.isSuperAdmin
+                ? sql`1=1`
+                : scope.authorizedOrgIds.length > 0
+                  ? inArray(payment.org_id, scope.authorizedOrgIds)
+                  : eq(payment.org_id, auth.orgId),
+              eq(payment.payment_ref, utr),
+              sql`${payment.deleted_at} IS NULL`
+            )
+          )
+          .limit(1);
+        if (dupPmt) {
+          skippedDuplicates.push(utr);
+          continue;
+        }
+
+        // Only match real payable open invoices (NEVER draft/cancelled/written_off/paid)
+        const openInvoices = await db
+          .select({
+            id: invoice.id,
+            orgId: invoice.org_id,
+            clientAccountId: invoice.client_account_id,
+            contractId: invoice.contract_id,
+            occupantId: invoice.occupant_id,
+            balanceDue: invoice.balance_due,
+            grossTotal: invoice.gross_total,
+            amountPaid: invoice.amount_paid,
+          })
+          .from(invoice)
+          .where(
+            and(
+              auth.isSuperAdmin
+                ? sql`1=1`
+                : scope.authorizedOrgIds.length > 0
+                  ? inArray(invoice.org_id, scope.authorizedOrgIds)
+                  : eq(invoice.org_id, auth.orgId),
+              sql`${invoice.status} IN ('issued', 'partially_paid', 'overdue')`,
+              sql`CAST(${invoice.balance_due} AS numeric) > 0`
+            )
+          )
+          .limit(200);
+
+        // STRICT exact-amount match (within ₹1) — NEVER silently fall back to openInvoices[0]!
+        const exactMatches = openInvoices.filter((inv) => Math.abs(parseFloat(String(inv.balanceDue)) - amount) < 1.0);
+        const matchedInv = exactMatches.length === 1 ? exactMatches[0] : undefined;
+
+        if (!matchedInv || !matchedInv.occupantId) {
+          unmatchedRows.push({
+            row: i + 1,
+            utr,
+            amount,
+            party,
+            reason: exactMatches.length > 1 ? "Multiple invoices share exact amount — manual review required" : "No exact matching open invoice found",
+          });
+          continue;
+        }
+
+        const payDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+          ? dateStr
+          : new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+        const safeOrgId = matchedInv.orgId || auth.orgId;
+        const uniqueSuffix = `${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+
+        const txOut = await db.transaction(async (tx) => {
+          const [newPayment] = await tx
+            .insert(payment)
+            .values({
+              org_id: safeOrgId,
+              client_account_id: matchedInv.clientAccountId,
+              occupant_id: matchedInv.occupantId!,
+              contract_id: matchedInv.contractId,
+              payment_code: `PAY-${uniqueSuffix}`,
+              payment_date: payDate,
+              amount_inr: amount.toFixed(2),
+              payment_mode: "bank_transfer",
+              payment_status: "reconciled",
+              is_matched: true,
+              payment_ref: utr,
+              notes: `Auto-reconciled from statement ${filename || ""}: ${party}`,
+            })
+            .returning();
+
+          const currentBalance = parseFloat(String(matchedInv.balanceDue || "0"));
+          const allocAmount = Math.round(Math.min(amount, currentBalance) * 100) / 100;
+          await tx.insert(payment_allocation).values({
+            org_id: safeOrgId,
+            client_account_id: matchedInv.clientAccountId,
+            payment_id: newPayment.id,
+            invoice_id: matchedInv.id,
+            amount_allocated_inr: allocAmount.toFixed(2),
+            allocation_date: payDate,
+          });
+
+          const newAmountPaid = Math.round((parseFloat(String(matchedInv.amountPaid || "0")) + allocAmount) * 100) / 100;
+          const newBalanceDue = Math.max(0, Math.round((currentBalance - allocAmount) * 100) / 100);
+          const newStatus = newBalanceDue <= 0.01 ? "paid" : "partially_paid";
+
+          await tx
+            .update(invoice)
+            .set({
+              amount_paid: newAmountPaid.toFixed(2),
+              balance_due: (newBalanceDue <= 0.01 ? 0 : newBalanceDue).toFixed(2),
+              status: newStatus,
+            })
+            .where(and(eq(invoice.id, matchedInv.id), eq(invoice.org_id, safeOrgId)));
+
+          return { payment_id: newPayment.id, invoice_id: matchedInv.id, utr, allocated_inr: allocAmount };
+        });
+
+        totalMatchedCredits = Math.round((totalMatchedCredits + amount) * 100) / 100;
+        matchedInvoicesCount++;
+        allocationsGenerated.push(txOut);
       }
+
+      return NextResponse.json({
+        success: true,
+        message: `Processed ${filename || "Statement.csv"}: matched ₹${totalMatchedCredits.toLocaleString("en-IN")} across ${matchedInvoicesCount} invoice(s). Skipped ${skippedDuplicates.length} duplicate(s). ${unmatchedRows.length} row(s) need manual review.`,
+        matched_credits_inr: totalMatchedCredits,
+        matched_invoices_count: matchedInvoicesCount,
+        skipped_duplicates: skippedDuplicates,
+        unmatched_rows: unmatchedRows,
+        allocations_generated: allocationsGenerated.length,
+        allocations: allocationsGenerated,
+      });
     }
 
     return NextResponse.json({

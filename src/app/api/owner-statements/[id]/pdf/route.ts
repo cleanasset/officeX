@@ -91,7 +91,7 @@ export async function GET(
     }
 
     const effectiveClientId = statementRecord?.clientAccountId || reqClientId;
-    if (effectiveClientId) {
+    if (effectiveClientId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectiveClientId)) {
       const cl = await db
         .select()
         .from(clientAccounts)
@@ -151,15 +151,16 @@ export async function GET(
   try {
     const targetOrgIds = statementRecord?.orgId ? [statementRecord.orgId] : allowedOrgIds;
     const expRows = await db
-      .select({ totalAmount: expenses.totalAmount, amount: expenses.amount })
+      .select({ amount: expenses.amount, totalAmount: expenses.totalAmount, expenseDate: expenses.expenseDate })
       .from(expenses)
       .where(
-        auth.isSuperAdmin && !statementRecord?.orgId
-          ? undefined
-          : inArray(expenses.orgId, targetOrgIds)
+        and(
+          targetOrgIds.length > 0 ? inArray(expenses.orgId, targetOrgIds) : sql`FALSE`,
+          sql`(${expenses.expenseDate} IS NULL OR to_char(${expenses.expenseDate}::date, 'YYYY-MM') = ${periodYm})`
+        )
       );
     expensesPaid = Math.round(
-      expRows.reduce((s, e) => s + (parseFloat(String(e.totalAmount || e.amount || "0")) || 0), 0) * 100
+      expRows.reduce((s, e) => s + (parseFloat(String(e.amount || e.totalAmount || "0")) || 0), 0) * 100
     ) / 100;
   } catch {}
 

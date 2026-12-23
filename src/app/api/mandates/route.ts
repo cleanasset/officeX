@@ -106,45 +106,39 @@ export async function POST(req: Request) {
       end_date,
     } = body;
 
-    // Try DB insertion
-    let newId = `cli-${Date.now()}`;
-    try {
-      const [inserted] = await db
-        .insert(clientAccounts)
-        .values({
-          orgId: auth.orgId,
-          accountCode: account_code || `CLI-${Math.floor(100 + Math.random() * 900)}`,
-          name: name || "New Client Account",
-          contactPerson: contact_person || "Operations Lead",
-          contactEmail: contact_email || "ops@client.com",
-          contactPhone: contact_phone || "+91 99999 99999",
-          portalAccessEnabled: true,
-          status: "active",
-        })
-        .returning();
+    // Real DB persistence — never swallow errors and fake success
+    const [inserted] = await db
+      .insert(clientAccounts)
+      .values({
+        orgId: auth.orgId,
+        accountCode: account_code || `CLI-${Math.floor(100 + Math.random() * 900)}`,
+        name: name || "New Client Account",
+        contactPerson: contact_person || "Operations Lead",
+        contactEmail: contact_email || "",
+        contactPhone: contact_phone || "",
+        portalAccessEnabled: true,
+        status: "active",
+      })
+      .returning();
 
-      if (inserted) {
-        newId = inserted.id;
-        await db.insert(managementMandates).values({
-          orgId: auth.orgId,
-          clientAccountId: inserted.id,
-          mandateName: `Mandate - ${inserted.name}`,
-          feeModel: "pct_collections",
-          feeRate:
-            fee_rate_pct !== undefined && fee_rate_pct !== null && fee_rate_pct !== ""
-              ? String(fee_rate_pct)
-              : "0",
-          settlementType: settlement_type || "direct_to_owner",
-          startDate: start_date || "2026-10-01",
-          endDate: end_date || "2027-09-30",
-          status: "active",
-        });
-      }
-    } catch (e) {}
+    await db.insert(managementMandates).values({
+      orgId: auth.orgId,
+      clientAccountId: inserted.id,
+      mandateName: `Mandate - ${inserted.name}`,
+      feeModel: "pct_collections",
+      feeRate:
+        fee_rate_pct !== undefined && fee_rate_pct !== null && fee_rate_pct !== ""
+          ? String(fee_rate_pct)
+          : "0",
+      settlementType: settlement_type || "direct_to_owner",
+      startDate: start_date || new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10),
+      endDate: end_date || new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
+      status: "active",
+    });
 
     return NextResponse.json({
       success: true,
-      client_id: newId,
+      client_id: inserted.id,
       message: "Client account and management mandate configured successfully.",
     });
   } catch (err: any) {

@@ -100,7 +100,7 @@ export function generateReceiptHtml(data: ReceiptData): string {
           </div>
           <div>
             <div class="info-label">Payment Information</div>
-            <div style="font-size: 13px;"><strong>Mode:</strong> ${escHtml(data.payment_mode.replace(/_/g, " ").toUpperCase())}</div>
+            <div style="font-size: 13px;"><strong>Mode:</strong> ${escHtml(String(data.payment_mode || "bank_transfer").replace(/_/g, " ").toUpperCase())}</div>
             <div style="font-size: 13px; font-family: monospace;"><strong>Ref / Txn ID:</strong> ${escHtml(data.payment_ref)}</div>
             <div style="font-size: 13px;"><strong>Payment Code:</strong> ${escHtml(data.payment_code)}</div>
           </div>

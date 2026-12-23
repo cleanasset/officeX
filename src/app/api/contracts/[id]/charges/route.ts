@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contractCharge, rentStep } from "@/db/schema";
@@ -19,6 +20,7 @@ export async function GET(
     }
     const auth = getAuthContext(req);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const charges = await db
       .select()
@@ -53,6 +55,7 @@ export async function POST(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to modify contract charges" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [c] = await db
@@ -136,6 +139,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete contract charges" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const { searchParams } = new URL(req.url);
     const chargeId = searchParams.get("charge_id");
 

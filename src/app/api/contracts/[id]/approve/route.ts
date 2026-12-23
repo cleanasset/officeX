@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contractDocument, task, occupant, space, auditLogs } from "@/db/schema";
@@ -33,6 +34,7 @@ export async function POST(
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json().catch(() => ({}));
     const comment = body.comment || "Approved";
 

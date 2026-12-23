@@ -252,15 +252,33 @@ export async function POST(req: Request) {
         }
 
         if (bldId) {
+          // Verify target building belongs to an authorized property BEFORE inserting a space
+          const [targetBld] = await db
+            .select({ id: building.id, org_id: building.org_id, property_id: building.property_id })
+            .from(building)
+            .where(and(eq(building.id, bldId), sql`${building.deleted_at} IS NULL`))
+            .limit(1);
+          if (!targetBld) {
+            return NextResponse.json({ error: "Target building not found." }, { status: 404 });
+          }
+          if (
+            !auth.isSuperAdmin &&
+            !scope.canAccessPropertyRecord({ recordOrgId: targetBld.org_id, propertyId: targetBld.property_id })
+          ) {
+            return NextResponse.json(
+              { error: "Forbidden: Target building is outside your authorized scope." },
+              { status: 403 }
+            );
+          }
           const assignedUnitName = targetUnitName || (targetFloorName ? `${targetFloorName} Suite` : `Suite ${Math.floor(100 + Math.random() * 900)}`);
           const spaceArea = body.area_sqft ? String(body.area_sqft) : defaultArea;
 
           const [newSpc] = await db
             .insert(space)
             .values({
-              org_id: orgId,
+              org_id: targetBld.org_id || orgId,
               client_account_id: clientAccountId,
-              building_id: bldId,
+              building_id: targetBld.id,
               space_name: assignedUnitName,
               space_code: `SPC-${propertyCode}-${Math.floor(100 + Math.random() * 900)}`,
               floor_name: targetFloorName || null,
@@ -445,7 +463,7 @@ export async function POST(req: Request) {
     const effectiveApprovalStatus =
       pmRights?.leaseIssuance === "requires_approval"
         ? "submitted"
-        : body.approval_status || "approved";
+        : body.approval_status || (effectiveContractStatus === "draft" ? "draft" : "approved");
 
     const payload = {
       ...body,
@@ -1200,13 +1218,13 @@ export async function GET(req: Request) {
     // Strict occupant/tenant role isolation (§3.3 & §7.3)
     if (auth.role === "occupant" || auth.role === "tenant") {
       const tenantMatch = await db
-        .select({ id: occupant.id })
+        .select({ id: occupant.id, org_id: occupant.org_id })
         .from(occupant)
         .where(
           and(
-            eq(occupant.org_id, auth.orgId),
+            sql`${occupant.deleted_at} IS NULL`,
             or(
-              eq(occupant.id, auth.userId),
+              /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(auth.userId || "") ? eq(occupant.id, auth.userId) : sql`FALSE`,
               auth.userEmail ? ilike(occupant.email, auth.userEmail) : sql`FALSE`
             )!
           )
@@ -1220,12 +1238,17 @@ export async function GET(req: Request) {
           limit,
         });
       }
-      conditions.push(sql`${contract.occupant_id} = ANY(${tenantIds})`);
+      // Replace org_id condition with landlord orgs matched to this tenant's email/id
+      const tenantOrgIds = Array.from(new Set(tenantMatch.map((t) => t.org_id).filter(Boolean)));
+      conditions.splice(0, conditions.length, inArray(contract.occupant_id, tenantIds), sql`${contract.deleted_at} IS NULL`);
+      if (tenantOrgIds.length > 0) {
+        conditions.push(inArray(contract.org_id, tenantOrgIds));
+      }
     }
 
-    if (!scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId) {
+    if (auth.role !== "occupant" && auth.role !== "tenant" && !scope.hasDelegatedAccess && !auth.isPortfolioRole && auth.clientAccountId) {
       conditions.push(eq(contract.client_account_id, auth.clientAccountId));
-    } else if (searchParams.get("client_account_id")) {
+    } else if (auth.role !== "occupant" && auth.role !== "tenant" && searchParams.get("client_account_id")) {
       conditions.push(eq(contract.client_account_id, searchParams.get("client_account_id")!));
     }
 
@@ -1285,6 +1308,8 @@ export async function GET(req: Request) {
     const scopedContractsList = contractsList.filter((item: any) => {
       if (propertyId && item.property_id && item.property_id !== propertyId) return false;
       if (buildingId && item.space_id && item.contract?.space_id && buildingId && item.contract?.space_id !== spaceId && !item.building_name) return true;
+      // Tenants are already strictly filtered by occupant_id match above (their derived auth.orgId differs from landlord's org_id)
+      if (auth.role === "occupant" || auth.role === "tenant") return true;
       return scope.canAccessPropertyRecord({
         recordOrgId: item.contract?.org_id,
         propertyId: item.property_id,

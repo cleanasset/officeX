@@ -283,7 +283,7 @@ export async function GET(req: Request) {
           orgScopeFilter,
           sql`${invoice.status} != 'cancelled'`,
           sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`,
-          sql`(${contract.id} IS NULL OR (${contract.deleted_at} IS NULL AND ${contract.contract_status} != 'terminated'))`,
+          sql`(${contract.id} IS NULL OR ${contract.deleted_at} IS NULL)`,
           !scope.hasDelegatedAccess && !auth.isSuperAdmin && !auth.isPortfolioRole && auth.clientAccountId
             ? eq(invoice.client_account_id, auth.clientAccountId)
             : undefined,
@@ -319,7 +319,7 @@ export async function GET(req: Request) {
       const paid = parseFloat(inv.amount_paid || "0");
       const balance = parseFloat(inv.balance_due || "0");
 
-      if (inv.status !== "cancelled") {
+      if (inv.status !== "cancelled" && inv.status !== "draft" && inv.status !== "written_off") {
         totalInvoicedInr += gross;
         collectionsRealizedInr += paid;
       }
@@ -329,7 +329,10 @@ export async function GET(req: Request) {
         pendingApprovalInr += gross;
       }
 
-      const isOverdue = inv.status === "overdue" || ((inv.status === "issued" || inv.status === "partially_paid") && inv.due_date && inv.due_date < todayStr && balance > 0);
+      const isOverdue =
+        balance > 0.01 &&
+        (inv.status === "overdue" ||
+          ((inv.status === "issued" || inv.status === "partially_paid") && inv.due_date && inv.due_date < todayStr));
       if (isOverdue) {
         overdueCount++;
         overdueInr += balance;

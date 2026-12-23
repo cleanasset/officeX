@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contractDocument } from "@/db/schema";
@@ -23,6 +24,7 @@ export async function DELETE(
     }
     const auth = getAuthContext(req);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [doc] = await db
       .select()

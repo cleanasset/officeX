@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { occupant, invoice, payment } from "@/db/rent-roll-schema";
@@ -17,6 +18,7 @@ export async function GET(
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [occ] = await db
       .select()

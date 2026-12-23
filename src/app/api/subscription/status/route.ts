@@ -603,11 +603,13 @@ export async function POST(request: Request) {
         );
       }
 
+      const expectedPlanMinInr =
+        body.amount && Number(body.amount) >= 1 ? Math.round(Number(body.amount)) : 1;
       const rzpVerify = await verifyRazorpayTransaction({
         orderId: rawOrderId,
         paymentId: rawPaymentId,
         signature: rawSignature,
-        minAmountPaise: 100,
+        minAmountPaise: expectedPlanMinInr * 100,
       });
       if (!rzpVerify.verified) {
         return NextResponse.json(
@@ -665,9 +667,11 @@ export async function POST(request: Request) {
     const daysToAdd = durationMonths === 12 ? 365 : durationMonths * 30;
     const endsAt = new Date(startsAt.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
 
-    // 1. Persist directly to PostgreSQL user_subscriptions table
+    // 1. Persist directly to PostgreSQL user_subscriptions table (fail honestly if BOTH DB stores fail)
+    let persistedSub = false;
+    let lastSubErr = "";
     try {
-      await supabase.from("user_subscriptions").insert({
+      const { error: insertErr } = await supabase.from("user_subscriptions").insert({
         email,
         plan_id: plan,
         plan_name: planName,
@@ -688,7 +692,14 @@ export async function POST(request: Request) {
           subscribed_sqft: body.subscribed_sqft ? Number(body.subscribed_sqft) : null,
         }
       });
-    } catch (insertErr) {
+      if (insertErr) {
+        lastSubErr = insertErr.message;
+        console.error("user_subscriptions insert error:", insertErr);
+      } else {
+        persistedSub = true;
+      }
+    } catch (insertErr: any) {
+      lastSubErr = insertErr?.message || String(insertErr);
       console.error("user_subscriptions insert error:", insertErr);
     }
 
@@ -716,15 +727,29 @@ export async function POST(request: Request) {
         updatedAt: startsAt.toISOString()
       };
 
-      await supabase
+      const { error: kvErr } = await supabase
         .from("system_kv_store")
         .upsert({
           key: "officex_user_subscriptions",
           data: subsMap,
           updated_at: startsAt.toISOString()
         }, { onConflict: "key" });
-    } catch (kvErr) {
+      if (kvErr) {
+        lastSubErr = lastSubErr || kvErr.message;
+        console.error("system_kv_store sync error:", kvErr);
+      } else {
+        persistedSub = true;
+      }
+    } catch (kvErr: any) {
+      lastSubErr = lastSubErr || kvErr?.message || String(kvErr);
       console.error("system_kv_store sync error:", kvErr);
+    }
+
+    if (!persistedSub) {
+      return NextResponse.json(
+        { success: false, error: `Failed to persist subscription: ${lastSubErr || "Database error"}` },
+        { status: 500 }
+      );
     }
 
     const response = NextResponse.json({

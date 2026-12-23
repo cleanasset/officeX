@@ -193,7 +193,7 @@ export async function GET(req: Request) {
       : Math.round(collected * (mgmtFeeRatePct / 100)); // Formula F-20
     const gstOnFee = Math.round(mgmtFee * 0.18); // 18% GST on fee
 
-    // Query real approved operating expenses for this org (never fake 0 if real expenses exist)
+    // Query real approved operating expenses strictly for the selected period (ex-GST)
     let approvedExpenses = 0;
     let expBreakdown: Array<{ category: string; description: string | null; amount: number; date: string }> = [];
     try {
@@ -206,13 +206,15 @@ export async function GET(req: Request) {
             hasPropFilter ? eq(expenses.propertyId, propertyId!) : undefined
           )
         )
-        .limit(100);
-      expBreakdown = expRows.map((e) => ({
-        category: e.expenseCategory,
-        description: e.description,
-        amount: parseFloat(String(e.totalAmount || e.amount || "0")) || 0,
-        date: String(e.expenseDate || ""),
-      }));
+        .limit(200);
+      expBreakdown = expRows
+        .filter((e) => !period || !e.expenseDate || String(e.expenseDate).slice(0, 7) === period)
+        .map((e) => ({
+          category: e.expenseCategory,
+          description: e.description,
+          amount: parseFloat(String(e.amount || e.totalAmount || "0")) || 0,
+          date: String(e.expenseDate || ""),
+        }));
       approvedExpenses = Math.round(expBreakdown.reduce((s, e) => s + e.amount, 0));
     } catch {}
 
@@ -246,7 +248,7 @@ export async function GET(req: Request) {
         mgmt_fee_rate_pct: mgmtFeeRatePct,
         gst_on_management_fee: gstOnFee,
         reimbursable_expenses: approvedExpenses,
-        net_remittance_to_owner: Math.max(0, netRemittance), // Formula F-21
+        net_remittance_to_owner: Math.round(netRemittance * 100) / 100, // Formula F-21 (preserve true deficit if negative)
       },
       bank_account: {
         bank_name: realBillingEntity?.bankName || "—",
@@ -403,14 +405,16 @@ export async function POST(req: Request) {
     let approvedExpenses = 0;
     try {
       const expRows = await db
-        .select({ totalAmount: expenses.totalAmount, amount: expenses.amount })
+        .select({ amount: expenses.amount, totalAmount: expenses.totalAmount, expenseDate: expenses.expenseDate })
         .from(expenses)
         .where(eq(expenses.orgId, auth.orgId));
       approvedExpenses = Math.round(
-        expRows.reduce((s, e) => s + (parseFloat(String(e.totalAmount || e.amount || "0")) || 0), 0) * 100
+        expRows
+          .filter((e) => !postPeriodYm || !e.expenseDate || String(e.expenseDate).slice(0, 7) === postPeriodYm)
+          .reduce((s, e) => s + (parseFloat(String(e.amount || e.totalAmount || "0")) || 0), 0) * 100
       ) / 100;
     } catch {}
-    const liveNetRemittance = Math.max(0, Math.round((liveCollected - mgmtFee - gstOnFee - approvedExpenses) * 100) / 100);
+    const liveNetRemittance = Math.round((liveCollected - mgmtFee - gstOnFee - approvedExpenses) * 100) / 100;
 
     // Resolve or provision a valid client_accounts row (owner_statements.client_account_id is NOT NULL FK)
     let resolvedClientAccountId = typeof client_account_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(client_account_id)

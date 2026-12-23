@@ -28,16 +28,20 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const {
-      amount = 10000,
+      amount,
       currency = "INR",
       receipt = `rcpt_${Date.now()}`,
       notes = {},
     } = body;
 
     const numericAmount = Number(amount);
-    const validAmount = Number.isFinite(numericAmount) && numericAmount > 0
-      ? Math.round(numericAmount)
-      : 10000;
+    if (!Number.isFinite(numericAmount) || numericAmount < 100) {
+      return NextResponse.json(
+        { error: "Valid payment amount in paise (minimum 100 = ₹1.00) is required." },
+        { status: 400 }
+      );
+    }
+    const validAmount = Math.round(numericAmount);
 
     const cleanReceipt = String(receipt || `rcpt_${Date.now()}`)
       .replace(/[^\w-]/g, "_")

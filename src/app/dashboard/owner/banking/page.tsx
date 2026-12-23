@@ -298,8 +298,8 @@ export default function OwnerBankingAndERPPage() {
       setSaveLoading(true);
       const authHeaders = getClientAuthHeaders();
 
-      // Save to database billing_entities
-      await fetch("/api/settings/billing-entities", {
+      // Save to database billing_entities — never swallow errors or fake success
+      const saveBeRes = await fetch("/api/settings/billing-entities", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
@@ -313,7 +313,12 @@ export default function OwnerBankingAndERPPage() {
           gstin: bankDetails.gstin || undefined,
           is_default: true,
         }),
-      }).catch(() => {});
+      });
+      const saveBeJson = await saveBeRes.json().catch(() => ({}));
+      if (!saveBeRes.ok || !saveBeJson.success) {
+        showToast(`Error: ${saveBeJson.error || `Failed to save bank account (HTTP ${saveBeRes.status})`}`);
+        return;
+      }
 
       // Persist in localStorage
       if (typeof window !== "undefined") {
@@ -378,16 +383,20 @@ export default function OwnerBankingAndERPPage() {
     try {
       const res = await fetch("/api/settings/erp-integrations", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "test_tally" }),
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ action: "test_tally", tally: tallyConfig }),
       });
-      const json = await res.json();
-      if (json.success) {
-        setTallyTestStatus("connected");
-        showToast("✓ Tally Prime connection verified on Port 9000!");
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        setTallyTestStatus("configured");
+        showToast(json.message || "Tally XML settings validated. Run Tally Sync Bridge or Alt+O Import to verify Port 9000.");
+      } else {
+        setTallyTestStatus("failed");
+        showToast(`Error: ${json.error || `Validation failed (HTTP ${res.status})`}`);
       }
-    } catch (e) {
+    } catch {
       setTallyTestStatus("failed");
+      showToast("Error: Failed to validate Tally settings.");
     } finally {
       setTestingTally(false);
     }
@@ -399,16 +408,20 @@ export default function OwnerBankingAndERPPage() {
     try {
       const res = await fetch("/api/settings/erp-integrations", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "test_zoho" }),
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({ action: "test_zoho", zoho: zohoConfig }),
       });
-      const json = await res.json();
-      if (json.success) {
-        setZohoTestStatus("connected");
-        showToast("✓ Zoho Books API Organization connection verified!");
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        setZohoTestStatus("configured");
+        showToast(json.message || "Zoho Organization ID saved.");
+      } else {
+        setZohoTestStatus("failed");
+        showToast(`Error: ${json.error || `Validation failed (HTTP ${res.status})`}`);
       }
-    } catch (e) {
+    } catch {
       setZohoTestStatus("failed");
+      showToast("Error: Failed to validate Zoho settings.");
     } finally {
       setTestingZoho(false);
     }
@@ -862,13 +875,13 @@ export default function OwnerBankingAndERPPage() {
                 recentInvoices.map((inv: any, idx: number) => (
                   <tr key={inv.id || idx} className="hover:bg-slate-50/70 transition">
                     <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                      {inv.invoice_number || `INV-26-27-00${idx + 1}`}
+                      {inv.invoice_number || "—"}
                     </td>
                     <td className="py-3 px-4 font-bold text-slate-900">
-                      {inv.occupant_name || "Commercial Occupant"}
+                      {inv.occupant_name || "—"}
                     </td>
                     <td className="py-3 px-4 text-slate-500">
-                      {inv.invoice_date || "Oct 2026"}
+                      {inv.invoice_date || "—"}
                     </td>
                     <td className="py-3 px-4 font-mono font-bold">
                       ₹{Number(inv.gross_total || inv.total_amount_inr || 0).toLocaleString("en-IN")}
@@ -885,11 +898,17 @@ export default function OwnerBankingAndERPPage() {
                       </span>
                     </td>
                     <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
-                      {bankDetails.bank_name} (••••{bankDetails.account_number.slice(-4)})
+                      {bankDetails.account_number
+                        ? `${bankDetails.bank_name || "Bank"} (••••${bankDetails.account_number.slice(-4)})`
+                        : "Not configured"}
                     </td>
                     <td className="py-3 px-4">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1 w-max">
-                        <CheckCircle2 size={10} /> Synced
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border flex items-center gap-1 w-max ${
+                        inv.status === "paid"
+                          ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                          : "bg-slate-100 text-slate-700 border-slate-300"
+                      }`}>
+                        {inv.status || "issued"}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right">
@@ -1378,10 +1397,16 @@ export default function OwnerBankingAndERPPage() {
               </button>
             </div>
 
-            {tallyTestStatus === "connected" && (
+            {(tallyTestStatus === "configured" || tallyTestStatus === "connected") && (
               <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
                 <CheckCircle2 size={14} className="text-emerald-600" />
-                <span>Tally connection verified on Port 9000. Ledgers matched.</span>
+                <span>Tally XML configuration validated. Run Tally Sync Bridge or Alt+O import to push entries.</span>
+              </div>
+            )}
+            {tallyTestStatus === "failed" && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle size={14} className="text-rose-600" />
+                <span>Tally configuration check failed. Check your Server URL &amp; Company Name.</span>
               </div>
             )}
           </div>
@@ -1495,8 +1520,22 @@ export default function OwnerBankingAndERPPage() {
 
               <button
                 type="button"
-                onClick={() => {
-                  showToast("Pushed pending invoices directly into Zoho Books sales register!");
+                onClick={async () => {
+                  try {
+                    const res = await fetch("/api/settings/erp-integrations", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+                      body: JSON.stringify({ action: "sync_zoho_now", zoho: zohoConfig }),
+                    });
+                    const json = await res.json().catch(() => ({}));
+                    if (!res.ok || !json.success) {
+                      showToast(`Error: ${json.error || "Zoho Books sync not configured."}`);
+                      return;
+                    }
+                    showToast(json.message || "Zoho Books sync checkpoint updated.");
+                  } catch {
+                    showToast("Error: Failed to reach Zoho sync endpoint.");
+                  }
                 }}
                 className="px-3.5 py-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
               >
@@ -1505,10 +1544,16 @@ export default function OwnerBankingAndERPPage() {
               </button>
             </div>
 
-            {zohoTestStatus === "connected" && (
-              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
-                <CheckCircle2 size={14} className="text-emerald-600" />
-                <span>Zoho Books OAuth connection active. Ready for direct invoicing.</span>
+            {(zohoTestStatus === "configured" || zohoTestStatus === "connected") && (
+              <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold flex items-center gap-2">
+                <CheckCircle2 size={14} className="text-blue-600" />
+                <span>Zoho Books Organization ID saved. Configure OAuth credentials before live API sync.</span>
+              </div>
+            )}
+            {zohoTestStatus === "failed" && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle size={14} className="text-rose-600" />
+                <span>Zoho configuration check failed. Enter a valid Zoho Organization ID.</span>
               </div>
             )}
           </div>

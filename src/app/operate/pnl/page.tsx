@@ -38,7 +38,7 @@ export default function PropertyPnlPage() {
       const res = await fetch(`/api/pnl?${params.toString()}`, {
         headers: getClientAuthHeaders(),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setData(json);
       }

@@ -57,7 +57,7 @@ export default function LeaseRenewalsPipelinePage() {
       const res = await fetch(url, {
         headers: getClientAuthHeaders(),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success || json.leases || json.data) {
         setLeases(json.leases || json.data || []);
       }
@@ -81,7 +81,7 @@ export default function LeaseRenewalsPipelinePage() {
         method: "POST",
         headers: { ...getClientAuthHeaders() },
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         alert(json.message || "Draft renewal contract created in Rent Roll!");
         fetchRenewals();
@@ -103,7 +103,7 @@ export default function LeaseRenewalsPipelinePage() {
         method: "POST",
         headers: { ...getClientAuthHeaders() },
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         alert("Notice served status updated.");
         fetchRenewals();
@@ -194,7 +194,7 @@ export default function LeaseRenewalsPipelinePage() {
             Total Monthly Rent at Risk
           </span>
           <div className="text-xl sm:text-2xl font-black text-slate-900">
-            ₹{totalExpiringRent.toLocaleString("en-IN")}
+            ₹{Number(totalExpiringRent ?? 0).toLocaleString("en-IN")}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             Expiring across all portfolios
@@ -218,7 +218,7 @@ export default function LeaseRenewalsPipelinePage() {
             Total Leasable Area Expiring
           </span>
           <div className="text-xl sm:text-2xl font-black text-white font-mono">
-            {totalExpiringArea.toLocaleString("en-IN")} sqft
+            {Number(totalExpiringArea ?? 0).toLocaleString("en-IN")} sqft
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
             Total rollover area in pipeline
@@ -288,7 +288,7 @@ export default function LeaseRenewalsPipelinePage() {
               <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100 text-xs space-y-1">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Space & Area:</span>
-                  <span className="font-medium text-slate-800">{l.space_name} ({l.chargeable_area.toLocaleString("en-IN")} sqft)</span>
+                  <span className="font-medium text-slate-800">{l.space_name} ({Number(l.chargeable_area ?? 0).toLocaleString("en-IN")} sqft)</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Contract End Date:</span>
@@ -303,7 +303,7 @@ export default function LeaseRenewalsPipelinePage() {
               <div className="flex items-center justify-between pt-1 border-t border-slate-100">
                 <div>
                   <div className="text-[10px] uppercase font-bold text-slate-400">Monthly Rent</div>
-                  <div className="text-base font-black text-slate-900 font-mono">₹{l.monthly_rent.toLocaleString("en-IN")}</div>
+                  <div className="text-base font-black text-slate-900 font-mono">₹{Number(l.monthly_rent ?? 0).toLocaleString("en-IN")}</div>
                 </div>
 
                 <div className="flex gap-2">
@@ -359,10 +359,10 @@ export default function LeaseRenewalsPipelinePage() {
                     </td>
                     <td className="py-3 px-4 text-slate-700">
                       <div>{l.space_name}</div>
-                      <div className="text-[10px] text-slate-400 font-mono">{l.chargeable_area.toLocaleString("en-IN")} sqft</div>
+                      <div className="text-[10px] text-slate-400 font-mono">{Number(l.chargeable_area ?? 0).toLocaleString("en-IN")} sqft</div>
                     </td>
                     <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
-                      ₹{l.monthly_rent.toLocaleString("en-IN")}
+                      ₹{Number(l.monthly_rent ?? 0).toLocaleString("en-IN")}
                     </td>
                     <td className="py-3 px-4 font-bold text-slate-900">{l.end_date}</td>
                     <td className="py-3 px-4 text-center">

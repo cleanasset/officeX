@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -53,6 +54,7 @@ export async function POST(
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id: poolId } = await params;
+    if (!isValidUuid(poolId)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json().catch(() => ({}));
     const shouldExecute = body.execute === true; // If false/preview, returns simulation diff without committing
 
@@ -151,11 +153,8 @@ export async function POST(
 
     for (const c of activeContracts) {
       const occupantArea = parseFloat(c.spaceArea || "0") || 0;
-      const areaRatio = totalArea > 0 && occupantArea > 0
-        ? occupantArea / totalArea
-        : activeContracts.length > 0
-          ? 1 / activeContracts.length
-          : 0;
+      // Zero-area contracts must NOT receive an equal fallback share (avoids >100% pool over-allocation)
+      const areaRatio = totalArea > 0 && occupantArea > 0 ? occupantArea / totalArea : 0;
 
       // Occupant share of actual CAM expenditure
       const occupantActualCam = Math.round(areaRatio * totalActual * 100) / 100;
@@ -175,10 +174,8 @@ export async function POST(
           )
         );
       const actualInvoicedCam = parseFloat(billedAgg?.totalCam || "0");
-      const occupantBilledCam =
-        actualInvoicedCam > 0
-          ? Math.round(actualInvoicedCam * 100) / 100
-          : Math.round(areaRatio * totalBudget * 100) / 100;
+      // Always use real billed CAM (do NOT fabricate billed CAM from budget if none was invoiced)
+      const occupantBilledCam = Math.round(Math.max(0, actualInvoicedCam) * 100) / 100;
 
       // Difference (Formula F-22): Positive = under-billed (Debit Note), Negative = over-billed (Credit Note)
       const diff = Math.round((occupantActualCam - occupantBilledCam) * 100) / 100;
@@ -209,24 +206,26 @@ export async function POST(
           )
           .limit(1);
 
-        // Never store poolId as invoiceId — if no prior invoice exists, leave linkage explicit or skip adjustment_notes FK misuse
-        const [inserted] = await db
-          .insert(adjustmentNotes)
-          .values({
-            orgId: pool.org_id,
-            invoiceId: parentInv?.id || c.contractId,
-            noteType: noteType,
-            noteNumber: noteNumber,
-            reason: `04: CAM Year-End True-Up (${pool.financial_year})`,
-            amount: absAmount.toFixed(2),
-            gstAmount: gstAmount.toFixed(2),
-            totalAdjustment: totalAdjustment.toFixed(2),
-            issuedDate: todayStr,
-            status: "applied",
-          })
-          .returning();
+        // Never store contract.id as invoiceId FK — only insert adjustment_notes when a real parent invoice exists
+        if (parentInv?.id) {
+          const [inserted] = await db
+            .insert(adjustmentNotes)
+            .values({
+              orgId: pool.org_id,
+              invoiceId: parentInv.id,
+              noteType: noteType,
+              noteNumber: noteNumber,
+              reason: `04: CAM Year-End True-Up (${pool.financial_year})`,
+              amount: absAmount.toFixed(2),
+              gstAmount: gstAmount.toFixed(2),
+              totalAdjustment: totalAdjustment.toFixed(2),
+              issuedDate: todayStr,
+              status: "applied",
+            })
+            .returning();
 
-        createdNote = inserted;
+          createdNote = inserted;
+        }
 
         const signedMultiplier = isDebit ? 1 : -1;
         await db.insert(invoice).values({

@@ -11850,52 +11850,16 @@ export default function PropertyHierarchyModal({
                   <button
                     type="button"
                     disabled={isBelowPortfolio || subscribeLoading}
-                    onClick={async () => {
-                      setSubscribeLoading(true);
-                      try {
-                        const email =
-                          (typeof window !== "undefined" &&
-                            (localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email"))) ||
-                          "owner@commercial.com";
-
-                        await fetch("/api/subscription/status", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({
-                            email,
-                            plan: "pro",
-                            plan_name: "Rent Roll & Financial Pro Suite",
-                            billing_cycle: subscribeBillingMonths === 12 ? "annual" : subscribeBillingMonths === 6 ? "half_yearly" : subscribeBillingMonths === 4 ? "4_months" : subscribeBillingMonths === 2 ? "bimonthly" : "monthly",
-                            duration_months: subscribeBillingMonths,
-                            amount: chosenCyclePayable,
-                          }),
-                        }).catch(() => {});
-
-                        if (typeof window !== "undefined") {
-                          localStorage.setItem("officex_subscription", "active");
-                          localStorage.setItem("officex_owner_subscribed", "true");
-                          localStorage.setItem("officex_rentroll_subscribed", "true");
-                          localStorage.setItem("officex_subscription_status", "active");
-                          localStorage.setItem("officex_subscribed_sqft", String(currentChosenSqft));
-                          localStorage.setItem("officex_rentroll_onboarded", "true");
-                          localStorage.setItem("officex_onboarding_completed", "1");
-                          sessionStorage.setItem("officex_onboarding_completed", "1");
-                          document.cookie = "officex_onboarding_completed=1; path=/; max-age=2592000; SameSite=Lax";
-                        }
-                        setIsOwnerSubscribed(true);
-                        setSubscribedCapacity(currentChosenSqft);
-                        setSubscriptionGateModalOpen(false);
-                        showToast(`✓ Subscribed successfully! Paid ₹${chosenCyclePayable.toLocaleString("en-IN")} (Min ₹${minCyclePayable.toLocaleString("en-IN")} on ${effectivePortfolioSqft.toLocaleString("en-IN")} Sq.Ft). Pro features unlocked.`);
-                      } catch {
-                        showToast("Subscription activation encountered an issue", "error");
-                      } finally {
-                        setSubscribeLoading(false);
+                    onClick={() => {
+                      setSubscriptionGateModalOpen(false);
+                      if (typeof window !== "undefined") {
+                        window.location.href = `/pricing?min_sqft=${effectivePortfolioSqft}&sqft=${currentChosenSqft}&months=${subscribeBillingMonths}`;
                       }
                     }}
                     className="w-full sm:flex-1 py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-black uppercase tracking-wider transition shadow cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
                   >
                     {subscribeLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={14} />}
-                    <span>Pay Minimum ₹{chosenCyclePayable.toLocaleString("en-IN")} ({currentChosenSqft.toLocaleString("en-IN")} Sq.Ft) →</span>
+                    <span>Proceed to Checkout — ₹{chosenCyclePayable.toLocaleString("en-IN")} ({currentChosenSqft.toLocaleString("en-IN")} Sq.Ft) →</span>
                   </button>
                 </div>
 

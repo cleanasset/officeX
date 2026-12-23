@@ -214,8 +214,12 @@ export default function RentRollRegisterPage() {
       const userEmail = (localStorage.getItem("officex_user_email") || "").toLowerCase().trim();
       if (userEmail) {
         fetch('/api/subscription/status', { headers: { 'x-user-email': userEmail } })
-          .then((r) => r.json())
+          .then(async (r) => {
+            if (!r.ok) return null; // Never wipe paying user's subscription flags on transient 5xx
+            return r.json().catch(() => null);
+          })
           .then((d) => {
+            if (!d) return;
             if (d?.subscribed && d.plan !== "none" && d.plan !== "free") {
               setIsUserSubscribed(true);
               const cap = Number(d.subscribed_sqft) || 0;

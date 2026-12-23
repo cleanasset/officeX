@@ -198,7 +198,7 @@ export default function MultiClientFlexView({
                     </h3>
                     <p className="text-xs text-slate-300 mt-1">
                       Billing Entity: <span className="text-white font-semibold">{statement.billing_entity?.entity_name || "Primary Operator Entity"}</span> • 
-                      GSTIN: <span className="font-mono text-indigo-200">{statement.billing_entity?.gst_number || "27AABCT2345M1Z2"}</span>
+                      GSTIN: <span className="font-mono text-indigo-200">{statement.billing_entity?.gst_number || "Not configured"}</span>
                     </p>
                   </div>
 

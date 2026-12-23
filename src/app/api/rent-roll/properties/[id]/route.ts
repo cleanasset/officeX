@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { property, building, space, contract, occupant, properties, invoice, contractCharge } from "@/db/schema";
@@ -22,6 +23,7 @@ export async function GET(
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const url = new URL(req.url);
     const isImpactCheck = url.searchParams.get("action") === "impact";
 
@@ -118,6 +120,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to update property" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [existing] = await db
@@ -236,6 +239,7 @@ export async function DELETE(
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const url = new URL(req.url);
     const action = url.searchParams.get("action");
     const cascadeConfirmed = url.searchParams.get("cascade_confirmed") === "true";
@@ -396,7 +400,7 @@ export async function DELETE(
         balance_due: "0.00",
         updated_at: new Date(),
       })
-      .where(or(...invoiceConditions));
+      .where(and(or(...invoiceConditions), sql`${invoice.status} IN ('draft', 'issued', 'overdue')`));
 
     if (spIds.length > 0 && activeContracts.length > 0) {
       await db

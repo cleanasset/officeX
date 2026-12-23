@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, task, auditLogs } from "@/db/schema";
@@ -23,6 +24,7 @@ export async function POST(
 
     const auth = getAuthContext(req);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json().catch(() => ({}));
     const reason = body.reason || body.comment;
 

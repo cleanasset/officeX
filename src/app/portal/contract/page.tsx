@@ -77,7 +77,7 @@ export default function TenantContractPage() {
         if (params.toString()) query = `?${params.toString()}`;
       }
       const res = await fetch(`/api/portal/contract${query}`, { headers: getClientAuthHeaders() });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setContractData(json.contract);
       }

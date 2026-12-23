@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, invoice_line, auditLogs, adjustmentNotes, contract, space, building, property, occupant } from "@/db/schema";
@@ -41,6 +42,7 @@ export async function POST(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to issue credit notes" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json().catch(() => ({}));
 
     if (!body.reason) {
@@ -232,7 +234,8 @@ export async function POST(
     const newBalance = isExactNetSettlement
       ? 0
       : Math.max(0, Math.round((currentBalance - absNetCredit) * 100) / 100);
-    const newStatus = newBalance <= 0.01 ? "paid" : origInvoice.status;
+    const paidSoFar = Number(origInvoice.amount_paid || 0);
+    const newStatus = newBalance <= 0.01 ? (paidSoFar > 0 ? "paid" : "cancelled") : origInvoice.status;
 
     // 3. Persist credit note, line items, original invoice balance update, and adjustment_notes atomically
     const creditNote = await db.transaction(async (tx) => {

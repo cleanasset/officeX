@@ -278,20 +278,27 @@ export default function BillingRunModal({ isOpen, onClose, onSuccess }: BillingR
           </div>
 
           {/* Action Notification Banner */}
-          {bannerMessage && (
-            <div className="mx-6 mt-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>{bannerMessage}</span>
+          {bannerMessage && (() => {
+            const isErr = /fail|error|cannot|blocked|invalid|denied/i.test(bannerMessage);
+            return (
+              <div className={`mx-6 mt-3 p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between ${
+                isErr ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"
+              }`}>
+                <div className="flex items-center gap-2">
+                  {isErr
+                    ? <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    : <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
+                  <span>{bannerMessage}</span>
+                </div>
+                <button
+                  onClick={() => setBannerMessage(null)}
+                  className={`text-[11px] font-bold underline ${isErr ? "text-rose-700 hover:text-rose-900" : "text-emerald-700 hover:text-emerald-900"}`}
+                >
+                  Dismiss
+                </button>
               </div>
-              <button
-                onClick={() => setBannerMessage(null)}
-                className="text-emerald-700 hover:text-emerald-900 text-[11px] font-bold underline"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Modal Content Scroll Area */}
           <div className="p-6 overflow-y-auto space-y-5 text-xs text-slate-700 font-sans">

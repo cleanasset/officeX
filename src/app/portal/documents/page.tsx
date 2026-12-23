@@ -24,6 +24,7 @@ export default function TenantDocumentsPage() {
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [docType, setDocType] = useState("insurance_certificate");
   const [fileName, setFileName] = useState("");
+  const [selectedFileBase64, setSelectedFileBase64] = useState("");
   const [uploading, setUploading] = useState(false);
   const [viewingDoc, setViewingDoc] = useState<any | null>(null);
 
@@ -88,11 +89,16 @@ export default function TenantDocumentsPage() {
       }
       const authHeaders = getClientAuthHeaders();
       const cRes = await fetch(`/api/portal/contract${query}`, { headers: authHeaders });
-      const cJson = await cRes.json();
+      const cJson = await cRes.json().catch(() => ({}));
       const contractId = cJson.contract?.id;
 
       if (!contractId) {
         alert("Active contract not found to link this document.");
+        return;
+      }
+
+      if (!selectedFileBase64) {
+        alert("Please select a real PDF file to upload (max 5 MB).");
         return;
       }
 
@@ -103,15 +109,20 @@ export default function TenantDocumentsPage() {
           contract_id: contractId,
           doc_type: docType,
           file_name: fileName,
+          file_data_base64: selectedFileBase64,
+          mime_type: "application/pdf",
         }),
       });
 
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
         setUploadModalOpen(false);
         setFileName("");
+        setSelectedFileBase64("");
         loadDocuments();
         alert("Document uploaded successfully! It is now under review by building management.");
+      } else {
+        alert(json.error || `Document upload failed (HTTP ${res.status}).`);
       }
     } catch (e) {
       console.error(e);
@@ -269,11 +280,30 @@ export default function TenantDocumentsPage() {
                 />
               </div>
 
-              <div className="border-2 border-dashed border-slate-200 rounded-xl p-4 text-center hover:border-indigo-400 transition-colors cursor-pointer bg-slate-50">
+              <label className="block border-2 border-dashed border-slate-200 rounded-xl p-4 text-center hover:border-indigo-400 transition-colors cursor-pointer bg-slate-50">
                 <Upload size={20} className="text-indigo-600 mx-auto mb-1" />
-                <span className="text-xs font-bold text-indigo-600 block">Select PDF Document</span>
-                <span className="text-[10px] text-slate-400">PDF, max 15MB</span>
-              </div>
+                <span className="text-xs font-bold text-indigo-600 block">
+                  {selectedFileBase64 ? `Selected: ${fileName}` : "Select PDF Document"}
+                </span>
+                <span className="text-[10px] text-slate-400">PDF, max 5MB</span>
+                <input
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    if (f.size > 5 * 1024 * 1024) {
+                      alert("PDF exceeds 5 MB limit.");
+                      return;
+                    }
+                    setFileName(f.name);
+                    const reader = new FileReader();
+                    reader.onload = () => setSelectedFileBase64(String(reader.result || ""));
+                    reader.readAsDataURL(f);
+                  }}
+                />
+              </label>
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button

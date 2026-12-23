@@ -153,7 +153,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && !["owner", "org_admin", "admin", "client_admin", "finance"].includes(auth.role)) {
+    if (!auth.isSuperAdmin && !["owner", "org_admin", "admin", "client_admin", "finance", "finance_manager", "finance_controller"].includes(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can modify ERP integrations" }, { status: 403 });
     }
     const body = await req.json();

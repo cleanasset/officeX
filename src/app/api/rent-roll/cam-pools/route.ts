@@ -139,7 +139,12 @@ export async function GET(req: Request) {
         totalBudgetInr: totalBudget,
         totalActualInr: totalActual,
         netVarianceInr: totalVariance,
-        varianceType: totalVariance > 0 ? "Under-recovery (Recovery required)" : "Over-recovery (Refund due)",
+        varianceType:
+          totalVariance > 0
+            ? "Under-recovery (Recovery required)"
+            : totalVariance < 0
+              ? "Over-recovery (Refund due)"
+              : "Balanced",
         auditedAt: new Date().toISOString(),
         auditor: totalActual > 0 ? "Statutory Property Auditor" : "—",
       },
@@ -165,14 +170,15 @@ export async function POST(req: Request) {
     }
     const body = await req.json();
 
-    const { fiscalYear = "FY 2025-26", action = "commit_true_up", adjustments = [] } = body;
+    const { fiscalYear = "FY 2025-26" } = body;
 
-    return NextResponse.json({
-      success: true,
-      message: `CAM True-Up reconciliation for ${fiscalYear} successfully finalized. Generated ${adjustments.length || 6} adjustment notes queued in Billing & Collections.`,
-      batchId: `CAM-TRUEUP-${Date.now().toString().slice(-6)}`,
-      status: "applied",
-    });
+    return NextResponse.json(
+      {
+        success: false,
+        error: `No CAM pool expense records found for ${fiscalYear}. Use the CAM Pools True-Up screen (/api/cam-pools/[id]/true-up) to reconcile real audited pool costs.`,
+      },
+      { status: 400 }
+    );
   } catch (error: any) {
     console.error("Error committing CAM true-up:", error);
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });

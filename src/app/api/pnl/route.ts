@@ -148,19 +148,13 @@ export async function GET(req: Request) {
         );
     } catch (e) {}
 
-    // Group real expenses for the selected period by category
+    // Group real ex-GST expenses strictly for the selected period by category (no all-time CAM budget double-counting)
     const categoryMap = new Map<string, number>();
     realExpenses.forEach((exp) => {
       const expYm = exp.expenseDate ? String(exp.expenseDate).slice(0, 7) : "";
-      if (expYm && expYm !== period) return;
+      if (!expYm || expYm !== period) return;
       const cat = exp.expenseCategory || exp.description || "General Operations";
-      const amt = parseFloat(String(exp.totalAmount || exp.amount || "0"));
-      categoryMap.set(cat, (categoryMap.get(cat) || 0) + amt);
-    });
-
-    realCamCosts.forEach((cost) => {
-      const cat = cost.category || "CAM Facility Maintenance";
-      const amt = parseFloat(String(cost.actual_cost || cost.budget_amount || "0"));
+      const amt = parseFloat(String(exp.amount || exp.totalAmount || "0"));
       categoryMap.set(cat, (categoryMap.get(cat) || 0) + amt);
     });
 
@@ -177,7 +171,7 @@ export async function GET(req: Request) {
     const noiMarginPct = totalRevenue > 0 ? Math.round((noi / totalRevenue) * 1000) / 10 : 0;
     const marginStatus = noiMarginPct >= 65 ? "green" : noiMarginPct >= 60 ? "amber" : "red";
 
-    // 5. Real 12-Month Historical Trend from actual invoices (IST calendar-safe)
+    // 5. Real 12-Month Historical Trend from actual ex-GST invoices & expenses (IST calendar-safe)
     const monthlyMap = new Map<string, { revenue: number; opex: number }>();
     const currentMonthFirst = `${todayIst.slice(0, 7)}-01`;
     for (let i = 11; i >= 0; i--) {
@@ -191,7 +185,7 @@ export async function GET(req: Request) {
         const key = dateStr.slice(0, 7);
         if (monthlyMap.has(key)) {
           const cur = monthlyMap.get(key)!;
-          cur.revenue += parseFloat(String(inv.subtotal || inv.grossTotal || "0"));
+          cur.revenue += parseFloat(String(inv.subtotal ?? inv.grossTotal ?? "0"));
         }
       }
     });
@@ -201,7 +195,7 @@ export async function GET(req: Request) {
         const key = String(exp.expenseDate).slice(0, 7);
         if (monthlyMap.has(key)) {
           const cur = monthlyMap.get(key)!;
-          cur.opex += parseFloat(String(exp.totalAmount || exp.amount || "0"));
+          cur.opex += parseFloat(String(exp.amount || exp.totalAmount || "0"));
         }
       }
     });

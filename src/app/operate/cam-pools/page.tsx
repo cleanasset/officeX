@@ -75,7 +75,7 @@ export default function CamPoolsPage() {
       if (!isAll && propertyId) params.set("property_id", propertyId);
       const url = params.toString() ? `/api/cam-pools?${params.toString()}` : "/api/cam-pools";
       const res = await fetch(url, { headers: getClientAuthHeaders() });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success && json.pools) {
         setPools(json.pools);
         if (json.pools.length > 0 && !selectedPool) {
@@ -107,7 +107,7 @@ export default function CamPoolsPage() {
           total_apportionment_area: newArea,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setIsNewPoolOpen(false);
         fetchPools();
@@ -130,7 +130,7 @@ export default function CamPoolsPage() {
         headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ execute: false }), // Simulation preview
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setSimulationData(json);
       } else {
@@ -158,7 +158,7 @@ export default function CamPoolsPage() {
         headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ execute: true }), // Commit true-up notes
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         alert(json.message);
         setIsTrueUpOpen(false);

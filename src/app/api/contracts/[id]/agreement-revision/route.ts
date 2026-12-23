@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -66,6 +67,7 @@ export async function GET(
 
     const auth = getAuthContext(req);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [c] = await db
       .select()
@@ -237,6 +239,7 @@ export async function POST(
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [existing] = await db
@@ -466,6 +469,7 @@ export async function PUT(
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
     const action = body.action === "reject" ? "reject" : "approve";
     const rejectionReason =

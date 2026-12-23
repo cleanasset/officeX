@@ -355,14 +355,14 @@ export default function StackingPlanPage() {
                   )}
                 </div>
                 <div className="text-xs text-slate-500 mt-1">
-                  {data.metrics.occupied_area_sqft.toLocaleString("en-IN")} / {data.metrics.total_building_area_sqft.toLocaleString("en-IN")} sq ft
+                  {Number(data.metrics?.occupied_area_sqft ?? 0).toLocaleString("en-IN")} / {Number(data.metrics?.total_building_area_sqft ?? 0).toLocaleString("en-IN")} sq ft
                 </div>
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
                 <div className="text-xs font-medium text-slate-500 uppercase tracking-wide">Vacant Area</div>
                 <div className="text-2xl font-bold text-amber-600 mt-1.5">
-                  {data.metrics.vacant_area_sqft.toLocaleString("en-IN")} <span className="text-sm font-normal text-slate-500">sq ft</span>
+                  {Number(data.metrics?.vacant_area_sqft ?? 0).toLocaleString("en-IN")} <span className="text-sm font-normal text-slate-500">sq ft</span>
                 </div>
                 <div className="text-xs text-slate-500 mt-1">
                   Ready for immediate leasing
@@ -372,7 +372,7 @@ export default function StackingPlanPage() {
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
                 <div className="text-xs font-medium text-slate-500 uppercase tracking-wide">Monthly Rent Roll</div>
                 <div className="text-2xl font-bold text-[#0D7B6C] mt-1.5">
-                  ₹{(data.metrics.monthly_rent_roll / 100000).toFixed(2)} <span className="text-sm font-normal text-slate-500">Lakh</span>
+                  ₹{(Number(data.metrics?.monthly_rent_roll ?? 0) / 100000).toFixed(2)} <span className="text-sm font-normal text-slate-500">Lakh</span>
                 </div>
                 <div className="text-xs text-slate-500 mt-1">
                   Run-rate from occupied suites
@@ -390,7 +390,7 @@ export default function StackingPlanPage() {
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm col-span-2 md:col-span-1">
                 <div className="text-xs font-medium text-slate-500 uppercase tracking-wide">Under Notice</div>
                 <div className="text-2xl font-bold text-amber-600 mt-1.5">
-                  {data.metrics.under_notice_area_sqft.toLocaleString("en-IN")} <span className="text-sm font-normal text-slate-500">sq ft</span>
+                  {Number(data.metrics?.under_notice_area_sqft ?? 0).toLocaleString("en-IN")} <span className="text-sm font-normal text-slate-500">sq ft</span>
                 </div>
                 <div className="text-xs text-slate-500 mt-1">Expiring in next 90 days</div>
               </div>
@@ -470,7 +470,7 @@ export default function StackingPlanPage() {
                           <span>{floor.floor_name}</span>
                         </div>
                         <div className="flex items-center gap-3 text-slate-500">
-                          <span>Total: <strong className="text-slate-700">{floor.total_area_sqft.toLocaleString("en-IN")} sq ft</strong></span>
+                          <span>Total: <strong className="text-slate-700">{Number(floor.total_area_sqft ?? 0).toLocaleString("en-IN")} sq ft</strong></span>
                           <span>•</span>
                           <span>Occupancy: <strong className={floor.occupancy_pct >= 85 ? "text-emerald-700 font-bold" : "text-amber-700 font-bold"}>{floor.occupancy_pct}%</strong></span>
                         </div>
@@ -499,7 +499,7 @@ export default function StackingPlanPage() {
                             >
                               <div className="flex items-center justify-between font-bold text-[11px] leading-tight truncate">
                                 <span className="truncate">{unit.space_name || unit.space_code}</span>
-                                <span className="text-[10px] opacity-90">{Math.round(unit.area_sqft).toLocaleString("en-IN")} sf</span>
+                                <span className="text-[10px] opacity-90">{Math.round(Number(unit.area_sqft ?? 0)).toLocaleString("en-IN")} sf</span>
                               </div>
                               <div className="text-[10px] opacity-95 truncate mt-0.5">
                                 {unit.occupant_name || (unit.status === "vacant" ? "Vacant" : config.label)}
@@ -544,11 +544,11 @@ export default function StackingPlanPage() {
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500">Chargeable Area:</span>
-                        <span className="font-bold text-slate-900">{selectedUnit.area_sqft.toLocaleString("en-IN")} sq ft</span>
+                        <span className="font-bold text-slate-900">{Number(selectedUnit.area_sqft ?? 0).toLocaleString("en-IN")} sq ft</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500">Carpet Area:</span>
-                        <span className="font-medium text-slate-700">{selectedUnit.carpet_sqft.toLocaleString("en-IN")} sq ft</span>
+                        <span className="font-medium text-slate-700">{Number(selectedUnit.carpet_sqft ?? 0).toLocaleString("en-IN")} sq ft</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500">Building:</span>
@@ -574,11 +574,11 @@ export default function StackingPlanPage() {
                         </div>
                         <div className="flex justify-between">
                           <span className="text-slate-600">Current Base Rent:</span>
-                          <span className="font-bold text-slate-900">₹{selectedUnit.rate_psf.toFixed(2)} psf / month</span>
+                          <span className="font-bold text-slate-900">₹{Number(selectedUnit.rate_psf ?? 0).toFixed(2)} psf / month</span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-slate-600">Monthly Contracted Run:</span>
-                          <span className="font-bold text-[#0D7B6C]">₹{selectedUnit.monthly_rent.toLocaleString("en-IN")}</span>
+                          <span className="font-bold text-[#0D7B6C]">₹{Number(selectedUnit.monthly_rent ?? 0).toLocaleString("en-IN")}</span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-slate-600">Lease Expiry Date:</span>

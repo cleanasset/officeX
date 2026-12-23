@@ -242,7 +242,7 @@ export default function SecurityDepositsPage() {
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-2xs">
           <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block">Total Required</span>
           <span className="text-lg sm:text-xl font-black text-gray-900 mt-1 block">
-            ₹{summary ? Math.round(summary.total_required).toLocaleString("en-IN") : "0"}
+            ₹{summary ? Math.round(Number(summary.total_required ?? 0)).toLocaleString("en-IN") : "0"}
           </span>
           <span className="text-[11px] text-gray-500 mt-0.5 block">6 months lease baseline</span>
         </div>
@@ -250,7 +250,7 @@ export default function SecurityDepositsPage() {
         <div className="bg-white p-4 rounded-xl border border-teal-200 bg-teal-50/20 shadow-2xs">
           <span className="text-[10px] font-bold text-[#0F8B7D] uppercase tracking-wider block">Total Held (Cash + BG)</span>
           <span className="text-lg sm:text-xl font-black text-[#0F8B7D] mt-1 block">
-            ₹{summary ? Math.round(summary.total_held).toLocaleString("en-IN") : "0"}
+            ₹{summary ? Math.round(Number(summary.total_held ?? 0)).toLocaleString("en-IN") : "0"}
           </span>
           <span className="text-[11px] text-teal-700 mt-0.5 block">Liquid security pool</span>
         </div>
@@ -262,7 +262,7 @@ export default function SecurityDepositsPage() {
               (summary?.total_shortfall || 0) > 0 ? "text-rose-600" : "text-emerald-600"
             }`}
           >
-            ₹{summary ? Math.round(summary.total_shortfall).toLocaleString("en-IN") : "0"}
+            ₹{summary ? Math.round(Number(summary.total_shortfall ?? 0)).toLocaleString("en-IN") : "0"}
           </span>
           <span className="text-[11px] text-gray-500 mt-0.5 block">Top-up demanded</span>
         </div>
@@ -283,7 +283,7 @@ export default function SecurityDepositsPage() {
           <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block">Avg Security Cover</span>
           <span className="text-lg sm:text-xl font-black text-indigo-700 mt-1 block">
             {summary && summary.total_required > 0
-              ? `${((summary.total_held / summary.total_required) * 6).toFixed(1)} mo`
+              ? `${((Number(summary.total_held ?? 0) / Number(summary.total_required || 1)) * 6).toFixed(1)} mo`
               : "0.0 mo"}
           </span>
           <span className="text-[11px] text-gray-500 mt-0.5 block">D-13 cover ratio</span>
@@ -366,21 +366,21 @@ export default function SecurityDepositsPage() {
                       </td>
                       <td className="py-3 px-3 text-gray-600 font-medium">{it.property_name || "—"}</td>
                       <td className="py-3 px-3 text-right font-mono font-medium text-gray-700">
-                        ₹{it.required_amount.toLocaleString("en-IN")}
+                        ₹{Number(it.required_amount ?? 0).toLocaleString("en-IN")}
                       </td>
                       <td className="py-3 px-3 text-right font-mono text-gray-600">
-                        ₹{it.cash_held.toLocaleString("en-IN")}
+                        ₹{Number(it.cash_held ?? 0).toLocaleString("en-IN")}
                       </td>
                       <td className="py-3 px-3 text-right font-mono text-gray-600">
-                        ₹{it.bg_held.toLocaleString("en-IN")}
+                        ₹{Number(it.bg_held ?? 0).toLocaleString("en-IN")}
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-black text-gray-900">
-                        ₹{it.total_held.toLocaleString("en-IN")}
+                        ₹{Number(it.total_held ?? 0).toLocaleString("en-IN")}
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-bold">
                         {it.shortfall_amount > 0 ? (
                           <span className="text-rose-600 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
-                            -₹{it.shortfall_amount.toLocaleString("en-IN")}
+                            -₹{Number(it.shortfall_amount ?? 0).toLocaleString("en-IN")}
                           </span>
                         ) : (
                           <span className="text-emerald-700">Covered</span>
@@ -430,7 +430,7 @@ export default function SecurityDepositsPage() {
                     </div>
                     {it.shortfall_amount > 0 ? (
                       <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
-                        Shortfall ₹{it.shortfall_amount.toLocaleString("en-IN")}
+                        Shortfall ₹{Number(it.shortfall_amount ?? 0).toLocaleString("en-IN")}
                       </span>
                     ) : (
                       <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
@@ -442,11 +442,11 @@ export default function SecurityDepositsPage() {
                   <div className="grid grid-cols-3 text-xs bg-slate-50 p-2 rounded-lg">
                     <div>
                       <span className="text-[10px] text-gray-400 block">Required</span>
-                      <span className="font-mono text-gray-700">₹{it.required_amount.toLocaleString("en-IN")}</span>
+                      <span className="font-mono text-gray-700">₹{Number(it.required_amount ?? 0).toLocaleString("en-IN")}</span>
                     </div>
                     <div>
                       <span className="text-[10px] text-gray-400 block">Held Total</span>
-                      <span className="font-mono font-bold text-gray-900">₹{it.total_held.toLocaleString("en-IN")}</span>
+                      <span className="font-mono font-bold text-gray-900">₹{Number(it.total_held ?? 0).toLocaleString("en-IN")}</span>
                     </div>
                     <div>
                       <span className="text-[10px] text-gray-400 block">BG Expiry</span>

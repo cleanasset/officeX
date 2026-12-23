@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice, occupant, organization, client_account } from "@/db/rent-roll-schema";
@@ -18,6 +19,7 @@ export async function GET(
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const isTenant = auth.role === "occupant" || auth.role === "tenant";
 
     const [pmt] = await db
@@ -35,6 +37,13 @@ export async function GET(
 
     if (!pmt) {
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });
+    }
+    const pmtSt = String(pmt.payment_status || "").toLowerCase();
+    if (["reversed", "bounced", "failed", "rejected"].includes(pmtSt) || (!pmt.is_matched && pmtSt !== "reconciled")) {
+      return NextResponse.json(
+        { error: "Official receipt is only available after the payment is verified/reconciled." },
+        { status: 400 }
+      );
     }
 
     const [occ] = await db

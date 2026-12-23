@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, building, property, space, task } from "@/db/schema";
@@ -24,9 +25,13 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && ["occupant", "tenant", "auditor", "facility_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to submit contracts" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [row] = await db
       .select({ contract: contract, propertyId: property.id })
@@ -59,6 +64,12 @@ export async function POST(
       );
     }
 
+    if (existing.contract_status !== "draft") {
+      return NextResponse.json(
+        { error: `Cannot submit contract with status '${existing.contract_status}'. Only draft contracts can be submitted.` },
+        { status: 400 }
+      );
+    }
     if (existing.approval_status === "submitted") {
       return NextResponse.json(
         { error: "Contract is already submitted for approval" },

@@ -12,7 +12,7 @@ import {
 import { resolveOwnerRecipientEmails } from "@/lib/rent-roll/billing/auto-billing-engine";
 import { sendUtrSubmittedAlertEmail } from "@/lib/email-service";
 import { getCanonicalAppUrl } from "@/lib/app-url";
-import { payment, occupant, invoice as rrInvoice, contract, space, building, property } from "@/db/rent-roll-schema";
+import { payment, occupant, invoice as rrInvoice, contract, space, building, property, clientAccount } from "@/db/rent-roll-schema";
 import { validateCsrf } from "@/lib/csrf";
 
 function getTodayYmdIst(): string {
@@ -75,11 +75,11 @@ export async function POST(req: NextRequest) {
 
     let resolvedOrgId = auth.orgId;
     let resolvedOccupantId = occupant_id || authz.occupantId || auth.userId;
-    let resolvedClientAccountId = auth.clientAccountId || "";
+    let resolvedClientAccountId: string | null = null;
     let resolvedContractId: string | null = null;
     const validInvoiceIds: string[] = [];
 
-    if (resolvedOccupantId && /^[0-9a-f]{8}-/i.test(resolvedOccupantId)) {
+    if (resolvedOccupantId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolvedOccupantId)) {
       const [occRow] = await db
         .select({
           id: occupant.id,
@@ -97,24 +97,48 @@ export async function POST(req: NextRequest) {
     }
 
     if (Array.isArray(invoice_ids) && invoice_ids.length > 0) {
-      const invRows = await db
-        .select({
-          id: rrInvoice.id,
-          org_id: rrInvoice.org_id,
-          occupant_id: rrInvoice.occupant_id,
-          client_account_id: rrInvoice.client_account_id,
-          contract_id: rrInvoice.contract_id,
-        })
-        .from(rrInvoice)
-        .where(inArray(rrInvoice.id, invoice_ids));
+      const validUuidInvIds = invoice_ids.filter((v) =>
+        typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+      );
+      if (validUuidInvIds.length > 0) {
+        const invRows = await db
+          .select({
+            id: rrInvoice.id,
+            org_id: rrInvoice.org_id,
+            occupant_id: rrInvoice.occupant_id,
+            client_account_id: rrInvoice.client_account_id,
+            contract_id: rrInvoice.contract_id,
+          })
+          .from(rrInvoice)
+          .where(inArray(rrInvoice.id, validUuidInvIds));
 
-      for (const r of invRows) {
-        validInvoiceIds.push(r.id);
-        if (!resolvedOrgId && r.org_id) resolvedOrgId = r.org_id;
-        if (!resolvedOccupantId && r.occupant_id) resolvedOccupantId = r.occupant_id;
-        if (!resolvedClientAccountId && r.client_account_id) resolvedClientAccountId = r.client_account_id;
-        if (!resolvedContractId && r.contract_id) resolvedContractId = r.contract_id;
+        for (const r of invRows) {
+          validInvoiceIds.push(r.id);
+          if (!resolvedOrgId && r.org_id) resolvedOrgId = r.org_id;
+          if (!resolvedOccupantId && r.occupant_id) resolvedOccupantId = r.occupant_id;
+          if (!resolvedClientAccountId && r.client_account_id) resolvedClientAccountId = r.client_account_id;
+          if (!resolvedContractId && r.contract_id) resolvedContractId = r.contract_id;
+        }
       }
+    }
+
+    // Ensure client_account_id actually exists in client_account before inserting (FK safety)
+    let verifiedClientAccountId: string | null = null;
+    if (resolvedClientAccountId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolvedClientAccountId)) {
+      const [caCheck] = await db
+        .select({ id: clientAccount.id })
+        .from(clientAccount)
+        .where(eq(clientAccount.id, resolvedClientAccountId))
+        .limit(1);
+      if (caCheck) verifiedClientAccountId = caCheck.id;
+    }
+    if (!verifiedClientAccountId && resolvedOrgId) {
+      const [fallbackCa] = await db
+        .select({ id: clientAccount.id })
+        .from(clientAccount)
+        .where(eq(clientAccount.org_id, resolvedOrgId))
+        .limit(1);
+      if (fallbackCa) verifiedClientAccountId = fallbackCa.id;
     }
 
     if (!resolvedOrgId || !resolvedOccupantId) {
@@ -156,7 +180,7 @@ export async function POST(req: NextRequest) {
     await db.insert(payment).values({
       id: paymentId,
       org_id: resolvedOrgId,
-      client_account_id: resolvedClientAccountId || "00000000-0000-0000-0000-000000000002",
+      client_account_id: verifiedClientAccountId,
       occupant_id: resolvedOccupantId,
       contract_id: resolvedContractId,
       payment_code: paymentCode,

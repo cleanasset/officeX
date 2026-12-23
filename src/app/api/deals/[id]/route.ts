@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { deal } from "@/db/schema";
@@ -14,7 +15,11 @@ export async function GET(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && !["owner", "org_admin", "owner_principal", "client_principal", "asset_manager", "property_manager", "leasing_manager", "finance_manager", "auditor"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [d] = await db
       .select()
@@ -41,7 +46,11 @@ export async function PATCH(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && !["owner", "org_admin", "owner_principal", "client_principal", "asset_manager", "property_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to update deals" }, { status: 403 });
+    }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [updated] = await db
@@ -80,13 +89,19 @@ export async function DELETE(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && !["owner", "org_admin", "owner_principal", "client_principal", "asset_manager", "property_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete deals" }, { status: 403 });
+    }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    await db
+    const [deleted] = await db
       .update(deal)
       .set({ deleted_at: new Date(), updated_by: auth.userId })
-      .where(and(eq(deal.id, id), eq(deal.org_id, auth.orgId)));
+      .where(and(eq(deal.id, id), eq(deal.org_id, auth.orgId), sql`${deal.deleted_at} IS NULL`))
+      .returning({ id: deal.id });
 
+    if (!deleted) return NextResponse.json({ error: "Deal not found" }, { status: 404 });
     return NextResponse.json({ success: true, message: "Deal deleted successfully" });
   } catch (err: any) {
     return NextResponse.json({ error: "Failed to delete deal", message: err.message }, { status: 500 });

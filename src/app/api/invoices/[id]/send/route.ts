@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, occupant, property, space, auditLogs } from "@/db/schema";
@@ -31,6 +32,7 @@ export async function POST(
     const scope = await resolveWorkspaceDelegationScope(auth);
     const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json().catch(() => ({}));
 
     // 1. Fetch invoice strictly within authorized org scope

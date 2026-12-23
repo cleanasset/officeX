@@ -334,7 +334,7 @@ export async function POST(req: NextRequest) {
         client_account_id:
           !scope.hasDelegatedAccess && auth.clientAccountId && auth.clientAccountId !== "all"
             ? auth.clientAccountId
-            : body.client_account_id || "00000000-0000-0000-0000-000000000002",
+            : body.client_account_id || null,
         occupant_id: body.occupant_id,
         contract_id: body.contract_id || null,
         payment_code: paymentCode,
@@ -373,7 +373,7 @@ export async function POST(req: NextRequest) {
             eq(invoice.org_id, targetOrgId),
             eq(invoice.occupant_id, body.occupant_id),
             sql`CAST(${invoice.balance_due} AS numeric) > 0`,
-            sql`${invoice.status} != 'written_off'`
+            sql`${invoice.status} IN ('issued', 'partially_paid', 'overdue')`
           )
         )
         .orderBy(invoice.due_date, invoice.created_at);

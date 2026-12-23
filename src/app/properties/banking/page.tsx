@@ -143,14 +143,18 @@ export default function LandlordBankingPage() {
                     {spvName || "Commercial Landlord Entity"}
                   </h3>
                   <span className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5 font-medium">
-                    <ShieldCheck size={14} className="text-emerald-600" />
-                    Verified Commercial Remittance SPV
+                    <ShieldCheck size={14} className={bankAccount && bankIfsc ? "text-emerald-600" : "text-amber-500"} />
+                    {bankAccount && bankIfsc ? "Configured Commercial Remittance SPV" : "Bank account setup required"}
                   </span>
                 </div>
               </div>
 
-              <span className="px-3 py-1 rounded-full text-xs font-black bg-emerald-50 text-emerald-800 border border-emerald-200/80">
-                ACTIVE
+              <span className={`px-3 py-1 rounded-full text-xs font-black border ${
+                bankAccount && bankIfsc
+                  ? "bg-emerald-50 text-emerald-800 border-emerald-200/80"
+                  : "bg-amber-50 text-amber-800 border-amber-200/80"
+              }`}>
+                {bankAccount && bankIfsc ? "CONFIGURED" : "SETUP REQUIRED"}
               </span>
             </div>
 

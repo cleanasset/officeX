@@ -671,7 +671,7 @@ export async function GET(req: Request) {
           code: "GST-B2B",
           severity: "red",
           title: `${occupantsNoGstin.length} occupant(s) without valid GSTIN`,
-          action_link: "/portal/profile",
+          action_link: "/properties/tenants",
           action_label: "Open Occupants",
           passed: occupantsNoGstin.length === 0,
         },

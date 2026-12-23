@@ -118,8 +118,8 @@ export default function EscalationsCalendarPage() {
   const handleApplySingle = async (esc: EscalationItem) => {
     const isOverdue = esc.status === "overdue";
     const confirmPrompt = isOverdue
-      ? `Apply OVERDUE ${esc.escalation_pct}% escalation for contract ${esc.contract_code} (${esc.occupant_name})?\n\nNew monthly rent will increase from ₹${esc.current_monthly_rent.toLocaleString("en-IN")} to ₹${esc.new_monthly_rent.toLocaleString("en-IN")}. Base contract charge rate will update immediately.`
-      : `Apply scheduled ${esc.escalation_pct}% escalation for contract ${esc.contract_code} (${esc.occupant_name})?\n\nNew monthly rent will increase from ₹${esc.current_monthly_rent.toLocaleString("en-IN")} to ₹${esc.new_monthly_rent.toLocaleString("en-IN")}.`;
+      ? `Apply OVERDUE ${esc.escalation_pct}% escalation for contract ${esc.contract_code} (${esc.occupant_name})?\n\nNew monthly rent will increase from ₹${Number(esc.current_monthly_rent ?? 0).toLocaleString("en-IN")} to ₹${Number(esc.new_monthly_rent ?? 0).toLocaleString("en-IN")}. Base contract charge rate will update immediately.`
+      : `Apply scheduled ${esc.escalation_pct}% escalation for contract ${esc.contract_code} (${esc.occupant_name})?\n\nNew monthly rent will increase from ₹${Number(esc.current_monthly_rent ?? 0).toLocaleString("en-IN")} to ₹${Number(esc.new_monthly_rent ?? 0).toLocaleString("en-IN")}.`;
 
     if (!confirm(confirmPrompt)) return;
 
@@ -336,7 +336,7 @@ export default function EscalationsCalendarPage() {
             Projected Monthly Uplift
           </span>
           <div className="text-xl sm:text-2xl font-black text-[#0F8B7D]">
-            +₹{Math.round(totalUpcomingUplift).toLocaleString("en-IN")}
+            +₹{Math.round(Number(totalUpcomingUplift ?? 0)).toLocaleString("en-IN")}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             Formula D-09 next step cashflow
@@ -486,7 +486,7 @@ export default function EscalationsCalendarPage() {
                     <div>
                       <h4 className="font-bold text-sm text-slate-900">{esc.occupant_name}</h4>
                       <span className="text-[11px] font-mono text-slate-500">
-                        {esc.contract_code} &bull; {esc.space_name} ({esc.chargeable_area.toLocaleString("en-IN")} sqft)
+                        {esc.contract_code} &bull; {esc.space_name} ({Number(esc.chargeable_area ?? 0).toLocaleString("en-IN")} sqft)
                       </span>
                     </div>
                   </div>
@@ -527,7 +527,7 @@ export default function EscalationsCalendarPage() {
                   <div>
                     <div className="text-[10px] uppercase font-bold text-slate-400">Monthly Uplift (D-09)</div>
                     <div className="text-base font-black text-[#0F8B7D] font-mono">
-                      +₹{esc.monthly_uplift_inr.toLocaleString("en-IN")}
+                      +₹{Number(esc.monthly_uplift_inr ?? 0).toLocaleString("en-IN")}
                     </div>
                   </div>
 
@@ -651,7 +651,7 @@ export default function EscalationsCalendarPage() {
                       <td className="py-3 px-4 text-slate-700">
                         <div>{esc.space_name}</div>
                         <div className="text-[10px] text-slate-400 font-mono">
-                          {esc.chargeable_area.toLocaleString("en-IN")} sqft
+                          {Number(esc.chargeable_area ?? 0).toLocaleString("en-IN")} sqft
                         </div>
                       </td>
                       <td className="py-3 px-4 text-slate-600">
@@ -662,7 +662,7 @@ export default function EscalationsCalendarPage() {
                       <td className="py-3 px-4 text-right font-mono text-slate-600">
                         ₹{esc.current_rate_psf} psf
                         <div className="text-[10px] text-slate-400">
-                          ₹{esc.current_monthly_rent.toLocaleString("en-IN")}/mo
+                          ₹{Number(esc.current_monthly_rent ?? 0).toLocaleString("en-IN")}/mo
                         </div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
@@ -672,7 +672,7 @@ export default function EscalationsCalendarPage() {
                         </div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono font-black text-[#0F8B7D]">
-                        +₹{esc.monthly_uplift_inr.toLocaleString("en-IN")}
+                        +₹{Number(esc.monthly_uplift_inr ?? 0).toLocaleString("en-IN")}
                       </td>
                       <td className="py-3 px-4 text-center">
                         <span
@@ -762,8 +762,8 @@ export default function EscalationsCalendarPage() {
                 <div className="text-slate-500 font-bold uppercase text-[10px]">Contract Details</div>
                 <div>Contract: <strong>{previewItem.contract_code}</strong></div>
                 <div>Tenant: <strong>{previewItem.occupant_name}</strong></div>
-                <div>Space: <strong>{previewItem.space_name} ({previewItem.chargeable_area.toLocaleString("en-IN")} sqft)</strong></div>
-                <div>New Monthly Base Rent: <strong>₹{previewItem.new_monthly_rent.toLocaleString("en-IN")}</strong></div>
+                <div>Space: <strong>{previewItem.space_name} ({Number(previewItem.chargeable_area ?? 0).toLocaleString("en-IN")} sqft)</strong></div>
+                <div>New Monthly Base Rent: <strong>₹{Number(previewItem.new_monthly_rent ?? 0).toLocaleString("en-IN")}</strong></div>
               </div>
             </div>
             <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">

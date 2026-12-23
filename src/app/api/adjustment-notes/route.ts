@@ -157,7 +157,17 @@ export async function POST(req: Request) {
     const isCredit = noteType === "credit_note";
     const reasonCode = body.reason || "04";
     const reasonLabel = GST_REASON_CODES[reasonCode] || reasonCode;
-    const gstRate = parseFloat(body.gst_rate || "18.00");
+    const requestedGstRate =
+      body.gst_rate !== undefined && body.gst_rate !== null && String(body.gst_rate).trim() !== ""
+        ? parseFloat(String(body.gst_rate))
+        : null;
+    const requestedIssuedDateRaw = String(body.issued_date || body.issuedDate || "").trim();
+    if (requestedIssuedDateRaw && !/^\d{4}-\d{2}-\d{2}$/.test(requestedIssuedDateRaw)) {
+      return NextResponse.json(
+        { error: "Invalid issued_date format. Use YYYY-MM-DD." },
+        { status: 400 }
+      );
+    }
 
     // 1. Fetch parent invoice strictly within authorized orgs / delegated properties
     const [origInvoice] = await db
@@ -235,7 +245,17 @@ export async function POST(req: Request) {
       }
     }
 
-    // 2. Compute Reverse GST
+    // 2. Derive GST rate from parent invoice (reject mismatched caller gst_rate)
+    const invoiceGstRate = parseFloat(String(origInvoice.gst_rate ?? "0"));
+    if (requestedGstRate !== null && (!Number.isFinite(requestedGstRate) || Math.abs(requestedGstRate - invoiceGstRate) > 0.01)) {
+      return NextResponse.json(
+        {
+          error: `GST rate (${requestedGstRate}%) must match parent invoice GST rate (${invoiceGstRate}%).`,
+        },
+        { status: 400 }
+      );
+    }
+    const gstRate = Number.isFinite(invoiceGstRate) && invoiceGstRate >= 0 ? invoiceGstRate : 0;
     const baseAmount = rawAmount;
     const gstAmount = Math.round(((baseAmount * gstRate) / 100) * 100) / 100;
     const totalAdjustment = Math.round((baseAmount + gstAmount) * 100) / 100;
@@ -245,7 +265,22 @@ export async function POST(req: Request) {
     const cleanInvNum = origInvoice.invoice_number.replace(/^(INV|CN|DN)-/, "");
     const randomSuffix = Math.floor(100 + Math.random() * 900);
     const noteNumber = `${prefix}-${cleanInvNum}-${randomSuffix}`;
-    const todayStr = formatDate(new Date());
+    const todayStr = requestedIssuedDateRaw || formatDate(new Date());
+
+    // Block adjustments on draft/cancelled/written_off invoices & prevent over-crediting
+    if (["draft", "cancelled", "written_off"].includes(String(origInvoice.status || ""))) {
+      return NextResponse.json(
+        { error: `Cannot issue an adjustment note against a '${origInvoice.status}' invoice.` },
+        { status: 400 }
+      );
+    }
+    const currentBalanceCheck = parseFloat(origInvoice.balance_due || "0");
+    if (isCredit && totalAdjustment > currentBalanceCheck + 0.01 && Number(origInvoice.amount_paid || 0) <= 0) {
+      return NextResponse.json(
+        { error: `Credit note total (₹${totalAdjustment.toFixed(2)}) exceeds open invoice balance (₹${currentBalanceCheck.toFixed(2)}).` },
+        { status: 400 }
+      );
+    }
 
     // 4. Insert into adjustment_notes table under the parent invoice's owner org
     const [createdNote] = await db
@@ -264,21 +299,22 @@ export async function POST(req: Request) {
       })
       .returning();
 
-    // 5. Update parent invoice balance
-    const currentBalance = parseFloat(origInvoice.balance_due || "0");
+    // 5. Update parent invoice balance accurately
+    const currentBalance = currentBalanceCheck;
     let newBalance = currentBalance;
     if (isCredit) {
-      // Credit reduces balance
-      newBalance = Math.max(0, currentBalance - totalAdjustment);
+      newBalance = Math.max(0, Math.round((currentBalance - totalAdjustment) * 100) / 100);
     } else {
-      // Debit increases balance
-      newBalance = currentBalance + totalAdjustment;
+      newBalance = Math.round((currentBalance + totalAdjustment) * 100) / 100;
     }
 
+    const paidSoFar = Number(origInvoice.amount_paid || 0);
     const newStatus =
-      newBalance === 0 && origInvoice.status !== "draft"
-        ? "paid"
-        : origInvoice.status;
+      newBalance <= 0.01
+        ? (paidSoFar > 0 ? "paid" : "cancelled")
+        : !isCredit && origInvoice.status === "paid"
+          ? "partially_paid"
+          : origInvoice.status;
 
     await db
       .update(invoice)

@@ -76,7 +76,7 @@ export default function HelpdeskProductPage() {
     {
       id: "HD-8042",
       title: "HVAC Temperature Calibration · Boardroom A",
-      tenant: "Deloitte Shared Services",
+      tenant: "Sample Corporate Tenant A",
       location: "Tower 2 · Floor 8 · Executive Zone",
       priority: "P1 - Critical",
       priorityBadge: "bg-rose-50 text-rose-700 border-rose-200",
@@ -102,7 +102,7 @@ export default function HelpdeskProductPage() {
     {
       id: "HD-8039",
       title: "Executive Townhall AV Setup & Wireless Mics (45 Pax)",
-      tenant: "Google Enterprise Services",
+      tenant: "Sample Enterprise Tenant B",
       location: "Tower 2 · Floor 5 · Auditorium",
       priority: "P3 - Standard",
       priorityBadge: "bg-slate-100 text-slate-700 border-slate-200",
@@ -115,7 +115,7 @@ export default function HelpdeskProductPage() {
     {
       id: "HD-8038",
       title: "Water Filtration Cartridge Scheduled Replacement",
-      tenant: "Tata Digital Tech Lab",
+      tenant: "Sample Technology Tenant C",
       location: "Tower 1 · Floor 7 · Pantry Central",
       priority: "P4 - Routine",
       priorityBadge: "bg-slate-100 text-slate-700 border-slate-200",
@@ -134,7 +134,7 @@ export default function HelpdeskProductPage() {
       capacity: "24 Seats",
       features: "Dual 85\" 4K Displays · Polycom Studio · Dedicated Pantry Bar",
       status: "Reserved 14:00 - 16:30",
-      tenant: "McKinsey & Co.",
+      tenant: "Sample Advisory Tenant",
       badge: "bg-amber-50 text-amber-800 border-amber-200"
     },
     {

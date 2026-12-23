@@ -49,7 +49,7 @@ export default function TenantProfilePage() {
       const savedOccId = sp?.get("occupant_id") || (typeof window !== "undefined" ? localStorage.getItem("officex_tenant_occupant_id") || "" : "");
       const url = savedOccId ? `/api/portal/profile?occupant_id=${encodeURIComponent(savedOccId)}` : "/api/portal/profile";
       const res = await fetch(url, { headers: authHeaders });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success && json.profile) {
         setProfileData(json.profile);
         setEmail(json.profile.email || "");
@@ -82,7 +82,7 @@ export default function TenantProfilePage() {
         }),
       });
 
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setSaveToast(json.message);
         if (requestedGstin) setGstinChangeRequested(true);

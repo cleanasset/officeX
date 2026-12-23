@@ -38,7 +38,7 @@ export default function SnapshotsPage() {
       const params = new URLSearchParams({ period });
       if (!isAll && propertyId) params.set("property_id", propertyId);
       const res = await fetch(`/api/snapshots?${params.toString()}`, { headers: getClientAuthHeaders() });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setData(json);
       }
@@ -65,7 +65,7 @@ export default function SnapshotsPage() {
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ snapshot_month: period }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         alert(json.message);
         fetchSnapshots();

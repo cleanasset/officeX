@@ -469,6 +469,9 @@ export async function DELETE(
     }
 
     const auth = getAuthContext(req);
+    if (!auth.isSuperAdmin && ["occupant", "tenant", "auditor", "facility_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete draft contracts" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
 
@@ -482,7 +485,19 @@ export async function DELETE(
         )
       );
 
-    if (!existing || (!auth.isSuperAdmin && !scope.canAccessPropertyRecord({ recordOrgId: existing.org_id }))) {
+    let propIdForScope: string | null = null;
+    if (existing?.space_id) {
+      const { space: spTbl, building: bTbl } = await import("@/db/schema");
+      const [sRow] = await db
+        .select({ propertyId: bTbl.property_id })
+        .from(spTbl)
+        .leftJoin(bTbl, eq(spTbl.building_id, bTbl.id))
+        .where(eq(spTbl.id, existing.space_id))
+        .limit(1);
+      propIdForScope = sRow?.propertyId || null;
+    }
+
+    if (!existing || (!auth.isSuperAdmin && !scope.canAccessPropertyRecord({ recordOrgId: existing.org_id, propertyId: propIdForScope }))) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
     }
 

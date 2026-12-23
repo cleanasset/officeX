@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { building } from "@/db/schema";
@@ -15,6 +16,7 @@ export async function GET(
     }
     const auth = getAuthContext(req);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [b] = await db
       .select()
@@ -50,6 +52,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to update building" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [updated] = await db
@@ -97,6 +100,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete building" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const deleted = await db
       .update(building)

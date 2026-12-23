@@ -96,6 +96,9 @@ export async function GET(req: Request) {
         and(
           orgCondition,
           sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+          sql`COALESCE(${invoice.invoice_number}, '') NOT LIKE 'CN-%'`,
+          sql`COALESCE(${invoice.invoice_number}, '') NOT LIKE 'DN-%'`,
+          sql`CAST(${invoice.gross_total} AS numeric) > 0`,
           sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${yyyyMm}`
         )
       )
@@ -124,19 +127,21 @@ export async function GET(req: Request) {
     let vouchersXml = "";
     invoiceRecords.forEach((inv) => {
       const gross = Math.round(Number(inv.totalAmount || 0) * 100) / 100;
-      const rawNet = Math.round(Number(inv.netAmount || (gross / 1.18)) * 100) / 100;
-      const tax = Math.round((gross - rawNet) * 100) / 100;
+      const rawNet = inv.netAmount !== null && inv.netAmount !== undefined && Number(inv.netAmount) > 0
+        ? Math.round(Number(inv.netAmount) * 100) / 100
+        : gross;
+      const tax = Math.max(0, Math.round((gross - rawNet) * 100) / 100);
       const be = inv.orgId ? beByOrg.get(inv.orgId) : undefined;
-      const supplierCode = resolveGstStateCode(inv.propertyState || be?.stateCode, be?.gstin) || "27";
-      const buyerCode = resolveGstStateCode(inv.occupantState, inv.occupantGstin) || supplierCode;
-      const isInterState = supplierCode !== buyerCode;
+      const supplierCode = resolveGstStateCode(inv.propertyState || be?.stateCode, be?.gstin);
+      const buyerCode = resolveGstStateCode(inv.occupantState, inv.occupantGstin);
+      const isInterState = Boolean(supplierCode && buyerCode && supplierCode !== buyerCode);
 
       const cgst = isInterState ? 0 : Math.round((tax / 2) * 100) / 100;
       const sgst = isInterState ? 0 : Math.round((tax - cgst) * 100) / 100;
       const igst = isInterState ? tax : 0;
       const net = Math.round((gross - cgst - sgst - igst) * 100) / 100;
       const cleanDate = (inv.invoiceDate || getTodayYmdIst()).replace(/-/g, "");
-      const stateName = inv.propertyState || be?.stateCode || "Maharashtra";
+      const stateName = inv.propertyState || be?.stateCode || "";
 
       const taxLedgersXml = isInterState
         ? `
@@ -172,7 +177,7 @@ export async function GET(req: Request) {
             <PARTYLEDGERNAME>${escapeXml(inv.occupantName || "Commercial Tenant")}</PARTYLEDGERNAME>
             <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>
             <BASICBUYERNAME>${escapeXml(inv.occupantName || "Commercial Tenant")}</BASICBUYERNAME>
-            <PARTYGSTIN>${inv.occupantGstin || ""}</PARTYGSTIN>
+            <PARTYGSTIN>${escapeXml(inv.occupantGstin || "")}</PARTYGSTIN>
             <STATENAME>${escapeXml(stateName)}</STATENAME>
 
             <!-- Debit: Tenant Ledger (Full Invoice Total) -->

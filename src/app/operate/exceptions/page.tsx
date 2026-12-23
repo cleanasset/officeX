@@ -64,7 +64,7 @@ export default function ExceptionCentrePage() {
       if (!isAll && propertyId) params.set("property_id", propertyId);
       const url = params.toString() ? `/api/exceptions?${params.toString()}` : "/api/exceptions";
       const res = await fetch(url, { headers: getClientAuthHeaders() });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setExceptions(json.exceptions || []);
         setK23Score(json.k23_data_quality_score ?? 0);

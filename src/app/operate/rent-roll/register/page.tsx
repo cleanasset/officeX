@@ -399,8 +399,8 @@ export default function RentRollRegisterPage() {
     }
 
     setAlertMessage({
-      type: "success",
-      text: `Approved ${successCount} out of ${selectedIds.size} selected contracts successfully.`,
+      type: successCount > 0 ? "success" : "error",
+      text: `Approved ${successCount} out of ${selectedIds.size} selected contracts${successCount < selectedIds.size ? " (some failed — check permissions or contract status)" : " successfully"}.`,
     });
     setSelectedIds(new Set());
     fetchRegisterData();

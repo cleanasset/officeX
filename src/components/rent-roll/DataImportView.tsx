@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   Upload,
   FileSpreadsheet,
@@ -257,22 +258,22 @@ export function DataImportView({ onClose }: { onClose?: () => void }) {
     }
   };
 
-  // 5. Commit import
+  // 5. Approve import (legacy /commit endpoint is deprecated 410 — use Bulk Excel Importer modal for direct commit)
   const handleCommit = async () => {
     if (!profileData) return;
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      // First signoff approve
-      await fetch(`/api/imports/${profileData.batch_id}/approve`, { method: "POST" });
+      const res = await fetch(`/api/imports/${profileData.batch_id}/approve`, {
+        method: "POST",
+        headers: { ...getClientAuthHeaders() },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Batch approval failed");
 
-      // Then commit to production
-      const res = await fetch(`/api/imports/${profileData.batch_id}/commit`, { method: "POST" });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Commit failed");
-
-      setCommitResult(json);
-      setActiveStep(5); // Move to Complete
+      setErrorMsg(
+        "Batch approved for review. Note: Legacy staging auto-commit is retired — use the Rent Roll Excel Importer to load units, tenants & contracts directly into live Rent Roll."
+      );
       fetchHistory();
     } catch (err: any) {
       setErrorMsg(err.message);

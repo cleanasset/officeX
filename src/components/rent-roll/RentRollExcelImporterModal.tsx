@@ -604,9 +604,9 @@ export default function RentRollExcelImporterModal({
         const isCsv = selectedFile.name.toLowerCase().endsWith(".csv");
         let wb: XLSX.WorkBook;
         if (isCsv) {
-          // Decode CSV explicitly as UTF-8 so ₹ currency symbol headers never turn into mojibake (RR-65)
+          // Keep raw string cells on CSV so DD/MM/YYYY Indian dates are never silently swapped to US MM/DD/YYYY
           const text = new TextDecoder("utf-8").decode(new Uint8Array(buffer)).replace(/^\uFEFF/, "");
-          wb = XLSX.read(text, { type: "string", cellDates: true, raw: false });
+          wb = XLSX.read(text, { type: "string", raw: true });
         } else {
           wb = XLSX.read(buffer, { type: "array", cellDates: true });
         }
@@ -754,7 +754,18 @@ export default function RentRollExcelImporterModal({
           const d = String(val.getDate()).padStart(2, "0");
           return `${y}-${m}-${d}`;
         }
-        return String(val).trim();
+        const s = String(val).trim();
+        // Parse explicit Indian DD/MM/YYYY or DD-MM-YYYY cleanly into YYYY-MM-DD
+        const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        if (dmyMatch) {
+          const dd = Number(dmyMatch[1]);
+          const mm = Number(dmyMatch[2]);
+          const yy = Number(dmyMatch[3]);
+          if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+            return `${yy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+          }
+        }
+        return s;
       };
 
       const getNum = (fieldKey: keyof ColumnMapping) => {

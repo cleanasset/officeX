@@ -115,7 +115,13 @@ async function handleAutoBilling(req: NextRequest) {
         totalContracts: batchResult.invoices_created + batchResult.invoices_skipped,
         totalInvoicesGenerated: batchResult.invoices_created,
         grossBilledAmount: String(batchResult.total_amount || 0),
-        totalGstAmount: String(Math.round(batchResult.total_amount * 0.18 * 100) / 100),
+        totalGstAmount: String(
+          Math.round(
+            (Array.isArray(batchResult.created_invoices)
+              ? batchResult.created_invoices.reduce((s: number, inv: any) => s + (Number(inv.gst_amount) || 0), 0)
+              : 0) * 100
+          ) / 100
+        ),
         status: "completed",
       });
     } catch (e) {

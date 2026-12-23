@@ -56,7 +56,7 @@ export default function RentRollProductPage() {
         fetch(`/api/subscription/status?email=${encodeURIComponent(email)}`, {
           headers: { ...getClientAuthHeaders(), "x-user-email": email },
         })
-          .then((r) => r.json())
+          .then((r) => (r.ok ? r.json().catch(() => ({})) : {}) as Promise<any>)
           .then((d) => {
             const active = Boolean(d?.subscribed && d.plan !== "none" && d.plan !== "free");
             setIsSubscribed(active);
@@ -74,7 +74,7 @@ export default function RentRollProductPage() {
             fetch(`/api/subscription/status?email=${encodeURIComponent(sessEmail)}`, {
               headers: { ...getClientAuthHeaders(), "x-user-email": sessEmail },
             })
-              .then((r) => r.json())
+              .then((r) => (r.ok ? r.json().catch(() => ({})) : {}) as Promise<any>)
               .then((d) => {
                 const active = Boolean(d?.subscribed && d.plan !== "none" && d.plan !== "free");
                 setIsSubscribed(active);
@@ -103,7 +103,7 @@ export default function RentRollProductPage() {
       try {
         const authHeaders = getClientAuthHeaders();
         const res = await fetch("/api/rent-roll/register", { headers: authHeaders });
-        const json = await res.json();
+        const json = await res.json().catch(() => ({}));
         if (json.success) setLiveData(json);
       } catch (e) {}
     }

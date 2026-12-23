@@ -120,11 +120,13 @@ export async function GET(req: NextRequest) {
       return bWeight - aWeight;
     });
 
-    // 0. Explicit check if requested occupant was deactivated or their property deleted
-    if (requestedOccupantId) {
+    // 0. Explicit check if requested occupant was deactivated or their property deleted (authorized only!)
+    if (requestedOccupantId && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(requestedOccupantId)) {
       const [specOcc] = await db
         .select({
           id: occupant.id,
+          org_id: occupant.org_id,
+          email: occupant.email,
           name: occupant.occupant_name,
           deleted_at: occupant.deleted_at,
           status: occupant.occupant_status,
@@ -133,7 +135,14 @@ export async function GET(req: NextRequest) {
         .where(eq(occupant.id, requestedOccupantId))
         .limit(1);
 
-      if (specOcc) {
+      const canInspectSpec =
+        specOcc &&
+        (auth.isSuperAdmin ||
+          (isTenant
+            ? isTenantAuthorizedForOccupant(req, auth, specOcc)
+            : specOcc.org_id === auth.orgId));
+
+      if (specOcc && canInspectSpec) {
         if (specOcc.deleted_at || specOcc.status === "inactive") {
           return NextResponse.json(
             {
@@ -678,29 +687,45 @@ export async function GET(req: NextRequest) {
       primaryContract?.billing_entity_name || null
     );
 
+    // Scope owner subscription check strictly to THIS occupant's landlord organization (never global!)
     let isOwnerSubscribed = false;
     try {
       const nowIso = new Date().toISOString();
-      const { data: subData } = await supabase
-        .from("user_subscriptions")
-        .select("id, status, ends_at")
-        .eq("status", "active")
-        .gt("ends_at", nowIso)
-        .limit(1);
+      const orgIdToCheck = currentOccupant.org_id;
+      const memberRows = orgIdToCheck
+        ? await db.execute(sql`
+            SELECT DISTINCT LOWER(u.email) AS email, m.user_id
+            FROM organization_memberships m
+            LEFT JOIN users u ON u.id = m.user_id
+            WHERE m.organization_id = ${orgIdToCheck}
+              AND m.role IN ('owner', 'org_admin', 'owner_principal', 'client_principal')
+          `).catch(() => ({ rows: [] as any[] }))
+        : { rows: [] as any[] };
+      const ownerEmails = new Set<string>(
+        (memberRows.rows || []).map((r: any) => String(r.email || "").toLowerCase()).filter(Boolean)
+      );
 
-      if (subData && subData.length > 0) {
-        isOwnerSubscribed = true;
-      } else {
-        const { data: kvData } = await supabase
-          .from("system_kv_store")
-          .select("data")
-          .eq("key", "officex_user_subscriptions")
-          .maybeSingle();
+      if (ownerEmails.size > 0) {
+        const emailList = Array.from(ownerEmails);
+        const { data: subData } = await supabase
+          .from("user_subscriptions")
+          .select("id, user_email, status, ends_at")
+          .eq("status", "active")
+          .in("user_email", emailList)
+          .gt("ends_at", nowIso)
+          .limit(1);
 
-        const subsMap = (kvData?.data as Record<string, any>) || {};
-        const hasActive = Object.values(subsMap).some((s: any) => s.status === "active");
-        if (hasActive) {
+        if (subData && subData.length > 0) {
           isOwnerSubscribed = true;
+        } else {
+          const { data: kvData } = await supabase
+            .from("system_kv_store")
+            .select("data")
+            .eq("key", "officex_user_subscriptions")
+            .maybeSingle();
+
+          const subsMap = (kvData?.data as Record<string, any>) || {};
+          isOwnerSubscribed = emailList.some((em) => subsMap[em]?.status === "active");
         }
       }
     } catch (e) {

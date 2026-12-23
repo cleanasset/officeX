@@ -349,33 +349,37 @@ function TenantInvoicesContent() {
         receipt: orderJson.receipt,
         description: `Settlement for ${selectedIds.size} lease invoice(s)`,
         onSuccess: async (res) => {
-          // 3. Verify signature + capture on server and auto-allocate
-          const verifyRes = await fetch("/api/portal/payments/verify", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...authHeaders },
-            body: JSON.stringify({
-              razorpay_payment_id: res.razorpay_payment_id,
-              razorpay_order_id: res.razorpay_order_id,
-              order_id: res.razorpay_order_id,
-              razorpay_signature: res.razorpay_signature,
-              invoice_ids: Array.from(selectedIds),
-              amount_inr: orderJson.amount_inr || finalPayAmount,
-              payment_mode: "online",
-              ...(occId ? { occupant_id: occId } : {}),
-            }),
-          });
-          const verifyJson = await verifyRes.json();
-          if (verifyJson.success) {
-            setPaymentResult({
-              amount_paid: orderJson.amount_inr || finalPayAmount,
-              payment_ref: res.razorpay_payment_id,
-              date: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
-              allocations: verifyJson.allocations || [],
+          // 3. Verify signature + capture on server and auto-allocate (safe try/catch — customer was already charged!)
+          try {
+            const verifyRes = await fetch("/api/portal/payments/verify", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", ...authHeaders },
+              body: JSON.stringify({
+                razorpay_payment_id: res.razorpay_payment_id,
+                razorpay_order_id: res.razorpay_order_id,
+                order_id: res.razorpay_order_id,
+                razorpay_signature: res.razorpay_signature,
+                invoice_ids: Array.from(selectedIds),
+                amount_inr: orderJson.amount_inr || finalPayAmount,
+                payment_mode: "online",
+                ...(occId ? { occupant_id: occId } : {}),
+              }),
             });
-            loadInvoices();
-            fetchLandlordBankDetails();
-          } else {
-            alert(`Payment verification failed: ${verifyJson.error || "Please contact support."}`);
+            const verifyJson = await verifyRes.json().catch(() => ({}));
+            if (verifyRes.ok && verifyJson.success) {
+              setPaymentResult({
+                amount_paid: orderJson.amount_inr || finalPayAmount,
+                payment_ref: res.razorpay_payment_id,
+                date: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+                allocations: verifyJson.allocations || [],
+              });
+              loadInvoices();
+              fetchLandlordBankDetails();
+            } else {
+              alert(`Payment received (Ref: ${res.razorpay_payment_id}), but verification failed: ${verifyJson.error || `HTTP ${verifyRes.status}`}. Please share this Payment ID with building management.`);
+            }
+          } catch (vErr: any) {
+            alert(`Payment received (Ref: ${res.razorpay_payment_id}), but server verification timed out (${vErr?.message || "network error"}). Please share this Payment ID with building management — do NOT pay twice.`);
           }
         },
         onFailure: (err) => {

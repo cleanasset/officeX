@@ -41,7 +41,7 @@ async function handleCronBilling(req: Request) {
       const auth = getAuthContext(req);
       const role = (auth.role || "").toLowerCase();
       const canTriggerManually =
-        auth.isSuperAdmin || role === "owner" || role === "org_admin" || role === "finance";
+        auth.isSuperAdmin || role === "owner" || role === "org_admin" || role === "finance" || role === "finance_manager" || role === "finance_controller";
       if (!canTriggerManually) {
         return NextResponse.json(
           { error: "Forbidden: Only Super Admin or Property Owner may trigger auto-billing cycle." },

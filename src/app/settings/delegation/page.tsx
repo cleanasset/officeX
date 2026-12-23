@@ -632,7 +632,7 @@ function DelegationContent() {
           : null;
 
       for (const propId of targetPropIds) {
-        await fetch(`/api/rent-roll/properties/${propId}`, {
+        const pRes = await fetch(`/api/rent-roll/properties/${propId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify({
@@ -646,43 +646,37 @@ function DelegationContent() {
             settlement_type: settlementModel,
             fee_rate_pct: parsedWizardFee,
           }),
-        }).catch((err) => console.error("Property PATCH delegation error", err));
+        });
+        if (!pRes.ok) {
+          const pErr = await pRes.json().catch(() => ({}));
+          throw new Error(pErr.error || `Failed to delegate property (HTTP ${pRes.status}).`);
+        }
       }
 
       // 2. Generate secure invitation link and dispatch real branded email via /api/invitations
       const selectedProp = properties.find((p) => targetPropIds.includes(p.id));
       const targetPropName = selectedProp?.name || "Commercial Property";
 
-      let finalInviteUrl = "";
-      try {
-        const invRes = await fetch("/api/invitations", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders },
-          body: JSON.stringify({
-            name: managerName,
-            email: managerEmail,
-            role: "property_manager",
-            propertyName: targetPropName,
-            propertyId: targetPropIds[0],
-            rights: services,
-            ownerSubscribed: true,
-          }),
-        });
-        const invData = await invRes.json().catch(() => null);
-        if (invData?.data?.inviteLink) {
-          finalInviteUrl = invData.data.inviteLink;
-        }
-      } catch (invErr) {
-        console.error("Invitations API invocation error", invErr);
+      const invRes = await fetch("/api/invitations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({
+          name: managerName,
+          email: managerEmail,
+          role: "property_manager",
+          propertyName: targetPropName,
+          propertyId: targetPropIds[0],
+          rights: services,
+        }),
+      });
+      const invData = await invRes.json().catch(() => null);
+      if (!invRes.ok || !invData?.data?.inviteLink) {
+        throw new Error(invData?.error || `Failed to generate invitation link (HTTP ${invRes.status}).`);
       }
-
-      if (!finalInviteUrl) {
-        const origin = getCanonicalAppUrl();
-        finalInviteUrl = `${origin}/invite?role=property_manager&email=${encodeURIComponent(managerEmail)}&prop=${encodeURIComponent(targetPropName)}&mgr=${encodeURIComponent(managerName)}&owner_sub=1&invite=act_${Date.now()}`;
-      }
+      const finalInviteUrl = invData.data.inviteLink;
 
       // 3. Backup to mandates API
-      await fetch("/api/mandates", {
+      const mRes = await fetch("/api/mandates", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
@@ -696,10 +690,13 @@ function DelegationContent() {
           settlement_type: settlementModel,
           fee_rate_pct: parsedWizardFee,
         }),
-      }).catch(() => null);
+      });
+      if (!mRes.ok) {
+        console.warn("Mandates backup returned HTTP", mRes.status);
+      }
 
       setCreatedInviteLink(finalInviteUrl);
-      setSuccessMessage(`Management successfully delegated to ${managerName}! An invitation email has been dispatched to ${managerEmail}.`);
+      setSuccessMessage(`Management delegated to ${managerName}. Invitation link ready${invData.emailSent === false ? " (email delivery pending — share link manually)" : ` and sent to ${managerEmail}`}.`);
       setIsWizardOpen(false);
       setStep(1);
       await loadData();
@@ -1684,52 +1681,16 @@ function DelegationContent() {
                 <button
                   type="button"
                   disabled={subModalLoading}
-                  onClick={async () => {
-                    setSubModalLoading(true);
-                    try {
-                      const email =
-                        (typeof window !== "undefined" &&
-                          (localStorage.getItem("officex_user_email") || sessionStorage.getItem("officex_user_email"))) ||
-                        "owner@commercial.com";
-
-                      await fetch("/api/subscription/status", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          email,
-                          plan: "pro",
-                          plan_name: "Rent Roll & Financial Pro Suite",
-                          billing_cycle: subModalCycle,
-                          duration_months: subModalCycle === "annual" ? 12 : 1,
-                          amount: minCyclePayable,
-                        }),
-                      }).catch(() => {});
-
-                      if (typeof window !== "undefined") {
-                        localStorage.setItem("officex_subscription", "active");
-                        localStorage.setItem("officex_subscription_status", "active");
-                        localStorage.setItem("officex_owner_subscribed", "true");
-                        localStorage.setItem("officex_rentroll_subscribed", "true");
-                        localStorage.setItem("officex_subscribed_sqft", String(activeDelegationSqft));
-                        localStorage.setItem("officex_rentroll_onboarded", "true");
-                        localStorage.setItem("officex_onboarding_completed", "1");
-                        sessionStorage.setItem("officex_onboarding_completed", "1");
-                        document.cookie = "officex_onboarding_completed=1; path=/; max-age=2592000; SameSite=Lax";
-                      }
-                      setIsSubscribed(true);
-                      setSubscriptionModalOpen(false);
-                      setSuccessMessage(`✓ Pro Subscription activated! Paid minimum ₹${minCyclePayable.toLocaleString("en-IN")} on ${activeDelegationSqft.toLocaleString()} Sq.Ft. Management delegation unlocked.`);
-                      setTimeout(() => setSuccessMessage(""), 5000);
-                    } catch {
-                      // Fallback
-                    } finally {
-                      setSubModalLoading(false);
+                  onClick={() => {
+                    setSubscriptionModalOpen(false);
+                    if (typeof window !== "undefined") {
+                      window.location.href = `/pricing?min_sqft=${activeDelegationSqft}&cycle=${subModalCycle}`;
                     }
                   }}
                   className="w-full sm:flex-1 py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-black uppercase tracking-wider transition shadow cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
                 >
                   {subModalLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={14} />}
-                  <span>Pay Minimum ₹{minCyclePayable.toLocaleString("en-IN")} ({activeDelegationSqft.toLocaleString()} Sq.Ft) →</span>
+                  <span>Proceed to Checkout — ₹{minCyclePayable.toLocaleString("en-IN")} ({activeDelegationSqft.toLocaleString()} Sq.Ft) →</span>
                 </button>
               </div>
             </div>

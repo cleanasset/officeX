@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contractCharge, rentStep } from "@/db/schema";
@@ -19,6 +20,7 @@ export async function GET(
     }
     const auth = getAuthContext(req);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const steps = await db
       .select({
@@ -71,6 +73,7 @@ export async function POST(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to modify rent steps" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [c] = await db
@@ -111,11 +114,13 @@ export async function POST(
       ...body,
       org_id: c.org_id,
       client_account_id: c.client_account_id,
+      contract_id: c.id,
       contract_charge_id: body.contract_charge_id,
       step_no: body.step_no || body.step_number || 1,
+      step_number: body.step_number || body.step_no || 1,
       effective_date: body.effective_date,
       escalation_type: body.escalation_type || "percentage",
-      rate: String(body.rate || 0),
+      rate: String(body.rate ?? 0),
     };
 
     const reqVal = validateRequiredFields("rent_step", payload);
@@ -162,6 +167,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete rent steps" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const { searchParams } = new URL(req.url);
     const stepId = searchParams.get("step_id");
 

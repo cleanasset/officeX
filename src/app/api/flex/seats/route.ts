@@ -107,13 +107,12 @@ export async function GET(req: Request) {
       flexContracts.length > 0
         ? flexContracts.map((fc, idx) => {
             const existing = countMap.get(fc.contract_id);
-            const planNames = ["Enterprise Cabin", "Premium Dedicated", "Hot Desk Pool", "Team Room"];
-            const planName = existing?.plan_name || planNames[idx % planNames.length];
-            const basis = existing?.billing_basis || (idx % 3 === 0 ? "minimum" : idx % 3 === 1 ? "contracted" : "occupied");
-            const contracted = existing ? existing.contracted_seats : (idx === 0 ? 100 : idx === 1 ? 60 : 40);
-            const minimum = existing ? existing.minimum_seats : (basis === "minimum" ? 80 : 0);
-            const occupied = existing ? existing.occupied_seats : (idx === 0 ? 82 : idx === 1 ? 55 : 30);
-            const rate = Number(existing?.seat_rate) || (idx === 0 ? 15000 : idx === 1 ? 11500 : 7500);
+            const planName = existing?.plan_name || "Dedicated Desks";
+            const basis = existing?.billing_basis || "occupied";
+            const contracted = existing ? Number(existing.contracted_seats) || 0 : 0;
+            const minimum = existing ? Number(existing.minimum_seats) || 0 : 0;
+            const occupied = existing ? Number(existing.occupied_seats) || 0 : 0;
+            const rate = existing ? Number(existing.seat_rate) || 0 : 0;
 
             // Business Formulas F-04, F-05, F-06
             let billable = occupied;

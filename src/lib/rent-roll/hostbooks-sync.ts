@@ -349,6 +349,9 @@ export async function buildHostBooksSalesExport(orgIds: string[], periodYyyyMm?:
       and(
         inArray(invoice.org_id, orgIds),
         sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+        sql`COALESCE(${invoice.invoice_number}, '') NOT LIKE 'CN-%'`,
+        sql`COALESCE(${invoice.invoice_number}, '') NOT LIKE 'DN-%'`,
+        sql`CAST(${invoice.gross_total} AS numeric) > 0`,
         periodYyyyMm
           ? sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${periodYyyyMm}`
           : sql`1=1`
@@ -467,6 +470,8 @@ export async function buildHostBooksReceiptsExport(orgIds: string[], periodYyyyM
       and(
         inArray(payment.org_id, orgIds),
         isNull(payment.deleted_at),
+        sql`(${payment.is_matched} = true OR ${payment.payment_status} = 'reconciled')`,
+        sql`COALESCE(${payment.payment_status}::text, '') NOT IN ('reversed', 'bounced', 'failed', 'rejected')`,
         periodYyyyMm
           ? sql`to_char(${payment.payment_date}, 'YYYY-MM') = ${periodYyyyMm}`
           : sql`1=1`

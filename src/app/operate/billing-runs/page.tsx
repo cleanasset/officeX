@@ -57,7 +57,7 @@ export default function BillingRunsPage() {
       const res = await fetch(`/api/billing-runs?${params.toString()}`, {
         headers: getClientAuthHeaders(),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setData(json);
       }
@@ -86,7 +86,7 @@ export default function BillingRunsPage() {
           ...(!isAll && propertyId ? { property_id: propertyId } : {}),
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         setIssuedSummary(json);
         setStep(3);

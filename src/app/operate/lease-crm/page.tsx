@@ -89,12 +89,12 @@ export default function LeaseCrmPage() {
     try {
       setLoading(true);
       const res = await fetch("/api/deals", { headers: getClientAuthHeaders() });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success || json.deals) {
         setDeals(json.deals || []);
       }
       const propRes = await fetch("/api/properties", { headers: getClientAuthHeaders() });
-      const propJson = await propRes.json();
+      const propJson = await propRes.json().catch(() => ({}));
       const rawProps = Array.isArray(propJson) ? propJson : propJson.properties || propJson.data || [];
       setProperties(
         rawProps.map((p: any) => ({
@@ -141,7 +141,7 @@ export default function LeaseCrmPage() {
           notes,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success || json.deal) {
         setIsDrawerOpen(false);
         resetForm();
@@ -164,7 +164,7 @@ export default function LeaseCrmPage() {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.success) {
         alert(json.message || "Deal converted successfully!");
         fetchDeals();

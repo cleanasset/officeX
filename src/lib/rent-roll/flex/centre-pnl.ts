@@ -179,7 +179,7 @@ export async function calculateCentrePnL(
           )
         );
       opex = Math.round(
-        expRows.reduce((s, e) => s + (parseFloat(String(e.totalAmount || e.amount || 0)) || 0), 0) * 100
+        expRows.reduce((s, e) => s + (parseFloat(String(e.amount || e.totalAmount || 0)) || 0), 0) * 100
       ) / 100;
     } catch {}
     const totalCost = headLeaseCost + opex;

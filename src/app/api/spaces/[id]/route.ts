@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { space, building, property } from "@/db/schema";
@@ -41,6 +42,7 @@ export async function GET(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const access = await findAuthorizedSpace(req, id);
     if (access.forbidden) {
       return NextResponse.json({ error: "Forbidden: Cross-organization space access denied" }, { status: 403 });
@@ -64,6 +66,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const access = await findAuthorizedSpace(req, id);
     if (access.forbidden || ["occupant", "tenant", "auditor", "leasing_manager"].includes(access.auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -126,6 +129,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const access = await findAuthorizedSpace(req, id);
     if (access.forbidden || ["occupant", "tenant", "auditor", "leasing_manager"].includes(access.auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });

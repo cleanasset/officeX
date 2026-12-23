@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, auditLogs } from "@/db/schema";
@@ -38,6 +39,7 @@ export async function POST(
       return NextResponse.json({ error: "Forbidden: Role cannot reject invoices" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json().catch(() => ({}));
 
     const reason = body.reason || body.rejection_reason;

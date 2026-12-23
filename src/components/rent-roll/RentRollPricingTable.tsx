@@ -1143,7 +1143,12 @@ export default function RentRollPricingTable({
                     ) : (
                       <>
                         <CreditCard size={16} />
-                        <span>Pay ₹{(checkoutPlan.sqftNumber * checkoutPlan.ratePerSqft).toLocaleString("en-IN")} via Razorpay Gateway</span>
+                        <span>Pay ₹{(() => {
+                          const base = checkoutPlan.sqftNumber * checkoutPlan.ratePerSqft;
+                          const rate = taxConfig.gstRatePct ?? 18;
+                          const excl = (taxConfig.gstMode || "exclusive") === "exclusive";
+                          return (base + (excl ? Math.round((base * rate) / 100) : 0)).toLocaleString("en-IN");
+                        })()} via Razorpay Gateway</span>
                         <ArrowRight size={14} />
                       </>
                     )}

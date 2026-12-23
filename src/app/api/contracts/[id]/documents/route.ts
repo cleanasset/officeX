@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contractDocument } from "@/db/schema";
@@ -22,6 +23,7 @@ export async function GET(
     const auth = getAuthContext(req);
     const isTenant = auth.role === "occupant" || auth.role === "tenant";
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const docs = await db
       .select()
@@ -81,6 +83,7 @@ export async function POST(
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to upload contract documents" }, { status: 403 });
     }
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [c] = await db

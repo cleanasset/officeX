@@ -161,7 +161,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No payable target invoices found" }, { status: 404 });
     }
 
-    // Bind Razorpay order notes to target occupant/invoice when present (prevents cross-invoice replay)
+    // Bind Razorpay order notes to target occupant/invoice(s) when present (prevents cross-invoice replay)
     const rzpNotes = (rzpPayment as any)?.notes;
     if (rzpNotes && typeof rzpNotes === "object") {
       if (rzpNotes.invoice_id && !invoice_ids.includes(String(rzpNotes.invoice_id))) {
@@ -170,7 +170,21 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      if (rzpNotes.occupant_id && occupant_id && String(rzpNotes.occupant_id) !== String(occupant_id)) {
+      if (rzpNotes.invoice_ids) {
+        const allowedSet = new Set(
+          String(rzpNotes.invoice_ids)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        );
+        if (allowedSet.size > 0 && invoice_ids.some((id: string) => !allowedSet.has(String(id)))) {
+          return NextResponse.json(
+            { error: "Razorpay order does not cover the specified invoice(s)." },
+            { status: 400 }
+          );
+        }
+      }
+      if (rzpNotes.occupant_id && String(rzpNotes.occupant_id) !== String(authz.occupantId || occupant_id || "")) {
         return NextResponse.json(
           { error: "Razorpay order does not match the specified occupant." },
           { status: 400 }

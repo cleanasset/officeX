@@ -108,14 +108,18 @@ export async function GET(req: Request) {
         if ((ch.invoice_group || "rent").toLowerCase() !== "rent" && (ch.component || "").toLowerCase() !== "base_rent") {
           continue;
         }
-        const rate = parseFloat(ch.rate || "0") || 0;
+        const rawRate = parseFloat(ch.rate || "0") || 0;
+        const rate = String((ch as any).rate_period || "").toLowerCase() === "year" ? rawRate / 12 : rawRate;
         const basis = (ch.calc_basis || "").toLowerCase();
         if (basis === "per_sqft" || basis === "per_area") {
-          rent += rate * (parseFloat(ch.quantity_basis || String(area)) || 0);
+          const rawQty = ch.quantity_basis !== null && ch.quantity_basis !== undefined && ch.quantity_basis !== "" ? parseFloat(ch.quantity_basis) : area;
+          rent += rate * (Number.isFinite(rawQty) ? rawQty : area);
         } else if (basis === "per_seat") {
-          rent += rate * (parseFloat(ch.quantity_basis || "1") || 1);
+          const rawQty = ch.quantity_basis !== null && ch.quantity_basis !== undefined && ch.quantity_basis !== "" ? parseFloat(ch.quantity_basis) : 1;
+          rent += rate * (Number.isFinite(rawQty) ? rawQty : 1);
         } else {
-          rent += rate * (basis === "fixed" ? 1 : parseFloat(ch.quantity_basis || "1") || 1);
+          const rawQty = ch.quantity_basis !== null && ch.quantity_basis !== undefined && ch.quantity_basis !== "" ? parseFloat(ch.quantity_basis) : 1;
+          rent += rate * (basis === "fixed" ? 1 : (Number.isFinite(rawQty) ? rawQty : 1));
         }
       }
       monthlyRentByContract.set(c.id, Math.round(rent * 100) / 100);
@@ -157,43 +161,50 @@ export async function GET(req: Request) {
       let activeBgBank: string | null = null;
       let activeBgExpiry: string | null = null;
 
-      if (txs.length > 0) {
-        txs.forEach((tx) => {
-          const amt = Number(tx.amount) || 0;
-          if (tx.status === "active" || tx.status === "approved") {
-            if (tx.transactionType === "received" || tx.transactionType === "receipt") {
-              if (tx.instrumentType === "bank_guarantee") {
-                bgHeld += amt;
-                activeBgNumber = tx.bgNumber || tx.instrumentReference;
-                activeBgBank = tx.bankName;
-                activeBgExpiry = tx.validityDate;
-              } else {
-                cashHeld += amt;
-              }
-            } else if (tx.transactionType === "top_up_demand" && tx.status === "active") {
-              if (tx.instrumentType === "bank_guarantee") {
-                bgHeld += amt;
-                activeBgNumber = tx.bgNumber || tx.instrumentReference;
-                activeBgBank = tx.bankName;
-                activeBgExpiry = tx.validityDate;
-              } else {
-                cashHeld += amt;
-              }
-            } else if (
-              tx.transactionType === "refund" ||
-              tx.transactionType === "forfeiture" ||
-              tx.transactionType === "adjustment_against_dues"
-            ) {
-              cashHeld = Math.max(0, cashHeld - amt);
-            }
-          }
-          if (tx.transactionType === "refund" && tx.status === "pending_approval") {
-            pendingRefunds++;
-          }
-        });
-      } else {
+      // Replay transactions chronologically (oldest -> newest; tie-break receipts before refunds)
+      const isReceiptTx = (t: string) => t === "received" || t === "receipt";
+      const chronoTxs = [...txs].sort((a, b) => {
+        const dt = new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+        if (dt !== 0) return dt;
+        const aR = isReceiptTx(a.transactionType) ? 0 : 1;
+        const bR = isReceiptTx(b.transactionType) ? 0 : 1;
+        return aR - bR;
+      });
+      const hasAnyReceiptTx = chronoTxs.some(
+        (tx) =>
+          (tx.status === "active" || tx.status === "approved") &&
+          (tx.transactionType === "received" || tx.transactionType === "receipt")
+      );
+      // Preserve base contract deposit if no explicit receipt tx has been logged yet
+      if (!hasAnyReceiptTx) {
         cashHeld = Number(c.deposit_amount_inr) || 0;
       }
+
+      chronoTxs.forEach((tx) => {
+        const amt = Number(tx.amount) || 0;
+        if (tx.status === "active" || tx.status === "approved") {
+          if (tx.transactionType === "received" || tx.transactionType === "receipt") {
+            if (tx.instrumentType === "bank_guarantee") {
+              bgHeld += amt;
+              activeBgNumber = tx.bgNumber || tx.instrumentReference;
+              activeBgBank = tx.bankName;
+              activeBgExpiry = tx.validityDate;
+            } else {
+              cashHeld += amt;
+            }
+          } else if (
+            tx.transactionType === "refund" ||
+            tx.transactionType === "forfeiture" ||
+            tx.transactionType === "adjustment_against_dues"
+          ) {
+            cashHeld = Math.max(0, cashHeld - amt);
+          }
+          // Note: unpaid 'top_up_demand' is NOT counted as cash held until received!
+        }
+        if (tx.transactionType === "refund" && tx.status === "pending_approval") {
+          pendingRefunds++;
+        }
+      });
 
       const totalHeldForContract = Math.round((cashHeld + bgHeld) * 100) / 100;
       const contractMonthlyRent = monthlyRentByContract.get(c.id) || 0;

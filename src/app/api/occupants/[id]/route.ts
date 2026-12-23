@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { occupant } from "@/db/schema";
@@ -18,6 +19,7 @@ export async function GET(
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [occ] = await db
       .select()
@@ -73,6 +75,7 @@ export async function PATCH(
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [existing] = await db
@@ -187,6 +190,7 @@ export async function DELETE(
 
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     const [existing] = await db
       .select({ id: occupant.id, org_id: occupant.org_id })

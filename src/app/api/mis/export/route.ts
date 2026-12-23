@@ -193,8 +193,12 @@ export async function GET(req: Request) {
       ? (totalIncomeWeightedTenureDays / totalMonthlyBaseRentSum / 365.25).toFixed(1)
       : "0.0";
 
-    // 5. Query real invoices & payments for billed / collections metrics
-    const invoiceConditions = [sql`${invoice.status} != 'cancelled'`];
+    // 5. Query real issued invoices & expenses strictly for the active period (exclude drafts, written_off, payables)
+    const invoiceConditions = [
+      sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
+      sql`(${contract.id} IS NULL OR COALESCE(${contract.direction}::text, 'receivable') != 'payable')`,
+      period ? sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${period}` : sql`1=1`,
+    ];
     if (auth.orgId) invoiceConditions.push(eq(invoice.org_id, auth.orgId));
     if (hasPropFilter) {
       invoiceConditions.push(or(eq(invoice.property_id, propertyId!), eq(building.property_id, propertyId!))!);
@@ -221,31 +225,26 @@ export async function GET(req: Request) {
         .where(and(...invoiceConditions));
     } catch (e) {}
 
+    let totalBilledExGstInr = 0;
     let totalBilledInr = 0;
     let totalCollectedInr = 0;
     allInvoices.forEach((inv) => {
+      totalBilledExGstInr += parseFloat(String(inv.subtotal ?? inv.grossTotal ?? "0"));
       totalBilledInr += parseFloat(String(inv.grossTotal || inv.subtotal || "0"));
       totalCollectedInr += parseFloat(String(inv.amountPaid || "0"));
     });
 
+    // Period-scoped ex-GST operating expenses (do not double-count camPoolCosts budgets)
     let totalRealOpex = 0;
     try {
       const expRows = await db
-        .select({ totalAmount: expenses.totalAmount, amount: expenses.amount })
+        .select({ amount: expenses.amount, totalAmount: expenses.totalAmount, expenseDate: expenses.expenseDate })
         .from(expenses)
         .where(and(eq(expenses.orgId, auth.orgId), hasPropFilter ? eq(expenses.propertyId, propertyId!) : undefined));
       expRows.forEach((e) => {
-        totalRealOpex += parseFloat(String(e.totalAmount || e.amount || "0")) || 0;
-      });
-    } catch {}
-    try {
-      const camRows = await db
-        .select({ actualCost: camPoolCosts.actual_cost, budgetAmount: camPoolCosts.budget_amount })
-        .from(camPoolCosts)
-        .innerJoin(camPools, eq(camPoolCosts.pool_id, camPools.id))
-        .where(and(eq(camPools.org_id, auth.orgId), hasPropFilter ? eq(camPools.property_id, propertyId!) : undefined));
-      camRows.forEach((c) => {
-        totalRealOpex += parseFloat(String(c.actualCost || c.budgetAmount || "0")) || 0;
+        const expYm = e.expenseDate ? String(e.expenseDate).slice(0, 7) : "";
+        if (period && expYm && expYm !== period) return;
+        totalRealOpex += parseFloat(String(e.amount || e.totalAmount || "0")) || 0;
       });
     } catch {}
 
@@ -253,7 +252,7 @@ export async function GET(req: Request) {
       ? ((totalCollectedInr / totalBilledInr) * 100).toFixed(1) + "%"
       : "0.0%";
 
-    const grossMonthly = Math.round(totalBilledInr > 0 ? totalBilledInr : totalMonthlyBaseRentSum);
+    const grossMonthly = Math.round(totalBilledExGstInr > 0 ? totalBilledExGstInr : totalMonthlyBaseRentSum);
     const noi = Math.round(grossMonthly - totalRealOpex);
     const noiMargin = grossMonthly > 0 ? ((noi / grossMonthly) * 100).toFixed(1) + "%" : "0.0%";
 

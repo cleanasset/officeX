@@ -1,3 +1,4 @@
+import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -35,6 +36,7 @@ export async function GET(
     const auth = getAuthContext(req);
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     // 1. Fetch Invoice with relations
     const [existing] = await db
@@ -202,6 +204,7 @@ export async function PATCH(
     const scope = await resolveWorkspaceDelegationScope(auth);
 
     const { id } = await params;
+    if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
 
     const [row] = await db
@@ -291,7 +294,23 @@ export async function PATCH(
 
     if (body.due_date) updateFields.due_date = body.due_date;
     if (body.invoice_date) updateFields.invoice_date = body.invoice_date;
-    if (body.tds_deducted !== undefined) updateFields.tds_deducted = String(body.tds_deducted);
+    if (body.tds_deducted !== undefined) {
+      const newTds = Number(body.tds_deducted);
+      const grossTotal = Number(existing.gross_total || 0);
+      const subtotal = Number(existing.subtotal || grossTotal);
+      if (!Number.isFinite(newTds) || newTds < 0 || newTds > subtotal) {
+        return NextResponse.json(
+          { error: `Invalid tds_deducted amount. Must be between 0 and subtotal (₹${subtotal.toFixed(2)}).` },
+          { status: 400 }
+        );
+      }
+      const paidSoFar = Number(existing.amount_paid || 0);
+      const newNet = Math.max(0, Math.round((grossTotal - newTds) * 100) / 100);
+      const newBalance = Math.max(0, Math.round((newNet - paidSoFar) * 100) / 100);
+      updateFields.tds_deducted = newTds.toFixed(2);
+      updateFields.net_payable = newNet.toFixed(2);
+      updateFields.balance_due = newBalance.toFixed(2);
+    }
     if (body.pdf_url) updateFields.pdf_url = body.pdf_url;
 
     const [updated] = await db

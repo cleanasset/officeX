@@ -102,59 +102,54 @@ export async function POST(req: NextRequest) {
     };
 
     // 1. Persist strictly scoped to auth.orgId in system_kv_store
-    try {
-      await supabase
-        .from("system_kv_store")
-        .upsert(
-          {
-            key: `officex_landlord_bank_details_${auth.orgId}`,
-            data: bankPayload,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "key" }
-        );
-    } catch (e) {
-      console.warn("Org KV store bank save failed:", e);
+    const { error: kvErr } = await supabase
+      .from("system_kv_store")
+      .upsert(
+        {
+          key: `officex_landlord_bank_details_${auth.orgId}`,
+          data: bankPayload,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "key" }
+      );
+    if (kvErr) {
+      return NextResponse.json({ error: `Failed to save bank details: ${kvErr.message}` }, { status: 500 });
     }
 
     // 2. Persist/Upsert to billing_entities scoped to auth.orgId
-    try {
-      const [existing] = await db
-        .select()
-        .from(billingEntities)
-        .where(eq(billingEntities.orgId, auth.orgId))
-        .limit(1);
+    const [existing] = await db
+      .select()
+      .from(billingEntities)
+      .where(eq(billingEntities.orgId, auth.orgId))
+      .limit(1);
 
-      if (existing) {
-        await db
-          .update(billingEntities)
-          .set({
-            ...(spvName ? { legalName: spvName } : {}),
-            bankName,
-            bankAccountNumber: bankAccount,
-            bankIfsc,
-            ...(bankBranch ? { bankBranch } : {}),
-            updatedAt: new Date(),
-          })
-          .where(eq(billingEntities.id, existing.id));
-      } else {
-        await db.insert(billingEntities).values({
-          orgId: auth.orgId,
-          legalName: spvName || "Landlord SPV",
-          tradeName: spvName || "Landlord SPV",
-          pan: String(body.pan || ""),
-          gstin: String(body.gstin || ""),
-          stateCode: String(body.stateCode || ""),
-          registeredAddress: String(body.registeredAddress || ""),
+    if (existing) {
+      await db
+        .update(billingEntities)
+        .set({
+          ...(spvName ? { legalName: spvName } : {}),
           bankName,
           bankAccountNumber: bankAccount,
           bankIfsc,
-          bankBranch: bankBranch || null,
-          isDefault: true,
-        });
-      }
-    } catch (e) {
-      console.warn("Billing entity upsert warning:", e);
+          ...(bankBranch ? { bankBranch } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(billingEntities.id, existing.id));
+    } else {
+      await db.insert(billingEntities).values({
+        orgId: auth.orgId,
+        legalName: spvName || "Landlord SPV",
+        tradeName: spvName || "Landlord SPV",
+        pan: String(body.pan || ""),
+        gstin: String(body.gstin || ""),
+        stateCode: String(body.stateCode || ""),
+        registeredAddress: String(body.registeredAddress || ""),
+        bankName,
+        bankAccountNumber: bankAccount,
+        bankIfsc,
+        bankBranch: bankBranch || null,
+        isDefault: true,
+      });
     }
 
     return NextResponse.json({

@@ -101,7 +101,7 @@ export default function PropertyDetailModal({
       "Commercial Asset Owner";
 
     const effMonthlyRent = Number(c.monthly_rent || c.monthlyRent || c.base_rent_rate || 0);
-    const effArea = Number(c.chargeable_area_sqft || c.chargeable_area || property?.total_leasable_area_sqft || property?.area_sqft || 50000);
+    const effArea = Number(c.chargeable_area_sqft || c.chargeable_area || property?.total_leasable_area_sqft || property?.area_sqft || 0);
     const effRatePsf = effArea > 0 && effMonthlyRent > 0 ? Number((effMonthlyRent / effArea).toFixed(2)) : undefined;
 
     const data: LeaseContractPdfData = {
@@ -127,8 +127,8 @@ export default function PropertyDetailModal({
       ratePerSqft: effRatePsf,
       camMonthly: Number(c.cam_monthly || 0),
       securityDeposit: Number(c.deposit_amount_inr || c.security_deposit || 0),
-      startDate: c.start_date ? new Date(c.start_date).toLocaleDateString("en-IN") : "",
-      endDate: c.end_date ? new Date(c.end_date).toLocaleDateString("en-IN") : "",
+      startDate: c.start_date ? String(c.start_date).slice(0, 10) : "",
+      endDate: c.end_date ? String(c.end_date).slice(0, 10) : "",
       lockInMonths: c.lock_in_period_days ? Math.round(c.lock_in_period_days / 30) : (c.lock_in_months || 0),
       noticePeriodDays: c.notice_period_days !== undefined && c.notice_period_days !== null && Number(c.notice_period_days) > 0 ? Number(c.notice_period_days) : undefined,
       fitoutPeriodDays: c.fitout_period_days || 0,
@@ -146,7 +146,7 @@ export default function PropertyDetailModal({
       try {
         const parsed = JSON.parse(c.remarks);
         const rev = parsed.agreement_revision;
-        if (rev && (rev.status === "approved" || rev.status === "pending_admin_approval")) {
+        if (rev && rev.status === "approved") {
           if (rev.customClauses) customClauses = rev.customClauses;
           if (rev.specialConditions) specialConditions = rev.specialConditions;
           if (rev.lockInMonths !== undefined) data.lockInMonths = Number(rev.lockInMonths);
@@ -242,7 +242,7 @@ export default function PropertyDetailModal({
           if (s.building_name && s.building_name.toLowerCase().includes(propName.toLowerCase())) return true;
           return false;
         });
-        setSpaces(filteredSpaces.length > 0 ? filteredSpaces : allSpaces.slice(0, 5));
+        setSpaces(filteredSpaces);
       }
 
       if (contractsRes && contractsRes.ok) {

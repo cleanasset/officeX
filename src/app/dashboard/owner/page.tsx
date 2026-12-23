@@ -165,8 +165,12 @@ export default function OwnerDashboardPage() {
       const uEmail = (localStorage.getItem("officex_user_email") || "").toLowerCase().trim();
       if (uEmail) {
         fetch('/api/subscription/status', { headers: getClientAuthHeaders() })
-          .then((r) => r.json())
+          .then(async (r) => {
+            if (!r.ok) return null; // Never wipe paying user's subscription flags on transient 5xx
+            return r.json().catch(() => null);
+          })
           .then((d) => {
+            if (!d) return;
             if (d?.subscribed && d.plan !== "none" && d.plan !== "free") {
               setIsRentRollSubscribed(true);
               localStorage.setItem(`officex_sub_${uEmail}`, "active");

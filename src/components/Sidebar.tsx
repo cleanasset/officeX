@@ -711,16 +711,14 @@ function SidebarInner() {
       if (storedOrgLogo) setOrgLogo(storedOrgLogo);
 
       const userEmail = (localStorage.getItem("officex_user_email") || "").toLowerCase().trim();
-      const isAdmin =
-        userEmail === "admin@gmail.com" ||
-        userEmail === "medistationlifecare@gmail.com";
-
-      if (isAdmin) {
-        setIsSubscribed(true);
-      } else if (userEmail) {
+      if (userEmail) {
         fetch('/api/subscription/status', { headers: { ...getClientAuthHeaders(), 'x-user-email': userEmail } })
-          .then((r) => r.json())
+          .then(async (r) => {
+            if (!r.ok) return null; // Do not wipe subscription flags on transient 5xx/network errors
+            return r.json().catch(() => null);
+          })
           .then((d) => {
+            if (!d) return;
             if (d?.subscribed && d.plan !== "none" && d.plan !== "free") {
               setIsSubscribed(true);
               if (typeof d?.days_remaining === "number") setDaysRemaining(d.days_remaining);
