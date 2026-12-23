@@ -200,9 +200,17 @@ function InviteContent() {
       setOwnerSubscribed(false);
     }
 
+    const hasActiveSession =
+      typeof window !== "undefined" &&
+      (document.cookie.includes("officex_session_active=1") ||
+        localStorage.getItem("officex_session_active") === "1" ||
+        sessionStorage.getItem("officex_session_active") === "1");
+
+    if (!hasActiveSession) return;
+
     const authHeaders = typeof window !== "undefined" ? getClientAuthHeaders() : {};
 
-    // Fetch live portfolio data from DB with auth context
+    // Fetch live portfolio data from DB with auth context (only when signed in)
     Promise.all([
       fetch("/api/rent-roll/properties", { headers: authHeaders }).then((r) => r.json()).catch(() => null),
       fetch("/api/contracts", { headers: authHeaders }).then((r) => r.json()).catch(() => null),

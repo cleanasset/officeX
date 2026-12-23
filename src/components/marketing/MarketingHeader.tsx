@@ -624,179 +624,167 @@ export default function MarketingHeader({
 
       {/* Mobile Nav Overlay */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 bg-white pt-20 px-6 flex flex-col gap-4 md:hidden text-slate-900 shadow-2xl animate-fadeIn overflow-y-auto pb-10">
-          <div className="flex items-center gap-2 mb-2">
-            <Image
-              src="/logo-removebg-preview.png"
-              alt="OfficeX Logo"
-              width={38}
-              height={38}
-              className="object-contain"
-              style={{ width: "auto", height: "29px" }}
-            />
-            <Image
-              src="/name-removebg-preview.png"
-              alt="OfficeX"
-              width={130}
-              height={28}
-              className="object-contain"
-              style={{ width: "auto", height: "25px" }}
-            />
-          </div>
+        <div className="fixed inset-0 z-40 bg-white pt-[68px] px-5 flex flex-col md:hidden text-slate-900 shadow-2xl animate-fadeIn overflow-y-auto pb-8">
+          <nav className="flex flex-col gap-1 pt-2">
+            {standaloneProduct ? (
+              <>
+                <Link href={standaloneProduct.overviewHref} onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C] transition-colors">
+                  Overview
+                </Link>
+                <Link href={standaloneProduct.featuresHref} onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C] transition-colors">
+                  Features
+                </Link>
+                <Link href={standaloneProduct.pricingHref} onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-[#0D7B6C] bg-teal-50/70 transition-colors">
+                  Pricing
+                </Link>
+              </>
+            ) : isOperate ? (
+              <>
+                <Link href="/operate" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-[#0D7B6C] bg-teal-50/60">
+                  Platform Overview
+                </Link>
+                {hasActiveSub ? (
+                  <Link
+                    href="/operate#saas-modules"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]"
+                  >
+                    Open Live Consoles
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      if (onSignInClick) onSignInClick();
+                      else router.push("/login?context=operate&redirect=/operate");
+                    }}
+                    className="px-3 py-2.5 rounded-xl text-left text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C] cursor-pointer"
+                  >
+                    Live Portal Demo
+                  </button>
+                )}
+                <div className="my-2 pt-3 pb-2 border-y border-slate-100 flex flex-col gap-0.5">
+                  <div className="px-3 pb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Operating Modules</div>
+                  <Link href="/operate/rent-roll" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Rent Roll &amp; Billing
+                  </Link>
+                  <Link href={getPricingHref()} onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Pricing &amp; Plans
+                  </Link>
+                  <Link href="/operate/compliance" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Statutory Compliance Calendar
+                  </Link>
+                  <Link href="/operate/ppm" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    52-Week PPM &amp; CAFM
+                  </Link>
+                  <Link href="/operate/visitors" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Visitor Flow &amp; Speed-Gates
+                  </Link>
+                  <Link href="/operate/helpdesk" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Tenant Helpdesk &amp; Rooms
+                  </Link>
+                </div>
+              </>
+            ) : isFmMarketplace ? (
+              <>
+                <Link href="/marketplace" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">Find Commercial Space</Link>
+                <Link href="/fm-marketplace" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">FM Vendor Marketplace</Link>
+                <Link href="/marketplace/list-space" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">List Your Space</Link>
+                <Link href="/vendor/register" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C] flex items-center justify-between">
+                  <span>Register as Vendor</span>
+                  <span className="text-[10px] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full text-[#0D7B6C] font-bold">Escrow Hub</span>
+                </Link>
+                <Link href="/operate" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-[#0D7B6C] hover:bg-teal-50/60">Operations Suite</Link>
+                <Link href="/fm-marketplace#how-it-works" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  How It Works
+                </Link>
+              </>
+            ) : (
+              <>
+                <Link href="/marketplace" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  Find Office Spaces
+                </Link>
+                {!isOfficeMarketplace && (
+                  <Link href="/fm-marketplace" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    FM Services Marketplace
+                  </Link>
+                )}
+                <div className="my-2 pt-3 pb-2 border-y border-slate-100 flex flex-col gap-0.5">
+                  <div className="px-3 pb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">SaaS Products</div>
+                  <Link href="/operate" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-bold text-[#0D7B6C] hover:bg-teal-50/60">
+                    All SaaS Modules (Hub)
+                  </Link>
+                  <Link href="/operate/rent-roll" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Rent Roll &amp; Billing
+                  </Link>
+                  <Link href="/operate/compliance" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Statutory Compliance Calendar
+                  </Link>
+                  <Link href="/operate/ppm" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    52-Week PPM &amp; CAFM
+                  </Link>
+                  <Link href="/operate/visitors" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Visitor Flow &amp; Speed-Gates
+                  </Link>
+                  <Link href="/operate/helpdesk" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                    Tenant Helpdesk &amp; Rooms
+                  </Link>
+                </div>
+                <Link href="/marketplace/list-space" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  List Your Space
+                </Link>
+                <Link href="/broker/register" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C] flex items-center justify-between">
+                  <span>Join as Broker</span>
+                  <span className="text-[10px] bg-teal-50 border border-teal-200 text-[#0D7B6C] px-2 py-0.5 rounded-full font-bold">45d Payout</span>
+                </Link>
+                <Link href="/about" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  About OfficeX
+                </Link>
+              </>
+            )}
+          </nav>
 
-          {standaloneProduct ? (
-            <>
-              <Link href={standaloneProduct.overviewHref} onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-slate-900 hover:text-[#0D7B6C]">
-                Overview
-              </Link>
-              <Link href={standaloneProduct.featuresHref} onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-slate-700 hover:text-[#0D7B6C]">
-                Features
-              </Link>
-              <Link
-                href={standaloneProduct.pricingHref}
-                onClick={() => setMobileMenuOpen(false)}
-                className="text-left text-base font-bold text-[#0D7B6C]"
-              >
-                Pricing
-              </Link>
-            </>
-          ) : isOperate ? (
-            <>
-              <Link href="/operate" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0D7B6C]">
-                Platform Overview
-              </Link>
-              {hasActiveSub ? (
-                <Link
-                  href="/operate#saas-modules"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="text-left text-base font-bold text-[#0D7B6C]"
-                >
-                  Open Live Consoles
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    if (onSignInClick) onSignInClick();
-                    else router.push("/login?context=operate&redirect=/operate");
-                  }}
-                  className="text-left text-base font-bold text-[#0D7B6C] cursor-pointer"
-                >
-                  Live Portal Demo
-                </button>
-              )}
-              <div className="py-2 border-y border-slate-100 flex flex-col gap-2">
-                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">Operating Modules</div>
-                <Link href="/operate/rent-roll" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
-                  · Rent Roll &amp; Billing
-                </Link>
-                <Link href={getPricingHref()} onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
-                  · Pricing &amp; Plans
-                </Link>
-                <Link href="/operate/compliance" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
-                  · Statutory Compliance Calendar
-                </Link>
-                <Link href="/operate/ppm" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
-                  · 52-Week PPM &amp; CAFM
-                </Link>
-                <Link href="/operate/visitors" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
-                  · Visitor Flow &amp; Speed-Gates
-                </Link>
-                <Link href="/operate/helpdesk" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0D7B6C]">
-                  · Tenant Helpdesk &amp; Rooms
-                </Link>
-              </div>
-            </>
-          ) : isFmMarketplace ? (
-            <>
-              <Link href="/marketplace" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold hover:text-[#0F8B7D]">Find Commercial Space</Link>
-              <Link href="/fm-marketplace" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold hover:text-[#0F8B7D]">FM Vendor Marketplace</Link>
-              <Link href="/marketplace/list-space" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0F8B7D]">List Your Space</Link>
-              <Link href="/vendor/register" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0F8B7D] flex items-center justify-between">
-                <span>Register as Vendor</span>
-                <span className="text-xs bg-teal-100 px-2 py-0.5 rounded text-[#0F8B7D] font-bold">Escrow Hub</span>
-              </Link>
-              <Link href="/operate" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0D7B6C]">Operations Suite</Link>
-              <Link href="/fm-marketplace#how-it-works" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold hover:text-[#0F8B7D]">
-                How It Works
-              </Link>
-            </>
-          ) : (
-            <>
-              <Link href="/marketplace" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold hover:text-[#0F8B7D]">
-                Find Office Spaces
-              </Link>
-              {!isOfficeMarketplace && (
-                <Link href="/fm-marketplace" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold hover:text-[#0F8B7D]">
-                  FM Services Marketplace
-                </Link>
-              )}
-              <div className="py-2 border-y border-slate-100 flex flex-col gap-2">
-                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">SaaS Products</div>
-                <Link href="/operate" onClick={() => setMobileMenuOpen(false)} className="text-left text-sm font-bold text-[#0F8B7D]">
-                  All SaaS Modules (Hub)
-                </Link>
-                <Link href="/operate/rent-roll" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0F8B7D]">
-                  · Rent Roll &amp; Billing
-                </Link>
-                <Link href="/operate/compliance" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0F8B7D]">
-                  · Statutory Compliance Calendar
-                </Link>
-                <Link href="/operate/ppm" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0F8B7D]">
-                  · 52-Week PPM &amp; CAFM
-                </Link>
-                <Link href="/operate/visitors" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0F8B7D]">
-                  · Visitor Flow &amp; Speed-Gates
-                </Link>
-                <Link href="/operate/helpdesk" onClick={() => setMobileMenuOpen(false)} className="text-left text-xs font-semibold text-slate-700 hover:text-[#0F8B7D]">
-                  · Tenant Helpdesk &amp; Rooms
-                </Link>
-              </div>
-              <Link href="/marketplace/list-space" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-[#0F8B7D]">
-                List Your Space
-              </Link>
-              <Link href="/broker/register" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold text-amber-700 flex items-center justify-between">
-                <span>Join as Broker</span>
-                <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">45d Payout</span>
-              </Link>
-              <Link href="/about" onClick={() => setMobileMenuOpen(false)} className="text-left text-base font-bold hover:text-[#0F8B7D]">
-                About OfficeX
-              </Link>
-            </>
-          )}
-
-          <hr className="border-slate-200 my-2" />
-          <div className="py-1">
+          <div className="mt-auto pt-5 border-t border-slate-200 flex flex-col gap-2.5">
             <HeaderAuthButton
               loginContext={loginContext}
               redirectUrl={pathname || activePath || "/"}
+              className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-center text-sm font-bold text-slate-900 block"
               onSignInClick={() => {
                 setMobileMenuOpen(false);
-                if (onSignInClick) onSignInClick();
+                if (onSignInClick) {
+                  onSignInClick();
+                } else {
+                  const params = new URLSearchParams();
+                  if (loginContext) params.set("context", loginContext);
+                  const redir = pathname || activePath || "/";
+                  if (redir && redir !== "/") params.set("redirect", redir);
+                  const qs = params.toString();
+                  router.push(qs ? `/login?${qs}` : "/login");
+                }
               }}
             />
+            {hasActiveSub && (standaloneProduct || isOperate || isVisitorCompliance) ? (
+              <Link
+                href={standaloneProduct ? standaloneProduct.consoleHref : "/operate#saas-modules"}
+                onClick={() => setMobileMenuOpen(false)}
+                className="w-full py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7368] text-white font-bold text-center shadow-sm cursor-pointer text-sm block"
+              >
+                {standaloneProduct ? `${standaloneProduct.consoleLabel} →` : "Open Workspace →"}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setEnquiryOpen(true);
+                }}
+                className="w-full py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7368] text-white font-bold text-center shadow-sm cursor-pointer text-sm"
+              >
+                Enquire
+              </button>
+            )}
           </div>
-          {hasActiveSub && (standaloneProduct || isOperate || isVisitorCompliance) ? (
-            <Link
-              href={standaloneProduct ? standaloneProduct.consoleHref : "/operate#saas-modules"}
-              onClick={() => setMobileMenuOpen(false)}
-              className="w-full py-3 rounded-xl bg-[#0F8B7D] text-white font-bold text-center shadow-md cursor-pointer text-sm block"
-            >
-              {standaloneProduct ? `${standaloneProduct.consoleLabel} →` : "Open Workspace →"}
-            </Link>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                setEnquiryOpen(true);
-              }}
-              className="w-full py-3 rounded-xl bg-[#0F8B7D] text-white font-bold text-center shadow-md cursor-pointer text-sm"
-            >
-              Enquire
-            </button>
-          )}
         </div>
       )}
 

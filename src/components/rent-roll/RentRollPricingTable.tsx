@@ -91,14 +91,21 @@ export default function RentRollPricingTable({
           // Non-blocking
         }
 
-        try {
-          const meRes = await fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" });
-          if (meRes.ok) {
-            const meData = await meRes.json();
-            if (meData?.user?.roleKey) setServerRoleKey(meData.user.roleKey);
-            if (meData?.user?.currentRole) setUserRole(meData.user.currentRole);
-          }
-        } catch {}
+        const hasActiveSession =
+          document.cookie.includes("officex_session_active=1") ||
+          localStorage.getItem("officex_session_active") === "1" ||
+          sessionStorage.getItem("officex_session_active") === "1";
+
+        if (hasActiveSession) {
+          try {
+            const meRes = await fetch("/api/users/me", { headers: getClientAuthHeaders(), cache: "no-store" });
+            if (meRes.ok) {
+              const meData = await meRes.json();
+              if (meData?.user?.roleKey) setServerRoleKey(meData.user.roleKey);
+              if (meData?.user?.currentRole) setUserRole(meData.user.currentRole);
+            }
+          } catch {}
+        }
 
         // Never prefill generic or dummy values
         if (!storedName || storedName.toLowerCase().includes("commercial account") || storedName.toLowerCase().includes("subscriber")) {
@@ -835,21 +842,22 @@ export default function RentRollPricingTable({
             {/* Close Button */}
             <button
               onClick={() => setCheckoutPlan(null)}
-              className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              className="absolute top-3.5 right-3.5 z-10 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              aria-label="Close checkout modal"
             >
               <X size={16} />
             </button>
 
             {/* Header */}
-            <div className="flex items-center gap-2.5 mb-4">
-              <div className="w-8 h-8 rounded-xl bg-teal-100 text-[#0D7B6C] flex items-center justify-center shrink-0">
+            <div className="flex items-start gap-2.5 mb-4 pr-8">
+              <div className="w-8 h-8 rounded-xl bg-teal-100 text-[#0D7B6C] flex items-center justify-center shrink-0 mt-0.5">
                 <CreditCard size={17} />
               </div>
-              <div>
-                <h3 className="text-base font-extrabold text-slate-900">
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold text-slate-900 leading-snug">
                   Subscribe to {checkoutPlan.name}
                 </h3>
-                <p className="text-[11px] text-slate-500 font-medium">
+                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
                   ₹{checkoutPlan.ratePerSqft} / sq.ft · For {checkoutPlan.sqftNumber.toLocaleString("en-IN")} sq.ft scope
                 </p>
               </div>
@@ -1107,7 +1115,28 @@ export default function RentRollPricingTable({
 
             {/* Action CTA */}
             <div className="space-y-2">
-              {appliedCoupon ? (
+              {!serverRoleKey && !(typeof document !== "undefined" && document.cookie.includes("officex_session_active=1")) ? (
+                <div className="space-y-2.5 p-3.5 rounded-xl bg-teal-50/70 border border-teal-200">
+                  <p className="text-[11px] text-teal-900 font-semibold text-center leading-relaxed">
+                    Please sign in or create an account first so your subscription and GST invoice are linked securely to your organization.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <Link
+                      href="/login?context=rent-roll&redirect=/operate/rent-roll/pricing"
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-extrabold text-center shadow-xs transition flex items-center justify-center gap-1.5"
+                    >
+                      <span>Sign In</span>
+                      <ArrowRight size={13} />
+                    </Link>
+                    <Link
+                      href="/signup?context=rent-roll&role=owner&module=rent-roll&redirect=/operate/rent-roll/pricing"
+                      className="w-full py-2.5 px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 text-xs font-extrabold text-center transition flex items-center justify-center gap-1.5"
+                    >
+                      <span>Create Account</span>
+                    </Link>
+                  </div>
+                </div>
+              ) : appliedCoupon ? (
                 <button
                   type="button"
                   onClick={handleCompleteActivation}

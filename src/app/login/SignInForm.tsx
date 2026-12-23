@@ -1543,16 +1543,32 @@ export default function SignInForm({
     <div className="w-full max-w-[440px] mx-auto">
       {/* Centered Sign-In Container */}
       <div>
-        {/* Header Branding (Logo Centered, Language Toggle on Right) */}
-        <div className="relative flex items-center justify-center mb-6">
-          <Link href="/" className="inline-flex items-center gap-2.5 group">
+        {/* Header Branding (Back Button Left, Logo Centered, Language Toggle Right) */}
+        <div className="relative flex items-center justify-center mb-6 px-1">
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== "undefined" && window.history.length > 1) {
+                window.history.back();
+              } else if (typeof window !== "undefined") {
+                window.location.href = "/";
+              }
+            }}
+            className="absolute left-0 inline-flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-slate-700 hover:text-slate-900 transition-all cursor-pointer"
+            aria-label={lang === "hi" ? "वापस जाएं" : "Go back"}
+            title={lang === "hi" ? "वापस जाएं" : "Go back"}
+          >
+            <ArrowLeft size={16} />
+          </button>
+
+          <Link href="/" className="inline-flex items-center gap-2 group">
             <Image
               src="/logo-removebg-preview.png"
               alt="OfficeX Logo"
               width={40}
               height={40}
-              className="h-7.5 w-auto object-contain group-hover:scale-105 transition-transform"
-              style={{ height: "30px" }}
+              className="h-7 w-auto object-contain group-hover:scale-105 transition-transform"
+              style={{ height: "28px" }}
               priority
             />
             <Image
@@ -1560,8 +1576,8 @@ export default function SignInForm({
               alt="OfficeX"
               width={125}
               height={30}
-              className="h-6.5 w-auto object-contain"
-              style={{ height: "26px" }}
+              className="h-6 w-auto object-contain"
+              style={{ height: "23px" }}
               priority
             />
           </Link>
@@ -1571,7 +1587,7 @@ export default function SignInForm({
             <button
               type="button"
               onClick={() => setLang(lang === "en" ? "hi" : "en")}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs font-semibold text-slate-700 hover:text-slate-900 transition-all cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-[11px] sm:text-xs font-semibold text-slate-700 hover:text-slate-900 transition-all cursor-pointer"
               title="Switch Language (English / हिन्दी)"
             >
               <Globe size={13} className="text-blue-600" />
@@ -1804,7 +1820,7 @@ export default function SignInForm({
                       autoComplete="username"
                       autoFocus
                       required
-                      className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-50/80 border border-slate-300 text-slate-900 placeholder:text-slate-400 text-sm font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-600 transition-all shadow-2xs"
+                      className="w-full pl-10 pr-3 py-3 rounded-xl bg-slate-50/80 border border-slate-300 text-slate-900 placeholder:text-slate-400 text-[13px] sm:text-sm font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-600 transition-all shadow-2xs"
                     />
                     <Mail size={16} className="absolute left-3.5 top-3.5 text-slate-400" />
                   </div>
@@ -1887,15 +1903,15 @@ export default function SignInForm({
                               ? `/signup?context=fm&redirect=${encodeURIComponent(safeRedirect)}`
                               : `/signup?context=marketplace&redirect=${encodeURIComponent(safeRedirect)}`
                       }
-                      className="text-blue-600 hover:text-blue-700 font-bold hover:underline transition-colors"
+                      className="text-blue-600 hover:text-blue-700 font-bold hover:underline transition-colors inline-block whitespace-nowrap"
                     >
                       {isRentRollContext
-                        ? "New Property Owner? Set up Rent Roll →"
+                        ? "New Property Owner? Set up Rent Roll\u00A0→"
                         : isOperateContext
-                          ? "New to OfficeX Operate? Request Access →"
+                          ? "New to OfficeX Operate? Request Access\u00A0→"
                           : isFmContext
-                            ? "Join as Vendor or Client? Register →"
-                            : "New to OfficeX? Register for Marketplace →"}
+                            ? "Join as Vendor or Client? Register\u00A0→"
+                            : "New to OfficeX? Register for Marketplace\u00A0→"}
                     </Link>
                   </div>
                 </div>

@@ -469,12 +469,12 @@ export default function PropertyMarketplacePage() {
     : commercialDistricts.filter(d => d.region === districtFilter);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans">
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans overflow-x-hidden">
       {/* Universal Sticky Marketing Header */}
       <MarketingHeader activePath="/marketplace" />
 
       {/* 1. HERO SECTION (High-Contrast, Readable Marketplace Banner) */}
-      <section className="relative pt-10 md:pt-14 pb-12 md:pb-16 px-4 sm:px-6 lg:px-8 overflow-hidden bg-slate-950 text-white min-h-[460px] flex flex-col justify-center">
+      <section className="relative pt-10 md:pt-14 pb-12 md:pb-16 px-4 sm:px-6 lg:px-8 overflow-hidden bg-slate-950 text-white min-h-[460px] flex flex-col justify-center w-full">
         
         {/* Background Canvas — Crisp Marketplace Banner with Enhanced Readability Scrim */}
         <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden select-none">
@@ -490,7 +490,7 @@ export default function PropertyMarketplacePage() {
           <div className="absolute inset-0 bg-gradient-to-b from-slate-950/85 via-slate-950/65 to-slate-950/80" />
         </div>
 
-        <div className="relative z-10 max-w-4xl mx-auto text-center">
+        <div className="relative z-10 max-w-4xl w-full min-w-0 mx-auto text-center">
           
           {/* Eyebrow Chip */}
           <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-teal-400/40 bg-teal-950/60 text-teal-300 text-[11px] font-bold uppercase tracking-wider mb-3 backdrop-blur-md shadow-sm">
@@ -608,8 +608,8 @@ export default function PropertyMarketplacePage() {
               </div>
 
               {/* Row 2: Contextual Description Bar (Compact 1 line) */}
-              <div className="bg-slate-50 border border-slate-100 h-7 px-3 rounded-lg text-xs text-slate-600 font-medium flex items-center justify-center text-center mb-2.5">
-                <span className="truncate">{currentDesc}</span>
+              <div className="bg-slate-50 border border-slate-100 h-7 px-3 rounded-lg text-xs text-slate-600 font-medium flex items-center justify-center text-center mb-2.5 overflow-hidden w-full">
+                <span className="truncate max-w-full">{currentDesc}</span>
               </div>
 
               {/* Row 3: Search Row */}

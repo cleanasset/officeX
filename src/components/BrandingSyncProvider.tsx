@@ -12,13 +12,18 @@ export default function BrandingSyncProvider() {
     }
 
     if (typeof window !== "undefined") {
+      const hasActiveSession =
+        document.cookie.includes("officex_session_active=1") ||
+        localStorage.getItem("officex_session_active") === "1" ||
+        sessionStorage.getItem("officex_session_active") === "1";
+
       const stored = localStorage.getItem("officex_brand_color");
       if (stored) {
         applyColor(stored);
-      } else {
-        // Fetch from settings if not locally cached
+      } else if (hasActiveSession) {
+        // Fetch from settings only when signed in (avoids 401 console errors on public pages)
         fetch("/api/settings")
-          .then((r) => r.json())
+          .then((r) => (r.ok ? r.json() : null))
           .then((res) => {
             const col = res?.data?.branding?.primary_color;
             if (col) {

@@ -39,6 +39,12 @@ export async function fetchUniversalPortfolioSqft(): Promise<number> {
   const localVal = getStoredPortfolioSqft();
   if (typeof window === "undefined") return localVal;
 
+  const hasActiveSession =
+    document.cookie.includes("officex_session_active=1") ||
+    localStorage.getItem("officex_session_active") === "1" ||
+    sessionStorage.getItem("officex_session_active") === "1";
+  if (!hasActiveSession) return localVal;
+
   try {
     const headers = getClientAuthHeaders();
     const res = await fetch("/api/subscription/portfolio-area", { headers, cache: "no-store" });

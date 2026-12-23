@@ -139,16 +139,34 @@ function PricingPageContent() {
         <div className="max-w-7xl mx-auto w-full">
           
           {/* Header Banner */}
-          <div className="text-center max-w-3xl mx-auto mb-12 md:mb-16">
+          <div className="text-center max-w-3xl mx-auto mb-10 md:mb-14">
             <span className="text-[11px] md:text-xs font-black uppercase tracking-widest text-[#0F8B7D] bg-teal-50 px-3.5 py-1 rounded-full border border-teal-200">
-              PRICING UNDER WRAP
+              TRANSPARENT COMMERCIAL PRICING
             </span>
             <h2 className="text-2xl sm:text-3xl md:text-4xl font-black text-slate-900 tracking-tight mt-3">
               Tailored Commercials Built Around Your Scale
             </h2>
             <p className="text-slate-600 font-medium text-xs sm:text-sm md:text-base mt-3 leading-relaxed">
-              Commercial real estate operations require precision economics, not one-size-fits-all pricing. Select your stakeholder category below to request a tailored commercial proposal.
+              Choose a standalone SaaS module, the full All-In-One CAFM package, or request an enterprise proposal below.
             </p>
+            <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
+              <Link
+                href="/operate/pricing"
+                className="w-full sm:w-auto px-5 py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs sm:text-sm font-extrabold shadow-sm transition inline-flex items-center justify-center gap-2"
+              >
+                <Layers size={15} />
+                <span>View Module &amp; Package Pricing</span>
+                <ArrowRight size={14} />
+              </Link>
+              <Link
+                href="/operate/rent-roll/pricing"
+                className="w-full sm:w-auto px-5 py-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 text-xs sm:text-sm font-extrabold transition inline-flex items-center justify-center gap-2"
+              >
+                <Building2 size={15} className="text-[#0F8B7D]" />
+                <span>Rent Roll Pricing (₹1/sq.ft/mo)</span>
+                <ArrowRight size={14} />
+              </Link>
+            </div>
           </div>
 
           {/* Portfolio Scale Banner (When user has registered properties) */}
