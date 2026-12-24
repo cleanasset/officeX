@@ -126,6 +126,13 @@ export function useWizardDraftResume(
   setPreloadSpaceId?: (id: string | undefined) => void
 ) {
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      // Never hijack explicit tab/deep-link navigation (e.g. /properties/registry?tab=units)
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("tab") || params.get("view") || params.get("id")) {
+        return;
+      }
+    }
     const draft = getWizardDraft();
     if (draft && draft.isOpen) {
       const isFresh = Date.now() - (draft.updatedAt || 0) < 15 * 60 * 1000;

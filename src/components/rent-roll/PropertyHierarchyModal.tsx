@@ -4669,11 +4669,15 @@ export default function PropertyHierarchyModal({
                 <strong>Draft Restored:</strong> Resumed at {
                   activeTab === "property"
                     ? "Step 1: Property & Facility"
-                    : activeTab === "space" || activeTab === "tenant"
-                    ? "Step 2: Tenant & Demised Premises"
+                    : activeTab === "building"
+                    ? "Step 2: Campus Towers & Buildings"
+                    : activeTab === "space"
+                    ? "Step 2: Space & Unit Master"
+                    : activeTab === "tenant"
+                    ? "Step 3: Tenants"
                     : activeTab === "contract"
-                    ? "Step 3: Commercial Lease Contract"
-                    : "Step 4: Assign Management"
+                    ? "Step 4: Commercial Lease Contract"
+                    : "Step 5: Assign Management"
                 }{propForm.propertyName ? ` for "${propForm.propertyName}"` : ""}. All your previously entered details have been preserved.
               </span>
             </div>
@@ -6885,41 +6889,41 @@ export default function PropertyHierarchyModal({
                   </div>
 
                   {/* Form Navigation / Submit Actions */}
-                  <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <div className="pt-3 border-t border-slate-100 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
                     <button
                       type="button"
                       onClick={() => setActiveTab("tenant")}
-                      className="text-xs font-bold text-slate-500 hover:text-slate-800 underline cursor-pointer order-2 sm:order-1"
+                      className="text-xs font-bold text-slate-500 hover:text-slate-800 underline cursor-pointer whitespace-nowrap shrink-0 self-start lg:self-center order-2 lg:order-1"
                     >
                       Skip to Tenants (Step 3) →
                     </button>
-                    <div className="flex items-center gap-2.5 w-full sm:w-auto order-1 sm:order-2 flex-wrap">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center sm:justify-end gap-2.5 w-full lg:w-auto order-1 lg:order-2">
                       <button
                         type="button"
                         onClick={(e) => handleSaveSpace(e, "keep_adding")}
                         disabled={loading || (effectiveRemaining > 0 && Number(spaceForm.areaSqft) > effectiveRemaining) || (effectiveRemaining === 0 && Number(spaceForm.areaSqft) > 0)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-bold transition shadow-2xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="px-4 py-2.5 rounded-xl border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-bold transition shadow-2xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        <Plus size={13} />
-                        <span>+ Add Another Unit on {selectedFloorNum === 0 ? "Ground Floor" : formatFloorName(selectedFloorNum)}</span>
+                        <Plus size={13} className="shrink-0" />
+                        <span>Add Another Unit on {selectedFloorNum === 0 ? "Ground Floor" : formatFloorName(selectedFloorNum)}</span>
                       </button>
                       {nextFloorLabel ? (
                         <button
                           type="submit"
                           disabled={loading || (effectiveRemaining > 0 && Number(spaceForm.areaSqft) > effectiveRemaining) || (effectiveRemaining === 0 && Number(spaceForm.areaSqft) > 0)}
-                          className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-black uppercase tracking-wider transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-black uppercase tracking-wider transition shadow-sm flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          {loading ? <Loader2 size={13} className="animate-spin" /> : <ArrowRight size={13} />}
-                          <span>Save &amp; Proceed to {nextFloorLabel} →</span>
+                          {loading ? <Loader2 size={13} className="animate-spin shrink-0" /> : <ArrowRight size={13} className="shrink-0" />}
+                          <span>Save &amp; Proceed to {nextFloorLabel}</span>
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={(e) => handleSaveSpace(e, "finish")}
                           disabled={loading || (effectiveRemaining > 0 && Number(spaceForm.areaSqft) > effectiveRemaining) || (effectiveRemaining === 0 && Number(spaceForm.areaSqft) > 0)}
-                          className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-black uppercase tracking-wider transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          className="px-5 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0c7367] text-white text-xs font-black uppercase tracking-wider transition shadow-sm flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          {loading ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                          {loading ? <Loader2 size={13} className="animate-spin shrink-0" /> : <CheckCircle2 size={13} className="shrink-0" />}
                           <span>Save &amp; Proceed to Step 3: Tenants →</span>
                         </button>
                       )}
