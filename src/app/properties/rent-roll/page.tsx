@@ -60,7 +60,6 @@ import PropertyHierarchyModal, {
 } from "@/components/rent-roll/PropertyHierarchyModal";
 import { useWizardDraftResume } from "@/lib/rent-roll/wizard-draft";
 import RentRollExcelImporterModal from "@/components/rent-roll/RentRollExcelImporterModal";
-import { DataImportView } from "@/components/rent-roll/DataImportView";
 import PaymentsCollectionsView from "@/components/rent-roll/PaymentsCollectionsView";
 import MultiClientFlexView from "@/components/rent-roll/MultiClientFlexView";
 import BillingRunModal from "@/components/rent-roll/BillingRunModal";
@@ -81,7 +80,6 @@ export default function RentRollRegisterPage() {
     return `${y}-${m}-${day}`;
   });
   const [currentView, setCurrentView] = useState<"current" | "contracted" | "forecast">("current");
-  const [importOpen, setImportOpen] = useState(false);
   const [smartImporterOpen, setSmartImporterOpen] = useState(false);
   const [paymentsOpen, setPaymentsOpen] = useState(false);
   const [multiClientOpen, setMultiClientOpen] = useState(false);
@@ -274,7 +272,7 @@ export default function RentRollRegisterPage() {
         setMasterDataOpen(true);
       }
       if (urlParams.get("openImport") === "1" || urlParams.get("tab") === "import") {
-        setImportOpen(true);
+        setSmartImporterOpen(true);
       }
       if (urlParams.get("openBilling") === "1" || urlParams.get("tab") === "billing") {
         setBillingRunOpen(true);
@@ -1328,7 +1326,7 @@ export default function RentRollRegisterPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setImportOpen(true)}
+                                onClick={() => setSmartImporterOpen(true)}
                                 className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer inline-flex items-center gap-1.5"
                               >
                                 <FileSpreadsheet size={14} />
@@ -1875,20 +1873,6 @@ export default function RentRollRegisterPage() {
               fetchRegisterData();
             }}
           />
-
-          {/* Data Import Pipeline Modal (§S-30) */}
-          {importOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 overflow-y-auto">
-              <div className="relative w-full max-w-5xl rounded-2xl bg-slate-950 border border-slate-800 p-6 shadow-2xl text-white my-8 max-h-[90vh] overflow-y-auto">
-                <DataImportView
-                  onClose={() => {
-                    setImportOpen(false);
-                    fetchRegisterData();
-                  }}
-                />
-              </div>
-            </div>
-          )}
 
           {/* Payments & Collections Modal (§5.9, §5.13, §4.10) */}
           <PaymentsCollectionsView

@@ -240,7 +240,6 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
     { name: "Payments & Banking", href: "/operate/payments", icon: CreditCard },
     { name: "Collections & Aging", href: "/operate/collections", icon: AlertTriangle },
     { name: "Property Delegation", href: "/settings/delegation", icon: Briefcase },
-    { name: "Bulk Import Centre", href: "/operate/imports", icon: FolderOpen },
     { name: "Settings Master", href: "/settings", icon: Settings },
     { name: "System Audit Log", href: "/admin/audit", icon: ShieldCheck }
   ],

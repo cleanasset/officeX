@@ -836,16 +836,27 @@ export async function POST(req: Request) {
         }
 
         // Check overlap against existing DB contracts on this unit (if unit already exists)
-        if (billingModel !== "seats" && preExistingProp) {
+        if (preExistingProp) {
           const exBldg = existingBldgByKey.get(`${preExistingProp.id}:${bldgName.toLowerCase()}`);
           const exSpace = exBldg ? existingSpaceByKey.get(`${exBldg.id}:${effectiveUnitNum.toLowerCase()}`) : undefined;
           if (exSpace) {
-            const dbOverlaps = (dbContractsBySpace.get(exSpace.id) || []).filter(
-              (c) => c.start <= endDate && c.end >= startDate
-            );
+            const candidatePan = cleanPan(row.tenantPan);
+            const candidateGstin = cleanGstin(row.tenantGstin);
+            const exOcc =
+              (candidatePan ? existingOccByPanGstin.get(`${candidatePan}:${candidateGstin || ""}`) : undefined) ||
+              existingOccByName.get(tenantName.toLowerCase());
+            const dbOverlaps = (dbContractsBySpace.get(exSpace.id) || []).filter((c) => {
+              if (!(c.start <= endDate && c.end >= startDate)) return false;
+              // Co-working / seat-based spaces allow DIFFERENT tenants concurrently,
+              // but NEVER duplicate overlapping leases for the SAME tenant.
+              if (billingModel === "seats") {
+                return Boolean(exOcc && c.occupantId === exOcc.id);
+              }
+              return true;
+            });
             if (dbOverlaps.length > 0) {
               rowErrors.push(
-                `${rowLabel} rejected: Unit '${effectiveUnitNum}' overlaps with existing lease ${dbOverlaps[0].code} (${dbOverlaps[0].start} to ${dbOverlaps[0].end}).`
+                `${rowLabel} rejected: Unit '${effectiveUnitNum}' ${billingModel === "seats" ? "already has an overlapping lease for this tenant" : "overlaps with existing lease"} (${dbOverlaps[0].code}: ${dbOverlaps[0].start} to ${dbOverlaps[0].end}).`
               );
               continue;
             }
@@ -853,9 +864,15 @@ export async function POST(req: Request) {
         }
 
         // Check intra-batch overlap on the same space key (RR-44)
-        if (billingModel !== "seats") {
+        {
           const sameUnitRanges = batchRangesBySpace.get(spaceKey) || [];
-          const batchDup = sameUnitRanges.find((r) => r.start <= endDate && r.end >= startDate);
+          const batchDup = sameUnitRanges.find((r) => {
+            if (!(r.start <= endDate && r.end >= startDate)) return false;
+            if (billingModel === "seats") {
+              return r.tenantName.trim().toLowerCase() === tenantName.toLowerCase();
+            }
+            return true;
+          });
           if (batchDup) {
             rowErrors.push(
               `${rowLabel} rejected: Overlaps with earlier row in this batch for unit '${effectiveUnitNum}' (${batchDup.tenantName}: ${batchDup.start} to ${batchDup.end}).`

@@ -4,6 +4,13 @@ import React, { useState, useRef, useEffect } from "react";
 import * as XLSX from "xlsx";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
+  validatePanFormat,
+  validateGstinFormat,
+  validateCinFormat,
+  validatePincodeFormat,
+  validatePhoneFormat,
+} from "@/db/validation";
+import {
   FileSpreadsheet,
   Upload,
   Download,
@@ -522,16 +529,50 @@ function isRowDateValid(val: string): boolean {
   return false;
 }
 
-function getRowValidationError(r: any): string | null {
+function toIsoDatePreview(v: string): string {
+  const s = String(v || "").trim();
+  const dmy = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  return s;
+}
+
+function getRowValidationError(r: any, allRows?: any[], rowIdx?: number): string | null {
   if (!String(r.propertyName || "").trim()) return "Missing Property Name";
   const areaVal = Number(r.areaSqft);
   if (!Number.isFinite(areaVal) || areaVal <= 0) return "Area must be > 0";
   if (areaVal > 50_000_000) return "Area exceeds maximum allowed (50M sq ft)";
+  const carpetVal = r.carpetAreaSqft !== "" && r.carpetAreaSqft !== undefined ? Number(r.carpetAreaSqft) : 0;
+  const builtUpVal = r.builtUpAreaSqft !== "" && r.builtUpAreaSqft !== undefined ? Number(r.builtUpAreaSqft) : 0;
+  const superVal = r.superAreaSqft !== "" && r.superAreaSqft !== undefined ? Number(r.superAreaSqft) : 0;
+  if (carpetVal > 0 && builtUpVal > 0 && carpetVal > builtUpVal * 1.001) {
+    return `Carpet area (${carpetVal}) exceeds Built-up area (${builtUpVal})`;
+  }
+  if (builtUpVal > 0 && (superVal || areaVal) > 0 && builtUpVal > (superVal || areaVal) * 1.001) {
+    return `Built-up area (${builtUpVal}) exceeds Super/Chargeable area (${superVal || areaVal})`;
+  }
+  if (carpetVal > 0 && superVal > 0 && carpetVal > superVal * 1.001) {
+    return `Carpet area (${carpetVal}) exceeds Super area (${superVal})`;
+  }
   if (r.camRate !== "" && r.camRate !== undefined && r.camRate !== null && Number(r.camRate) < 0) {
     return "CAM rate cannot be negative";
   }
   if (r.securityDeposit !== "" && r.securityDeposit !== undefined && r.securityDeposit !== null && Number(r.securityDeposit) < 0) {
     return "Security deposit cannot be negative";
+  }
+  if (r.pincode) {
+    const pinRes = validatePincodeFormat(String(r.pincode).trim());
+    if (!pinRes.isValid) return pinRes.message || "Invalid pincode";
+  }
+  if (r.landlordPan) {
+    const lpRes = validatePanFormat(String(r.landlordPan).trim().toUpperCase());
+    if (!lpRes.isValid) return `Landlord ${lpRes.message || "Invalid PAN format"}`;
+  }
+  if (r.landlordGstin) {
+    const lgRes = validateGstinFormat(
+      String(r.landlordGstin).trim().toUpperCase(),
+      r.landlordPan ? String(r.landlordPan).trim().toUpperCase() : undefined
+    );
+    if (!lgRes.isValid) return `Landlord ${lgRes.message || "Invalid GSTIN format"}`;
   }
   const hasTenant = Boolean(String(r.tenantName || "").trim());
   if (!hasTenant) {
@@ -540,11 +581,27 @@ function getRowValidationError(r: any): string | null {
     }
     return null;
   }
+  if (r.tenantPan) {
+    const tpRes = validatePanFormat(String(r.tenantPan).trim().toUpperCase());
+    if (!tpRes.isValid) return `Tenant ${tpRes.message || "Invalid PAN format"}`;
+  }
+  if (r.tenantGstin) {
+    const tgRes = validateGstinFormat(
+      String(r.tenantGstin).trim().toUpperCase(),
+      r.tenantPan ? String(r.tenantPan).trim().toUpperCase() : undefined
+    );
+    if (!tgRes.isValid) return `Tenant ${tgRes.message || "Invalid GSTIN format"}`;
+  }
+  if (r.tenantCin) {
+    const tcRes = validateCinFormat(String(r.tenantCin).trim().toUpperCase());
+    if (!tcRes.isValid) return `Tenant ${tcRes.message || "Invalid CIN / LLPIN format"}`;
+  }
   if (r.tenantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(r.tenantEmail).trim())) {
     return "Invalid tenant email format";
   }
-  if (r.tenantPhone && !/^(?:\+?91[\s-]?)?[6-9]\d{9}$/.test(String(r.tenantPhone).replace(/[\s-]/g, ""))) {
-    return "Invalid 10-digit Indian phone number";
+  if (r.tenantPhone) {
+    const phRes = validatePhoneFormat(String(r.tenantPhone).trim());
+    if (!phRes.isValid) return phRes.message || "Invalid 10-digit Indian phone number";
   }
   if (r.escalationPct !== "" && r.escalationPct !== undefined && r.escalationPct !== null) {
     const escNum = Number(r.escalationPct);
@@ -569,13 +626,37 @@ function getRowValidationError(r: any): string | null {
   if (!isRowDateValid(r.endDate)) return `Invalid end date (${r.endDate || "blank"})`;
   if (r.possessionDate && !isRowDateValid(r.possessionDate)) return `Invalid possession date (${r.possessionDate})`;
   if (r.rcdDate && !isRowDateValid(r.rcdDate)) return `Invalid RCD date (${r.rcdDate})`;
-  const toIso = (v: string) => {
-    const s = String(v).trim();
-    const dmy = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
-    return s;
-  };
-  if (toIso(r.endDate) <= toIso(r.startDate)) return "End date must be after Start date";
+  const startIso = toIsoDatePreview(r.startDate);
+  const endIso = toIsoDatePreview(r.endDate);
+  if (endIso <= startIso) return "End date must be after Start date";
+  if (r.rcdDate) {
+    const rcdIso = toIsoDatePreview(r.rcdDate);
+    if (rcdIso < startIso || rcdIso > endIso) {
+      return `RCD (${rcdIso}) must be between Start (${startIso}) and End (${endIso})`;
+    }
+  }
+  // Intra-batch unit overlap check (mirrors server validation)
+  if (allRows && typeof rowIdx === "number" && String(r.unitNumber || "").trim()) {
+    const propKey = String(r.propertyName || "").trim().toLowerCase();
+    const bldgKey = String(r.buildingName || "Tower A").trim().toLowerCase();
+    const unitKey = String(r.unitNumber || "").trim().toLowerCase();
+    const isSeats = String(r.billingModel || "").toLowerCase().includes("seat") || Number(r.seats) > 0;
+    const myTenant = String(r.tenantName || "").trim().toLowerCase();
+    for (let j = 0; j < rowIdx; j++) {
+      const other = allRows[j];
+      if (!other || !String(other.tenantName || "").trim()) continue;
+      if (String(other.propertyName || "").trim().toLowerCase() !== propKey) continue;
+      if (String(other.buildingName || "Tower A").trim().toLowerCase() !== bldgKey) continue;
+      if (String(other.unitNumber || "").trim().toLowerCase() !== unitKey) continue;
+      if (!isRowDateValid(other.startDate) || !isRowDateValid(other.endDate)) continue;
+      const oStart = toIsoDatePreview(other.startDate);
+      const oEnd = toIsoDatePreview(other.endDate);
+      if (oStart <= endIso && oEnd >= startIso) {
+        if (isSeats && String(other.tenantName || "").trim().toLowerCase() !== myTenant) continue;
+        return `Overlaps with Row ${j + 1} (${other.tenantName}: ${oStart} to ${oEnd}) on unit '${r.unitNumber}'`;
+      }
+    }
+  }
   return null;
 }
 
@@ -1280,10 +1361,18 @@ export default function RentRollExcelImporterModal({
               });
 
             const totalMonthlyPortfolio = editableRows.reduce((sum, r) => {
-              const rent = Number(r.monthlyRent) || 0;
+              const rent = Number(r.monthlyRent) || Number(r.mgRent) || 0;
               const cam = (Number(r.camRate) || 0) * (Number(r.areaSqft) || 0);
               return sum + rent + cam;
             }, 0);
+
+            const flaggedPreviewIssues = editableRows
+              .map((r, idx) => ({
+                idx,
+                label: r.tenantName || r.unitNumber || r.propertyName || `Row ${idx + 1}`,
+                error: getRowValidationError(r, editableRows, idx),
+              }))
+              .filter((x): x is { idx: number; label: string; error: string } => Boolean(x.error));
 
             return (
               <div className="space-y-4">
@@ -1314,6 +1403,22 @@ export default function RentRollExcelImporterModal({
                   </div>
                 </div>
 
+                {flaggedPreviewIssues.length > 0 && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5 text-rose-800">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{flaggedPreviewIssues.length} row(s) have validation issues — fix inline or remove before importing (otherwise they will be skipped):</span>
+                    </div>
+                    <ul className="list-disc pl-5 text-[11px] text-rose-800/90 space-y-0.5 max-h-24 overflow-y-auto">
+                      {flaggedPreviewIssues.map((issue) => (
+                        <li key={issue.idx}>
+                          <strong>Row {issue.idx + 1} ({issue.label}):</strong> {issue.error}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 <div className="border border-slate-200 rounded-2xl overflow-x-auto max-h-[52vh]">
                   <table className="w-full text-left text-[11px] border-collapse min-w-[1180px]">
                     <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 sticky top-0 z-10">
@@ -1335,9 +1440,9 @@ export default function RentRollExcelImporterModal({
                     <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
                       {visibleRows.map(({ r, idx }) => {
                         const camTotal = Math.round((Number(r.camRate) || 0) * (Number(r.areaSqft) || 0) * 100) / 100;
-                        const subTotal = (Number(r.monthlyRent) || 0) + camTotal;
+                        const subTotal = (Number(r.monthlyRent) || Number(r.mgRent) || 0) + camTotal;
                         const grossEst = Math.round(subTotal * 1.18);
-                        const rowError = getRowValidationError(r);
+                        const rowError = getRowValidationError(r, editableRows, idx);
 
                         return (
                           <tr key={idx} className={rowError ? "bg-rose-50/70" : "hover:bg-teal-50/30"}>
