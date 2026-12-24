@@ -2762,6 +2762,10 @@ export default function PropertyHierarchyModal({
           space_type: spaceForm.unitType.toLowerCase() === "office" ? "suite" : spaceForm.unitType.toLowerCase(),
           occupancy_status: spaceForm.occupancyStatus || "vacant",
           fitout_condition: spaceForm.fitoutCondition,
+          default_fitout_days: spaceForm.fitoutDays ? Number(spaceForm.fitoutDays) : null,
+          power_load_kva: spaceForm.powerLoadKva ? Number(spaceForm.powerLoadKva) : null,
+          frontage_ft: spaceForm.retailFrontageFt ? Number(spaceForm.retailFrontageFt) : null,
+          clear_height_ft: spaceForm.clearHeightFt ? Number(spaceForm.clearHeightFt) : null,
           workstations_count: spaceForm.workstationsCount ? Number(spaceForm.workstationsCount) : null,
           cabins_count: spaceForm.cabinsCount ? Number(spaceForm.cabinsCount) : null,
           meeting_rooms_count: spaceForm.meetingRoomsCount ? Number(spaceForm.meetingRoomsCount) : null,
@@ -6666,9 +6670,9 @@ export default function PropertyHierarchyModal({
                           >
                             <span className="flex items-center gap-1.5">
                               <span className="w-2 h-2 rounded-full bg-amber-500" />
-                              <span>Occupied</span>
+                              <span>Self-Occupied / Offline</span>
                             </span>
-                            <span className="text-[9px] font-normal text-amber-600 font-bold">No Need on OfficeX</span>
+                            <span className="text-[9px] font-normal text-amber-700 font-bold">Skip tenant &amp; contract on OfficeX</span>
                           </button>
                         </div>
 

@@ -12,8 +12,8 @@ export default function StandaloneNewSpacePage() {
       <PropertyHierarchyModal
         isOpen={true}
         initialTab="space"
-        onClose={() => router.push("/rent-roll")}
-        onSuccess={() => router.push("/rent-roll")}
+        onClose={() => router.push("/properties/rent-roll")}
+        onSuccess={() => router.push("/properties/rent-roll")}
       />
     </div>
   );

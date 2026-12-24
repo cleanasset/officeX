@@ -65,6 +65,16 @@ export default function SpaceAndBuildingRegistryPage() {
     fetchRegistryData();
 
     if (typeof window !== "undefined") {
+      const urlParams = new URLSearchParams(window.location.search);
+      const tabParam = urlParams.get("tab");
+      if (tabParam === "units" || tabParam === "spaces") {
+        setActiveTab("units");
+      } else if (tabParam === "approvals") {
+        setActiveTab("approvals");
+      } else if (tabParam === "properties") {
+        setActiveTab("properties");
+      }
+
       const savedScope = localStorage.getItem("officex_selected_property") || "all";
       const savedName = localStorage.getItem("officex_selected_property_name") || "All Properties";
       setSelectedPropertyScope(savedScope);
@@ -163,7 +173,14 @@ export default function SpaceAndBuildingRegistryPage() {
                   matchedRow.occupant_name !== "—"
                   ? matchedRow.occupant_name
                   : null);
-              const isOccupied = Boolean(occName) || s.occupancy_status === "occupied" || (matchedTenant && matchedTenant.lease_status !== "Unassigned");
+              let parsedMeta: any = {};
+              if (s.source_row_id) {
+                try {
+                  parsedMeta = typeof s.source_row_id === "string" ? JSON.parse(s.source_row_id) : s.source_row_id;
+                } catch {}
+              }
+              const isSelfOccupied = Boolean(parsedMeta?.self_occupied || parsedMeta?.occupancy_mode === "occupied_self");
+              const isOccupied = Boolean(occName) || isSelfOccupied || s.occupancy_status === "occupied" || (matchedTenant && matchedTenant.lease_status !== "Unassigned");
               const tenantPsf = matchedTenant?.base_rent_rate && Number(s.chargeable_area_sqft || s.area_sqft || 0) > 0
                 ? Math.round(Number(matchedTenant.base_rent_rate) / Number(s.chargeable_area_sqft || s.area_sqft || 1))
                 : 0;
@@ -176,11 +193,12 @@ export default function SpaceAndBuildingRegistryPage() {
                 floor_number: s.floor_name ? s.floor_name.replace(/floor\s*/i, "") : "1",
                 chargeable_area: Number(s.chargeable_area_sqft || s.area_sqft || 0),
                 status: isOccupied ? "occupied" : "available",
+                is_self_occupied: isSelfOccupied,
                 occupant_name: occName,
                 contract_code: matchedTenant?.contract_code || matchedRow?.contract_code || null,
                 standard_rate_psf: Number(matchedRow?.rate_per_sqft || tenantPsf || s.standard_rate_psf || s.rate_per_sqft || 0),
-                workstations: s.workstations_count || null,
-                fitout: s.fitout_condition || null,
+                workstations: s.workstations_count || parsedMeta?.workstations_count || null,
+                fitout: s.fitout_condition || parsedMeta?.fitout_condition || null,
                 space_type: s.space_type || "Office",
               };
             })
@@ -1059,7 +1077,27 @@ export default function SpaceAndBuildingRegistryPage() {
                   </div>
                 </div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                  {isOwnerOrAdmin && (
+                    <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/40 flex items-center justify-between gap-3">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Showing <strong className="text-slate-800">{filteredSpaces.length}</strong> demarcated unit{filteredSpaces.length === 1 ? "" : "s"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPropertyIdForHierarchy(undefined);
+                          setHierarchyTab("space");
+                          setHierarchyModalOpen(true);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#0F8B7D] hover:bg-[#0c7064] text-white text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus size={13} />
+                        <span>Demarcate Unit</span>
+                      </button>
+                    </div>
+                  )}
+                  <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-50/80 border-b border-slate-100 text-[10px] font-black text-slate-400 uppercase tracking-wider">
@@ -1114,6 +1152,8 @@ export default function SpaceAndBuildingRegistryPage() {
                                 <Building size={12} className="text-[#0F8B7D] shrink-0" />
                                 <span>{space.occupant_name}</span>
                               </div>
+                            ) : space.is_self_occupied ? (
+                              <span className="text-amber-700 font-semibold">Self-Occupied / Offline</span>
                             ) : (
                               <span className="text-slate-400 font-normal italic">— (Vacant)</span>
                             )}
@@ -1123,19 +1163,27 @@ export default function SpaceAndBuildingRegistryPage() {
                               type="button"
                               onClick={() => handleToggleSpaceOccupancy(space.id, space.status)}
                               title="Click to toggle Vacant / Occupied"
-                              className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition cursor-pointer flex items-center gap-1.5 shadow-2xs ${space.status === "occupied" || space.status === "leased"
-                                ? "bg-blue-50 text-blue-800 border-blue-300 hover:bg-blue-100"
-                                : "bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100"
-                                }`}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition cursor-pointer flex items-center gap-1.5 shadow-2xs ${
+                                space.is_self_occupied && !space.occupant_name
+                                  ? "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100"
+                                  : space.status === "occupied" || space.status === "leased"
+                                  ? "bg-blue-50 text-blue-800 border-blue-300 hover:bg-blue-100"
+                                  : "bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100"
+                              }`}
                             >
                               <span
-                                className={`w-1.5 h-1.5 rounded-full ${space.status === "occupied" || space.status === "leased"
-                                  ? "bg-blue-600"
-                                  : "bg-emerald-600"
-                                  }`}
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  space.is_self_occupied && !space.occupant_name
+                                    ? "bg-amber-500"
+                                    : space.status === "occupied" || space.status === "leased"
+                                    ? "bg-blue-600"
+                                    : "bg-emerald-600"
+                                }`}
                               />
                               <span>
-                                {space.status === "occupied" || space.status === "leased"
+                                {space.is_self_occupied && !space.occupant_name
+                                  ? "Self-Occupied / Offline"
+                                  : space.status === "occupied" || space.status === "leased"
                                   ? space.occupant_name ? `Occupied (${space.occupant_name})` : "Occupied (Tenant)"
                                   : "Vacant (Available)"}
                               </span>
@@ -1152,9 +1200,18 @@ export default function SpaceAndBuildingRegistryPage() {
                               </Link>
                               <button
                                 type="button"
+                                disabled={Boolean(space.contract_code || space.occupant_name)}
                                 onClick={() => handleDeleteSpace(space.id, space.space_number)}
-                                className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                                title="Delete unit from space registry"
+                                className={`p-1 rounded-md transition ${
+                                  space.contract_code || space.occupant_name
+                                    ? "text-slate-300 cursor-not-allowed"
+                                    : "text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                }`}
+                                title={
+                                  space.contract_code || space.occupant_name
+                                    ? `Protected: Active lease (${space.contract_code || space.occupant_name}). Terminate lease before deleting.`
+                                    : "Delete unit from space registry"
+                                }
                               >
                                 <Trash2 size={13} />
                               </button>
@@ -1165,6 +1222,7 @@ export default function SpaceAndBuildingRegistryPage() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
           )}

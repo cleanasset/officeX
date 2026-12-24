@@ -102,7 +102,22 @@ export async function POST(req: Request) {
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
 
-    const VALID_SPACE_TYPES = ["entire_building", "floor", "wing", "suite", "cabin", "desk", "parking"];
+    const VALID_SPACE_TYPES = [
+      "entire_building",
+      "floor",
+      "wing",
+      "suite",
+      "cabin",
+      "desk",
+      "parking",
+      "shed",
+      "shop",
+      "warehouse",
+      "kiosk",
+      "atm",
+      "ad_space",
+      "anchor",
+    ];
 
     // Check if batch/array insertion was requested
     const rawItems: any[] = Array.isArray(body)
@@ -162,6 +177,8 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "Forbidden: Cross-organization space creation denied" }, { status: 403 });
       }
 
+      const rawOccupancyInput = String(item.occupancy_status || "vacant").toLowerCase().trim();
+      const isSelfOccupied = rawOccupancyInput === "occupied_self" || rawOccupancyInput.includes("self") || rawOccupancyInput.includes("offline");
       const payload = {
         ...item,
         org_id: resolvedOrgId,
@@ -171,7 +188,7 @@ export async function POST(req: Request) {
         space_name: spaceName,
         chargeable_area_sqft: item.chargeable_area_sqft || item.area_sqft || item.area || "1000",
         is_leasable: item.is_leasable ?? true,
-        occupancy_status: (item.occupancy_status || "vacant").toLowerCase().includes("occup") ? "occupied" : "vacant",
+        occupancy_status: rawOccupancyInput.includes("occup") ? "occupied" : "vacant",
       };
 
       const reqVal = validateRequiredFields("space", payload);
@@ -184,7 +201,21 @@ export async function POST(req: Request) {
         const st = String(item.space_type || item.unit_type).toLowerCase().trim();
         if (VALID_SPACE_TYPES.includes(st)) {
           normalizedSpaceType = st;
-        } else if (st === "office" || st === "unit" || st === "shop" || st === "room" || st === "commercial" || st.includes("suite")) {
+        } else if (st.includes("retail") || st.includes("showroom") || st.includes("shop")) {
+          normalizedSpaceType = "shop";
+        } else if (st.includes("warehouse") || st.includes("godown") || st.includes("logistics")) {
+          normalizedSpaceType = "warehouse";
+        } else if (st.includes("shed") || st.includes("industrial") || st.includes("factory")) {
+          normalizedSpaceType = "shed";
+        } else if (st.includes("kiosk")) {
+          normalizedSpaceType = "kiosk";
+        } else if (st.includes("atm")) {
+          normalizedSpaceType = "atm";
+        } else if (st.includes("anchor")) {
+          normalizedSpaceType = "anchor";
+        } else if (st.includes("parking")) {
+          normalizedSpaceType = "parking";
+        } else if (st === "office" || st === "unit" || st === "room" || st === "commercial" || st.includes("suite")) {
           normalizedSpaceType = "suite";
         } else if (st.includes("desk") || st.includes("cowork") || st.includes("workstation")) {
           normalizedSpaceType = "desk";
@@ -257,6 +288,11 @@ export async function POST(req: Request) {
           source_row_id: JSON.stringify({
             fitout_condition: item.fitout_condition || item.fitout || "Warm Shell",
             default_fitout_days: item.default_fitout_days ?? null,
+            power_load_kva: item.power_load_kva ?? item.powerLoadKva ?? null,
+            frontage_ft: item.frontage_ft ?? item.frontageFt ?? null,
+            clear_height_ft: item.clear_height_ft ?? item.clearHeightFt ?? null,
+            occupancy_mode: isSelfOccupied ? "occupied_self" : payload.occupancy_status,
+            self_occupied: isSelfOccupied || undefined,
             workstations_count: item.workstations_count ?? item.workstations ?? null,
             cabins_count: item.cabins_count ?? item.cabins ?? null,
             meeting_rooms_count: item.meeting_rooms_count ?? item.meeting_rooms ?? null,

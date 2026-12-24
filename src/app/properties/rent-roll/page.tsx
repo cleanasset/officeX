@@ -79,7 +79,7 @@ export default function RentRollRegisterPage() {
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
   });
-  const [currentView, setCurrentView] = useState<"current" | "contracted" | "forecast">("current");
+  const [currentView, setCurrentView] = useState<"current" | "contracted" | "forecast">("contracted");
   const [smartImporterOpen, setSmartImporterOpen] = useState(false);
   const [paymentsOpen, setPaymentsOpen] = useState(false);
   const [multiClientOpen, setMultiClientOpen] = useState(false);
@@ -144,7 +144,7 @@ export default function RentRollRegisterPage() {
 
   // RR-14: Hydration safe capacity & subscription state
   const [licensedCapacity, setLicensedCapacity] = useState<number>(0);
-  const [isUserSubscribed, setIsUserSubscribed] = useState<boolean>(true);
+  const [isUserSubscribed, setIsUserSubscribed] = useState<boolean>(false);
   const [mounted, setMounted] = useState<boolean>(false);
   const [showGracePeriodModal, setShowGracePeriodModal] = useState(false);
   const [dismissedCapacityValue, setDismissedCapacityValue] = useState<string | null>(null);
@@ -179,17 +179,18 @@ export default function RentRollRegisterPage() {
       } else if (tabParam === "cam-pools") {
         setCamPoolOpen(true);
       }
+      const syncSub = isUserSubscribedSync();
+      setIsUserSubscribed(syncSub);
       if (viewParam === "current" || viewParam === "contracted" || viewParam === "forecast") {
-        setCurrentView(viewParam);
+        setCurrentView(!syncSub && viewParam !== "contracted" ? "contracted" : viewParam);
       } else {
-        const stored = sessionStorage.getItem("officex_rentroll_view");
-        if (stored === "current" || stored === "contracted" || stored === "forecast") {
-          setCurrentView(stored);
+        const storedView = sessionStorage.getItem("officex_rentroll_view");
+        if (storedView === "current" || storedView === "contracted" || storedView === "forecast") {
+          setCurrentView(!syncSub && storedView !== "contracted" ? "contracted" : storedView);
         }
       }
       const stored = Number(localStorage.getItem("officex_subscribed_sqft"));
       if (stored && stored > 0) setLicensedCapacity(stored);
-      setIsUserSubscribed(isUserSubscribedSync());
       setDismissedCapacityValue(localStorage.getItem("officex_dismissed_capacity_warning"));
     }
   }, []);
@@ -220,6 +221,13 @@ export default function RentRollRegisterPage() {
             if (!d) return;
             if (d?.subscribed && d.plan !== "none" && d.plan !== "free") {
               setIsUserSubscribed(true);
+              const urlP = new URLSearchParams(window.location.search);
+              const savedV = sessionStorage.getItem("officex_rentroll_view");
+              const reqTab = urlP.get("tab");
+              const reqView = urlP.get("view");
+              if (reqTab !== "contracts" && reqTab !== "contracted" && reqView !== "contracted" && savedV !== "contracted") {
+                setCurrentView("current");
+              }
               const cap = Number(d.subscribed_sqft) || 0;
               if (cap > 0) {
                 setLicensedCapacity(cap);
@@ -233,6 +241,7 @@ export default function RentRollRegisterPage() {
             } else {
               setIsUserSubscribed(false);
               setLicensedCapacity(0);
+              setCurrentView("contracted");
               localStorage.setItem(`officex_sub_${userEmail}`, "inactive");
               localStorage.removeItem("officex_subscription");
               localStorage.removeItem("officex_subscription_status");
@@ -255,9 +264,9 @@ export default function RentRollRegisterPage() {
       const tabParam = urlParams.get("tab");
       if (tabParam === "contracts" || tabParam === "contracted") {
         setCurrentView("contracted");
-      } else if (tabParam === "rentroll") {
+      } else if (tabParam === "rentroll" && isUserSubscribedSync()) {
         setCurrentView("current");
-      } else if (!isUserSubscribed) {
+      } else if (!isUserSubscribedSync()) {
         // Free tier users default to the contracts & properties workspace view
         setCurrentView("contracted");
       }
@@ -400,8 +409,12 @@ export default function RentRollRegisterPage() {
     return groups;
   }, [visibleRows]);
 
-  // Export CSV Handler with Role Masking (RR-VW-06, RR-29)
+  // Export CSV Handler with Role Masking & Subscription Lock (RR-VW-06, RR-29)
   function handleExportCSV() {
+    if (!isUserSubscribed) {
+      router.push("/operate/subscription");
+      return;
+    }
     if (!visibleRows.length) return;
     const headers = [
       "Row Type",
@@ -790,14 +803,18 @@ export default function RentRollRegisterPage() {
                   <IndianRupee className="w-4 h-4 text-slate-400" />
                 </div>
                 <p className="text-2xl font-black text-slate-900 mt-1 font-mono tracking-tight">
-                  {isLeasing ? (
+                  {mounted && !isUserSubscribed ? (
+                    <span className="inline-flex items-center gap-1 text-amber-700 text-xs font-bold">
+                      <Lock className="w-3.5 h-3.5" /> Pro Plan
+                    </span>
+                  ) : isLeasing ? (
                     <span className="text-slate-400 text-xs font-bold">Confidential</span>
                   ) : (
                     `₹${Number(registerData?.summary?.total_monthly_base_rent || 0).toLocaleString("en-IN")}`
                   )}
                 </p>
                 <span className="text-[11px] text-teal-700 font-medium flex items-center gap-1 mt-1">
-                  <TrendingUp className="w-3 h-3" /> As of {asOfDate}
+                  <TrendingUp className="w-3 h-3" /> {mounted && !isUserSubscribed ? "Locked · Free Tier" : `As of ${asOfDate}`}
                 </span>
               </div>
 
@@ -810,7 +827,15 @@ export default function RentRollRegisterPage() {
                   <Clock className="w-4 h-4 text-slate-400" />
                 </div>
                 <p className="text-2xl font-black text-teal-900 mt-1 font-mono tracking-tight">
-                  {registerData?.summary?.wale_years || 0} <span className="text-xs font-normal text-slate-500">y</span>
+                  {mounted && !isUserSubscribed ? (
+                    <span className="inline-flex items-center gap-1 text-amber-700 text-xs font-bold">
+                      <Lock className="w-3.5 h-3.5" /> Pro Plan
+                    </span>
+                  ) : (
+                    <>
+                      {registerData?.summary?.wale_years || 0} <span className="text-xs font-normal text-slate-500">y</span>
+                    </>
+                  )}
                 </p>
                 <span className="text-[11px] text-slate-500 font-medium block mt-1">
                   Weighted lease expiry
@@ -826,15 +851,25 @@ export default function RentRollRegisterPage() {
                   <ShieldCheck className="w-4 h-4 text-slate-400" />
                 </div>
                 <p className="text-2xl font-black text-slate-900 mt-1 font-mono tracking-tight">
-                  {registerData?.summary?.exceptions_count || 0}
+                  {mounted && !isUserSubscribed ? (
+                    <span className="inline-flex items-center gap-1 text-amber-700 text-xs font-bold">
+                      <Lock className="w-3.5 h-3.5" /> Pro Plan
+                    </span>
+                  ) : (
+                    registerData?.summary?.exceptions_count || 0
+                  )}
                 </p>
                 <span
-                  className={`text-[11px] font-medium block mt-1 ${(registerData?.summary?.total_outstanding_arrears || 0) > 0
+                  className={`text-[11px] font-medium block mt-1 ${mounted && !isUserSubscribed
+                      ? "text-amber-700 font-semibold"
+                      : (registerData?.summary?.total_outstanding_arrears || 0) > 0
                       ? "text-rose-600 font-bold"
                       : "text-emerald-700 font-semibold"
                     }`}
                 >
-                  {isLeasing
+                  {mounted && !isUserSubscribed
+                    ? "Subscribe to unlock"
+                    : isLeasing
                     ? "Arrears Flagged"
                     : (registerData?.summary?.total_outstanding_arrears || 0) > 0
                       ? `₹${Number(registerData?.summary?.total_outstanding_arrears || 0).toLocaleString("en-IN")} arrears`

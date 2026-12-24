@@ -1,7 +1,7 @@
 import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { space, building, property } from "@/db/schema";
+import { space, building, property, contract } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
@@ -135,6 +135,30 @@ export async function DELETE(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     if (!access.row) return NextResponse.json({ error: "Space not found" }, { status: 404 });
+
+    // Safeguard: never delete a space linked to an active/future/notice lease
+    const [activeLease] = await db
+      .select({ id: contract.id, code: contract.contract_code, status: contract.contract_status })
+      .from(contract)
+      .where(
+        and(
+          eq(contract.space_id, id),
+          eq(contract.org_id, access.row.org_id),
+          sql`${contract.deleted_at} IS NULL`,
+          sql`${contract.contract_status} IN ('active', 'future', 'notice_served', 'holding_over')`
+        )
+      )
+      .limit(1);
+
+    if (activeLease) {
+      return NextResponse.json(
+        {
+          error: "ACTIVE_LEASE_LINKED",
+          message: `Cannot delete unit "${access.row.space_name}" because it has an active lease (${activeLease.code}). Terminate or reassign the lease first.`,
+        },
+        { status: 409 }
+      );
+    }
 
     await db
       .update(space)
