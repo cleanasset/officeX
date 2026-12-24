@@ -318,24 +318,14 @@ function OperatePricingInner({
   const annualMultiplier = billingCycle === "annual" ? 0.85 : 1.0;
   const safeSqft = Math.max(1000, propertySqft);
 
-  // Dynamic calculations based on sqft
-  const calcProPrice = () => {
-    const base = cafm.proMonthly;
-    if (safeSqft > 50000) {
-      const extraSqft = safeSqft - 50000;
-      return Math.round((base + extraSqft * (cafm.proRatePerSqft || 2.0) * 0.1) * annualMultiplier);
-    }
-    return Math.round(base * annualMultiplier);
-  };
+  // Fixed predictable monthly prices for All-In-One CAFM Suite tiers (differentiated by sq.ft limit, assets & access)
+  const calcEssentialsPrice = () => Math.round(cafm.essentialsMonthly * annualMultiplier);
+  const calcProPrice = () => Math.round(cafm.proMonthly * annualMultiplier);
+  const calcEnterprisePrice = () => Math.round(cafm.enterpriseMonthly * annualMultiplier);
 
-  const calcEnterprisePrice = () => {
-    const base = cafm.enterpriseMonthly;
-    if (safeSqft > 100000) {
-      const extraSqft = safeSqft - 100000;
-      return Math.round((base + extraSqft * (cafm.enterpriseRatePerSqft || 3.5) * 0.08) * annualMultiplier);
-    }
-    return Math.round(base * annualMultiplier);
-  };
+  // Recommended fixed bundle tier based on selected portfolio size helper
+  const recommendedBundleTier: "essentials" | "pro" | "enterprise" =
+    safeSqft <= 25000 ? "essentials" : safeSqft <= 100000 ? "pro" : "enterprise";
 
   const calcRentRollPrice = () => {
     return Math.round(safeSqft * 1.0 * annualMultiplier);
@@ -653,20 +643,79 @@ function OperatePricingInner({
       </div>
 
       {/* ─────────────────────────────────────────────────────────────
-          INTERACTIVE SQFT AREA ESTIMATOR & LIVE RATE COMPARATOR
+          MODE A HELPER: PORTFOLIO SIZE RECOMMENDER (FIXED TIERS)
           ───────────────────────────────────────────────────────────── */}
-      {!(isFocusedSingleModule && ["compliance", "visitor", "visitors"].includes(cleanActiveModule)) && (
+      {pricingMode === "bundle" && (
+        <div className="bg-gradient-to-r from-teal-50/50 via-white to-slate-50 border border-teal-200/80 rounded-3xl p-5 sm:p-6 mb-10 shadow-xs max-w-5xl mx-auto">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-[#0D7B6C]" />
+                <h3 className="text-sm font-black text-slate-900 uppercase tracking-wide">
+                  Fixed All-in-One Suite Pricing — Pick Your Portfolio Size
+                </h3>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Every tier includes all 5 SaaS modules at a simple fixed monthly price. Plans differ only by sq.ft limit, assets, users, and access controls.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {[
+                { label: "≤ 25k sq.ft", val: 25000, tier: "Essentials" },
+                { label: "25k – 1L sq.ft", val: 100000, tier: "Pro Suite" },
+                { label: "1L – 5L sq.ft", val: 500000, tier: "Enterprise" },
+                { label: "5L+ sq.ft", val: 1000000, tier: "Enterprise / Custom" },
+              ].map((opt) => {
+                const isSelected =
+                  (opt.val === 25000 && safeSqft <= 25000) ||
+                  (opt.val === 100000 && safeSqft > 25000 && safeSqft <= 100000) ||
+                  (opt.val === 500000 && safeSqft > 100000 && safeSqft <= 500000) ||
+                  (opt.val === 1000000 && safeSqft > 500000);
+                return (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    onClick={() => setPropertySqft(opt.val)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                      isSelected
+                        ? "bg-[#0D7B6C] text-white shadow-xs"
+                        : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          {safeSqft > 500000 && (
+            <div className="mt-3 pt-3 border-t border-teal-200/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-indigo-800">
+                Managing more than 5,00,000 sq.ft? Choose CAFM Enterprise IWMS or request a tailored REIT proposal.
+              </span>
+              <Link href="/operate/rent-roll#contact" className="font-bold text-indigo-700 hover:underline">
+                Request Custom Quote →
+              </Link>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ─────────────────────────────────────────────────────────────
+          MODE B HELPER: SQ.FT CALCULATOR (ONLY FOR RENT ROLL ₹1/SQ.FT)
+          ───────────────────────────────────────────────────────────── */}
+      {pricingMode === "standalone" && shouldShowStandaloneCard(["rentroll"]) && (
       <div className="bg-gradient-to-r from-teal-50/40 via-white to-slate-50 border border-teal-200/80 rounded-3xl p-5 sm:p-6 mb-10 shadow-xs max-w-5xl mx-auto">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
           <div>
             <div className="flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#0D7B6C]" />
               <h3 className="text-sm font-black text-slate-900 uppercase tracking-wide">
-                Interactive Area &amp; Sq.Ft Rate Calculator
+                Rent Roll Area Estimator (₹1 / sq.ft / mo)
               </h3>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Slide or enter your commercial super built-up area. Monthly price and per sq.ft rates update live across all packages.
+              Applies to the standalone Rent Roll module only. Other standalone modules use flat per-building or per-property pricing.
             </p>
           </div>
 
@@ -678,13 +727,12 @@ function OperatePricingInner({
             <div className="flex items-center bg-white border-2 border-[#0D7B6C]/40 rounded-2xl px-3.5 py-2 shadow-sm">
               <input
                 type="number"
-                min={5000}
-                max={2000000}
+                min={1000}
                 step={5000}
                 value={propertySqft}
                 onChange={(e) => {
                   const raw = Number(e.target.value);
-                  setPropertySqft(Math.min(10000000, Math.max(1000, Number.isFinite(raw) ? raw : 1000)));
+                  setPropertySqft(Math.max(1000, Number.isFinite(raw) ? Math.floor(raw) : 1000));
                 }}
                 className="w-28 text-base font-black text-slate-900 bg-transparent outline-none font-mono text-right pr-1.5"
               />
@@ -700,13 +748,13 @@ function OperatePricingInner({
             min={10000}
             max={500000}
             step={5000}
-            value={propertySqft}
+            value={Math.min(500000, Math.max(10000, propertySqft))}
             onChange={(e) => setPropertySqft(Number(e.target.value))}
             className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-[#0D7B6C]"
           />
         </div>
 
-        {/* Quick Area Presets & Live Comparative Ribbon */}
+        {/* Quick Area Presets */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-200/60">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-bold text-slate-400 mr-1">Presets:</span>
@@ -726,13 +774,12 @@ function OperatePricingInner({
             ))}
           </div>
 
-          {/* Rate Summary Tag */}
           <div className="inline-flex items-center gap-2 bg-teal-100/60 border border-teal-200 px-3.5 py-1.5 rounded-xl text-xs font-bold text-[#0D7B6C]">
-            <span>CAFM Pro Effective:</span>
+            <span>Rent Roll Total:</span>
             <span className="font-mono text-sm font-black text-slate-900">
-              ₹{formatSqftRate(calcProPrice())}
+              ₹{calcRentRollPrice().toLocaleString("en-IN")}
             </span>
-            <span className="text-[11px] font-semibold text-slate-600">/ sq.ft / mo</span>
+            <span className="text-[11px] font-semibold text-slate-600">/ mo</span>
           </div>
         </div>
       </div>
@@ -742,58 +789,56 @@ function OperatePricingInner({
           MODE A: ALL-IN-ONE CAFM OPERATIONS SUITE BUNDLES
           ───────────────────────────────────────────────────────────── */}
       {pricingMode === "bundle" && (
+        <div className="space-y-8">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8 items-stretch">
           {/* 1. Essentials */}
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-7 flex flex-col justify-between hover:shadow-lg transition-all">
+          <div className={`bg-white rounded-3xl p-6 sm:p-7 flex flex-col justify-between transition-all relative ${
+            recommendedBundleTier === "essentials"
+              ? "border-2 border-[#0D7B6C] ring-4 ring-[#0D7B6C]/10 shadow-xl"
+              : "border border-slate-200 hover:shadow-lg"
+          }`}>
+            {recommendedBundleTier === "essentials" && (
+              <span className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-0.5 rounded-full bg-[#0D7B6C] text-white text-[10px] font-black uppercase tracking-wider shadow-sm whitespace-nowrap">
+                Recommended for Your Size
+              </span>
+            )}
             <div>
               <div className="inline-block px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold uppercase mb-3">
                 Single Commercial Asset
               </div>
               <h3 className="text-xl font-black text-slate-900 mb-1">CAFM Essentials</h3>
               <p className="text-xs text-slate-500 min-h-[34px] leading-relaxed">
-                Complete digital operations for standalone office buildings and commercial properties up to 25,000 sq.ft.
+                All 5 SaaS modules in one fixed plan for standalone buildings up to 25,000 sq.ft.
               </p>
 
-              {/* PRICE BOX: MAIN IS PER MONTH, PER SQ FT SHOWN RIGHT BELOW */}
               <div className="my-6 pt-6 border-t border-slate-100">
-                {/* Main: Per Month */}
-                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
-                  <span className="text-2xl sm:text-3xl lg:text-[26px] xl:text-3xl font-black text-slate-900 tracking-tight font-mono tabular-nums break-all">
-                    ₹{Math.round(cafm.essentialsMonthly * annualMultiplier).toLocaleString("en-IN")}
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                  <span className="text-3xl font-black text-slate-900 tracking-tight font-mono tabular-nums">
+                    ₹{calcEssentialsPrice().toLocaleString("en-IN")}
                   </span>
-                  <span className="text-xs font-semibold text-slate-500 shrink-0">/ month</span>
+                  <span className="text-xs font-semibold text-slate-500">/ month (fixed)</span>
                 </div>
-
-                {/* Below: Per Sq.Ft Rate */}
-                <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-teal-50 border border-teal-200/90 text-sm font-black font-mono text-[#0D7B6C]">
-                    ₹{formatSqftRate(Math.round(cafm.essentialsMonthly * annualMultiplier), Math.min(safeSqft, 25000))}
-                  </span>
-                  <span className="text-xs font-bold text-slate-700">/ sq.ft / month</span>
-                  <span className="text-[11px] text-slate-400 font-medium">({Math.min(safeSqft, 25000).toLocaleString()} sq.ft cap)</span>
+                <div className="mt-2 inline-flex items-center px-2.5 py-0.5 rounded-md bg-teal-50 border border-teal-200/90 text-xs font-bold text-[#0D7B6C]">
+                  Up to 25,000 sq.ft · 1 Property · 25 Units · 5 Users
                 </div>
-
-                {billingCycle === "annual" && (
+                {billingCycle === "annual" ? (
                   <div className="text-[11px] font-bold text-teal-700 mt-2">
-                    Billed annually (₹{(Math.round(cafm.essentialsMonthly * annualMultiplier) * 12).toLocaleString("en-IN")}/yr)
+                    Billed annually (₹{(calcEssentialsPrice() * 12).toLocaleString("en-IN")}/yr · 15% OFF)
                   </div>
+                ) : (
+                  <div className="text-[11px] text-slate-400 mt-2">Fixed predictable price · All 5 SaaS modules</div>
                 )}
-                <div className="text-[11px] text-slate-500 mt-1">
-                  {safeSqft > 25000
-                    ? "Fixed rate capped at 25,000 sq.ft — choose Pro or Enterprise for larger areas."
-                    : "Fixed rate up to 25,000 sq.ft · Includes all 5 SaaS modules"}
-                </div>
               </div>
 
-              <div className="space-y-3 mb-6">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Included in CAFM Essentials:</div>
+              <div className="space-y-2.5 mb-6">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Limits &amp; Access:</div>
                 {[
-                  "Automated Rent Roll & Leases (up to 25 units)",
-                  "52-Week PPM preventive maintenance schedule",
-                  "Statutory Compliance Tracker (48 licenses)",
-                  "Visitor Flow (WhatsApp barcode check-ins)",
-                  "Tenant Helpdesk & Boardroom booking",
-                  "Standard Email & WhatsApp Support",
+                  "All 5 SaaS modules included",
+                  "1 property · up to 25 active units/leases",
+                  "Up to 5 team users (Owner + PM)",
+                  "WhatsApp QR visitor check-in (no hardware relay)",
+                  "Basic CAM & CSV / Tally XML export",
+                  "Standard Email & WhatsApp support",
                 ].map((feat, i) => (
                   <div key={i} className="flex items-start gap-2.5 text-xs text-slate-700">
                     <Check className="w-4 h-4 text-[#0D7B6C] shrink-0 mt-0.5" />
@@ -819,8 +864,8 @@ function OperatePricingInner({
                   productCode: "CAFM",
                   planName: "CAFM Essentials",
                   edition: "essentials",
-                  monthlyPrice: Math.round(cafm.essentialsMonthly * annualMultiplier),
-                  sqftRate: formatSqftRate(Math.round(cafm.essentialsMonthly * annualMultiplier), Math.min(safeSqft, 25000)),
+                  monthlyPrice: calcEssentialsPrice(),
+                  sqftRate: "Fixed ≤25k sq.ft",
                 })}
                 className="w-full py-3.5 px-4 rounded-xl border border-slate-300 hover:border-slate-900 hover:bg-slate-900 hover:text-white text-slate-800 text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
               >
@@ -832,7 +877,7 @@ function OperatePricingInner({
                 ) : (
                   <>
                     <CreditCard className="w-4 h-4" />
-                    <span>Subscribe to Essentials</span>
+                    <span>Choose Essentials</span>
                   </>
                 )}
               </button>
@@ -840,10 +885,14 @@ function OperatePricingInner({
           </div>
 
           {/* 2. CAFM Pro Suite — MOST POPULAR */}
-          <div className="bg-gradient-to-b from-[#F0FDF4] to-white border-2 border-[#0D7B6C] rounded-3xl p-6 sm:p-7 flex flex-col justify-between shadow-xl relative scale-102 z-10">
-            <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-[#0D7B6C] text-white text-[11px] font-black uppercase tracking-wider px-3.5 py-1 rounded-full shadow-sm flex items-center gap-1.5">
+          <div className={`bg-gradient-to-b from-[#F0FDF4] to-white rounded-3xl p-6 sm:p-7 flex flex-col justify-between shadow-xl relative z-10 transition-all ${
+            recommendedBundleTier === "pro"
+              ? "border-2 border-[#0D7B6C] ring-4 ring-[#0D7B6C]/15 scale-[1.02]"
+              : "border-2 border-[#0D7B6C]"
+          }`}>
+            <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-[#0D7B6C] text-white text-[11px] font-black uppercase tracking-wider px-3.5 py-1 rounded-full shadow-sm flex items-center gap-1.5 whitespace-nowrap">
               <Sparkles className="w-3 h-3 text-amber-300 fill-current" />
-              <span>MOST POPULAR · BEST VALUE</span>
+              <span>{recommendedBundleTier === "pro" ? "RECOMMENDED · MOST POPULAR" : "MOST POPULAR · BEST VALUE"}</span>
             </div>
 
             <div>
@@ -852,54 +901,37 @@ function OperatePricingInner({
               </div>
               <h3 className="text-xl font-black text-slate-900 mb-1">CAFM Pro Suite</h3>
               <p className="text-xs text-slate-600 min-h-[34px] leading-relaxed">
-                Institutional-grade operational suite with hardware speed-gate turnstiles, automated CAM true-up, and QR passports.
+                All 5 SaaS modules with automation, turnstiles, and full RBAC up to 1,00,000 sq.ft.
               </p>
 
-              {/* PRICE BOX: MAIN IS PER MONTH, PER SQ FT SHOWN RIGHT BELOW */}
               <div className="my-6 pt-6 border-t border-teal-200/60">
-                {/* Main: Per Month */}
-                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
-                  <span className={`font-black text-slate-900 tracking-tight font-mono tabular-nums break-all ${
-                    calcProPrice() >= 10000000
-                      ? "text-lg sm:text-xl"
-                      : calcProPrice() >= 1000000
-                      ? "text-xl sm:text-2xl"
-                      : "text-2xl sm:text-3xl lg:text-[26px] xl:text-3xl"
-                  }`}>
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                  <span className="text-3xl font-black text-slate-900 tracking-tight font-mono tabular-nums">
                     ₹{calcProPrice().toLocaleString("en-IN")}
                   </span>
-                  <span className="text-xs font-semibold text-slate-600 shrink-0">/ month</span>
+                  <span className="text-xs font-semibold text-slate-600">/ month (fixed)</span>
                 </div>
-
-                {/* Below: Per Sq.Ft Rate */}
-                <div className="flex items-center gap-1.5 mt-2">
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-teal-100 border border-teal-300 text-sm font-black font-mono text-[#0D7B6C]">
-                    ₹{formatSqftRate(calcProPrice())}
-                  </span>
-                  <span className="text-xs font-bold text-slate-800">/ sq.ft / month</span>
-                  <span className="text-[11px] text-slate-500 font-medium">({safeSqft.toLocaleString()} sq.ft)</span>
+                <div className="mt-2 inline-flex items-center px-2.5 py-0.5 rounded-md bg-teal-100 border border-teal-300 text-xs font-bold text-[#0D7B6C]">
+                  Up to 1,00,000 sq.ft · 5 Properties · 150 Units · 25 Users
                 </div>
-
-                <div className="text-[11px] font-bold text-[#0D7B6C] mt-2">
-                  {safeSqft > 50000 
-                    ? `Calculated for ${(safeSqft / 1000).toLocaleString()}k sq.ft portfolio`
-                    : "Base tier up to 50,000 sq.ft"}
-                </div>
-                <div className="text-[10px] text-slate-500 mt-0.5">
-                  Over 50k sq.ft: ₹{(cafm.proRatePerSqft || 2.0).toFixed(1)}/sq.ft/mo
-                </div>
+                {billingCycle === "annual" ? (
+                  <div className="text-[11px] font-bold text-[#0D7B6C] mt-2">
+                    Billed annually (₹{(calcProPrice() * 12).toLocaleString("en-IN")}/yr · 15% OFF)
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-500 mt-2">Fixed predictable price · No overage surprises</div>
+                )}
               </div>
 
-              <div className="space-y-3 mb-6">
+              <div className="space-y-2.5 mb-6">
                 <div className="text-xs font-bold uppercase tracking-wider text-[#0D7B6C]">Everything in Essentials, plus:</div>
                 {[
-                  "Unlimited Leases & Automated Nodal Escrow",
-                  "Optical Speed-Gate Turnstile Relay (Boon Edam / Gunnebo)",
-                  "Smart Asset QR Passports for HVAC, DG & Lifts",
-                  "Automated CAM Common-Area Ledger True-Ups",
-                  "Smart Electricity & Water Submetering Splitter",
-                  "90-Day Legal Escalations for Statutory Licenses",
-                  "Priority 24/7 Facility Support & SLA Manager",
+                  "Up to 5 properties & 150 active units/leases",
+                  "Up to 25 team users with full RBAC roles",
+                  "Hardware speed-gate turnstile relay (Boon Edam / Gunnebo)",
+                  "Automated CAM true-up & sub-meter splitting",
+                  "Direct ERP sync (Tally, Zoho & HostBooks)",
+                  "Priority 24/7 support & SLA manager",
                 ].map((feat, i) => (
                   <div key={i} className="flex items-start gap-2.5 text-xs text-slate-800 font-medium">
                     <CheckCircle2 className="w-4 h-4 text-[#0D7B6C] shrink-0 mt-0.5" />
@@ -927,7 +959,7 @@ function OperatePricingInner({
                   planName: "CAFM Pro Suite",
                   edition: "professional",
                   monthlyPrice: calcProPrice(),
-                  sqftRate: formatSqftRate(calcProPrice()),
+                  sqftRate: "Fixed ≤1L sq.ft",
                 })}
                 className="w-full py-4 px-4 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white text-xs font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
               >
@@ -939,7 +971,7 @@ function OperatePricingInner({
                 ) : (
                   <>
                     <CreditCard className="w-4 h-4" />
-                    <span>Subscribe to Pro Suite (₹{formatSqftRate(calcProPrice())}/sq.ft)</span>
+                    <span>Choose Pro Suite</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </>
                 )}
@@ -948,57 +980,53 @@ function OperatePricingInner({
           </div>
 
           {/* 3. Enterprise IWMS */}
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-7 flex flex-col justify-between hover:shadow-lg transition-all">
+          <div className={`bg-white rounded-3xl p-6 sm:p-7 flex flex-col justify-between transition-all relative ${
+            recommendedBundleTier === "enterprise"
+              ? "border-2 border-indigo-600 ring-4 ring-indigo-600/10 shadow-xl"
+              : "border border-slate-200 hover:shadow-lg"
+          }`}>
+            {recommendedBundleTier === "enterprise" && (
+              <span className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black uppercase tracking-wider shadow-sm whitespace-nowrap">
+                Recommended for Your Size
+              </span>
+            )}
             <div>
               <div className="inline-block px-3 py-1 rounded-full bg-indigo-100 text-indigo-700 text-[11px] font-bold uppercase mb-3">
                 REIT &amp; Multi-City Portfolios
               </div>
               <h3 className="text-xl font-black text-slate-900 mb-1">CAFM Enterprise IWMS</h3>
               <p className="text-xs text-slate-500 min-h-[34px] leading-relaxed">
-                Integrated workplace management for multi-asset institutional owners, institutional developers, and commercial REITs.
+                Unrestricted platform access for multi-asset owners &amp; REITs up to 5,00,000 sq.ft (custom above 5L).
               </p>
 
-              {/* PRICE BOX: MAIN IS PER MONTH, PER SQ FT SHOWN RIGHT BELOW */}
               <div className="my-6 pt-6 border-t border-slate-100">
-                {/* Main: Per Month */}
-                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
-                  <span className={`font-black text-slate-900 tracking-tight font-mono tabular-nums break-all ${
-                    calcEnterprisePrice() >= 10000000
-                      ? "text-lg sm:text-xl"
-                      : calcEnterprisePrice() >= 1000000
-                      ? "text-xl sm:text-2xl"
-                      : "text-2xl sm:text-3xl lg:text-[26px] xl:text-3xl"
-                  }`}>
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                  <span className="text-3xl font-black text-slate-900 tracking-tight font-mono tabular-nums">
                     ₹{calcEnterprisePrice().toLocaleString("en-IN")}
                   </span>
-                  <span className="text-xs font-semibold text-slate-500 shrink-0">/ month</span>
+                  <span className="text-xs font-semibold text-slate-500">/ month (fixed)</span>
                 </div>
-
-                {/* Below: Per Sq.Ft Rate */}
-                <div className="flex items-center gap-1.5 mt-2">
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-sm font-black font-mono text-indigo-700">
-                    ₹{formatSqftRate(calcEnterprisePrice())}
-                  </span>
-                  <span className="text-xs font-bold text-slate-700">/ sq.ft / month</span>
-                  <span className="text-[11px] text-slate-400 font-medium">({safeSqft.toLocaleString()} sq.ft)</span>
+                <div className="mt-2 inline-flex items-center px-2.5 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-700">
+                  Up to 5,00,000 sq.ft · Unlimited Assets, Units &amp; Users
                 </div>
-
-                <div className="text-[11px] font-bold text-indigo-700 mt-2">
-                  Multi-property portfolio aggregation
-                </div>
-                <div className="text-[10px] text-slate-400 mt-0.5">Custom deployment &amp; ERP integrations</div>
+                {billingCycle === "annual" ? (
+                  <div className="text-[11px] font-bold text-indigo-700 mt-2">
+                    Billed annually (₹{(calcEnterprisePrice() * 12).toLocaleString("en-IN")}/yr · 15% OFF)
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-400 mt-2">Custom enterprise terms above 5,00,000 sq.ft</div>
+                )}
               </div>
 
-              <div className="space-y-3 mb-6">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Enterprise Capabilities:</div>
+              <div className="space-y-2.5 mb-6">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Everything in Pro, plus:</div>
                 {[
-                  "Multi-Property Roll-up & Executive C-Suite Dashboard",
-                  "Direct SAP, Oracle & Tally Accounting Synchronizer",
-                  "Custom Hardware Turnstile & Access Controller Relays",
-                  "Auditor-Grade Institutional Statutory Compliance Vault",
-                  "Dedicated Solutions Engineer & On-Site System Onboarding",
-                  "99.9% Uptime SLA Guarantee with Financial Penalty",
-                  "Tailored Custom Workflows & Data Migration Support",
+                  "Unlimited properties, leases & units",
+                  "Unlimited team users & custom RBAC permissions",
+                  "Multi-entity consolidation & C-suite roll-up",
+                  "Custom hardware, BMS & SAP/Oracle ERP APIs",
+                  "Auditor-grade compliance vault & 99.9% SLA",
+                  "Dedicated solutions engineer & onboarding",
                 ].map((feat, i) => (
                   <div key={i} className="flex items-start gap-2.5 text-xs text-slate-700">
                     <Check className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
@@ -1026,7 +1054,7 @@ function OperatePricingInner({
                     planName: "CAFM Enterprise IWMS",
                     edition: "enterprise",
                     monthlyPrice: calcEnterprisePrice(),
-                    sqftRate: formatSqftRate(calcEnterprisePrice()),
+                    sqftRate: "Fixed ≤5L sq.ft",
                   })}
                   className="w-full py-3.5 px-4 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
@@ -1038,7 +1066,7 @@ function OperatePricingInner({
                   ) : (
                     <>
                       <CreditCard className="w-4 h-4" />
-                      <span>Instant Online Activation</span>
+                      <span>Choose Enterprise</span>
                     </>
                   )}
                 </button>
@@ -1048,10 +1076,51 @@ function OperatePricingInner({
                 className="w-full py-2.5 px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-all flex items-center justify-center gap-1.5"
               >
                 <PhoneCall className="w-3.5 h-3.5 text-slate-400" />
-                <span>Request Custom RFP &amp; Pilot</span>
+                <span>Request Custom Quote (&gt;5L sq.ft)</span>
               </Link>
             </div>
           </div>
+        </div>
+
+        {/* Clean Side-by-Side Comparison Table */}
+        <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-xs">
+          <div className="px-6 py-4 bg-slate-50 border-b border-slate-200">
+            <h4 className="text-sm font-black text-slate-900">Compare All-in-One CAFM Suite Limits &amp; Access</h4>
+            <p className="text-xs text-slate-500 mt-0.5">All 3 plans include every SaaS module at a fixed monthly rate — upgrade only as your portfolio grows.</p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50/60 text-slate-600 font-bold border-b border-slate-200">
+                <tr>
+                  <th className="py-3 px-5">Feature / Limit</th>
+                  <th className="py-3 px-4 text-center">Essentials (₹{calcEssentialsPrice().toLocaleString("en-IN")})</th>
+                  <th className="py-3 px-4 text-center text-[#0D7B6C] bg-teal-50/50">Pro Suite (₹{calcProPrice().toLocaleString("en-IN")})</th>
+                  <th className="py-3 px-4 text-center text-indigo-700">Enterprise (₹{calcEnterprisePrice().toLocaleString("en-IN")})</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {[
+                  ["Portfolio Area Limit", "Up to 25,000 sq.ft", "Up to 1,00,000 sq.ft", "Up to 5,00,000 sq.ft (Custom >5L)"],
+                  ["Properties / Buildings", "1 property", "Up to 5 properties", "Unlimited"],
+                  ["Active Leases / Units", "Up to 25 units", "Up to 150 units", "Unlimited"],
+                  ["Team Users & Roles", "Up to 5 users (Owner + PM)", "Up to 25 users (Full RBAC)", "Unlimited + Custom RBAC"],
+                  ["All 5 SaaS Modules", "Included", "Included", "Included"],
+                  ["Speed-Gate / Turnstile Relay", "WhatsApp QR only", "Hardware Turnstiles Included", "Custom Hardware / BMS Relays"],
+                  ["CAM True-Up & Sub-Metering", "Basic", "Automated True-Up & Splitting", "Multi-Entity + Consolidated"],
+                  ["ERP Sync (Tally / Zoho / HostBooks)", "CSV / XML Export", "Direct Sync Included", "Direct Sync + SAP/Oracle API"],
+                  ["Support & Onboarding", "Email & WhatsApp", "Priority 24/7 + SLA Manager", "Dedicated Solutions Engineer"],
+                ].map(([feat, ess, pro, ent], idx) => (
+                  <tr key={idx} className={idx % 2 === 1 ? "bg-slate-50/40" : ""}>
+                    <td className="py-3 px-5 font-semibold text-slate-900">{feat}</td>
+                    <td className="py-3 px-4 text-center">{ess}</td>
+                    <td className="py-3 px-4 text-center font-semibold text-[#0D7B6C] bg-teal-50/30">{pro}</td>
+                    <td className="py-3 px-4 text-center font-medium text-indigo-900">{ent}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
         </div>
       )}
 

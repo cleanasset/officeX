@@ -16,7 +16,7 @@ import {
 import { supabase } from "@/lib/supabase";
 import { getAuthCookie, clearAuthCookie } from "@/lib/auth-storage";
 import { performClientLogout, getLogoutRedirect } from "@/lib/auth-client";
-import { normalizeRoleKey } from "@/lib/rent-roll/permissions";
+import { normalizeRoleKey, isRestrictedDelegatedRole, getRoleHomeDashboard } from "@/lib/rent-roll/permissions";
 import ModuleChooserModal from "@/components/dashboard/ModuleChooserModal";
 
 interface HeaderAuthButtonProps {
@@ -439,6 +439,34 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
                   </button>
                 );
               })()}
+
+              {/* Always offer direct Dashboard shortcut when on Rent Roll / property marketing pages */}
+              {!isPureTenantView &&
+                (pathname.includes("/operate/rent-roll") || pathname.includes("/properties")) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      const dest = isRestrictedDelegatedRole(resolvedRoleKey)
+                        ? getRoleHomeDashboard(resolvedRoleKey)
+                        : "/dashboard/owner";
+                      router.push(dest);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-semibold text-slate-800 hover:text-[#0F8B7D] hover:bg-teal-50/70 transition-colors group text-left cursor-pointer"
+                  >
+                    <div className="w-6 h-6 rounded-lg bg-teal-50 group-hover:bg-[#0F8B7D] text-[#0F8B7D] group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+                      <Building2 size={13} className="stroke-[2.2]" />
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="font-bold text-slate-800 group-hover:text-[#0F8B7D] transition-colors">
+                        Go to My Dashboard
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-medium">
+                        Portfolio Overview &amp; All Tools
+                      </span>
+                    </div>
+                  </button>
+                )}
 
               {/* Managed Property Dashboard button for Property Managers or users holding delegated property mandates */}
               {!isPureTenantView &&
