@@ -264,6 +264,7 @@ export default function PropertiesAndDocumentsPage() {
       };
       reader.readAsDataURL(file);
     } else {
+      setDocumentUrl("");
       setErrorMsg("File exceeds 2MB inline storage limit — previewing locally; paste a cloud URL below to save.");
     }
 
@@ -470,7 +471,12 @@ export default function PropertiesAndDocumentsPage() {
       const json = await res.json();
       if (res.ok && json.success) {
         notify(`Document marked as ${decision}.`);
+        setPreviewDoc((prev: any) =>
+          prev && prev.id === id ? { ...prev, verificationStatus: decision } : prev
+        );
         await loadData(activePropFilter);
+      } else {
+        setErrorMsg(json.message || "Failed to update verification status.");
       }
     } catch {}
   };

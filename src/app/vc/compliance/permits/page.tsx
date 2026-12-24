@@ -32,6 +32,7 @@ export default function PermitToWorkPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [actionNotice, setActionNotice] = useState("");
+  const [actionIsError, setActionIsError] = useState(false);
 
   // Form fields
   const [contractorName, setContractorName] = useState("");
@@ -82,14 +83,20 @@ export default function PermitToWorkPage() {
       });
       const json = await res.json();
       if (res.ok && json.success) {
+        setActionIsError(false);
         setActionNotice(json.message);
         await fetchPermits();
         setTimeout(() => setActionNotice(""), 4000);
       } else {
+        setActionIsError(true);
         setActionNotice(json.message || "Permit update blocked");
         setTimeout(() => setActionNotice(""), 4000);
       }
-    } catch {}
+    } catch {
+      setActionIsError(true);
+      setActionNotice("Network error updating permit");
+      setTimeout(() => setActionNotice(""), 4000);
+    }
   };
 
   const handleCreatePermit = async (e: React.FormEvent) => {
@@ -144,8 +151,16 @@ export default function PermitToWorkPage() {
   return (
     <div className="space-y-6 animate-fadeIn">
       {actionNotice && (
-        <div className="fixed top-20 right-6 z-50 p-4 rounded-2xl bg-emerald-50 border border-emerald-500/40 text-emerald-800 text-xs font-semibold shadow-2xl flex items-center gap-2 backdrop-blur-md animate-bounce">
-          <CheckCircle2 className="w-4 h-4 text-[#0D7B6C]" />
+        <div className={`fixed top-20 right-6 z-50 p-4 rounded-2xl border text-xs font-semibold shadow-2xl flex items-center gap-2 backdrop-blur-md ${
+          actionIsError
+            ? "bg-rose-50 border-rose-300 text-rose-800"
+            : "bg-emerald-50 border-emerald-500/40 text-emerald-800"
+        }`}>
+          {actionIsError ? (
+            <AlertTriangle className="w-4 h-4 text-rose-600" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-[#0D7B6C]" />
+          )}
           <span>{actionNotice}</span>
         </div>
       )}
@@ -227,13 +242,20 @@ export default function PermitToWorkPage() {
                     </div>
                   </div>
 
-                  <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded uppercase self-start sm:self-center ${
-                    p.status === "approved" || p.status === "active"
-                      ? "bg-emerald-500/20 text-[#0D7B6C] border border-emerald-500/30"
-                      : "bg-slate-100 text-slate-500"
-                  }`}>
-                    {p.status}
-                  </span>
+                  {(() => {
+                    const effStatus = p.effectiveStatus || p.status;
+                    return (
+                      <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded uppercase self-start sm:self-center ${
+                        effStatus === "approved" || effStatus === "active"
+                          ? "bg-emerald-50 text-[#0D7B6C] border border-emerald-200"
+                          : effStatus === "expired" || effStatus === "revoked"
+                          ? "bg-rose-50 text-rose-700 border border-rose-200"
+                          : "bg-slate-100 text-slate-600"
+                      }`}>
+                        {effStatus}
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-200">
@@ -251,22 +273,31 @@ export default function PermitToWorkPage() {
                       {new Date(p.validFrom).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} to {new Date(p.validTo).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                     </div>
                   </div>
-                  <div className="sm:col-span-2 pt-2 border-t border-slate-900 flex items-center justify-between gap-2">
+                  <div className="sm:col-span-2 pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
                     <div>
                       <span className="text-slate-500">Mandatory Controls:</span>
                       <div className="text-amber-800/80 text-[11px] mt-0.5">{p.riskControls}</div>
                     </div>
                     <div className="flex gap-1.5 shrink-0">
-                      {p.status === "pending" && (
-                        <button
-                          type="button"
-                          onClick={() => handleUpdatePermitStatus(p.id, "approved")}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px] cursor-pointer"
-                        >
-                          Approve
-                        </button>
+                      {(p.effectiveStatus || p.status) === "pending" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdatePermitStatus(p.id, "approved")}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px] cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdatePermitStatus(p.id, "revoked")}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-bold text-[11px] cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </>
                       )}
-                      {(p.status === "approved" || p.status === "active") && (
+                      {((p.effectiveStatus || p.status) === "approved" || (p.effectiveStatus || p.status) === "active") && (
                         <>
                           <button
                             type="button"
@@ -300,7 +331,7 @@ export default function PermitToWorkPage() {
 
       {/* New Permit Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-white backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 max-w-lg w-full shadow-2xl space-y-5 animate-scaleUp">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <div className="flex items-center gap-2">

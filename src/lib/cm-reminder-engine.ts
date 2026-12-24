@@ -7,7 +7,7 @@ import {
   getOrgCmPropertyIds,
   recordCmAuditLog,
 } from "@/lib/cm-compliance-helpers";
-import { getComplianceEntitlements } from "@/lib/vc-entitlements";
+import { getOrgLicenseCapacity } from "@/lib/cm-compliance-helpers";
 import { getOrgVcSettings } from "@/lib/vc-visitor-helpers";
 import { resolveOwnerRecipientEmails } from "@/lib/rent-roll/billing/auto-billing-engine";
 import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
@@ -321,8 +321,8 @@ export async function runComplianceReminderCycle(params: {
     actorEmail,
   } = params;
 
-  const ent = await getComplianceEntitlements(orgId);
-  if (ent.tier === "none" && !forceDispatch) {
+  const license = await getOrgLicenseCapacity(orgId);
+  if (!license.isSubscribed && !forceDispatch) {
     return {
       success: true,
       skipped: "No active Compliance subscription",

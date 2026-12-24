@@ -1,3 +1,4 @@
+import Razorpay from "razorpay";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { entitlements } from "@/db/schema";
@@ -37,21 +38,10 @@ export async function POST(req: NextRequest) {
       couponCode = "",
       propertyCount: rawPropertyCount = 1,
     } = body;
-    const propertyCount = Math.max(1, Math.floor(Number(rawPropertyCount) || 1));
-    const canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase();
-    const effectivePlanName =
-      canonicalProduct === "VISITOR" && !String(planName).toLowerCase().includes("visitor")
-        ? "Visitor Flow & Speed-Gates"
-        : planName;
-    const unitPriceInr =
-      canonicalProduct === "VISITOR"
-        ? VISITOR_PRICE_PER_BUILDING_INR
-        : COMPLIANCE_PRICE_PER_PROPERTY_INR;
-
-    const resolvedOrgId = auth.orgId || (auth.isSuperAdmin ? String(body.orgId || "platform") : "");
-    if (!resolvedOrgId) {
-      return NextResponse.json({ success: false, message: "Organization context required" }, { status: 403 });
-    }
+    let propertyCount = Math.max(1, Math.floor(Number(rawPropertyCount) || 1));
+    let canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase() === "VISITOR" ? "VISITOR" : "COMPLIANCE";
+    let effectiveBillingCycle = billingCycle === "annual" ? "annual" : "monthly";
+    let effectiveCouponCode = String(couponCode || "");
 
     const verify = await verifyRazorpayTransaction({
       orderId: razorpay_order_id,
@@ -64,6 +54,62 @@ export async function POST(req: NextRequest) {
         { success: false, message: verify.error || "Payment verification failed." },
         { status: 400 }
       );
+    }
+
+    // Pull authoritative order notes directly from Razorpay so client cannot tamper with propertyCount/productCode/billingCycle
+    const keyId = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
+    if (keyId && keySecret) {
+      try {
+        const rzp = new Razorpay({ key_id: keyId, key_secret: keySecret });
+        const order: any = await rzp.orders.fetch(razorpay_order_id);
+        const notes = (order?.notes || {}) as Record<string, string>;
+        if (notes.productCode) {
+          canonicalProduct = String(notes.productCode).toUpperCase() === "VISITOR" ? "VISITOR" : "COMPLIANCE";
+        }
+        if (notes.propertyCount) {
+          const noteCount = Math.floor(Number(notes.propertyCount));
+          if (Number.isFinite(noteCount) && noteCount >= 1) propertyCount = noteCount;
+        }
+        if (notes.billingCycle === "annual" || notes.billingCycle === "monthly") {
+          effectiveBillingCycle = notes.billingCycle;
+        }
+        if (notes.couponCode !== undefined) {
+          effectiveCouponCode = String(notes.couponCode || "");
+        }
+        if (order?.amount && verify.amountPaise < Number(order.amount)) {
+          return NextResponse.json(
+            { success: false, message: "Paid amount does not match the authorized order amount." },
+            { status: 400 }
+          );
+        }
+      } catch {
+        // Fallback: reject tampered high-count claims if order fetch fails
+        const minUnDiscounted =
+          (canonicalProduct === "VISITOR" ? VISITOR_PRICE_PER_BUILDING_INR : COMPLIANCE_PRICE_PER_PROPERTY_INR) *
+          propertyCount *
+          (effectiveBillingCycle === "annual" ? 12 * 0.85 : 1);
+        if (!effectiveCouponCode && verify.amountInr < Math.floor(minUnDiscounted)) {
+          return NextResponse.json(
+            { success: false, message: "Verified payment amount is less than the required plan price." },
+            { status: 400 }
+          );
+        }
+      }
+    }
+
+    const effectivePlanName =
+      canonicalProduct === "VISITOR" && !String(planName).toLowerCase().includes("visitor")
+        ? "Visitor Flow & Speed-Gates"
+        : planName;
+    const unitPriceInr =
+      canonicalProduct === "VISITOR"
+        ? VISITOR_PRICE_PER_BUILDING_INR
+        : COMPLIANCE_PRICE_PER_PROPERTY_INR;
+
+    const resolvedOrgId = auth.orgId || (auth.isSuperAdmin ? String(body.orgId || "platform") : "");
+    if (!resolvedOrgId) {
+      return NextResponse.json({ success: false, message: "Organization context required" }, { status: 403 });
     }
 
     // Idempotency guard

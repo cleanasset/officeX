@@ -15,6 +15,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { RentRollAuthContext } from "@/lib/rent-roll/auth-context";
 import { getOrgVcSettings } from "@/lib/vc-visitor-helpers";
 import { getComplianceEntitlements } from "@/lib/vc-entitlements";
+import { resolveOrgSuiteSubscriptions } from "@/lib/subscription/org-plan-resolver";
 
 export const COMPLIANCE_WEIGHT_MAP: Record<string, number> = {
   critical: 4,
@@ -427,6 +428,21 @@ export async function getOrgLicenseCapacity(orgId: string): Promise<{
       licensedPropertyCount: 1,
       unlimitedProperties: code === "CAFM",
       couponCode: null,
+    };
+  }
+
+  // Also honor All-in-One / Suite subscriptions matching /api/vc/subscription/status
+  const suiteSubs = await resolveOrgSuiteSubscriptions(orgId).catch(() => []);
+  const matchingSuite = suiteSubs.find((s) => {
+    const planStr = s.isAllInOne ? "cafm" : s.planName || s.planId;
+    return getComplianceEntitlements(planStr).tier !== "none";
+  });
+  if (matchingSuite) {
+    return {
+      isSubscribed: true,
+      licensedPropertyCount: 99,
+      unlimitedProperties: true,
+      couponCode: matchingSuite.couponCode || null,
     };
   }
 

@@ -125,7 +125,7 @@ export default function VendorCompliancePage() {
               <div className="space-y-1">
                 <div className="text-base font-extrabold text-slate-900 flex items-center gap-2">
                   <span>{v.vendorName}</span>
-                  <span className="text-[10px] bg-blue-500/20 text-blue-300 font-mono px-2 py-0.5 rounded">{v.serviceScope}</span>
+                  <span className="text-[10px] bg-blue-50 text-blue-700 border border-blue-200 font-mono font-semibold px-2 py-0.5 rounded">{v.serviceScope}</span>
                 </div>
                 <div className="text-slate-500">
                   {v.propertyName ? `${v.propertyName} · ` : ""}Status: <span className="text-[#0D7B6C] font-semibold">{v.esiPfStatus}</span>
@@ -147,7 +147,7 @@ export default function VendorCompliancePage() {
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-white backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-200">
               <h3 className="text-base font-extrabold text-slate-900">Add Vendor Statutory Requirement</h3>

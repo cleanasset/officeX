@@ -73,6 +73,8 @@ export default function StatutoryCompliancePage() {
         setSelectedCert(null);
         setStatusMsg("Certificate marked In Renewal.");
         await fetchCerts();
+      } else {
+        setStatusMsg(json.error || "Failed to renew certificate.");
       }
     } finally {
       setSaving(false);
@@ -102,7 +104,10 @@ export default function StatutoryCompliancePage() {
   }, []);
 
   const totalCerts = items.length;
-  const expiringCount = items.filter((c) => c.status === "EXPIRED" || c.status === "AT_RISK").length;
+  const expiringCount = items.filter((c) => {
+    const st = String(c.status || "").toLowerCase();
+    return st === "expired" || st === "expiring soon" || st === "in renewal" || st === "at_risk";
+  }).length;
   const complianceScore = health?.score !== undefined ? `${health.score}%` : (totalCerts > 0 ? "100%" : "Clean");
 
   return (
@@ -241,14 +246,14 @@ export default function StatutoryCompliancePage() {
                           {item.regNumber || item.code}
                         </td>
                         <td className="py-3.5 px-4 text-slate-800 font-semibold">
-                          {item.expiryDate || item.validTill || "Permanent"}
+                          {item.expiry || item.expiryDate || item.validTill || "Permanent"}
                         </td>
                         <td className="py-3.5 px-4">
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                              item.status === "VALID" || item.status === "Valid"
+                              ["valid"].includes(String(item.status || "").toLowerCase())
                                 ? "bg-emerald-100 text-emerald-800"
-                                : item.status === "AT_RISK"
+                                : ["expiring soon", "in renewal", "at_risk"].includes(String(item.status || "").toLowerCase())
                                 ? "bg-amber-100 text-amber-800"
                                 : "bg-rose-100 text-rose-800"
                             }`}

@@ -35,8 +35,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const { searchParams } = new URL(req.url);
-    const orgId = auth.orgId || searchParams.get("orgId") || "";
+    const orgId = auth.orgId || "";
     if (!orgId) {
       return NextResponse.json({
         subscribed: false,

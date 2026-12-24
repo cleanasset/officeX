@@ -24,7 +24,11 @@ import { eq, inArray } from "drizzle-orm";
 export const dynamic = "force-dynamic";
 
 function escapeCsv(val: unknown): string {
-  const s = String(val ?? "");
+  let s = String(val ?? "");
+  // Prevent CSV/Excel formula injection
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (s.includes(",") || s.includes('"') || s.includes("\n")) {
     return `"${s.replace(/"/g, '""')}"`;
   }

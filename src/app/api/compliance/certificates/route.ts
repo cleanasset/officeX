@@ -66,9 +66,17 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json();
+    if (!auth.orgId) {
+      return NextResponse.json({ error: "Organization context required" }, { status: 403 });
+    }
     const db = await getComplianceDb(auth.orgId);
 
-    const newId = `CERT-DG-${String(db.certificates.length + 1).padStart(3, "0")}`;
+    const resolvedExpiry =
+      body.expiry ||
+      body.expiryDateObj ||
+      body.expiryDate ||
+      new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
+    const newId = `CERT-DG-${Date.now().toString().slice(-6)}`;
     const newCert = {
       id: newId,
       propertyId: body.propertyId || db.property.id,
@@ -79,8 +87,8 @@ export async function POST(req: Request) {
       authority: body.authority || "Government Authority",
       regNumber: body.regNumber || `REG-${Date.now()}`,
       issueDate: body.issueDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
-      expiry: body.expiry || new Date(Date.now() + 365*24*60*60*1000).toISOString().split("T")[0],
-      expiryDateObj: body.expiryDateObj || body.expiry || new Date(Date.now() + 365*24*60*60*1000).toISOString().split("T")[0],
+      expiry: resolvedExpiry,
+      expiryDateObj: resolvedExpiry,
       inspectingOfficer: body.inspectingOfficer || "Auditing Officer",
       inspectionCycle: body.inspectionCycle || "Annual",
       penaltyClause: body.penaltyClause || "Statutory notice & compliance fine",

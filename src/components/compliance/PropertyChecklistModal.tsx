@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { CheckCircle2, ClipboardCheck, Loader2, Plus, ShieldCheck, X } from "lucide-react";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 
 export interface ChecklistTemplateRow {
   key: string;
@@ -79,8 +80,14 @@ export function PropertyChecklistModal({
     setShowCustomRow(false);
 
     const pType = encodeURIComponent(property.propertyType || "office");
-    fetch(`/api/cm/properties/checklist?propertyId=${encodeURIComponent(property.id)}&propertyType=${pType}`)
-      .then((res) => res.json())
+    fetch(`/api/cm/properties/checklist?propertyId=${encodeURIComponent(property.id)}&propertyType=${pType}`, {
+      headers: { ...getClientAuthHeaders() },
+    })
+      .then(async (res) => {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.message || json.error || "Could not load standard document templates.");
+        return json;
+      })
       .then((json) => {
         if (!active) return;
         const rows: ChecklistTemplateRow[] = Array.isArray(json.data) ? json.data : [];
@@ -96,8 +103,8 @@ export function PropertyChecklistModal({
           .map((r) => r.key);
         setSelectedKeys(preselected);
       })
-      .catch(() => {
-        if (active) setError("Could not load standard document templates.");
+      .catch((err: any) => {
+        if (active) setError(err?.message || "Could not load standard document templates.");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -155,7 +162,7 @@ export function PropertyChecklistModal({
     try {
       const res = await fetch("/api/cm/properties/checklist", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({
           propertyId: property.id,
           templateKeys: selectedKeys,

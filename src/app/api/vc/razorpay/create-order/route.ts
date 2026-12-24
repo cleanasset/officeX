@@ -44,12 +44,15 @@ export async function POST(req: NextRequest) {
     }
 
     const cycle = billingCycle === "annual" ? "annual" : "monthly";
-    const canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase();
+    const canonicalProduct = String(productCode || "COMPLIANCE").toUpperCase() === "VISITOR" ? "VISITOR" : "COMPLIANCE";
     const unitPrice =
       canonicalProduct === "VISITOR"
         ? VISITOR_PRICE_PER_BUILDING_INR
         : COMPLIANCE_PRICE_PER_PROPERTY_INR;
-    const basePrice = unitPrice * propertyCount;
+    const basePrice =
+      cycle === "annual"
+        ? Math.round(unitPrice * propertyCount * 12 * 0.85)
+        : unitPrice * propertyCount;
 
     let discountPct = 0;
     let verifiedCouponCode = "";
@@ -213,6 +216,9 @@ export async function POST(req: NextRequest) {
         orgId: resolvedOrgId,
         orgName: String(orgName || "Commercial Enterprise"),
         planName,
+        productCode: canonicalProduct,
+        propertyCount: String(propertyCount),
+        billingCycle: cycle,
         userEmail: auth.userEmail || "",
         couponCode: verifiedCouponCode,
       },

@@ -170,7 +170,7 @@ export default function RiskHeatmapPage() {
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-white backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-200">
               <h3 className="text-base font-extrabold text-slate-900">Add Risk Assessment</h3>
@@ -234,7 +234,7 @@ export default function RiskHeatmapPage() {
                     min={1}
                     max={5}
                     value={likelihood}
-                    onChange={(e) => setLikelihood(Number(e.target.value) || 1)}
+                    onChange={(e) => setLikelihood(Math.min(5, Math.max(1, Number(e.target.value) || 1)))}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-mono"
                   />
                 </div>
@@ -245,7 +245,7 @@ export default function RiskHeatmapPage() {
                     min={1}
                     max={5}
                     value={impact}
-                    onChange={(e) => setImpact(Number(e.target.value) || 1)}
+                    onChange={(e) => setImpact(Math.min(5, Math.max(1, Number(e.target.value) || 1)))}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-mono"
                   />
                 </div>

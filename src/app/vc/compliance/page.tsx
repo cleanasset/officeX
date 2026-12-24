@@ -354,6 +354,15 @@ export default function ComplianceRegisterPage() {
   const rentRollOnlyProperties = properties.filter((p) => !p.enrolledForCompliance);
   const activeProperties = enrolledProperties;
 
+  if (!subChecked) {
+    return (
+      <div className="py-24 flex flex-col items-center justify-center gap-3 text-slate-500">
+        <Loader2 className="w-7 h-7 animate-spin text-[#0D7B6C]" />
+        <span className="text-xs font-semibold">Checking Compliance subscription status...</span>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-fadeIn">
       {actionNotice && (
@@ -367,7 +376,7 @@ export default function ComplianceRegisterPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
         <div>
           <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
-            <Link href="/operate/compliance" className="hover:text-[#0D7B6C]">Compliance</Link>
+            <Link href="/vc/compliance" className="hover:text-[#0D7B6C]">Compliance</Link>
             <span>/</span>
             <span className="text-[#0D7B6C] font-bold">
               {isLocked ? "Property Setup & Activation" : "Overview"}
@@ -1254,6 +1263,11 @@ export default function ComplianceRegisterPage() {
             <p className="text-xs text-slate-600">
               Original due date ({extendTarget.nextDueDate}) is retained in schedule history &amp; audit trail.
             </p>
+            {errorMsg && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+                {errorMsg}
+              </div>
+            )}
             <form onSubmit={handleExtendDueDate} className="space-y-3 text-xs">
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">Extended To Date *</label>

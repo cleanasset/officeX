@@ -164,7 +164,7 @@ export default function InspectionsPage() {
               <div className="flex items-center gap-4">
                 <div className="text-right">
                   <div className={`text-lg font-black ${insp.status === "failed" ? "text-rose-600" : "text-[#0D7B6C]"}`}>
-                    {insp.score ? `${insp.score}%` : "Scheduled"}
+                    {insp.score !== null && insp.score !== undefined ? `${insp.score}%` : "Scheduled"}
                   </div>
                   <div className="text-[10px] text-slate-500">{insp.findingsCount || 0} findings logged</div>
                 </div>
@@ -187,7 +187,7 @@ export default function InspectionsPage() {
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-white backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-slate-200">
               <h3 className="text-base font-extrabold text-slate-900">Conduct Weighted Safety Inspection</h3>

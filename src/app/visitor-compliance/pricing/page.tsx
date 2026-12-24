@@ -91,7 +91,10 @@ function VisitorCompliancePricingContent() {
 
   const isVisitorSelected = selectedProduct === "VISITOR";
   const unitPrice = isVisitorSelected ? 1499 : 1500;
-  const basePrice = unitPrice * Math.max(1, propertyCount);
+  const basePrice =
+    billingCycle === "annual"
+      ? Math.round(unitPrice * Math.max(1, propertyCount) * 12 * 0.85)
+      : unitPrice * Math.max(1, propertyCount);
   const currentPrice = appliedCoupon
     ? Math.max(0, Math.round((basePrice - (basePrice * appliedCoupon.discountPercent) / 100) * 100) / 100)
     : basePrice;

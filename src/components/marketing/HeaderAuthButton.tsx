@@ -300,14 +300,14 @@ export default function HeaderAuthButton({ className = "", loginContext = "", re
       }
       return { href: "/properties/registry", label: "Open Property Registry", sub: "Properties, Units & Leases" };
     }
+    if (p.includes("/vc/compliance") || p.includes("/operate/compliance")) {
+      return { href: "/vc/compliance", label: "Open Compliance Dashboard", sub: "Statutory Licenses & NOCs" };
+    }
     if (p.includes("/operate/visitors") || p.includes("/visitor-compliance") || p.includes("/vc")) {
       return { href: "/vc/dashboard", label: "Open Visitor Management", sub: "Digital Kiosk & QR Passes" };
     }
     if (p.includes("/operate/ppm")) {
       return { href: "/operate/ppm", label: "Open PPM Maintenance", sub: "52-Week MEP Maintenance" };
-    }
-    if (p.includes("/operate/compliance")) {
-      return { href: "/operate/compliance", label: "Open Compliance Calendar", sub: "Statutory Licenses & NOCs" };
     }
     if (p.includes("/operate/helpdesk")) {
       return { href: "/operate/helpdesk", label: "Open Facility Helpdesk", sub: "SLA Tickets & Work Orders" };
