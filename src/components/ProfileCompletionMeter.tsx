@@ -170,13 +170,13 @@ export default function ProfileCompletionMeter({
               return (
                 <div className="pt-2 flex items-center justify-between">
                   <span className="text-[11px] text-slate-500 font-medium">
-                    Next step: Complete 7-Step Business Onboarding Form
+                    Next step: Add your first property from your dashboard
                   </span>
                   <Link
-                    href={`/onboarding?role=${encodeURIComponent(role)}`}
+                    href="/dashboard/owner"
                     className="text-[11px] font-black text-[#0F8B7D] hover:underline flex items-center gap-1 transition-colors cursor-pointer"
                   >
-                    <span>Complete Onboarding Setup</span>
+                    <span>Go to Dashboard</span>
                     <ArrowRight size={12} />
                   </Link>
                 </div>
@@ -187,7 +187,7 @@ export default function ProfileCompletionMeter({
             const propPending = data.breakdown.find(b => (b.category.toLowerCase().includes("portfolio") || b.category.toLowerCase().includes("property")) && !b.completed);
             const kycPending = data.breakdown.find(b => (b.category.toLowerCase().includes("kyc") || b.category.toLowerCase().includes("evidence")) && !b.completed);
             
-            const nextHref = orgPending ? `/onboarding?role=${encodeURIComponent(role)}&step=2` : propPending ? "/properties/add" : kycPending ? `/onboarding?role=${encodeURIComponent(role)}&step=5` : "/properties/rent-roll";
+            const nextHref = orgPending ? "/settings" : propPending ? "/properties/registry" : kycPending ? "/settings" : "/properties/rent-roll";
             const nextLabel = orgPending ? "Complete Onboarding (Step 2)" : propPending ? "Add First Property" : kycPending ? "Upload KYC Evidence" : "View Portfolio";
 
             return (

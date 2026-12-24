@@ -65,11 +65,16 @@ interface ImportRow {
   signatoryName?: string;
   tenantEmail?: string;
   tenantPhone?: string;
+  leaseType?: string;
   billingModel?: string;
   monthlyRent?: number | string;
+  mgRent?: number | string;
+  turnoverPct?: number | string;
   camRate?: number | string;
   securityDeposit?: number | string;
   startDate?: string;
+  possessionDate?: string;
+  rcdDate?: string;
   endDate?: string;
   rentFreeDays?: number | string;
   lockInMonths?: number | string;
@@ -132,6 +137,19 @@ function cleanGstin(val?: string): string | null {
   if (!val) return null;
   const clean = val.trim().toUpperCase();
   return clean.length >= 10 ? clean : null;
+}
+
+function cleanContractType(
+  val?: string
+): "lease" | "leave_and_licence" | "managed_office_agreement" | "co_working_membership" | "service_charge_agreement" | "head_lease" {
+  const s = String(val || "").trim().toLowerCase();
+  if (!s) return "lease";
+  if (s.includes("leave") || s.includes("licen")) return "leave_and_licence";
+  if (s.includes("managed")) return "managed_office_agreement";
+  if (s.includes("co-work") || s.includes("cowork") || s.includes("membership")) return "co_working_membership";
+  if (s.includes("service")) return "service_charge_agreement";
+  if (s.includes("head") || s.includes("master")) return "head_lease";
+  return "lease";
 }
 
 function cleanPropertyType(val?: string): "office" | "residential" | "retail" | "flex_workspace" | "mixed" | "industrial" {
@@ -499,12 +517,17 @@ export async function POST(req: Request) {
       landlordSpv: string;
       landlordPan: string | null;
       landlordGstin: string | null;
+      leaseType: ReturnType<typeof cleanContractType>;
       billingModel: "area" | "seats" | "fixed";
       seatsCount: number;
       rentAmt: number;
+      mgRentNum: number | null;
+      turnoverPctNum: number | null;
       camRate: number;
       depositAmt: number;
       startDate: string;
+      possessionDate: string | null;
+      rcdDate: string | null;
       endDate: string;
       fitoutDays: number;
       lockInMonths: number;
@@ -633,8 +656,12 @@ export async function POST(req: Request) {
       }
 
       let startDate = "";
+      let possessionDate: string | null = null;
+      let rcdDate: string | null = null;
       let endDate = "";
       let rentAmt = 0;
+      let mgRentNum: number | null = null;
+      let turnoverPctNum: number | null = null;
       let camRate = 0;
       let depositAmt = 0;
       let escPct = 0;
@@ -692,12 +719,29 @@ export async function POST(req: Request) {
           continue;
         }
 
-        const rentParsed = parseOptionalNumber(row.monthlyRent);
-        if (!rentParsed.provided || !rentParsed.valid || rentParsed.value <= 0) {
-          rowErrors.push(`${rowLabel} rejected: Monthly rent is required and must be greater than ₹0 (received '${row.monthlyRent ?? ""}').`);
+        const mgParsed = parseOptionalNumber(row.mgRent);
+        if (mgParsed.provided && (!mgParsed.valid || mgParsed.value < 0)) {
+          rowErrors.push(`${rowLabel} rejected: MG Rent cannot be negative.`);
           continue;
         }
-        rentAmt = rentParsed.value;
+        mgRentNum = mgParsed.provided && mgParsed.value > 0 ? mgParsed.value : null;
+
+        const turnoverParsed = parseOptionalNumber(row.turnoverPct);
+        if (turnoverParsed.provided && (!turnoverParsed.valid || turnoverParsed.value < 0 || turnoverParsed.value > 100)) {
+          rowErrors.push(`${rowLabel} rejected: Turnover / Revenue Share % must be between 0 and 100.`);
+          continue;
+        }
+        turnoverPctNum = turnoverParsed.provided && turnoverParsed.value > 0 ? turnoverParsed.value : null;
+
+        const rentParsed = parseOptionalNumber(row.monthlyRent);
+        if (rentParsed.provided && rentParsed.valid && rentParsed.value > 0) {
+          rentAmt = rentParsed.value;
+        } else if (mgRentNum !== null && mgRentNum > 0) {
+          rentAmt = mgRentNum;
+        } else {
+          rowErrors.push(`${rowLabel} rejected: Monthly rent (or MG Rent) is required and must be greater than ₹0 (received '${row.monthlyRent ?? ""}').`);
+          continue;
+        }
 
         const camParsed = parseOptionalNumber(row.camRate);
         if (!camParsed.valid || camParsed.value < 0) {
@@ -768,6 +812,28 @@ export async function POST(req: Request) {
         }
         startDate = startRes.date;
         endDate = endRes.date;
+
+        if (row.possessionDate && String(row.possessionDate).trim()) {
+          const possRes = parseStrictDate(row.possessionDate, "possession_date");
+          if (possRes.error || !possRes.date) {
+            rowErrors.push(`${rowLabel} rejected: ${possRes.error}`);
+            continue;
+          }
+          possessionDate = possRes.date;
+        }
+
+        if (row.rcdDate && String(row.rcdDate).trim()) {
+          const rcdRes = parseStrictDate(row.rcdDate, "rcd_date");
+          if (rcdRes.error || !rcdRes.date) {
+            rowErrors.push(`${rowLabel} rejected: ${rcdRes.error}`);
+            continue;
+          }
+          if (rcdRes.date < startDate || rcdRes.date > endDate) {
+            rowErrors.push(`${rowLabel} rejected: Rent Commencement Date (${rcdRes.date}) must be between lease start (${startDate}) and end (${endDate}).`);
+            continue;
+          }
+          rcdDate = rcdRes.date;
+        }
 
         // Check overlap against existing DB contracts on this unit (if unit already exists)
         if (billingModel !== "seats" && preExistingProp) {
@@ -861,12 +927,17 @@ export async function POST(req: Request) {
         landlordSpv: String(row.landlordSpv || "").trim(),
         landlordPan: cleanPan(row.landlordPan),
         landlordGstin: cleanGstin(row.landlordGstin),
+        leaseType: cleanContractType(row.leaseType),
         billingModel,
         seatsCount,
         rentAmt,
+        mgRentNum,
+        turnoverPctNum,
         camRate,
         depositAmt,
         startDate,
+        possessionDate,
+        rcdDate,
         endDate,
         fitoutDays,
         lockInMonths,
@@ -1279,7 +1350,8 @@ export async function POST(req: Request) {
         const contractCode = `LC-${Date.now().toString().slice(-6)}-${conSeq}${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
         const lockInDays = r.lockInMonths > 0 ? Math.round(r.lockInMonths * 30) : 0;
         const noticeDays = r.noticeMonths >= 0 ? Math.round(r.noticeMonths * 30) : 90;
-        const commencementDate = r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate;
+        const commencementDate =
+          r.rcdDate || (r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate);
         const parentHlId = r.parentHeadLeaseCode ? headLeaseIdByCode.get(r.parentHeadLeaseCode.toLowerCase()) || null : null;
         const totalDepositAmt = group.reduce((s, g) => s + g.depositAmt, 0);
         const totalRentAmt = group.reduce((s, g) => s + g.rentAmt, 0);
@@ -1288,6 +1360,10 @@ export async function POST(req: Request) {
 
         const remarksParts = [
           group.length > 1 ? `Multi-unit lease (${group.length} units)` : null,
+          r.possessionDate ? `Possession: ${r.possessionDate}` : null,
+          r.rcdDate ? `RCD: ${r.rcdDate}` : null,
+          r.mgRentNum ? `MG Rent: ₹${r.mgRentNum.toLocaleString("en-IN")}/mo` : null,
+          r.turnoverPctNum ? `Turnover Share: ${r.turnoverPctNum}%` : null,
           r.fitoutDays > 0 ? `Fit-out Period: ${r.fitoutDays} days` : null,
           r.lockInMonths > 0 ? `Lock-in: ${r.lockInMonths} months` : null,
           r.noticeMonths ? `Notice: ${r.noticeMonths} months` : null,
@@ -1306,7 +1382,7 @@ export async function POST(req: Request) {
             space_id: spaceId,
             occupant_id: occId,
             contract_code: contractCode,
-            contract_type: "lease",
+            contract_type: r.leaseType,
             direction: "receivable",
             billing_model: r.billingModel,
             contract_status: isCurrentlyActive ? "active" : "future",
@@ -1327,7 +1403,12 @@ export async function POST(req: Request) {
               imported_via: "bulk_import",
               fitout_days: r.fitoutDays,
               rent_free_days: r.fitoutDays,
+              possession_date: r.possessionDate || undefined,
               rcd_date: commencementDate,
+              mg_rent_inr: r.mgRentNum ?? undefined,
+              minimum_guarantee_rent: r.mgRentNum ?? undefined,
+              turnover_pct: r.turnoverPctNum ?? undefined,
+              revenue_share_pct: r.turnoverPctNum ?? undefined,
               lock_in_months: r.lockInMonths,
               notice_period_months: r.noticeMonths,
               escalation_pct: r.escPct,
@@ -1367,7 +1448,8 @@ export async function POST(req: Request) {
           for (let i = 0; i < batch.length; i++) {
             const { r, group } = batch[i];
             const newContractId = insertedContracts[i].id;
-            const commencementDate = r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate;
+            const commencementDate =
+              r.rcdDate || (r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate);
 
             for (const gRow of group) {
               csRows.push({
@@ -1429,6 +1511,25 @@ export async function POST(req: Request) {
                 billing_mode: "advance",
                 invoice_group: "cam",
                 start_date: r.startDate,
+                end_date: r.endDate,
+                created_by: auth.userId,
+                updated_by: auth.userId,
+              });
+            }
+
+            if (r.turnoverPctNum !== null && r.turnoverPctNum > 0) {
+              camChargeRows.push({
+                org_id: auth.orgId,
+                client_account_id: clientAccountId,
+                contract_id: newContractId,
+                component: "turnover_rent",
+                calc_basis: "pct_of_turnover",
+                quantity_basis: null,
+                rate: String(r.turnoverPctNum),
+                rate_period: "month",
+                billing_mode: "arrears",
+                invoice_group: "rent",
+                start_date: commencementDate,
                 end_date: r.endDate,
                 created_by: auth.userId,
                 updated_by: auth.userId,

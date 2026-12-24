@@ -65,10 +65,15 @@ interface ColumnMapping {
   tenantEmail: string;
   tenantPhone: string;
   // Commercial Lease Terms & Financials
+  leaseType: string;
   billingModel: string;
   startDate: string;
+  possessionDate: string;
+  rcdDate: string;
   endDate: string;
   monthlyRent: string;
+  mgRent: string;
+  turnoverPct: string;
   camRate: string;
   securityDeposit: string;
   rentFreeDays: string;
@@ -324,81 +329,116 @@ const TARGET_FIELDS: Array<{
 
   // 4. Commercial Lease Terms & Financials
   {
+    key: "leaseType",
+    label: "Lease Type (Lease / Leave & Licence / Managed Office)",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["lease type", "contract type", "agreement type", "tenancy type", "licence type"],
+  },
+  {
     key: "startDate",
     label: "Lease Start Date",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["start date", "lease start", "start_date", "commencement", "from date", "valid from", "agreement date"],
+    hints: ["lease start date", "start date", "lease start", "start_date", "from date", "valid from", "agreement date"],
+  },
+  {
+    key: "possessionDate",
+    label: "Possession / Handover Date",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["possession date", "handover date", "possession", "handover"],
+  },
+  {
+    key: "rcdDate",
+    label: "Rent Commencement Date (RCD)",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["rent commencement date rcd", "rent commencement date", "rent commencement", "rcd date", "rcd"],
   },
   {
     key: "endDate",
     label: "Lease End Date",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["end date", "lease end", "end_date", "expiry date", "expiry", "valid till", "valid to", "to date"],
+    hints: ["lease end date", "end date", "lease end", "end_date", "expiry date", "expiry", "valid till", "valid to", "to date"],
   },
   {
     key: "monthlyRent",
     label: "Monthly Base Rent (₹)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["rent", "monthly rent", "total rent", "base rent", "amount", "monthly amount"],
+    hints: ["monthly rent", "monthly base rent", "base rent", "total rent", "monthly amount", "rent"],
+  },
+  {
+    key: "mgRent",
+    label: "MG Rent / Minimum Guarantee (₹)",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["mg rent", "minimum guarantee", "min guarantee", "minimum guaranteed rent", "mg"],
+  },
+  {
+    key: "turnoverPct",
+    label: "Turnover / Revenue Share (%)",
+    required: false,
+    category: "Commercial Lease Terms",
+    hints: ["turnover share", "turnover pct", "turnover rent", "revenue share", "rev share", "turnover"],
   },
   {
     key: "camRate",
     label: "CAM Rate (₹/sqft)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["cam", "maintenance", "cam rate", "opex", "cam psf", "maintenance rate"],
+    hints: ["cam rate", "cam", "maintenance", "opex", "cam psf", "maintenance rate"],
   },
   {
     key: "securityDeposit",
     label: "Security Deposit (₹)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["deposit", "security deposit", "sd", "caution deposit"],
+    hints: ["security deposit", "deposit", "sd", "caution deposit"],
   },
   {
     key: "rentFreeDays",
     label: "Rent Free Days (Fitout)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["rent free", "rent free days", "fitout days", "fit-out period", "fitout period", "rent free period"],
+    hints: ["rent free days", "rent free", "fitout days", "fit-out period", "fitout period", "rent free period"],
   },
   {
     key: "lockInMonths",
     label: "Lock-in Period (Months)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["lock in", "lock-in", "lock in months", "lockin", "lock in period"],
+    hints: ["lock in period months", "lock in months", "lock in period", "lock in", "lock-in", "lockin"],
   },
   {
     key: "noticePeriodMonths",
     label: "Notice Period (Months)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["notice", "notice period", "notice months", "notice period months"],
+    hints: ["notice period months", "notice period", "notice months", "notice"],
   },
   {
     key: "escalationPct",
-    label: "Escalation (%)",
+    label: "Annual Escalation (%)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["escalation", "hike", "step up", "annual escalation", "escalation pct", "escalation %"],
+    hints: ["annual escalation", "escalation pct", "escalation %", "escalation", "hike", "step up"],
   },
   {
     key: "escalationFrequencyMonths",
     label: "Escalation Cycle (Months)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["escalation frequency", "escalation cycle", "cycle months", "frequency months", "every months"],
+    hints: ["escalation cycle months", "escalation frequency", "escalation cycle", "cycle months", "frequency months", "every months"],
   },
   {
     key: "billingModel",
     label: "Billing Basis (Fixed / Area / Seats)",
     required: false,
     category: "Commercial Lease Terms",
-    hints: ["billing model", "rent basis", "charge basis", "pricing model"],
+    hints: ["billing basis", "billing model", "rent basis", "charge basis", "pricing model"],
   },
 ];
 
@@ -436,10 +476,15 @@ const EMPTY_MAPPING: ColumnMapping = {
   signatoryName: "",
   tenantEmail: "",
   tenantPhone: "",
+  leaseType: "",
   billingModel: "",
   startDate: "",
+  possessionDate: "",
+  rcdDate: "",
   endDate: "",
   monthlyRent: "",
+  mgRent: "",
+  turnoverPct: "",
   camRate: "",
   securityDeposit: "",
   rentFreeDays: "",
@@ -507,12 +552,23 @@ function getRowValidationError(r: any): string | null {
       return "Escalation % must be between 0 and 50";
     }
   }
+  if (r.turnoverPct !== "" && r.turnoverPct !== undefined && r.turnoverPct !== null) {
+    const tNum = Number(r.turnoverPct);
+    if (!Number.isFinite(tNum) || tNum < 0 || tNum > 100) {
+      return "Turnover / Revenue Share % must be between 0 and 100";
+    }
+  }
   const rawRent = r.monthlyRent;
-  if (rawRent === "" || rawRent === null || rawRent === undefined || Number(rawRent) <= 0 || isNaN(Number(rawRent))) {
-    return "Monthly Rent must be > ₹0";
+  const rawMgRent = r.mgRent;
+  const hasRent = rawRent !== "" && rawRent !== null && rawRent !== undefined && Number(rawRent) > 0 && !isNaN(Number(rawRent));
+  const hasMgRent = rawMgRent !== "" && rawMgRent !== null && rawMgRent !== undefined && Number(rawMgRent) > 0 && !isNaN(Number(rawMgRent));
+  if (!hasRent && !hasMgRent) {
+    return "Monthly Rent (or MG Rent) must be > ₹0";
   }
   if (!isRowDateValid(r.startDate)) return `Invalid start date (${r.startDate || "blank"})`;
   if (!isRowDateValid(r.endDate)) return `Invalid end date (${r.endDate || "blank"})`;
+  if (r.possessionDate && !isRowDateValid(r.possessionDate)) return `Invalid possession date (${r.possessionDate})`;
+  if (r.rcdDate && !isRowDateValid(r.rcdDate)) return `Invalid RCD date (${r.rcdDate})`;
   const toIso = (v: string) => {
     const s = String(v).trim();
     const dmy = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
@@ -564,40 +620,60 @@ export default function RentRollExcelImporterModal({
 
   if (!isOpen) return null;
 
-  // Auto-detect best column matches
+  // Auto-detect best column matches (exact label/hint pass first to avoid substring collisions)
   const autoDetectMapping = (cols: string[]) => {
     const newMapping: any = {};
     const usedCols = new Set<string>();
+    const normalizeExact = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, " ").replace(/\s+/g, " ").trim();
 
+    // Pass 1: exact match against label or any hint
     for (const field of TARGET_FIELDS) {
-      // 1. Try exact or sanitized exact match first
       const exactMatch = cols.find((c) => {
         if (usedCols.has(c)) return false;
-        const cleanCol = c.toLowerCase().replace(/[^a-z0-9]/g, "").trim();
-        const cleanLabel = field.label.toLowerCase().replace(/[^a-z0-9]/g, "").trim();
-        return cleanCol === cleanLabel;
+        const normCol = normalizeExact(c);
+        const normLabel = normalizeExact(field.label);
+        if (normCol === normLabel) return true;
+        return field.hints.some((h) => normalizeExact(h) === normCol);
       });
-
       if (exactMatch) {
         newMapping[field.key] = exactMatch;
         usedCols.add(exactMatch);
-        continue;
       }
+    }
 
-      // 2. Try hints
+    // Pass 2: fuzzy substring hints for remaining unmapped fields
+    for (const field of TARGET_FIELDS) {
+      if (newMapping[field.key]) continue;
       const match = cols.find((c) => {
         if (usedCols.has(c)) return false;
-        const cleanCol = c.toLowerCase().replace(/[^a-z0-9]/g, " ").trim();
-        // Disallow tower/building names from matching date fields
-        if ((field.key === "startDate" || field.key === "endDate") && (cleanCol.includes("tower") || cleanCol.includes("wing") || cleanCol.includes("block"))) {
+        const cleanCol = normalizeExact(c);
+        if (
+          (field.key === "startDate" || field.key === "endDate") &&
+          (cleanCol.includes("tower") || cleanCol.includes("wing") || cleanCol.includes("block"))
+        ) {
+          return false;
+        }
+        if (field.key === "startDate" && (cleanCol.includes("commencement") || cleanCol.includes("rcd") || cleanCol.includes("possession"))) {
+          return false;
+        }
+        if (field.key === "monthlyRent" && (cleanCol.includes("mg") || cleanCol.includes("guarantee") || cleanCol.includes("turnover"))) {
+          return false;
+        }
+        if (field.key === "securityDeposit" && cleanCol.includes("month")) {
+          return false;
+        }
+        if (field.key === "escalationPct" && (cleanCol.includes("cycle") || cleanCol.includes("freq") || cleanCol.includes("month"))) {
+          return false;
+        }
+        if (field.key === "areaSqft" && (cleanCol.includes("carpet") || cleanCol.includes("built") || cleanCol.includes("super") || cleanCol.includes("building"))) {
           return false;
         }
         return field.hints.some((hint) => {
-          if (hint.length <= 3) {
-            const words = cleanCol.split(/\s+/);
-            return words.includes(hint);
+          const normHint = normalizeExact(hint);
+          if (normHint.length <= 3) {
+            return cleanCol.split(/\s+/).includes(normHint);
           }
-          return cleanCol.includes(hint) || hint.includes(cleanCol);
+          return cleanCol.includes(normHint) || (cleanCol.length >= 4 && normHint.includes(cleanCol));
         });
       });
       if (match) {
@@ -664,9 +740,16 @@ export default function RentRollExcelImporterModal({
         "Landlord PAN": "AABCA1234F",
         "Landlord GSTIN": "24AABCA1234F1Z8",
         "Tower / Wing": "Tower A",
+        "Declared Building Area (Sq.Ft)": 150000,
         "Floor": "4",
         "Unit / Space": "Suite 401",
+        "Space Type": "Suite",
+        "Asset Class": "Office",
         "Chargeable Area (Sq.Ft)": 15000,
+        "Carpet Area (Sq.Ft)": 10500,
+        "Built-up Area (Sq.Ft)": 12500,
+        "Super Built-up Area (Sq.Ft)": 15000,
+        "Seats / Workstations": 180,
         "Tenant Company Name": "Cognitive Cloud Technologies Pvt Ltd",
         "Trade Name": "Cognitive Cloud",
         "Tenant PAN": "AAACC1234F",
@@ -676,19 +759,30 @@ export default function RentRollExcelImporterModal({
         "Contact Person": "Rajesh Sharma",
         "Contact Email": "facilities@cognitivecloud.com",
         "Contact Mobile": "9825012345",
+        "Lease Type": "Lease",
+        "Billing Basis": "Area",
         "Monthly Rent (₹)": 975000,
+        "MG Rent (₹)": "",
+        "Turnover Share (%)": "",
         "CAM Rate (₹/sqft)": 8.5,
         "Security Deposit (₹)": 5850000,
+        "Security Deposit (Months)": 6,
+        "Top-up on Escalation (Yes/No)": "Yes",
         "Lease Start Date": "2026-04-01",
+        "Possession Date": "2026-04-01",
+        "Rent Commencement Date (RCD)": "2026-05-31",
         "Lease End Date": "2031-03-31",
         "Rent Free Days": 60,
         "Lock-in Period (Months)": 24,
         "Notice Period (Months)": 3,
         "Annual Escalation (%)": 5,
+        "Escalation Cycle (Months)": 12,
+        "Lease Group Key": "",
+        "Parent Head-Lease Code": "",
       },
       {
         "Property Name": "Apex Tech Park",
-        "Property Type": "Office",
+        "Property Type": "Retail",
         "Property Address": "Plot 101, SG Highway, Bodakdev",
         "City": "Ahmedabad",
         "State": "Gujarat",
@@ -696,28 +790,46 @@ export default function RentRollExcelImporterModal({
         "Landlord SPV Name": "Apex Real Estate Developers LLP",
         "Landlord PAN": "AABCA1234F",
         "Landlord GSTIN": "24AABCA1234F1Z8",
-        "Tower / Wing": "Tower A",
-        "Floor": "5",
-        "Unit / Space": "Suite 501",
-        "Chargeable Area (Sq.Ft)": 20000,
-        "Tenant Company Name": "Global Infotech India LLP",
-        "Trade Name": "Global Infotech",
-        "Tenant PAN": "AABBG9876K",
-        "Tenant GSTIN": "24AABBG9876K1Z3",
+        "Tower / Wing": "Retail Plaza",
+        "Declared Building Area (Sq.Ft)": 150000,
+        "Floor": "0",
+        "Unit / Space": "Shop G-04",
+        "Space Type": "Shop",
+        "Asset Class": "Retail",
+        "Chargeable Area (Sq.Ft)": 2500,
+        "Carpet Area (Sq.Ft)": 1850,
+        "Built-up Area (Sq.Ft)": 2100,
+        "Super Built-up Area (Sq.Ft)": 2500,
+        "Seats / Workstations": "",
+        "Tenant Company Name": "Metro Lifestyle Retail India LLP",
+        "Trade Name": "Metro Lifestyle",
+        "Tenant PAN": "AABBM9876K",
+        "Tenant GSTIN": "24AABBM9876K1Z3",
         "Tenant CIN": "AAA-1234",
-        "Tenant Billing Address": "Suite 501, Apex Tech Park, SG Highway, Ahmedabad",
+        "Tenant Billing Address": "Shop G-04, Apex Tech Park, SG Highway, Ahmedabad",
         "Contact Person": "Priya Patel",
-        "Contact Email": "admin@globalinfotech.in",
+        "Contact Email": "admin@metrolifestyle.in",
         "Contact Mobile": "9898098765",
-        "Monthly Rent (₹)": 1300000,
-        "CAM Rate (₹/sqft)": 8.5,
-        "Security Deposit (₹)": 7800000,
+        "Lease Type": "Leave & Licence",
+        "Billing Basis": "Fixed",
+        "Monthly Rent (₹)": 350000,
+        "MG Rent (₹)": 350000,
+        "Turnover Share (%)": 8,
+        "CAM Rate (₹/sqft)": 12,
+        "Security Deposit (₹)": 2100000,
+        "Security Deposit (Months)": 6,
+        "Top-up on Escalation (Yes/No)": "No",
         "Lease Start Date": "2026-05-01",
+        "Possession Date": "2026-05-01",
+        "Rent Commencement Date (RCD)": "2026-05-31",
         "Lease End Date": "2031-04-30",
         "Rent Free Days": 30,
         "Lock-in Period (Months)": 36,
         "Notice Period (Months)": 3,
         "Annual Escalation (%)": 5,
+        "Escalation Cycle (Months)": 12,
+        "Lease Group Key": "",
+        "Parent Head-Lease Code": "",
       },
     ];
 
@@ -725,36 +837,54 @@ export default function RentRollExcelImporterModal({
     const ws = XLSX.utils.json_to_sheet(templateData);
     ws["!cols"] = [
       { wch: 24 }, // Property Name
-      { wch: 16 }, // Property Type
+      { wch: 15 }, // Property Type
       { wch: 32 }, // Property Address
-      { wch: 16 }, // City
-      { wch: 16 }, // State
-      { wch: 12 }, // Pincode
-      { wch: 30 }, // Landlord SPV
-      { wch: 16 }, // Landlord PAN
+      { wch: 14 }, // City
+      { wch: 14 }, // State
+      { wch: 10 }, // Pincode
+      { wch: 30 }, // Landlord SPV Name
+      { wch: 15 }, // Landlord PAN
       { wch: 18 }, // Landlord GSTIN
-      { wch: 15 }, // Tower
-      { wch: 10 }, // Floor
-      { wch: 16 }, // Unit
-      { wch: 22 }, // Area
-      { wch: 38 }, // Tenant Company Name
+      { wch: 14 }, // Tower / Wing
+      { wch: 26 }, // Declared Building Area (Sq.Ft)
+      { wch: 8 },  // Floor
+      { wch: 15 }, // Unit / Space
+      { wch: 13 }, // Space Type
+      { wch: 13 }, // Asset Class
+      { wch: 22 }, // Chargeable Area (Sq.Ft)
+      { wch: 19 }, // Carpet Area (Sq.Ft)
+      { wch: 20 }, // Built-up Area (Sq.Ft)
+      { wch: 24 }, // Super Built-up Area (Sq.Ft)
+      { wch: 20 }, // Seats / Workstations
+      { wch: 36 }, // Tenant Company Name
       { wch: 20 }, // Trade Name
-      { wch: 16 }, // Tenant PAN
-      { wch: 20 }, // Tenant GSTIN
+      { wch: 15 }, // Tenant PAN
+      { wch: 19 }, // Tenant GSTIN
       { wch: 24 }, // Tenant CIN
-      { wch: 36 }, // Tenant Address
-      { wch: 20 }, // Contact Person
-      { wch: 30 }, // Contact Email
-      { wch: 18 }, // Contact Mobile
-      { wch: 18 }, // Monthly Rent
-      { wch: 16 }, // CAM
-      { wch: 20 }, // Security Deposit
-      { wch: 16 }, // Start Date
-      { wch: 16 }, // End Date
-      { wch: 16 }, // Rent Free Days
-      { wch: 22 }, // Lock-in Period
-      { wch: 20 }, // Notice Period
-      { wch: 20 }, // Escalation
+      { wch: 36 }, // Tenant Billing Address
+      { wch: 18 }, // Contact Person
+      { wch: 28 }, // Contact Email
+      { wch: 16 }, // Contact Mobile
+      { wch: 18 }, // Lease Type
+      { wch: 14 }, // Billing Basis
+      { wch: 18 }, // Monthly Rent (₹)
+      { wch: 14 }, // MG Rent (₹)
+      { wch: 18 }, // Turnover Share (%)
+      { wch: 18 }, // CAM Rate (₹/sqft)
+      { wch: 20 }, // Security Deposit (₹)
+      { wch: 24 }, // Security Deposit (Months)
+      { wch: 26 }, // Top-up on Escalation (Yes/No)
+      { wch: 16 }, // Lease Start Date
+      { wch: 16 }, // Possession Date
+      { wch: 28 }, // Rent Commencement Date (RCD)
+      { wch: 16 }, // Lease End Date
+      { wch: 15 }, // Rent Free Days
+      { wch: 22 }, // Lock-in Period (Months)
+      { wch: 20 }, // Notice Period (Months)
+      { wch: 20 }, // Annual Escalation (%)
+      { wch: 24 }, // Escalation Cycle (Months)
+      { wch: 18 }, // Lease Group Key
+      { wch: 22 }, // Parent Head-Lease Code
     ];
     XLSX.utils.book_append_sheet(wb, ws, "Rent Roll Template");
     XLSX.writeFile(wb, "OfficeX_RentRoll_Import_Template.xlsx");
@@ -834,11 +964,16 @@ export default function RentRollExcelImporterModal({
         signatoryName: getVal("signatoryName"),
         tenantEmail: getVal("tenantEmail"),
         tenantPhone: getVal("tenantPhone"),
+        leaseType: getVal("leaseType"),
         billingModel: getVal("billingModel"),
         monthlyRent: getNum("monthlyRent"),
+        mgRent: getNum("mgRent"),
+        turnoverPct: getNum("turnoverPct"),
         camRate: getNumOrZero("camRate"),
         securityDeposit: getNumOrZero("securityDeposit"),
         startDate: getVal("startDate"),
+        possessionDate: getVal("possessionDate"),
+        rcdDate: getVal("rcdDate"),
         endDate: getVal("endDate"),
         rentFreeDays: getNumOrZero("rentFreeDays"),
         lockInMonths: getNumOrZero("lockInMonths"),
