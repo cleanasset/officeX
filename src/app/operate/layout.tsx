@@ -25,6 +25,7 @@ const MARKETING_LANDING_ROUTES = new Set([
 
 // Internal Financial and Rent Roll calculation routes that require an active subscription
 const PAID_FINANCIAL_ROUTES = new Set([
+  "/operate/rent-roll/register",
   "/operate/owner-statements",
   "/operate/forecast",
   "/operate/pnl",
