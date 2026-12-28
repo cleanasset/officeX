@@ -100,11 +100,18 @@ export default function AdminEscrowControlDashboard() {
     showToast("Exported Escrow Audit Report");
   };
 
+  const pendingBrokerageInr = brokerDeals
+    .filter((d) => d.commissionPayoutStatus !== "paid")
+    .reduce((acc, d) => acc + Number(d.commissionAmount || 0), 0);
+  const paidBrokerageInr = brokerDeals
+    .filter((d) => d.commissionPayoutStatus === "paid")
+    .reduce((acc, d) => acc + Number(d.commissionAmount || 0), 0);
+
   const escrowStats = [
     { label: "Total Escrow Held", value: `₹${Math.round(summary.escrowHeldInr).toLocaleString("en-IN")}`, sub: `${invoices.filter((i) => i.escrowStatus === "escrow_held").length} Held`, color: "text-blue-600" },
     { label: "Released to Vendors", value: `₹${Math.round(summary.releasedInr).toLocaleString("en-IN")}`, sub: "90% Auto Split", color: "text-emerald-600" },
     { label: "Commission Retained", value: `₹${Math.round(summary.platformFeeInr).toLocaleString("en-IN")}`, sub: "10% Platform Fee", color: "text-purple-600" },
-    { label: "Broker Deals Tracked", value: String(brokerDeals.length), sub: `${brokerDeals.filter((d) => d.commissionPayoutStatus === "paid").length} Paid`, color: "text-slate-900" }
+    { label: "Brokerage Settlements", value: `₹${Math.round(pendingBrokerageInr).toLocaleString("en-IN")}`, sub: `Pending · ₹${Math.round(paidBrokerageInr).toLocaleString("en-IN")} Paid (${brokerDeals.length} deals)`, color: "text-slate-900" }
   ];
 
   return (
@@ -212,58 +219,60 @@ export default function AdminEscrowControlDashboard() {
       </div>
 
       {/* Pillar 1: Property Marketplace Brokerage Commission Ledger */}
-      {brokerDeals.length > 0 && (
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 md:p-6 shadow-2xs w-full">
-          <div className="mb-4">
-            <span className="text-[10px] font-black uppercase tracking-wider text-[#0F8B7D] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full">
-              Pillar 1 · Property Marketplace
-            </span>
-            <h2 className="text-base font-black text-gray-900 mt-1">Leasing &amp; Broker Commission Settlements</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-gray-200 text-[10px] font-bold text-gray-400 uppercase">
-                  <th className="py-3 pr-3">Client</th>
-                  <th className="py-3 pr-3">Broker</th>
-                  <th className="py-3 pr-3">LOI / Lease Ref</th>
-                  <th className="py-3 pr-3">Stage</th>
-                  <th className="py-3 pr-3">Commission</th>
-                  <th className="py-3 pr-3">Payout</th>
-                  <th className="py-3 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {brokerDeals.map((d) => (
-                  <tr key={d.id} className="border-b border-gray-100">
-                    <td className="py-3 pr-3 font-bold text-gray-900">{d.clientName}</td>
-                    <td className="py-3 pr-3 text-gray-600">{d.brokerName || d.brokerEmail || "Direct / Platform"}</td>
-                    <td className="py-3 pr-3 font-mono text-[10px] text-slate-600">
-                      {d.leaseData?.leaseRef || d.loiData?.loiRef || "—"}
-                    </td>
-                    <td className="py-3 pr-3 uppercase font-bold text-[10px]">{d.dealStage}</td>
-                    <td className="py-3 pr-3 font-bold text-[#0F8B7D]">₹{Number(d.commissionAmount || 0).toLocaleString("en-IN")}</td>
-                    <td className="py-3 pr-3 uppercase font-bold text-[10px]">{d.commissionPayoutStatus || "pending"}</td>
-                    <td className="py-3 text-right">
-                      {d.commissionPayoutStatus !== "paid" ? (
-                        <button
-                          disabled={actingId === d.id}
-                          onClick={() => settleBrokerage(d.id)}
-                          className="px-3 py-1 bg-[#192A56] text-white rounded-lg font-bold text-[10px] cursor-pointer"
-                        >
-                          Mark Paid
-                        </button>
-                      ) : (
-                        <span className="text-emerald-600 font-bold text-[10px]">✓ {d.commissionTxId}</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+      <div className="bg-white rounded-2xl border border-gray-200 p-4 md:p-6 shadow-2xs w-full">
+        <div className="mb-4">
+          <span className="text-[10px] font-black uppercase tracking-wider text-[#0F8B7D] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full">
+            Pillar 1 · Property Marketplace
+          </span>
+          <h2 className="text-base font-black text-gray-900 mt-1">Leasing &amp; Broker Commission Settlements</h2>
         </div>
-      )}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-gray-200 text-[10px] font-bold text-gray-400 uppercase">
+                <th className="py-3 pr-3">Client</th>
+                <th className="py-3 pr-3">Broker</th>
+                <th className="py-3 pr-3">LOI / Lease Ref</th>
+                <th className="py-3 pr-3">Stage</th>
+                <th className="py-3 pr-3">Commission</th>
+                <th className="py-3 pr-3">Payout</th>
+                <th className="py-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {brokerDeals.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-xs text-gray-500">No broker commission settlements yet.</td>
+                </tr>
+              ) : brokerDeals.map((d) => (
+                <tr key={d.id} className="border-b border-gray-100">
+                  <td className="py-3 pr-3 font-bold text-gray-900">{d.clientName}</td>
+                  <td className="py-3 pr-3 text-gray-600">{d.brokerName || d.brokerEmail || "Direct / Platform"}</td>
+                  <td className="py-3 pr-3 font-mono text-[10px] text-slate-600">
+                    {d.leaseData?.leaseRef || d.loiData?.loiRef || "—"}
+                  </td>
+                  <td className="py-3 pr-3 uppercase font-bold text-[10px]">{d.dealStage}</td>
+                  <td className="py-3 pr-3 font-bold text-[#0F8B7D]">₹{Number(d.commissionAmount || 0).toLocaleString("en-IN")}</td>
+                  <td className="py-3 pr-3 uppercase font-bold text-[10px]">{d.commissionPayoutStatus || "pending"}</td>
+                  <td className="py-3 text-right">
+                    {d.commissionPayoutStatus !== "paid" ? (
+                      <button
+                        disabled={actingId === d.id}
+                        onClick={() => settleBrokerage(d.id)}
+                        className="px-3 py-1 bg-[#192A56] text-white rounded-lg font-bold text-[10px] cursor-pointer"
+                      >
+                        Mark Paid
+                      </button>
+                    ) : (
+                      <span className="text-emerald-600 font-bold text-[10px]">✓ {d.commissionTxId}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }

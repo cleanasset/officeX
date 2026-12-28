@@ -25,10 +25,17 @@ export function sanitizeText(val: string | null | undefined): string {
   return val.replace(/myhq/gi, "OfficeX");
 }
 
+export function sanitizeSlug(val: string | null | undefined): string {
+  if (!val || typeof val !== "string") return "";
+  return val.replace(/myhq/gi, "officex");
+}
+
 export function sanitizeListing(l: any) {
   if (!l) return l;
   return {
     ...l,
+    id: sanitizeSlug(String(l.id ?? "")),
+    slug: sanitizeSlug(String(l.slug ?? "")),
     name: sanitizeText(l.name),
     brandName: sanitizeText(l.brandName),
     description: sanitizeText(l.description),
@@ -88,8 +95,8 @@ export function getMasterListings(): any[] {
           : ["High-Speed WiFi", "Power Backup", "Meeting Rooms", "Tea / Coffee", "Security & CCTV"];
 
         return {
-          id: p["Property ID"] || `space-${idx}`,
-          slug: p["Property ID"] || `space-${idx}`,
+          id: sanitizeSlug(p["Property ID"] || `space-${idx}`),
+          slug: sanitizeSlug(p["Property ID"] || `space-${idx}`),
           name: sanitizeText(p["Property Name"] || "Commercial Workspace"),
           brandName: sanitizeText(p["Brand / Operator"] || "Verified Operator"),
           vertical,
@@ -134,7 +141,7 @@ export function getMasterListings(): any[] {
           metroDistance: p["Metro Distance"] || "",
           badges: p["Badges / Tags"] || "",
           consultantName: "OfficeX Commercial Advisory",
-          consultantPhone: "+91 98200 12345",
+          consultantPhone: process.env.NEXT_PUBLIC_OFFICEX_SUPPORT_PHONE || "",
           status: "active",
           source: "verified_listing",
         };
@@ -151,10 +158,10 @@ export function getMasterListings(): any[] {
 export function getMasterListingBySlug(slug: string): any | null {
   if (!slug) return null;
   const listings = getMasterListings();
-  const raw = slug.trim().toLowerCase().replace(/\/+$/, "");
+  const raw = sanitizeSlug(slug.trim().toLowerCase().replace(/\/+$/, ""));
   let decoded = raw;
   try {
-    decoded = decodeURIComponent(raw).trim().toLowerCase();
+    decoded = sanitizeSlug(decodeURIComponent(raw).trim().toLowerCase());
   } catch {}
 
   // 1. Exact match on id or slug

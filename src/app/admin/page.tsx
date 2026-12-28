@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import ContractDetailDrawer from "@/components/rent-roll/ContractDetailDrawer";
 import DocumentViewerModal from "@/components/rent-roll/DocumentViewerModal";
+import AdminMarketplaceSubViews, { MarketplaceSubTabBar, type MarketplaceSubTab } from "@/components/admin/AdminMarketplaceSubViews";
 import Image from "next/image";
 import { getClientAuthHeaders, getClientUserEmail } from "@/lib/auth-storage";
 import { 
@@ -21,6 +22,7 @@ import {
 
 function SuperAdminDashboardContent() {
   const [activeTab, setActiveTab] = useState<"overview" | "db" | "pricing" | "marketplace" | "fm" | "saas" | "users" | "bulk">("overview");
+  const [mpSubTab, setMpSubTab] = useState<MarketplaceSubTab>("listings");
   const [toast, setToast] = useState<{ text: string; type: "success" | "error" } | null>(null);
   const [currentAdminEmail, setCurrentAdminEmail] = useState<string>("");
 
@@ -50,6 +52,16 @@ function SuperAdminDashboardContent() {
           if (subParam === "saas") setPricingSubTab("saas_suites");
           else if (subParam === "gst") setPricingSubTab("all");
           else setPricingSubTab(subParam as any);
+        }
+      }
+      if (tabParam === "marketplace") {
+        if (subParam === "pricing") {
+          setActiveTab("pricing");
+          setPricingSubTab("marketplace");
+        } else if (subParam && ["listings", "approvals", "enquiries", "visits", "deals", "bookings", "requirements", "owners", "settings"].includes(subParam)) {
+          setMpSubTab(subParam as MarketplaceSubTab);
+        } else {
+          setMpSubTab("listings");
         }
       }
     }
@@ -2742,6 +2754,18 @@ function SuperAdminDashboardContent() {
           TAB: OFFICE MARKETPLACE MANAGER & MODERATION
           ========================================================================= */}
       {activeTab === "marketplace" && (
+        <div className="space-y-4">
+          <MarketplaceSubTabBar
+            activeSub={mpSubTab}
+            onSelectSub={(sub) => setMpSubTab(sub)}
+            onOpenPricing={() => {
+              setActiveTab("pricing");
+              setPricingSubTab("marketplace");
+            }}
+          />
+          {mpSubTab !== "listings" ? (
+            <AdminMarketplaceSubViews activeSub={mpSubTab} />
+          ) : (
         <div className="space-y-4 bg-white border border-slate-200 rounded-3xl p-6 shadow-xs">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
@@ -2779,6 +2803,10 @@ function SuperAdminDashboardContent() {
                 <option value="Gurgaon">Gurgaon</option>
                 <option value="Noida">Noida</option>
                 <option value="Faridabad">Faridabad</option>
+                <option value="Mumbai">Mumbai</option>
+                <option value="Bengaluru">Bengaluru</option>
+                <option value="Hyderabad">Hyderabad</option>
+                <option value="Pune">Pune</option>
               </select>
 
               <button
@@ -2980,6 +3008,8 @@ function SuperAdminDashboardContent() {
               </button>
             </div>
           </div>
+        </div>
+          )}
         </div>
       )}
 
@@ -6708,6 +6738,31 @@ function SuperAdminDashboardContent() {
                   <div className="text-[11px] text-slate-600 pt-1">
                     <b>Address:</b> {moderatingListing.fullAddress || `${moderatingListing.locality || ""}, ${moderatingListing.city}`}
                   </div>
+                  <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`px-2 py-0.5 rounded-full font-bold ${moderatingListing.pricingPlans?.specs?.ocAvailable ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}>
+                        OC: {moderatingListing.pricingPlans?.specs?.ocAvailable ? "Yes" : "Not marked"}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-full font-bold ${moderatingListing.pricingPlans?.specs?.fireNocAvailable ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}>
+                        Fire NOC: {moderatingListing.pricingPlans?.specs?.fireNocAvailable ? "Yes" : "Not marked"}
+                      </span>
+                    </div>
+                    {moderatingListing.pricingPlans?.complianceDocs?.ownershipDoc?.dataUrl ? (
+                      <a
+                        href={moderatingListing.pricingPlans.complianceDocs.ownershipDoc.dataUrl}
+                        download={moderatingListing.pricingPlans.complianceDocs.ownershipDoc.fileName || "ownership-proof"}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold hover:bg-emerald-100"
+                      >
+                        Download Proof: {moderatingListing.pricingPlans.complianceDocs.ownershipDoc.fileName || "Document"}
+                      </a>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-bold">
+                        No ownership proof attached
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {/* Uploaded Photos & Media Gallery */}
@@ -6979,6 +7034,9 @@ function SuperAdminDashboardContent() {
                 >
                   <option value="active">Active (Visible in Marketplace)</option>
                   <option value="inactive">Inactive (Hidden)</option>
+                  <option value="draft">Draft</option>
+                  <option value="paused">Paused</option>
+                  <option value="archived">Archived</option>
                 </select>
               </div>
             </div>

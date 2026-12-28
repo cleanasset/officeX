@@ -91,6 +91,20 @@ export default function Topbar() {
 
   const unreadCount = notifications.filter((n) => n.unread).length;
   const isAlreadyOnDashboard = pathname.startsWith("/dashboard");
+  const isAdminConsole = Boolean(pathname?.startsWith("/admin"));
+
+  const adminDestinations = [
+    { name: "Space Approvals", type: "Marketplace", location: "/admin?tab=marketplace&sub=approvals", description: "Review pending host submissions & proofs" },
+    { name: "Spaces & Inventory", type: "Marketplace", location: "/admin?tab=marketplace&sub=listings", description: "Manage live DB & catalogue spaces" },
+    { name: "Seeker Leads CRM", type: "Marketplace", location: "/admin?tab=marketplace&sub=enquiries", description: "Incoming enquiries & broker assignment" },
+    { name: "Site Visits & Tours", type: "Marketplace", location: "/admin?tab=marketplace&sub=visits", description: "Scheduled property tours" },
+    { name: "Deals & Commissions", type: "Marketplace", location: "/admin?tab=marketplace&sub=deals", description: "LOIs, leases & brokerage fees" },
+    { name: "Instant Bookings", type: "Marketplace", location: "/admin?tab=marketplace&sub=bookings", description: "Day passes, rooms & refunds" },
+    { name: "Requirements", type: "Marketplace", location: "/admin?tab=marketplace&sub=requirements", description: "Custom enterprise requirements" },
+    { name: "KYC & Lead Queue", type: "Governance", location: "/admin/kyc", description: "Broker RERA & vendor KYC approvals" },
+    { name: "Brokerage Escrow", type: "Finance", location: "/admin/escrow", description: "Broker payouts & FM escrow ledger" },
+    { name: "Launch Cities & Rules", type: "Settings", location: "/admin?tab=marketplace&sub=settings", description: "Active cities, commissions & hidden slugs" },
+  ];
 
   const commercialDestinations = [
     { name: "PM Operations Console", type: "Dashboard", location: "/dashboard/pm", description: "Delegated properties, leases & receivables" },
@@ -191,12 +205,14 @@ export default function Topbar() {
 
   useEffect(() => {
     const activeNormRole = normalizeRoleKey(currentRoleKey);
-    const roleFiltered = commercialDestinations.filter((d) =>
-      canRoleAccessPath(activeNormRole, d.location.split("?")[0])
-    );
+    const baseList = isAdminConsole
+      ? adminDestinations
+      : commercialDestinations.filter((d) =>
+          canRoleAccessPath(activeNormRole, d.location.split("?")[0])
+        );
     if (searchQuery.trim().length > 0) {
       const q = searchQuery.toLowerCase();
-      const filtered = roleFiltered.filter(
+      const filtered = baseList.filter(
         (d) =>
           d.name.toLowerCase().includes(q) ||
           d.type.toLowerCase().includes(q) ||
@@ -209,7 +225,7 @@ export default function Topbar() {
       setSuggestions([]);
       setIsDropdownOpen(false);
     }
-  }, [searchQuery, currentRoleKey]);
+  }, [searchQuery, currentRoleKey, isAdminConsole]);
 
   // Fetch live notifications from API and sync with local event bus
   const fetchLiveNotifications = async (force = false) => {
@@ -247,8 +263,34 @@ export default function Topbar() {
           );
         }
 
+        const readIds = new Set<string>(
+          (() => {
+            try {
+              const r = JSON.parse(localStorage.getItem("officex_notif_read_ids") || "[]");
+              return Array.isArray(r) ? r : [];
+            } catch {
+              return [];
+            }
+          })()
+        );
+        const dismissedIds = new Set<string>(
+          (() => {
+            try {
+              const d = JSON.parse(localStorage.getItem("officex_notif_dismissed_ids") || "[]");
+              return Array.isArray(d) ? d : [];
+            } catch {
+              return [];
+            }
+          })()
+        );
+
         const serverIds = new Set(serverData.map((s: any) => s.id));
-        const merged = [...serverData, ...localData.filter((l: any) => !serverIds.has(l.id))];
+        const merged = [...serverData, ...localData.filter((l: any) => !serverIds.has(l.id))]
+          .filter((item: any) => !dismissedIds.has(String(item.id)))
+          .map((item: any) => ({
+            ...item,
+            unread: Boolean(item.unread) && !readIds.has(String(item.id)),
+          }));
 
         setNotifications(merged);
         try {
@@ -330,6 +372,10 @@ export default function Topbar() {
     if (!searchQuery.trim()) return;
     setIsDropdownOpen(false);
     const rk = normalizeRoleKey(currentRoleKey);
+    if (isAdminConsole) {
+      router.push(`/admin?tab=marketplace&sub=listings`);
+      return;
+    }
     if (isRestrictedDelegatedRole(rk)) {
       if (rk === "property_manager" || rk === "leasing_manager") {
         router.push(`/contracts?search=${encodeURIComponent(searchQuery.trim())}`);
@@ -343,6 +389,10 @@ export default function Topbar() {
 
   const handleSelectSuggestion = (dest: any) => {
     setIsDropdownOpen(false);
+    if (isAdminConsole && dest.location) {
+      router.push(dest.location);
+      return;
+    }
     const rk = normalizeRoleKey(currentRoleKey);
     if (dest.location && canRoleAccessPath(rk, dest.location.split("?")[0])) {
       router.push(dest.location);
@@ -353,7 +403,24 @@ export default function Topbar() {
     }
   };
 
+  const persistReadIds = (ids: string[]) => {
+    try {
+      const prev = JSON.parse(localStorage.getItem("officex_notif_read_ids") || "[]");
+      const next = Array.from(new Set([...(Array.isArray(prev) ? prev : []), ...ids.map(String)])).slice(-300);
+      localStorage.setItem("officex_notif_read_ids", JSON.stringify(next));
+    } catch {}
+  };
+
+  const persistDismissedIds = (ids: string[]) => {
+    try {
+      const prev = JSON.parse(localStorage.getItem("officex_notif_dismissed_ids") || "[]");
+      const next = Array.from(new Set([...(Array.isArray(prev) ? prev : []), ...ids.map(String)])).slice(-300);
+      localStorage.setItem("officex_notif_dismissed_ids", JSON.stringify(next));
+    } catch {}
+  };
+
   const handleMarkAllNotificationsRead = async () => {
+    persistReadIds(notifications.map((n) => String(n.id)));
     setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
     try {
       const stored = localStorage.getItem("officex_notifications");
@@ -373,7 +440,31 @@ export default function Topbar() {
     } catch {}
   };
 
+  const handleClearReadNotifications = () => {
+    const toRemove = notifications.filter((n) => !n.unread).map((n) => String(n.id));
+    if (toRemove.length === 0) return;
+    persistDismissedIds(toRemove);
+    setNotifications((prev) => {
+      const next = prev.filter((n) => n.unread);
+      try {
+        localStorage.setItem("officex_notifications", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const handleClearAllNotifications = () => {
+    const ids = notifications.map((n) => String(n.id));
+    persistReadIds(ids);
+    persistDismissedIds(ids);
+    setNotifications([]);
+    try {
+      localStorage.setItem("officex_notifications", JSON.stringify([]));
+    } catch {}
+  };
+
   const handleNotificationClick = async (n: any) => {
+    persistReadIds([String(n.id)]);
     setNotifications((prev) =>
       prev.map((item) => (item.id === n.id ? { ...item, unread: false } : item))
     );
@@ -398,7 +489,17 @@ export default function Topbar() {
 
     setIsNotificationOpen(false);
     if (n.route) {
-      router.push(n.route);
+      let targetRoute = String(n.route);
+      if (isAdminConsole && !targetRoute.startsWith("/admin")) {
+        if (targetRoute === "/approvals") {
+          targetRoute = "/admin?tab=saas&module=rent_roll&sub=contracts";
+        } else if (targetRoute.startsWith("/properties") || targetRoute.startsWith("/operate")) {
+          targetRoute = "/admin?tab=saas&module=rent_roll";
+        } else if (targetRoute.startsWith("/vc/visitors")) {
+          targetRoute = "/admin?tab=saas&module=visitor";
+        }
+      }
+      router.push(targetRoute);
     }
   };
 
@@ -437,7 +538,7 @@ export default function Topbar() {
           <form onSubmit={handleSearchSubmit}>
             <input
               type="text"
-              placeholder="Search rent roll, properties, tenants..."
+              placeholder={isAdminConsole ? "Search spaces, approvals, leads, KYC..." : "Search rent roll, properties, tenants..."}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onFocus={() => {
@@ -460,9 +561,11 @@ export default function Topbar() {
                   <Search size={14} className="text-teal-700 shrink-0" />
                   <div className="min-w-0 flex-1">
                     <span className="text-xs font-bold text-teal-900 block truncate">
-                      Search Rent Roll for &quot;{searchQuery}&quot;
+                      {isAdminConsole ? `Search Admin for "${searchQuery}"` : `Search Rent Roll for "${searchQuery}"`}
                     </span>
-                    <span className="text-[10px] text-teal-600 font-medium">Filter properties, units, tenants</span>
+                    <span className="text-[10px] text-teal-600 font-medium">
+                      {isAdminConsole ? "Spaces, approvals, leads, KYC" : "Filter properties, units, tenants"}
+                    </span>
                   </div>
                   <ArrowRight size={12} className="text-teal-700 shrink-0" />
                 </button>
@@ -474,6 +577,8 @@ export default function Topbar() {
               <div className="flex flex-col max-h-64 overflow-y-auto divide-y divide-slate-50">
                 {(suggestions.length > 0
                   ? suggestions
+                  : isAdminConsole
+                  ? adminDestinations.slice(0, 6)
                   : commercialDestinations
                       .filter((d) => canRoleAccessPath(normalizeRoleKey(currentRoleKey), d.location.split("?")[0]))
                       .slice(0, 5)
@@ -516,7 +621,11 @@ export default function Topbar() {
         <div className="relative" ref={notificationRef}>
           <button
             type="button"
-            onClick={() => setIsNotificationOpen(!isNotificationOpen)}
+            onClick={() => {
+              const next = !isNotificationOpen;
+              setIsNotificationOpen(next);
+              if (next) fetchLiveNotifications(true);
+            }}
             className="relative text-slate-500 hover:text-teal-600 transition-colors p-2 rounded-xl hover:bg-slate-100 cursor-pointer"
             title="Notifications & Governance Alerts"
           >
@@ -533,7 +642,9 @@ export default function Topbar() {
             <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden z-50 animate-fadeIn text-slate-800">
               <div className="p-3.5 bg-slate-50/80 border-b border-slate-100 flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-xs text-slate-900">Rent Roll &amp; Admin Alerts</span>
+                  <span className="font-bold text-xs text-slate-900">
+                    {isAdminConsole ? "Platform & Marketplace Alerts" : "Rent Roll & Admin Alerts"}
+                  </span>
                   {unreadCount > 0 ? (
                     <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200">
                       {unreadCount} new
@@ -572,19 +683,23 @@ export default function Topbar() {
                       key={n.id}
                       onClick={() => handleNotificationClick(n)}
                       className={`p-3.5 hover:bg-slate-50 transition-colors cursor-pointer flex gap-3 ${
-                        n.unread ? (n.severity === "critical" ? "bg-rose-50/30" : "bg-teal-50/20") : ""
+                        n.unread
+                          ? n.severity === "critical"
+                            ? "bg-rose-50/40"
+                            : "bg-teal-50/30"
+                          : "bg-slate-50/70 opacity-65 hover:opacity-90"
                       }`}
                     >
                       <div className="pt-0.5 shrink-0">
                         <span
                           className={`w-2.5 h-2.5 rounded-full inline-block ${
-                            n.severity === "critical"
+                            !n.unread
+                              ? "bg-slate-300"
+                              : n.severity === "critical"
                               ? "bg-rose-500 ring-2 ring-rose-200"
                               : n.severity === "warning"
                               ? "bg-amber-500 ring-2 ring-amber-200"
-                              : n.unread
-                              ? "bg-teal-600 ring-2 ring-teal-200"
-                              : "bg-slate-300"
+                              : "bg-teal-600 ring-2 ring-teal-200"
                           }`}
                         ></span>
                       </div>
@@ -592,7 +707,9 @@ export default function Topbar() {
                         <div className="flex items-center justify-between gap-2 mb-1">
                           <span
                             className={`text-[9px] font-black px-1.5 py-0.5 rounded border uppercase tracking-wider truncate ${
-                              n.severity === "critical"
+                              !n.unread
+                                ? "bg-slate-100 text-slate-500 border-slate-200"
+                                : n.severity === "critical"
                                 ? "bg-rose-50 text-rose-700 border-rose-200"
                                 : n.severity === "warning"
                                 ? "bg-amber-50 text-amber-700 border-amber-200"
@@ -601,16 +718,41 @@ export default function Topbar() {
                           >
                             {n.tag || "NOTICE"}
                           </span>
-                          <span className="text-[10px] text-slate-400 shrink-0 font-medium">{n.time}</span>
+                          <span className="text-[10px] text-slate-400 shrink-0 font-medium">
+                            {!n.unread ? `Read · ${n.time}` : n.time}
+                          </span>
                         </div>
-                        <h4 className="text-xs font-bold text-slate-900 leading-snug">{n.title}</h4>
-                        <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">{n.message}</p>
+                        <h4 className={`text-xs leading-snug ${n.unread ? "font-bold text-slate-900" : "font-semibold text-slate-500"}`}>
+                          {n.title}
+                        </h4>
+                        <p className={`text-[11px] mt-0.5 leading-relaxed ${n.unread ? "text-slate-600" : "text-slate-400"}`}>
+                          {n.message}
+                        </p>
                       </div>
                     </div>
                   ))
                 )}
               </div>
 
+              {notifications.length > 0 && (
+                <div className="px-3.5 py-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handleClearReadNotifications}
+                    disabled={!notifications.some((n) => !n.unread)}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Clear read
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearAllNotifications}
+                    className="text-[11px] font-bold text-rose-600 hover:text-rose-700 hover:underline cursor-pointer"
+                  >
+                    Clear all notifications
+                  </button>
+                </div>
+              )}
 
             </div>
           )}

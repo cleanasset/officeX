@@ -148,6 +148,7 @@ export default function AdminUnifiedKYCDashboard() {
                 key={t.id}
                 onClick={() => {
                   setTab(t.id);
+                  setNotes("");
                   const next = t.id === "vendors" ? vendors[0] : t.id === "brokers" ? brokers[0] : listings[0];
                   setSelectedItem(next || null);
                 }}
@@ -301,10 +302,28 @@ export default function AdminUnifiedKYCDashboard() {
                       <span className="font-semibold text-gray-800">{selectedItem.categories.join(", ")}</span>
                     </div>
                   )}
-                  {Array.isArray(selectedItem.operatingCities) && (
+                  {(Array.isArray(selectedItem.operatingCities) || Array.isArray(selectedItem.citiesServed)) && (
                     <div>
                       <span className="text-[10px] font-bold text-gray-400 uppercase block">CITIES</span>
-                      <span className="font-semibold text-gray-800">{selectedItem.operatingCities.join(", ")}</span>
+                      <span className="font-semibold text-gray-800">
+                        {(selectedItem.operatingCities?.length ? selectedItem.operatingCities : selectedItem.citiesServed || []).join(", ") || "—"}
+                      </span>
+                    </div>
+                  )}
+                  {Array.isArray(selectedItem.docUrls) && selectedItem.docUrls.length > 0 && (
+                    <div className="col-span-2 sm:col-span-3 pt-2 border-t border-slate-200 flex flex-wrap gap-2">
+                      <span className="w-full text-[10px] font-bold text-gray-400 uppercase">UPLOADED CERTIFICATES</span>
+                      {selectedItem.docUrls.map((d: any, idx: number) => (
+                        <a
+                          key={idx}
+                          href={d.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 font-bold text-[11px] hover:bg-teal-100"
+                        >
+                          {d.type || "Document"}{d.number ? ` (${d.number})` : ""}
+                        </a>
+                      ))}
                     </div>
                   )}
                   {tab === "listings" && (

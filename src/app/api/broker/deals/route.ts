@@ -11,6 +11,8 @@ import { and, desc, eq, gte, ne, or } from "drizzle-orm";
 import { validateCsrf } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { readPlatformKv } from "@/lib/org-kv-store";
+import { getMasterListings } from "@/lib/marketplace-master";
+import { getActiveLaunchCities, isLaunchCityActive } from "@/lib/marketplace-cities-server";
 
 export const dynamic = "force-dynamic";
 
@@ -39,7 +41,7 @@ export async function GET(request: NextRequest) {
           .limit(1)
       : [null];
 
-    const listings = await db
+    const dbListings = await db
       .select({
         id: marketplaceListings.id,
         slug: marketplaceListings.slug,
@@ -56,6 +58,30 @@ export async function GET(request: NextRequest) {
       .where(eq(marketplaceListings.status, "active"))
       .orderBy(desc(marketplaceListings.createdAt))
       .limit(100);
+
+    const activeCities = await getActiveLaunchCities();
+    const mpSettings = await readPlatformKv<{ hiddenMasterIds?: string[] }>("marketplace_settings_v1", {});
+    const hiddenSet = new Set(
+      (Array.isArray(mpSettings?.hiddenMasterIds) ? mpSettings.hiddenMasterIds : [])
+        .map((x) => String(x).trim().toLowerCase())
+    );
+    const dbSlugs = new Set(dbListings.map((d) => String(d.slug).toLowerCase()));
+    const masterSample = getMasterListings()
+      .filter((m) => isLaunchCityActive(m.city, activeCities) && !hiddenSet.has(String(m.slug || m.id).toLowerCase()) && !dbSlugs.has(String(m.slug || m.id).toLowerCase()))
+      .slice(0, 60)
+      .map((m) => ({
+        id: m.id,
+        slug: m.slug,
+        name: m.name,
+        brandName: m.brandName,
+        vertical: m.vertical,
+        city: m.city,
+        locality: m.locality,
+        startingPrice: m.startingPrice,
+        totalSeats: m.totalSeats,
+        totalAreaSqft: m.totalAreaSqft,
+      }));
+    const listings = [...dbListings, ...masterSample];
 
     let enquiries: any[] = [];
     let visits: any[] = [];

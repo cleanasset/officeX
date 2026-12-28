@@ -13,6 +13,8 @@ import { validateCsrf } from "@/lib/csrf";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { readPlatformKv } from "@/lib/org-kv-store";
+import { sendMarketplaceEventEmail } from "@/lib/email-service";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -75,6 +77,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => ({}));
     const rawListingId = body.listingId ? String(body.listingId).trim() : "";
     let resolvedListingId: string | null = null;
+    let resolvedOwnerId: string | null = null;
     let resolvedListingName: string | null =
       body.listingName || body.propertyName ? String(body.listingName || body.propertyName).trim() : null;
     let resolvedListingPrice: string | null = null;
@@ -85,6 +88,7 @@ export async function POST(request: NextRequest) {
           id: marketplaceListings.id,
           name: marketplaceListings.name,
           startingPrice: marketplaceListings.startingPrice,
+          marketplaceOwnerId: marketplaceListings.marketplaceOwnerId,
         })
         .from(marketplaceListings)
         .where(eq(marketplaceListings.id, rawListingId))
@@ -93,6 +97,7 @@ export async function POST(request: NextRequest) {
         resolvedListingId = found.id;
         if (!resolvedListingName) resolvedListingName = found.name;
         resolvedListingPrice = found.startingPrice;
+        resolvedOwnerId = found.marketplaceOwnerId;
       }
     }
 
@@ -196,6 +201,28 @@ export async function POST(request: NextRequest) {
         notes: resolvedListingName ? `Listing: ${resolvedListingName}` : notes,
       })
       .returning();
+
+    if (resolvedOwnerId) {
+      db.select({ email: marketplaceOwners.email })
+        .from(marketplaceOwners)
+        .where(eq(marketplaceOwners.id, resolvedOwnerId))
+        .limit(1)
+        .then(([owner]) => {
+          if (owner?.email) {
+            sendMarketplaceEventEmail({
+              to: owner.email,
+              subject: isSiteVisit
+                ? `New Site Visit Request: ${resolvedListingName || "Your Space"}`
+                : `New Workspace Enquiry: ${resolvedListingName || "Your Space"}`,
+              headline: isSiteVisit ? "New Site Visit Scheduled" : "New Enquiry Received",
+              bodyText: `From: ${companyName ? `${companyName} (${seekerName})` : seekerName}\nEmail: ${seekerEmail || "—"}\nPhone: ${seekerPhone || "—"}\nSeats: ${seatsRequired || "—"}\nMove-in: ${moveInDate || "—"}${isSiteVisit && visitDate ? `\nVisit: ${visitDate} at ${visitTime}` : ""}${notes ? `\n\nNotes: ${notes}` : ""}`,
+              ctaLabel: "Open Host Dashboard",
+              ctaUrl: `${getCanonicalAppUrl()}/marketplace/dashboard`,
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
 
     return NextResponse.json({
       success: true,

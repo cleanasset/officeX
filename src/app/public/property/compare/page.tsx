@@ -2,63 +2,135 @@ import React from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { db } from "@/db";
-import { properties } from "@/db/schema";
-import { ArrowLeft, Building, Check, X, ShieldCheck, HelpCircle } from "lucide-react";
+import { marketplaceListings } from "@/db/marketplace-schema";
+import { desc, eq, inArray, or } from "drizzle-orm";
+import { ArrowLeft } from "lucide-react";
 import PropertyCompareClient from "./compare-client";
+import { getMasterListingBySlug, getMasterListings, sanitizeListing } from "@/lib/marketplace-master";
 
 export const revalidate = 0;
 
-export default async function PropertyComparePage() {
-  // Query all active properties from DB
-  let dbProps: any[] = [];
-  try {
-    dbProps = await db.select().from(properties);
-  } catch (err) {
-    console.warn("Compare page DB fetch warning:", err);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeListingForCompare(raw: any) {
+  const l = sanitizeListing(raw);
+  const plans = (l.pricingPlans && typeof l.pricingPlans === "object" ? l.pricingPlans : {}) as Record<string, any>;
+  const specs = (plans.specs && typeof plans.specs === "object" ? plans.specs : {}) as Record<string, any>;
+  const amenities: string[] = Array.isArray(l.amenities) ? l.amenities : [];
+  const price = Number(l.startingPrice || 0);
+  const area = Number(l.totalAreaSqft || 0);
+  const seats = Number(l.totalSeats || 0);
+  const unitLabel =
+    l.startingPriceUnit === "per_sqft_month"
+      ? "/sq.ft/mo"
+      : l.startingPriceUnit === "per_seat_month"
+      ? "/seat/mo"
+      : l.startingPriceUnit === "per_day"
+      ? "/day"
+      : l.startingPriceUnit === "per_hour"
+      ? "/hr"
+      : "/mo";
+
+  const hasAmenity = (kw: string) => amenities.some((a) => String(a).toLowerCase().includes(kw));
+  const depositMonths = plans.securityDepositMonths ?? plans.depositMonths;
+  const lockInMonths = plans.lockInPeriodMonths ?? plans.lockInMonths;
+
+  return {
+    id: String(l.slug || l.id),
+    slug: String(l.slug || l.id),
+    name: String(l.name || "Commercial Workspace"),
+    brandName: String(l.brandName || "Verified Operator"),
+    city: [l.locality, l.city].filter(Boolean).join(", ") || "Delhi NCR",
+    type: String(l.vertical || "coworking").replace(/_/g, " "),
+    grade: String(l.buildingGrade || "Grade A"),
+    furnishing: String(l.furnishingStatus || "—"),
+    area: area > 0 ? `${area.toLocaleString("en-IN")} sq.ft` : "—",
+    seats: seats > 0 ? `${seats.toLocaleString("en-IN")} seats` : "—",
+    rent: price > 0 ? `₹${Math.round(price).toLocaleString("en-IN")}${unitLabel}` : "On Request",
+    deposit: depositMonths ? `${depositMonths} months` : "—",
+    lockIn: lockInMonths ? `${lockInMonths} months` : "—",
+    metro: l.nearestMetro ? `${l.nearestMetro}${l.metroDistance ? ` (${l.metroDistance})` : ""}` : "—",
+    rating: l.avgRating ? `${Number(l.avgRating).toFixed(1)} / 5` : "—",
+    powerBackup: hasAmenity("power") || hasAmenity("backup") ? "Yes" : "—",
+    hvac: hasAmenity("ac") || hasAmenity("hvac") ? "Yes" : "—",
+    parking: hasAmenity("parking") ? "Yes" : "—",
+    wifi: hasAmenity("wifi") ? "Yes" : "—",
+    meetingRooms: hasAmenity("meeting") ? "Yes" : "—",
+    fireSafety: specs.fireNocAvailable === true || hasAmenity("fire") ? true : false,
+    ocVerified: specs.ocAvailable === true ? true : false,
+    imageUrl: l.featuredImage || (Array.isArray(l.images) && l.images[0]) || "/images/showcase_commercial_warmshell.jpg",
+  };
+}
+
+export default async function PropertyComparePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ ids?: string }>;
+}) {
+  const sp = await searchParams;
+  const requestedIds = String(sp?.ids || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+
+  const selected: any[] = [];
+  const seen = new Set<string>();
+
+  if (requestedIds.length > 0) {
+    const uuidIds = requestedIds.filter((x) => UUID_RE.test(x));
+    let dbRows: any[] = [];
+    try {
+      dbRows = await db
+        .select()
+        .from(marketplaceListings)
+        .where(
+          uuidIds.length > 0
+            ? or(inArray(marketplaceListings.slug, requestedIds), inArray(marketplaceListings.id, uuidIds))
+            : inArray(marketplaceListings.slug, requestedIds)
+        );
+    } catch (err) {
+      console.warn("Compare DB fetch warning:", err);
+    }
+
+    for (const reqId of requestedIds) {
+      const dbMatch = dbRows.find(
+        (r) => String(r.slug).toLowerCase() === reqId.toLowerCase() || String(r.id).toLowerCase() === reqId.toLowerCase()
+      );
+      if (dbMatch && !seen.has(String(dbMatch.id))) {
+        seen.add(String(dbMatch.id));
+        selected.push(dbMatch);
+        continue;
+      }
+      const masterMatch = getMasterListingBySlug(reqId);
+      if (masterMatch && !seen.has(String(masterMatch.id))) {
+        seen.add(String(masterMatch.id));
+        selected.push(masterMatch);
+      }
+    }
+  } else {
+    // Show up to 3 real active marketplace listings if opened directly without ?ids=
+    try {
+      const dbRows = await db
+        .select()
+        .from(marketplaceListings)
+        .where(eq(marketplaceListings.status, "active"))
+        .orderBy(desc(marketplaceListings.createdAt))
+        .limit(3);
+      selected.push(...dbRows);
+    } catch {}
+    if (selected.length < 3) {
+      const masterFallback = getMasterListings()
+        .filter((m) => ["delhi", "gurgaon", "noida", "faridabad"].some((c) => String(m.city || "").toLowerCase().includes(c)))
+        .slice(0, 3 - selected.length);
+      selected.push(...masterFallback);
+    }
   }
 
-  // Normalise DB properties strictly from real database (Zero Mock Data)
-  const baseProperties = dbProps.map((p) => {
-    const areaNum = parseFloat(p.totalArea) || 0;
-    const rentPerSqftVal = p.baseRentPsf || (p.grade === "A" ? 120 : 85);
-    const monthlyRentVal = areaNum > 0 ? areaNum * rentPerSqftVal : 0;
-    return {
-      id: p.id,
-      name: p.name,
-      city: p.city || "Commercial Hub",
-      type: p.type || "Commercial Office",
-      grade: p.grade || "A",
-      area: areaNum > 0 ? `${areaNum.toLocaleString("en-IN")} Sq.Ft.` : "—",
-      rent: monthlyRentVal > 0 ? `₹${Math.round(monthlyRentVal).toLocaleString("en-IN")}/mo` : "On Request",
-      rentPerSqft: rentPerSqftVal > 0 ? `₹${rentPerSqftVal}` : "—",
-      deposit: monthlyRentVal > 0 ? `₹${Math.round(monthlyRentVal * 3).toLocaleString("en-IN")}` : "3 Months Rent",
-      lockIn: "36 Months",
-      powerBackup: "100% DG Backup",
-      hvac: "Central Chilled Water / VRV",
-      parking: "1 Car / 1,000 Sq.Ft.",
-      leed: p.grade === "A" ? "Grade-A Certified" : "Standard Specification",
-      score: 85,
-      scoresBreakdown: {
-        location: "90%",
-        building: "88%",
-        access: "90%",
-        amenities: "85%",
-        value: "86%",
-        readiness: "88%",
-      },
-      nocs: {
-        fire: true,
-        lift: true,
-        structure: true,
-        pollution: true,
-      },
-      imageUrl: p.imageUrl || "/images/workspace_managed_suite.jpg"
-    };
-  });
+  const compareItems = selected.map(normalizeListingForCompare);
 
   return (
     <div className="min-h-screen bg-gray-50 font-sans text-slate-900">
-      {/* Navbar Header */}
       <header className="h-[60px] bg-white border-b border-gray-200 px-4 sm:px-8 flex items-center justify-between shadow-xs sticky top-0 z-30">
         <Link href="/" className="flex items-center gap-2 sm:gap-2.5">
           <Image src="/logo-removebg-preview.png" alt="OfficeX Logo" width={32} height={32} className="object-contain" style={{ width: "auto", height: "28px" }} />
@@ -69,15 +141,15 @@ export default async function PropertyComparePage() {
         </Link>
       </header>
 
-      {/* Main Compare Workspace */}
       <div className="max-w-7xl mx-auto py-6 sm:py-10 px-4 sm:px-8 space-y-6">
         <div>
-          <h1 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">Property Comparison Matrix</h1>
-          <p className="text-xs text-gray-500 font-bold mt-1">Evaluate shortlisted offices side-by-side on commercial pricing, spatial specifications, and statutory NOC compliance metrics.</p>
+          <h1 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">Workspace Comparison Matrix</h1>
+          <p className="text-xs text-gray-500 font-bold mt-1">
+            Compare up to 4 Office Marketplace spaces side-by-side using real listing pricing, capacity, amenities &amp; verification fields.
+          </p>
         </div>
 
-        {/* Client Interactive Component */}
-        <PropertyCompareClient initialProperties={baseProperties} />
+        <PropertyCompareClient initialProperties={compareItems} />
       </div>
     </div>
   );

@@ -353,10 +353,13 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
       subItems: [
         { name: "Spaces & Inventory", href: "/admin?tab=marketplace&sub=listings", tabKey: "listings", icon: Building2 },
         { name: "Space Approvals", href: "/admin?tab=marketplace&sub=approvals", tabKey: "approvals", icon: CheckCircle2 },
+        { name: "KYC & Lead Queue", href: "/admin/kyc", tabKey: "kyc", icon: ShieldCheck },
         { name: "Pricing & Tariffs", href: "/admin?tab=marketplace&sub=pricing", tabKey: "pricing", icon: Coins },
         { name: "Seeker Leads CRM", href: "/admin?tab=marketplace&sub=enquiries", tabKey: "enquiries", icon: Users },
         { name: "Site Visits & Tours", href: "/admin?tab=marketplace&sub=visits", tabKey: "visits", icon: Calendar },
         { name: "Deals & Commissions", href: "/admin?tab=marketplace&sub=deals", tabKey: "deals", icon: DollarSign },
+        { name: "Instant Bookings", href: "/admin?tab=marketplace&sub=bookings", tabKey: "bookings", icon: CreditCard },
+        { name: "Requirements", href: "/admin?tab=marketplace&sub=requirements", tabKey: "requirements", icon: FileText },
         { name: "Space Operators", href: "/admin?tab=marketplace&sub=owners", tabKey: "owners", icon: Briefcase },
         { name: "Launch Cities & Rules", href: "/admin?tab=marketplace&sub=settings", tabKey: "settings", icon: Settings }
       ]
@@ -454,7 +457,7 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
       section: "All Settings",
       subItems: [
         { name: "Master Pricing & Tariffs", href: "/admin?tab=pricing", tabKey: "pricing", icon: Coins },
-        { name: "Request Approvals", href: "/admin?tab=approvals", tabKey: "approvals", icon: CheckCircle2 }
+        { name: "Request Approvals", href: "/admin/kyc", tabKey: "approvals", icon: CheckCircle2 }
       ]
     },
     // 6. Financial Modules

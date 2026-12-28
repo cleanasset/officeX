@@ -90,7 +90,7 @@ export async function GET(
       });
     }
 
-    // 3. Fallback: Lookup in 6,767 authentic real myHQ scraped workspaces
+    // 3. Fallback: Lookup in 6,767 verified OfficeX master workspaces
     const masterListing = getMasterListingBySlug(slug);
     if (!masterListing) {
       return NextResponse.json({ error: "Listing not found" }, { status: 404 });

@@ -10,6 +10,8 @@ import {
 import { eq } from "drizzle-orm";
 import { validateCsrf } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { sendMarketplaceEventEmail } from "@/lib/email-service";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 
 export const dynamic = "force-dynamic";
 
@@ -233,6 +235,17 @@ export async function POST(
           .where(eq(marketplaceEnquiries.id, ctx.deal.enquiryId));
       }
 
+      if (ctx.enquiry?.seekerEmail && ctx.enquiry.seekerEmail.includes("@")) {
+        sendMarketplaceEventEmail({
+          to: ctx.enquiry.seekerEmail,
+          subject: `LOI Issued (${loiData.loiRef}) — ${ctx.listing?.name || "OfficeX Workspace"}`,
+          headline: "You Received a Letter of Intent (LOI)",
+          bodyText: `LOI Ref: ${loiData.loiRef}\nMonthly Rent: ₹${loiData.monthlyRent.toLocaleString("en-IN")}\nDeposit: ${loiData.depositMonths} months · Lock-in: ${loiData.lockInMonths} months · Term: ${loiData.leaseTermMonths} months\nEscalation: ${loiData.escalationPct}%`,
+          ctaLabel: "Review & Accept LOI",
+          ctaUrl: `${getCanonicalAppUrl()}/marketplace/my-requests`,
+        }).catch(() => {});
+      }
+
       return NextResponse.json({ success: true, deal: updated, loi: loiData });
     }
 
@@ -264,6 +277,17 @@ export async function POST(
         })
         .where(eq(marketplaceDeals.id, dealId))
         .returning();
+
+      if (ctx.owner?.email) {
+        sendMarketplaceEventEmail({
+          to: ctx.owner.email,
+          subject: `LOI Accepted (${nextLoi.loiRef}) — Ready to Finalize Lease`,
+          headline: "Seeker Accepted Your LOI",
+          bodyText: `${ctx.deal.clientName} accepted LOI ${nextLoi.loiRef} for ${ctx.listing?.name || "your workspace"}. You can now complete the OC/Insurance check and finalize the lease.`,
+          ctaLabel: "Open Host Dashboard",
+          ctaUrl: `${getCanonicalAppUrl()}/marketplace/dashboard`,
+        }).catch(() => {});
+      }
 
       return NextResponse.json({ success: true, deal: updated, loi: nextLoi });
     }
@@ -297,6 +321,17 @@ export async function POST(
         })
         .where(eq(marketplaceDeals.id, dealId))
         .returning();
+
+      if (ctx.owner?.email) {
+        sendMarketplaceEventEmail({
+          to: ctx.owner.email,
+          subject: `LOI Revision Requested (${nextLoi.loiRef})`,
+          headline: "Seeker Requested an LOI Revision",
+          bodyText: `${ctx.deal.clientName} requested changes on LOI ${nextLoi.loiRef}:\n\n"${revisionNote}"`,
+          ctaLabel: "Update & Re-issue LOI",
+          ctaUrl: `${getCanonicalAppUrl()}/marketplace/dashboard`,
+        }).catch(() => {});
+      }
 
       return NextResponse.json({ success: true, deal: updated, loi: nextLoi });
     }
@@ -370,6 +405,17 @@ export async function POST(
           .update(marketplaceEnquiries)
           .set({ status: "closed_won", updatedAt: new Date() })
           .where(eq(marketplaceEnquiries.id, ctx.deal.enquiryId));
+      }
+
+      if (ctx.enquiry?.seekerEmail && ctx.enquiry.seekerEmail.includes("@")) {
+        sendMarketplaceEventEmail({
+          to: ctx.enquiry.seekerEmail,
+          subject: `Lease Finalized (${leaseData.leaseRef}) — ${ctx.listing?.name || "OfficeX Workspace"}`,
+          headline: "Your Commercial Lease is Finalized",
+          bodyText: `Lease Ref: ${leaseData.leaseRef}\nSpace: ${ctx.listing?.name || "OfficeX Workspace"}\nTerm: ${leaseData.commencementDate} to ${leaseData.endDate}\nMonthly Rent: ₹${leaseData.monthlyRent.toLocaleString("en-IN")}\nSecurity Deposit: ₹${leaseData.securityDeposit.toLocaleString("en-IN")}`,
+          ctaLabel: "View My Leases",
+          ctaUrl: `${getCanonicalAppUrl()}/marketplace/my-requests`,
+        }).catch(() => {});
       }
 
       return NextResponse.json({

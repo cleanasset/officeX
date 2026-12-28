@@ -37,7 +37,16 @@ export async function GET(
     }
 
     const rawSubPath = Array.isArray(pathParts) ? pathParts.join("/") : String(pathParts);
-    // Securely map sanitized client slugs back to upstream Cloudinary storage
+    // Reject traversal, protocol prefixes, or unsafe characters before proxying upstream
+    if (
+      rawSubPath.includes("..") ||
+      rawSubPath.includes("\\") ||
+      /^[a-z]+:/i.test(rawSubPath) ||
+      !/^[a-zA-Z0-9._\-\/,:+=]+$/.test(rawSubPath)
+    ) {
+      return serveFallback();
+    }
+    // Securely map sanitized client slugs back to upstream media storage
     const upstreamSubPath = rawSubPath.replace(/officex-/g, "myhq-");
 
     const upstreamUrl = `${CLOUDINARY_BASE}/${upstreamSubPath}`;

@@ -436,40 +436,66 @@ export default function MarketingHeader({
                 <Link
                   href="/marketplace"
                   className={`hover:text-[#0F8B7D] transition-colors flex items-center gap-1 cursor-pointer ${
-                    activePath === "/marketplace" ? "text-[#0F8B7D] font-extrabold" : ""
+                    activePath === "/marketplace" || pathname?.startsWith("/marketplace") || pathname?.startsWith("/broker")
+                      ? "text-[#0F8B7D] font-extrabold"
+                      : ""
                   }`}
                 >
                   <span>Property Marketplace</span>
                   <ChevronDown size={13} className="text-slate-400 group-hover:text-[#0F8B7D] group-hover:rotate-180 transition-transform" />
                 </Link>
-                <div className="absolute top-full left-0 w-[300px] bg-white border border-slate-200 rounded-2xl shadow-xl p-3 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
+                <div className="absolute top-full left-0 w-[320px] bg-white border border-slate-200 rounded-2xl shadow-xl p-3 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
                   <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 px-2 py-1">
-                    Commercial Spaces
+                    Find a Workspace
                   </div>
-                  <div className="space-y-1">
-                    <Link href="/marketplace" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
+                  <div className="space-y-0.5">
+                    <Link href="/marketplace/search" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
                       <div className="text-xs font-bold text-slate-900">All Commercial Spaces</div>
-                      <div className="text-[11px] text-slate-500">Search verified Grade-A offices</div>
+                      <div className="text-[11px] text-slate-500">Search verified offices across NCR</div>
                     </Link>
-                    <Link href="/marketplace?type=managed" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
+                    <Link href="/marketplace/search?vertical=managed" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
                       <div className="text-xs font-bold text-slate-900">Managed Offices</div>
                       <div className="text-[11px] text-slate-500">Fully furnished, turnkey enterprise suites</div>
                     </Link>
-                    <Link href="/marketplace?type=coworking" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
+                    <Link href="/marketplace/search?vertical=coworking" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
                       <div className="text-xs font-bold text-slate-900">Coworking &amp; Shared Desks</div>
                       <div className="text-[11px] text-slate-500">Flexible desks &amp; private team cabins</div>
                     </Link>
-                    <Link href="/marketplace?type=campus" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
-                      <div className="text-xs font-bold text-slate-900">Enterprise Tech Campuses</div>
-                      <div className="text-[11px] text-slate-500">Large floor plates (25,000+ sq.ft.)</div>
+                    <Link href="/marketplace/search?vertical=commercial" className="block p-2 rounded-xl hover:bg-teal-50/60 transition-colors">
+                      <div className="text-xs font-bold text-slate-900">Commercial &amp; Full Floors</div>
+                      <div className="text-[11px] text-slate-500">Bare shell, warm shell &amp; floor plates</div>
                     </Link>
-                    <hr className="border-slate-100 my-1.5" />
-                    <Link href="/marketplace/list-space" className="block p-2 rounded-xl hover:bg-slate-50 transition-colors text-xs font-bold text-[#0F8B7D]">
+                    <div className="grid grid-cols-2 gap-1 pt-1">
+                      <Link href="/marketplace/calq" className="px-2 py-1.5 rounded-lg hover:bg-slate-50 text-[11px] font-bold text-slate-700">
+                        CalQ Calculator
+                      </Link>
+                      <Link href="/marketplace/requirement" className="px-2 py-1.5 rounded-lg hover:bg-slate-50 text-[11px] font-bold text-slate-700">
+                        Share Requirement
+                      </Link>
+                      <Link href="/marketplace/my-requests" className="px-2 py-1.5 rounded-lg hover:bg-slate-50 text-[11px] font-bold text-slate-700 col-span-2">
+                        My Bookings, Enquiries &amp; LOIs
+                      </Link>
+                    </div>
+                  </div>
+                  <hr className="border-slate-100 my-2" />
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 px-2 py-1">
+                    Space Owners &amp; Brokers
+                  </div>
+                  <div className="space-y-0.5">
+                    <Link href="/marketplace/list-space" className="block px-2 py-1.5 rounded-lg hover:bg-teal-50/60 transition-colors text-xs font-bold text-[#0F8B7D]">
                       + List Your Commercial Space
                     </Link>
-                    <Link href="/broker/register" className="block p-2 rounded-xl hover:bg-slate-50 transition-colors text-xs font-bold text-amber-800">
-                      Join as Broker (45d Commission)
+                    <Link href="/marketplace/dashboard" className="block px-2 py-1.5 rounded-lg hover:bg-slate-50 transition-colors text-xs font-bold text-slate-800">
+                      Host / Owner Dashboard
                     </Link>
+                    <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-amber-50/60 transition-colors">
+                      <Link href="/broker" className="text-xs font-bold text-slate-800 hover:text-amber-800">
+                        Broker Portal
+                      </Link>
+                      <Link href="/broker/register" className="text-[11px] font-bold text-amber-800 hover:underline">
+                        Join as Broker →
+                      </Link>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -702,8 +728,20 @@ export default function MarketingHeader({
               </>
             ) : (
               <>
-                <Link href="/marketplace" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                <Link href="/marketplace/search" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
                   Find Office Spaces
+                </Link>
+                <Link href="/marketplace/search?vertical=managed" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  Managed Offices
+                </Link>
+                <Link href="/marketplace/search?vertical=coworking" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  Coworking &amp; Shared Desks
+                </Link>
+                <Link href="/marketplace/requirement" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  Share Requirement
+                </Link>
+                <Link href="/marketplace/my-requests" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  My Bookings &amp; Visits
                 </Link>
                 {!isOfficeMarketplace && (
                   <Link href="/fm-marketplace" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
@@ -734,9 +772,14 @@ export default function MarketingHeader({
                 <Link href="/marketplace/list-space" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
                   List Your Space
                 </Link>
-                <Link href="/broker/register" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C] flex items-center justify-between">
-                  <span>Join as Broker</span>
-                  <span className="text-[10px] bg-teal-50 border border-teal-200 text-[#0D7B6C] px-2 py-0.5 rounded-full font-bold">45d Payout</span>
+                <Link href="/marketplace/dashboard" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  Host / Owner Dashboard
+                </Link>
+                <Link href="/broker" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  Broker Portal
+                </Link>
+                <Link href="/broker/register" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
+                  Join as Broker
                 </Link>
                 <Link href="/about" onClick={() => setMobileMenuOpen(false)} className="px-3 py-2.5 rounded-xl text-[15px] font-semibold text-slate-800 hover:bg-slate-50 hover:text-[#0D7B6C]">
                   About OfficeX

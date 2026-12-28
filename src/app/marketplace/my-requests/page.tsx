@@ -109,12 +109,15 @@ export default function SeekerMyRequestsPage() {
 
       <header className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <Link href="/marketplace" className="font-black text-base text-slate-900">OfficeX Marketplace</Link>
+          <Link href="/" className="flex items-center gap-2">
+            <img src="/logo-removebg-preview.png" alt="OfficeX Logo" className="h-7 w-auto object-contain shrink-0" />
+            <span className="font-black text-base text-slate-900">OfficeX Marketplace</span>
+          </Link>
           <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-[#0F8B7D] text-[10px] font-bold">MY REQUESTS &amp; PASSES</span>
         </div>
         <div className="flex items-center gap-4 text-xs font-bold">
           <Link href="/marketplace/search" className="text-slate-600 hover:text-slate-900">Browse Spaces</Link>
-          <Link href="/public/wizard" className="px-4 py-2 rounded-xl bg-[#0F8B7D] text-white">Submit Requirement</Link>
+          <Link href="/marketplace/requirement" className="px-4 py-2 rounded-xl bg-[#0F8B7D] text-white">Submit Requirement</Link>
         </div>
       </header>
 
@@ -123,7 +126,7 @@ export default function SeekerMyRequestsPage() {
           <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center space-y-3">
             <h2 className="text-base font-black text-slate-900">Sign in to view your enquiries, site visits, and Day Passes</h2>
             <p className="text-xs text-slate-500">All requests are strictly scoped to your signed-in account email.</p>
-            <Link href="/auth/login?next=/marketplace/my-requests" className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0F8B7D] text-white text-xs font-bold">
+            <Link href="/login?redirect=/marketplace/my-requests" className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0F8B7D] text-white text-xs font-bold">
               Sign In <ArrowRight size={13} />
             </Link>
           </div>

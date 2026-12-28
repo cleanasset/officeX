@@ -73,19 +73,20 @@ function MarketplaceSearchContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  // URL Query Parameters - strictly clamps non-explicit stored city to 4 active launch cities
+  // URL Query Parameters — default to "all" active cities when no ?city= is specified
   const rawCityParam = searchParams?.get("city");
-  const storedCity = typeof window !== "undefined" ? localStorage.getItem("officex_marketplace_city") : null;
-  const initialCity = rawCityParam || clampToLiveCity(storedCity) || "Delhi NCR";
+  const initialCity = rawCityParam || "all";
   const initialQ = searchParams?.get("q") || "";
   const initialLocality = searchParams?.get("locality") || "";
   const initialVertical = searchParams?.get("vertical") || searchParams?.get("type") || "all";
+  const initialArea = searchParams?.get("area") || "";
 
   // Filter States
   const [city, setCity] = useState(initialCity);
   const [searchQuery, setSearchQuery] = useState(initialQ);
   const [selectedLocality, setSelectedLocality] = useState(initialLocality);
   const [selectedProduct, setSelectedProduct] = useState(initialVertical);
+  const [selectedArea, setSelectedArea] = useState(initialArea);
   const [selectedBrand, setSelectedBrand] = useState("All Operators");
   const [selectedPriceRange, setSelectedPriceRange] = useState("all");
   const [sortBy, setSortBy] = useState("popular");
@@ -99,8 +100,75 @@ function MarketplaceSearchContent() {
   // Card Interactive States
   const [photoIndexes, setPhotoIndexes] = useState<Record<string, number>>({});
   const [shortlistedIds, setShortlistedIds] = useState<string[]>([]);
+  const [shortlistOpen, setShortlistOpen] = useState(false);
+  const [shortlistItems, setShortlistItems] = useState<any[]>([]);
+  const [shortlistLoading, setShortlistLoading] = useState(false);
   const [comparedListings, setComparedListings] = useState<any[]>([]);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [expandedMetro, setExpandedMetro] = useState<Record<string, boolean>>({});
+
+  // Resolve shortlisted listing details whenever the drawer is opened
+  useEffect(() => {
+    if (!shortlistOpen) return;
+    if (shortlistedIds.length === 0) {
+      setShortlistItems([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      setShortlistLoading(true);
+      try {
+        const resolved = await Promise.all(
+          shortlistedIds.map(async (sid) => {
+            const localMatch = listings.find((l) => String(l.id) === sid || String(l.slug) === sid);
+            if (localMatch) return { ...localMatch, _shortlistKey: sid };
+            try {
+              const res = await fetch(`/api/marketplace/listings/${encodeURIComponent(sid)}`);
+              if (res.ok) {
+                const data = await res.json();
+                if (data?.listing) return { ...data.listing, _shortlistKey: sid };
+              }
+            } catch {}
+            return { id: sid, slug: sid, name: sid, city: "", _shortlistKey: sid, _unavailable: true };
+          })
+        );
+        if (!cancelled) setShortlistItems(resolved);
+      } finally {
+        if (!cancelled) setShortlistLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [shortlistOpen, shortlistedIds, listings]);
+
+  // Persist shortlist & compare selections across refreshes
+  useEffect(() => {
+    try {
+      const savedShort = JSON.parse(localStorage.getItem("officex_mp_shortlist") || "[]");
+      if (Array.isArray(savedShort)) setShortlistedIds(savedShort);
+      const savedCmp = JSON.parse(localStorage.getItem("officex_mp_compare") || "[]");
+      if (Array.isArray(savedCmp)) setComparedListings(savedCmp.slice(0, 4));
+    } catch {}
+    setPrefsLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!prefsLoaded) return;
+    try {
+      localStorage.setItem("officex_mp_shortlist", JSON.stringify(shortlistedIds));
+    } catch {}
+  }, [shortlistedIds, prefsLoaded]);
+
+  useEffect(() => {
+    if (!prefsLoaded) return;
+    try {
+      localStorage.setItem(
+        "officex_mp_compare",
+        JSON.stringify(
+          comparedListings.slice(0, 4).map((l) => ({ id: l.id, slug: l.slug || l.id, name: l.name }))
+        )
+      );
+    } catch {}
+  }, [comparedListings, prefsLoaded]);
 
   // Lead / Enquiry Modal State
   const [activeModalProperty, setActiveModalProperty] = useState<any | null>(null);
@@ -112,7 +180,7 @@ function MarketplaceSearchContent() {
     name: "",
     email: "",
     phone: "",
-    teamSize: "10-25 seats",
+    teamSize: "1-4 seats",
     moveInDate: "Immediate",
     message: ""
   });
@@ -146,33 +214,16 @@ function MarketplaceSearchContent() {
       if (c) {
         if (c !== city) setCity(c);
       } else {
-        // No city specified in URL: check if user explicitly picked an active city in this session, otherwise auto-detect
-        const sessionManual = typeof window !== "undefined" ? sessionStorage.getItem("officex_manual_city_chosen") : null;
-        if (sessionManual && isCityLive(sessionManual)) {
-          const normalized = clampToLiveCity(sessionManual);
-          if (normalized !== city) setCity(normalized);
-        } else {
-          // Auto-detect visitor location dynamically (clamped to active launch cities)
-          fetch("/api/marketplace/detect-location")
-            .then((res) => res.json())
-            .then((data) => {
-              const detected = clampToLiveCity(data?.city);
-              if (detected && detected !== city) {
-                setCity(detected);
-                try {
-                  localStorage.setItem("officex_marketplace_city", detected);
-                } catch {}
-              }
-            })
-            .catch(() => {});
-        }
+        if (city !== "all") setCity("all");
       }
       const q = searchParams.get("q");
       if (q != null && q !== searchQuery) setSearchQuery(q);
       const loc = searchParams.get("locality");
       if (loc != null && loc !== selectedLocality) setSelectedLocality(loc);
-      const v = searchParams.get("vertical") || searchParams.get("type");
-      if (v && v !== selectedProduct) setSelectedProduct(v);
+      const v = searchParams.get("vertical") || searchParams.get("type") || "all";
+      if (v !== selectedProduct) setSelectedProduct(v);
+      const a = searchParams.get("area") || "";
+      if (a !== selectedArea) setSelectedArea(a);
     }
   }, [searchParams]);
 
@@ -186,6 +237,7 @@ function MarketplaceSearchContent() {
     if (searchQuery && searchQuery.trim()) params.set("q", searchQuery.trim());
     if (selectedPriceRange && selectedPriceRange !== "all") params.set("price", selectedPriceRange);
     if (selectedBrand && selectedBrand !== "All Operators") params.set("brand", selectedBrand);
+    if (selectedArea && selectedArea.trim()) params.set("area", selectedArea.trim());
     if (sortBy && sortBy !== "popular") params.set("sort", sortBy);
 
     const qs = params.toString();
@@ -195,13 +247,14 @@ function MarketplaceSearchContent() {
     if (currentUrl !== cleanUrl) {
       window.history.replaceState(null, "", cleanUrl);
     }
-  }, [city, selectedProduct, selectedLocality, searchQuery, selectedPriceRange, selectedBrand, sortBy]);
+  }, [city, selectedProduct, selectedLocality, searchQuery, selectedPriceRange, selectedBrand, selectedArea, sortBy]);
 
   // Fetch Listings from API with all active filters (short-circuit inactive cities)
   useEffect(() => {
     let isCancelled = false;
     async function fetchResults() {
-      if (!isCityLive(city)) {
+      const cityIsAll = city.toLowerCase() === "all";
+      if (!cityIsAll && !isCityLive(city)) {
         if (!isCancelled) {
           setListings([]);
           setTotalCount(0);
@@ -234,6 +287,22 @@ function MarketplaceSearchContent() {
           params.set("minPrice", "25000");
         }
 
+        if (selectedArea) {
+          const areaLower = selectedArea.toLowerCase();
+          if (areaLower.includes("2,000") && areaLower.includes("5,000")) {
+            params.set("minArea", "2000");
+            params.set("maxArea", "5000");
+          } else if (areaLower.includes("5,000") && areaLower.includes("15,000")) {
+            params.set("minArea", "5000");
+            params.set("maxArea", "15000");
+          } else if (areaLower.includes("15,000") && areaLower.includes("50,000")) {
+            params.set("minArea", "15000");
+            params.set("maxArea", "50000");
+          } else if (areaLower.includes("50,000+")) {
+            params.set("minArea", "50000");
+          }
+        }
+
         const res = await fetch(`/api/marketplace/listings?${params.toString()}`);
         if (res.ok) {
           const data = await res.json();
@@ -262,7 +331,7 @@ function MarketplaceSearchContent() {
       isCancelled = true;
       clearTimeout(timer);
     };
-  }, [city, selectedProduct, selectedLocality, searchQuery, selectedBrand, selectedPriceRange, sortBy]);
+  }, [city, selectedProduct, selectedLocality, searchQuery, selectedBrand, selectedPriceRange, selectedArea, sortBy]);
 
   // Carousel photo navigator
   const handlePrevPhoto = (e: React.MouseEvent, id: string, max: number) => {
@@ -283,12 +352,21 @@ function MarketplaceSearchContent() {
     }));
   };
 
-  const toggleShortlist = (e: React.MouseEvent, id: string) => {
+  const isSpaceShortlisted = (space: any) =>
+    shortlistedIds.includes(String(space.id)) || (space.slug ? shortlistedIds.includes(String(space.slug)) : false);
+
+  const toggleShortlist = (e: React.MouseEvent, id: string, slug?: string) => {
     e.preventDefault();
     e.stopPropagation();
-    setShortlistedIds((prev) =>
-      prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
-    );
+    const idStr = String(id);
+    const slugStr = slug ? String(slug) : "";
+    setShortlistedIds((prev) => {
+      const exists = prev.includes(idStr) || (slugStr !== "" && prev.includes(slugStr));
+      if (exists) {
+        return prev.filter((i) => i !== idStr && i !== slugStr);
+      }
+      return [...prev, idStr];
+    });
   };
 
   const toggleCompare = (e: React.MouseEvent, listing: any) => {
@@ -328,7 +406,9 @@ function MarketplaceSearchContent() {
           seatsRequired: leadForm.teamSize,
           moveInDate: leadForm.moveInDate,
           city: activeModalProperty?.city || city,
-          budget: activeModalProperty?.startingPrice || null,
+          budget: activeModalProperty?.startingPrice
+            ? `₹${Math.round(Number(activeModalProperty.startingPrice)).toLocaleString("en-IN")}`
+            : null,
           notes: leadForm.message || "Office quotation inquiry from OfficeX search"
         })
       });
@@ -343,7 +423,7 @@ function MarketplaceSearchContent() {
             name: "",
             email: "",
             phone: "",
-            teamSize: "10-25 seats",
+            teamSize: "1-4 seats",
             moveInDate: "Immediate",
             message: ""
           });
@@ -438,10 +518,15 @@ function MarketplaceSearchContent() {
     };
   });
 
+  const isAllCities = city.toLowerCase() === "all";
+  const isCityAvailable = isAllCities || isCityLive(city);
+  const displayCity = isAllCities ? "All Active Cities" : city;
   const activeProductObj = PRODUCTS.find((p) => p.id === selectedProduct) || PRODUCTS[0];
   const activeSortObj = SORT_OPTIONS.find((s) => s.id === sortBy) || SORT_OPTIONS[0];
   const activePriceObj = PRICE_RANGES.find((pr) => pr.id === selectedPriceRange) || PRICE_RANGES[0];
-  const currentCityLocalities = getLocalitiesForCity(city);
+  const currentCityLocalities = isAllCities
+    ? Array.from(new Set(LIVE_MARKETPLACE_CITIES.flatMap((c) => getLocalitiesForCity(c.name))))
+    : getLocalitiesForCity(city);
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-slate-900 font-sans flex flex-col antialiased">
@@ -459,7 +544,7 @@ function MarketplaceSearchContent() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={`Search location or workspace in ${city}...`}
+              placeholder={`Search location or workspace in ${displayCity}...`}
               className="w-full pl-9 pr-8 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-[#0F8B7D] focus:ring-2 focus:ring-[#0F8B7D]/10 outline-none transition-all"
             />
             {searchQuery && (
@@ -476,7 +561,7 @@ function MarketplaceSearchContent() {
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 text-xs">
             {/* Direct Inquiry Desk */}
             <button
-              onClick={() => setActiveModalProperty({ name: `Direct Workspace Advisory in ${city}` })}
+              onClick={() => setActiveModalProperty({ name: `Direct Workspace Advisory in ${displayCity}` })}
               className="hidden md:flex items-center gap-1.5 font-bold text-slate-700 hover:text-[#0F8B7D] px-2.5 py-1.5 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
             >
               <PhoneCall size={14} className="text-[#0F8B7D]" />
@@ -491,8 +576,12 @@ function MarketplaceSearchContent() {
               Share requirement
             </Link>
 
-            {/* My Shortlists Badge */}
-            <div className="relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 font-bold text-slate-700">
+            {/* My Shortlists Button */}
+            <button
+              type="button"
+              onClick={() => setShortlistOpen(true)}
+              className="relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:border-rose-300 bg-slate-50 hover:bg-rose-50/60 font-bold text-slate-700 transition-colors cursor-pointer"
+            >
               <Heart size={14} className={shortlistedIds.length > 0 ? "text-rose-500 fill-rose-500" : "text-slate-400"} />
               <span className="hidden sm:inline">My Shortlists</span>
               {shortlistedIds.length > 0 && (
@@ -500,13 +589,13 @@ function MarketplaceSearchContent() {
                   {shortlistedIds.length}
                 </span>
               )}
-            </div>
+            </button>
 
             {/* Compare Bar if items added */}
             {comparedListings.length > 0 && (
               <Link
-                href="/public/property/compare"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-300 text-[#0F8B7D] font-black text-xs shadow-2xs animate-pulse"
+                href={`/public/property/compare?ids=${comparedListings.map((l) => encodeURIComponent(l.slug || l.id)).join(",")}`}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-300 text-[#0F8B7D] font-black text-xs shadow-2xs"
               >
                 <Scale size={13} />
                 <span>Compare ({comparedListings.length})</span>
@@ -525,14 +614,14 @@ function MarketplaceSearchContent() {
             <span>&gt;</span>
             <span className="text-slate-600 capitalize">{activeProductObj.label}</span>
             <span>&gt;</span>
-            <span className="text-[#0F8B7D] font-bold">{city}</span>
+            <span className="text-[#0F8B7D] font-bold">{displayCity}</span>
           </nav>
 
           {/* Heading + Request Callback Button */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h1 className="text-2xl sm:text-[28px] font-black text-slate-900 tracking-tight leading-tight">
-                {activeProductObj.title} In {city}
+                {activeProductObj.title} {isAllCities ? "Across NCR" : `In ${city}`}
               </h1>
               <p className="text-xs text-slate-500 font-medium mt-1">
                 Zero brokerage • 100% physically audited spaces • Guaranteed best operator rate card
@@ -548,7 +637,7 @@ function MarketplaceSearchContent() {
               </Link>
               <button
                 onClick={() => {
-                  setActiveModalProperty({ name: `General Office Consultation in ${city}` });
+                  setActiveModalProperty({ name: `General Office Consultation in ${displayCity}` });
                 }}
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#192A56] hover:bg-[#122044] text-white font-extrabold text-xs shadow-sm hover:shadow transition-all cursor-pointer"
               >
@@ -583,8 +672,8 @@ function MarketplaceSearchContent() {
               <div className="flex flex-col text-left min-w-0 pr-2">
                 <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider leading-none">City</span>
                 <span className="text-xs font-bold text-slate-900 truncate mt-0.5 flex items-center gap-1.5">
-                  {city}
-                  {!isCityLive(city) && (
+                  {displayCity}
+                  {!isCityAvailable && (
                     <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 shrink-0">
                       Soon
                     </span>
@@ -600,12 +689,17 @@ function MarketplaceSearchContent() {
                   setSelectedLocality("");
                   if (typeof window !== "undefined") {
                     try {
-                      localStorage.setItem("officex_marketplace_city", newCity);
+                      if (newCity.toLowerCase() === "all") {
+                        localStorage.removeItem("officex_marketplace_city");
+                      } else {
+                        localStorage.setItem("officex_marketplace_city", newCity);
+                      }
                     } catch {}
                   }
                 }}
                 className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
               >
+                <option value="all">All Active Cities (Delhi NCR, Noida, Gurgaon, Faridabad)</option>
                 <optgroup label="🟢 Active Launch Cities (Live Now)">
                   {LIVE_MARKETPLACE_CITIES.map((c) => (
                     <option key={c.name} value={c.name}>
@@ -630,7 +724,7 @@ function MarketplaceSearchContent() {
                 onChange={(e) => setSelectedLocality(e.target.value)}
                 className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
               >
-                <option value="">All Locations in {city}</option>
+                <option value="">All Locations in {displayCity}</option>
                 {currentCityLocalities.map((loc) => (
                   <option key={loc} value={loc}>
                     {loc}
@@ -767,19 +861,28 @@ function MarketplaceSearchContent() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-3 w-full flex items-center justify-between gap-4">
         <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3">
           <p className="text-xs sm:text-sm font-semibold text-slate-700">
-            {!isCityLive(city) ? (
+            {!isCityAvailable ? (
               <span className="flex items-center gap-1.5 text-amber-800 font-bold">
                 <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
                 OfficeX Expansion Pipeline — Launching Soon in {city}
               </span>
             ) : isLoading ? (
               <span className="flex items-center gap-1.5 text-teal-700">
-                <Loader2 size={13} className="animate-spin" /> Fetching live verified spaces in {city}...
+                <Loader2 size={13} className="animate-spin" /> Fetching live verified spaces in {displayCity}...
               </span>
             ) : (
               <span>
-                Showing <b className="text-slate-900">{listings.length} results</b> for {activeProductObj.label.toLowerCase()} in {city}
+                Showing <b className="text-slate-900">{listings.length} results</b> for {activeProductObj.label.toLowerCase()} in {displayCity}
                 {selectedLocality && <span className="text-[#0F8B7D]"> ({selectedLocality})</span>}
+                {selectedArea && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedArea("")}
+                    className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[#0F8B7D] text-[11px] font-bold hover:bg-teal-100 cursor-pointer"
+                  >
+                    Area: {selectedArea} ×
+                  </button>
+                )}
               </span>
             )}
           </p>
@@ -835,7 +938,7 @@ function MarketplaceSearchContent() {
 
       {/* 7. Main Body Layout */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 pb-20 flex-1 w-full">
-        {!isLoading && !isCityLive(city) ? (
+        {!isLoading && !isCityAvailable ? (
           <div className="py-14 px-6 sm:px-12 text-center bg-white rounded-3xl border border-slate-200 max-w-3xl mx-auto shadow-sm space-y-6">
             <div className="w-16 h-16 rounded-3xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto border border-amber-200 shadow-xs">
               <Sparkles size={32} />
@@ -1009,7 +1112,7 @@ function MarketplaceSearchContent() {
         ) : isLoading ? (
           <div className="py-24 flex flex-col items-center justify-center gap-3 bg-white rounded-2xl border border-slate-200">
             <Loader2 className="w-9 h-9 text-[#0F8B7D] animate-spin" />
-            <p className="text-sm font-bold text-slate-700">Loading verified commercial spaces in {city}...</p>
+            <p className="text-sm font-bold text-slate-700">Loading verified commercial spaces in {displayCity}...</p>
           </div>
         ) : listings.length === 0 ? (
           <div className="py-20 px-6 text-center bg-white rounded-2xl border border-slate-200 max-w-2xl mx-auto space-y-4 shadow-xs">
@@ -1034,7 +1137,7 @@ function MarketplaceSearchContent() {
                   onClick={() => setSelectedProduct("all")}
                   className="px-4 py-2 rounded-lg bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
                 >
-                  View All Workspaces in {city}
+                  View All Workspaces in {displayCity}
                 </button>
               )}
               <button
@@ -1051,7 +1154,7 @@ function MarketplaceSearchContent() {
                 Clear All Filters
               </button>
               <button
-                onClick={() => setActiveModalProperty({ name: `Custom Workspace Scouting in ${city}` })}
+                onClick={() => setActiveModalProperty({ name: `Custom Workspace Scouting in ${displayCity}` })}
                 className="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold transition-all shadow-xs cursor-pointer"
               >
                 Submit Custom Requirement
@@ -1115,7 +1218,7 @@ function MarketplaceSearchContent() {
               const photos = space.images && space.images.length > 0 ? space.images : [space.featuredImage || "/images/showcase_office_techhorizon_hd.jpg"];
               const currentPhotoIdx = photoIndexes[space.id] || 0;
               const photo = photos[currentPhotoIdx] || photos[0];
-              const isShortlisted = shortlistedIds.includes(space.id);
+              const isShortlisted = isSpaceShortlisted(space);
               const isCompared = comparedListings.some((l) => l.id === space.id);
 
               const displayTitle = (() => {
@@ -1180,7 +1283,7 @@ function MarketplaceSearchContent() {
                     {/* Shortlist Heart Button */}
                     <button
                       type="button"
-                      onClick={(e) => toggleShortlist(e, space.id)}
+                      onClick={(e) => toggleShortlist(e, space.id, space.slug)}
                       className="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-white/95 text-slate-700 flex items-center justify-center shadow-xs cursor-pointer hover:scale-105 transition-transform z-10"
                       aria-label="Toggle shortlist"
                     >
@@ -1273,7 +1376,7 @@ function MarketplaceSearchContent() {
                   : [space.featuredImage || "/images/showcase_office_techhorizon_hd.jpg"];
                 const currentPhotoIdx = photoIndexes[space.id] || 0;
                 const photo = photos[currentPhotoIdx] || photos[0];
-                const isShortlisted = shortlistedIds.includes(space.id);
+                const isShortlisted = isSpaceShortlisted(space);
                 const isCompared = comparedListings.some((l) => l.id === space.id);
                 const numPrice = Number(space.startingPrice || 8500);
                 const formattedPrice = "₹" + Math.round(numPrice).toLocaleString("en-IN");
@@ -1303,40 +1406,6 @@ function MarketplaceSearchContent() {
 
                 return (
                   <React.Fragment key={space.id}>
-                    {/* Interstitial Banner 1: Exact Enterprise Client Logos Banner matching reference after 1st card */}
-                    {idx === 1 && (
-                      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
-                        <div className="flex items-center gap-1.5 mb-3">
-                          <span className="text-sm font-bold text-slate-800">
-                            5,000+ clients served &amp; counting
-                          </span>
-                          <Sparkles size={14} className="text-amber-500 fill-amber-500" />
-                        </div>
-                        {/* Clean authentic client logos */}
-                        <div className="grid grid-cols-3 sm:grid-cols-6 items-center gap-6 pt-1">
-                          <div className="flex items-center justify-center font-extrabold text-lg tracking-tight text-[#E23744]">
-                            zomato
-                          </div>
-                          <div className="flex items-center justify-center gap-1 font-bold text-sm text-[#00D09C]">
-                            <span className="w-4 h-4 rounded-full bg-[#00D09C] text-white flex items-center justify-center text-[10px]">♫</span>
-                            <span>JioSaavn</span>
-                          </div>
-                          <div className="flex items-center justify-center font-serif font-black text-base text-[#D8232A]">
-                            Outlook
-                          </div>
-                          <div className="flex items-center justify-center">
-                            <span className="bg-[#124E78] text-white px-2 py-0.5 rounded text-xs font-black">CARS<span className="text-amber-400">24</span></span>
-                          </div>
-                          <div className="flex items-center justify-center font-black text-xs tracking-wider text-slate-800 border border-slate-300 rounded px-2 py-1">
-                            SIGNZY
-                          </div>
-                          <div className="flex items-center justify-center font-black text-sm italic text-[#2874F0]">
-                            Flipkart
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
                     {/* Interstitial Banner 2: Enterprise Physical Audit Card after 4th card */}
                     {idx === 4 && (
                       <div className="bg-[#192A56] rounded-xl p-5 text-white flex flex-col sm:flex-row items-center justify-between gap-4 shadow-sm">
@@ -1350,7 +1419,7 @@ function MarketplaceSearchContent() {
                           </p>
                         </div>
                         <button
-                          onClick={() => setActiveModalProperty({ name: `Physical Space Audit in ${city}` })}
+                          onClick={() => setActiveModalProperty({ name: `Physical Space Audit in ${displayCity}` })}
                           className="px-4 py-2 rounded-lg bg-white text-[#192A56] font-extrabold text-xs hover:bg-slate-100 transition-all shrink-0 cursor-pointer"
                         >
                           Schedule Free Visit
@@ -1418,7 +1487,7 @@ function MarketplaceSearchContent() {
                               {/* Shortlist Toggle */}
                               <button
                                 type="button"
-                                onClick={(e) => toggleShortlist(e, space.id)}
+                                onClick={(e) => toggleShortlist(e, space.id, space.slug)}
                                 className="flex items-center gap-1 hover:text-slate-900 transition-colors cursor-pointer"
                               >
                                 <span>Shortlist</span>
@@ -1555,7 +1624,7 @@ function MarketplaceSearchContent() {
                 </div>
 
                 <p className="text-xs text-slate-600 bg-slate-50 p-3 rounded-lg border border-slate-100 leading-relaxed font-normal">
-                  Looking for custom private suites or managed desks in {city}? Let our sourcing team negotiate operator discounts on your behalf.
+                  Looking for custom private suites or managed desks in {displayCity}? Let our sourcing team negotiate operator discounts on your behalf.
                 </p>
 
                 {/* Inline Quick Form */}
@@ -1661,7 +1730,7 @@ function MarketplaceSearchContent() {
               {/* Card 3: Top Micro-Markets in Selected City */}
               <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900">Popular in {city}</span>
+                  <span className="text-xs font-bold text-slate-900">Popular in {displayCity}</span>
                   <span className="text-[10px] font-bold text-slate-400">{currentCityLocalities.length} zones</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -1882,6 +1951,110 @@ function MarketplaceSearchContent() {
                 </Link>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* My Shortlists Slide-Over Drawer */}
+      {shortlistOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex justify-end" onClick={() => setShortlistOpen(false)}>
+          <div
+            className="bg-white w-full max-w-md h-full shadow-2xl flex flex-col border-l border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Heart size={16} className="text-rose-500 fill-rose-500" />
+                <h3 className="text-sm font-black text-slate-900">My Shortlists ({shortlistedIds.length})</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShortlistOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+                aria-label="Close shortlists"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {shortlistLoading ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-500">
+                  <Loader2 size={22} className="animate-spin text-[#0F8B7D]" />
+                  <span className="text-xs font-semibold">Loading your shortlisted spaces...</span>
+                </div>
+              ) : shortlistItems.length === 0 ? (
+                <div className="py-16 text-center space-y-2">
+                  <Heart size={32} className="mx-auto text-slate-200" />
+                  <p className="text-sm font-bold text-slate-800">No spaces shortlisted yet</p>
+                  <p className="text-xs text-slate-500">Click the heart icon on any workspace to save it here.</p>
+                </div>
+              ) : (
+                shortlistItems.map((item) => {
+                  const thumb = (Array.isArray(item.images) && item.images[0]) || item.featuredImage || "/images/showcase_commercial_warmshell.jpg";
+                  const numPrice = Number(item.startingPrice || 0);
+                  const priceLabel = numPrice > 0 ? `₹${Math.round(numPrice).toLocaleString("en-IN")}` : "On Request";
+                  return (
+                    <div key={item._shortlistKey} className="p-3 rounded-xl border border-slate-200 bg-slate-50/40 flex gap-3 items-start">
+                      <img
+                        src={thumb}
+                        alt={item.name}
+                        className="w-16 h-16 rounded-lg object-cover shrink-0 border border-slate-200"
+                        onError={(e) => { e.currentTarget.src = "/images/showcase_commercial_warmshell.jpg"; }}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-black text-slate-900 truncate">{item.name}</p>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {[item.locality, item.city].filter(Boolean).join(", ") || (item._unavailable ? "Listing unavailable" : "Commercial Space")}
+                        </p>
+                        <p className="text-xs font-bold text-[#0F8B7D] mt-1">{item._unavailable ? "—" : priceLabel}</p>
+                        <div className="flex items-center gap-3 mt-2">
+                          {!item._unavailable && (
+                            <Link
+                              href={`/marketplace/${encodeURIComponent(item.slug || item.id)}`}
+                              onClick={() => setShortlistOpen(false)}
+                              className="text-[11px] font-bold text-[#0F8B7D] hover:underline"
+                            >
+                              View Details →
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShortlistedIds((prev) =>
+                                prev.filter((i) => i !== item._shortlistKey && i !== String(item.id) && i !== String(item.slug || ""))
+                              )
+                            }
+                            className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {shortlistedIds.length > 0 && (
+              <div className="p-4 border-t border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+                <button
+                  type="button"
+                  onClick={() => setShortlistedIds([])}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Clear All
+                </button>
+                <Link
+                  href={`/public/property/compare?ids=${shortlistItems.filter((i) => !i._unavailable).slice(0, 4).map((i) => encodeURIComponent(i.slug || i.id)).join(",")}`}
+                  onClick={() => setShortlistOpen(false)}
+                  className="px-4 py-2 rounded-lg bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-xs"
+                >
+                  Compare Shortlisted
+                </Link>
+              </div>
+            )}
           </div>
         </div>
       )}

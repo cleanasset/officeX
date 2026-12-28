@@ -144,7 +144,8 @@ export default function BrokerPartnerDashboard() {
 
       <header className="bg-slate-900 text-white border-b border-slate-800 px-4 sm:px-8 py-3.5 flex items-center justify-between sticky top-0 z-30">
         <div className="flex items-center gap-3">
-          <Link href="/marketplace" className="font-black text-base text-white tracking-tight flex items-center gap-2">
+          <Link href="/marketplace" className="font-black text-base text-white tracking-tight flex items-center gap-2.5">
+            <img src="/logo-removebg-preview.png" alt="OfficeX Logo" className="h-7 w-auto object-contain shrink-0" />
             <span>OfficeX</span>
             <span className="px-2 py-0.5 rounded bg-[#0F8B7D] text-white text-[10px] font-bold">BROKER HUB</span>
           </Link>
@@ -161,7 +162,7 @@ export default function BrokerPartnerDashboard() {
             <h3 className="text-sm font-bold text-amber-900">Sign in with a Broker / Channel Partner account</h3>
             <p className="text-xs text-amber-800">Or complete your 4-step RERA KYC registration first.</p>
             <div className="flex justify-center gap-3 pt-2">
-              <Link href="/auth/login?next=/broker" className="px-4 py-2 rounded-xl bg-amber-900 text-white text-xs font-bold">Sign In</Link>
+              <Link href="/login?redirect=/broker" className="px-4 py-2 rounded-xl bg-amber-900 text-white text-xs font-bold">Sign In</Link>
               <Link href="/broker/register" className="px-4 py-2 rounded-xl border border-amber-300 bg-white text-amber-900 text-xs font-bold">Register as Broker</Link>
             </div>
           </div>
@@ -238,15 +239,7 @@ export default function BrokerPartnerDashboard() {
                 { id: "commissions", label: "Brokerage Ledger", icon: DollarSign },
               ].map((t) => {
                 const Icon = t.icon;
-                const isApprovedBroker = application?.kycStatus === "approved";
-
-  function daysSince(dateStr?: string | null): number {
-    if (!dateStr) return 0;
-    const ms = Date.now() - new Date(dateStr).getTime();
-    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 86400000) : 0;
-  }
-
-  return (
+                return (
                   <button
                     key={t.id}
                     onClick={() => setActiveTab(t.id as any)}

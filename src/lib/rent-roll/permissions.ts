@@ -327,7 +327,6 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
     "/login",
     "/signup",
     "/invite",
-    "/onboarding",
     "/profile/*",
     "/support",
     "/marketplace/*",

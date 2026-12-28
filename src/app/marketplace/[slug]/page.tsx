@@ -39,7 +39,7 @@ export default function MarketplaceSlugPage() {
               totalArea: l.totalAreaSqft,
               total_area: l.totalAreaSqft,
               capacity: l.totalSeats ? `${l.totalSeats} Seats` : "20-250 Workstations",
-              furnishing: (l.vertical || "Coworking").replace(/_/g, " "),
+              furnishing: (l.vertical || "Coworking").replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase()),
               baseRentPsf: l.pricingPlans?.rentPerSqft || (l.buildingGrade === "Grade A" ? 145 : 95),
               price: (() => {
                 const num = Number(l.startingPrice || 8500);
@@ -74,8 +74,10 @@ export default function MarketplaceSlugPage() {
                 id: s.slug || s.id,
                 name: s.name,
                 title: s.name,
-                location: `${s.locality || ""}, ${s.city}`,
-                area: s.totalAreaSqft ? `${s.totalAreaSqft} sqft` : "Flexible Layout",
+                grade: (s.buildingGrade || "Grade A").toUpperCase(),
+                location: `${s.locality || s.microMarket || ""}, ${s.city}`.replace(/^,\s*/, ""),
+                area: s.totalAreaSqft ? `${Number(s.totalAreaSqft).toLocaleString("en-IN")} sq.ft.` : (s.totalSeats ? `${s.totalSeats} Seats` : "Flexible Layout"),
+                capacity: s.totalSeats ? `${s.totalSeats} Seats` : undefined,
                 price: s.startingPrice ? `₹${Math.round(Number(s.startingPrice)).toLocaleString("en-IN")}` : "On Request",
                 imageUrl: s.featuredImage || (s.images && s.images[0]) || "/images/workspace_dedicated_desks.jpg"
               })));
@@ -131,6 +133,7 @@ export default function MarketplaceSlugPage() {
       compliances={[]}
       similarProperties={similarProperties}
       isSimilarFallback={false}
+      detailBasePath="/marketplace"
     />
   );
 }

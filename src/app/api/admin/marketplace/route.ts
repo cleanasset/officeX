@@ -1,50 +1,107 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import Razorpay from "razorpay";
 import { db } from "@/db";
-import { 
-  marketplaceListings, 
-  marketplaceEnquiries, 
-  marketplaceSiteVisits, 
-  marketplaceDeals, 
+import {
+  marketplaceListings,
+  marketplaceEnquiries,
+  marketplaceSiteVisits,
+  marketplaceDeals,
   marketplaceOwners,
   marketplaceBookings,
   marketplaceRequirements,
   vendorApplications,
   brokerApplications,
 } from "@/db/marketplace-schema";
-import { documents } from "@/db/schema";
+import { auditLogs, documents } from "@/db/schema";
 import { eq, or, ilike, sql, desc, inArray } from "drizzle-orm";
 import { requireAdmin } from "@/lib/api-auth-guard";
 import { validateCsrf } from "@/lib/csrf";
 import { readPlatformKv, writePlatformKv } from "@/lib/org-kv-store";
+import { resolveAuditActorUserId } from "@/lib/rent-roll/audit-helper";
+import { sendMarketplaceEventEmail } from "@/lib/email-service";
+import { getMasterListings } from "@/lib/marketplace-master";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 
 const MP_SETTINGS_KV_KEY = "marketplace_settings_v1";
 
-// Launch city & marketplace operational rules
 const SEED_MARKETPLACE_SETTINGS = {
   launchCities: [
-    { city: "Noida", active: true, priority: 1, propertiesCount: 1420 },
-    { city: "Gurgaon", active: true, priority: 2, propertiesCount: 2890 },
-    { city: "Faridabad", active: true, priority: 3, propertiesCount: 680 },
-    { city: "Delhi", active: true, priority: 4, propertiesCount: 1777 },
+    { city: "Noida", active: true, priority: 1, propertiesCount: 0 },
+    { city: "Gurgaon", active: true, priority: 2, propertiesCount: 0 },
+    { city: "Faridabad", active: true, priority: 3, propertiesCount: 0 },
+    { city: "Delhi", active: true, priority: 4, propertiesCount: 0 },
     { city: "Mumbai", active: false, priority: 5, propertiesCount: 0 },
-    { city: "Bengaluru", active: false, priority: 6, propertiesCount: 0 }
+    { city: "Bengaluru", active: false, priority: 6, propertiesCount: 0 },
   ],
   leadRouting: {
     autoAssign: true,
     routingStrategy: "geographic_matching",
-    fallbackBroker: "Central OfficeX Commercial Team"
+    fallbackBroker: "Central OfficeX Commercial Team",
   },
   verificationPolicy: {
     requireReraForBrokers: true,
     requirePanGstForOperators: true,
-    autoPublishApprovedOperators: false
+    autoPublishApprovedOperators: false,
   },
   commissionRules: {
     standardBrokeragePct: 10.0,
     lockinThresholdMonths: 12,
-    dayPassPlatformFeePct: 15.0
-  }
+    dayPassPlatformFeePct: 15.0,
+  },
 };
+
+async function writeAdminMarketplaceAudit(params: {
+  actorEmail?: string | null;
+  action: string;
+  severity?: "info" | "warning" | "critical";
+  ip?: string | null;
+}) {
+  try {
+    const actorId = await resolveAuditActorUserId(params.actorEmail);
+    await db.insert(auditLogs).values({
+      actorId,
+      traceId: `mp_${crypto.randomBytes(6).toString("hex")}`,
+      module: "office_marketplace_admin",
+      action: params.action,
+      ipAddress: params.ip ? String(params.ip).slice(0, 45) : null,
+      severity: params.severity || "info",
+    });
+  } catch (err) {
+    console.warn("Admin marketplace audit log write warning:", err);
+  }
+}
+
+function computeLiveCityCounts(dbListings: Array<{ city: string | null }>) {
+  const counts = new Map<string, number>();
+  const bump = (raw: string | null | undefined) => {
+    const c = String(raw || "").trim().toLowerCase();
+    if (!c) return;
+    counts.set(c, (counts.get(c) || 0) + 1);
+  };
+  for (const row of dbListings) bump(row.city);
+  try {
+    for (const m of getMasterListings()) bump(m.city);
+  } catch {}
+
+  return (cityName: string): number => {
+    const target = cityName.trim().toLowerCase();
+    if (!target) return 0;
+    let sum = 0;
+    for (const [k, v] of counts.entries()) {
+      if (
+        k === target ||
+        (target === "delhi" && (k.includes("delhi") || k.includes("ghaziabad"))) ||
+        (target === "gurgaon" && (k.includes("gurgaon") || k.includes("gurugram"))) ||
+        (target === "noida" && k.includes("noida")) ||
+        (target === "bengaluru" && (k.includes("bengaluru") || k.includes("bangalore")))
+      ) {
+        sum += v;
+      }
+    }
+    return sum;
+  };
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -55,247 +112,349 @@ export async function GET(request: NextRequest) {
     const view = searchParams.get("view") || "listings";
     const q = searchParams.get("q") || "";
     const city = searchParams.get("city") || "";
+    const status = searchParams.get("status") || "all";
     const page = Math.max(1, Number(searchParams.get("page")) || 1);
     const limit = Math.min(100, Math.max(10, Number(searchParams.get("limit")) || 25));
     const offset = (page - 1) * limit;
 
     // 1. INBOUND SEEKER ENQUIRIES VIEW
     if (view === "enquiries") {
-      try {
-        const conditions: any[] = [];
-        if (city && city.toLowerCase() !== "all") {
-          conditions.push(ilike(marketplaceEnquiries.city, `%${city.trim()}%`));
-        }
-        if (q.trim()) {
-          const term = `%${q.trim()}%`;
-          conditions.push(
-            or(
-              ilike(marketplaceEnquiries.seekerName, term),
-              ilike(marketplaceEnquiries.companyName, term),
-              ilike(marketplaceEnquiries.listingName, term)
-            )
-          );
-        }
-        const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
+      const conditions: any[] = [];
+      if (city && city.toLowerCase() !== "all") {
+        conditions.push(ilike(marketplaceEnquiries.city, `%${city.trim()}%`));
+      }
+      if (status && status !== "all") {
+        conditions.push(eq(marketplaceEnquiries.status, status));
+      }
+      if (q.trim()) {
+        const term = `%${q.trim()}%`;
+        conditions.push(
+          or(
+            ilike(marketplaceEnquiries.seekerName, term),
+            ilike(marketplaceEnquiries.seekerEmail, term),
+            ilike(marketplaceEnquiries.companyName, term),
+            ilike(marketplaceEnquiries.listingName, term)
+          )
+        );
+      }
+      const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
 
-        const rows = await db
+      const [rows, countRes] = await Promise.all([
+        db
           .select()
           .from(marketplaceEnquiries)
           .where(whereClause)
           .orderBy(desc(marketplaceEnquiries.createdAt))
           .limit(limit)
-          .offset(offset);
+          .offset(offset),
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(marketplaceEnquiries)
+          .where(whereClause),
+      ]);
+      const total = Number(countRes[0]?.count || 0);
 
-        return NextResponse.json({
-          success: true,
-          view: "enquiries",
-          enquiries: rows || [],
-          pagination: { total: rows?.length || 0, page, limit, totalPages: Math.ceil((rows?.length || 0) / limit) || 1 }
-        });
-      } catch (err) {
-        console.warn("DB enquiries fetch note:", err);
-        return NextResponse.json({
-          success: true,
-          view: "enquiries",
-          enquiries: [],
-          pagination: { total: 0, page: 1, limit, totalPages: 1 }
-        });
-      }
+      return NextResponse.json({
+        success: true,
+        view: "enquiries",
+        enquiries: rows,
+        pagination: { total, page, limit, totalPages: Math.ceil(total / limit) || 1 },
+      });
     }
 
     // 2. SITE VISITS & TOURS VIEW
     if (view === "visits") {
-      try {
-        const conditions: any[] = [];
-        if (q.trim()) {
-          const term = `%${q.trim()}%`;
-          conditions.push(
-            or(
-              ilike(marketplaceSiteVisits.visitorName, term),
-              ilike(marketplaceSiteVisits.visitorEmail, term),
-              ilike(marketplaceSiteVisits.hostName, term)
-            )
-          );
-        }
-        const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
+      const conditions: any[] = [];
+      if (status && status !== "all") {
+        conditions.push(eq(marketplaceSiteVisits.status, status));
+      }
+      if (q.trim()) {
+        const term = `%${q.trim()}%`;
+        conditions.push(
+          or(
+            ilike(marketplaceSiteVisits.visitorName, term),
+            ilike(marketplaceSiteVisits.visitorEmail, term),
+            ilike(marketplaceSiteVisits.hostName, term)
+          )
+        );
+      }
+      const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
 
-        const rows = await db
+      const [rows, countRes] = await Promise.all([
+        db
           .select()
           .from(marketplaceSiteVisits)
           .where(whereClause)
           .orderBy(desc(marketplaceSiteVisits.createdAt))
           .limit(limit)
-          .offset(offset);
+          .offset(offset),
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(marketplaceSiteVisits)
+          .where(whereClause),
+      ]);
+      const total = Number(countRes[0]?.count || 0);
 
-        return NextResponse.json({
-          success: true,
-          view: "visits",
-          visits: rows || [],
-          pagination: { total: rows?.length || 0, page, limit, totalPages: Math.ceil((rows?.length || 0) / limit) || 1 }
-        });
-      } catch (err) {
-        console.warn("DB site visits fetch note:", err);
-        return NextResponse.json({
-          success: true,
-          view: "visits",
-          visits: [],
-          pagination: { total: 0, page: 1, limit, totalPages: 1 }
-        });
-      }
+      return NextResponse.json({
+        success: true,
+        view: "visits",
+        visits: rows,
+        pagination: { total, page, limit, totalPages: Math.ceil(total / limit) || 1 },
+      });
     }
 
     // 3. DEALS & BROKERAGE COMMISSIONS PIPELINE VIEW
     if (view === "deals") {
-      try {
-        const conditions: any[] = [];
-        if (q.trim()) {
-          const term = `%${q.trim()}%`;
-          conditions.push(
-            ilike(marketplaceDeals.clientName, term)
-          );
-        }
-        const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
+      const conditions: any[] = [];
+      if (status && status !== "all") {
+        conditions.push(eq(marketplaceDeals.dealStage, status));
+      }
+      if (q.trim()) {
+        const term = `%${q.trim()}%`;
+        conditions.push(
+          or(
+            ilike(marketplaceDeals.clientName, term),
+            ilike(marketplaceDeals.brokerName, term),
+            ilike(marketplaceDeals.brokerEmail, term)
+          )
+        );
+      }
+      const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
 
-        const rows = await db
+      const [rows, countRes, metricRes] = await Promise.all([
+        db
           .select()
           .from(marketplaceDeals)
           .where(whereClause)
           .orderBy(desc(marketplaceDeals.createdAt))
           .limit(limit)
-          .offset(offset);
+          .offset(offset),
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(marketplaceDeals)
+          .where(whereClause),
+        db
+          .select({
+            totalPipelineValue: sql<number>`coalesce(sum(case when deal_stage <> 'closed_lost' then deal_value::numeric else 0 end), 0)`,
+            totalCommissionEarned: sql<number>`coalesce(sum(case when deal_stage in ('contract_signed', 'closed_won') then commission_amount::numeric else 0 end), 0)`,
+            activeDealsCount: sql<number>`count(*) filter (where deal_stage not in ('closed_won', 'closed_lost'))`,
+          })
+          .from(marketplaceDeals),
+      ]);
+      const total = Number(countRes[0]?.count || 0);
 
-        const totalPipelineValue = (rows || []).reduce((acc, d: any) => acc + Number(d.dealValue || 0), 0);
-        const totalCommissionEarned = (rows || []).reduce((acc, d: any) => acc + Number(d.commissionAmount || 0), 0);
-
-        return NextResponse.json({
-          success: true,
-          view: "deals",
-          deals: rows || [],
-          metrics: {
-            totalPipelineValue,
-            totalCommissionEarned,
-            activeDealsCount: rows?.length || 0
-          },
-          pagination: { total: rows?.length || 0, page, limit, totalPages: Math.ceil((rows?.length || 0) / limit) || 1 }
-        });
-      } catch (err) {
-        console.warn("DB deals fetch note:", err);
-        return NextResponse.json({
-          success: true,
-          view: "deals",
-          deals: [],
-          metrics: {
-            totalPipelineValue: 0,
-            totalCommissionEarned: 0,
-            activeDealsCount: 0
-          },
-          pagination: { total: 0, page: 1, limit, totalPages: 1 }
-        });
-      }
+      return NextResponse.json({
+        success: true,
+        view: "deals",
+        deals: rows,
+        metrics: {
+          totalPipelineValue: Number(metricRes[0]?.totalPipelineValue || 0),
+          totalCommissionEarned: Number(metricRes[0]?.totalCommissionEarned || 0),
+          activeDealsCount: Number(metricRes[0]?.activeDealsCount || 0),
+        },
+        pagination: { total, page, limit, totalPages: Math.ceil(total / limit) || 1 },
+      });
     }
 
     // 4. SPACE OPERATORS & PARTNERS VIEW
     if (view === "owners") {
-      try {
-        const rows = await db
+      const conditions: any[] = [];
+      if (q.trim()) {
+        const term = `%${q.trim()}%`;
+        conditions.push(
+          or(
+            ilike(marketplaceOwners.companyName, term),
+            ilike(marketplaceOwners.contactName, term),
+            ilike(marketplaceOwners.email, term)
+          )
+        );
+      }
+      const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
+
+      const [rows, countRes, listingCounts] = await Promise.all([
+        db
           .select()
           .from(marketplaceOwners)
+          .where(whereClause)
           .orderBy(desc(marketplaceOwners.createdAt))
           .limit(limit)
-          .offset(offset);
+          .offset(offset),
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(marketplaceOwners)
+          .where(whereClause),
+        db
+          .select({
+            ownerId: marketplaceListings.marketplaceOwnerId,
+            count: sql<number>`count(*)`,
+          })
+          .from(marketplaceListings)
+          .groupBy(marketplaceListings.marketplaceOwnerId),
+      ]);
 
-        return NextResponse.json({
-          success: true,
-          view: "owners",
-          owners: rows || []
-        });
-      } catch (err) {
-        console.warn("DB owners fetch note:", err);
-        return NextResponse.json({
-          success: true,
-          view: "owners",
-          owners: []
-        });
+      const countMap = new Map<string, number>();
+      for (const lc of listingCounts) {
+        if (lc.ownerId) countMap.set(lc.ownerId, Number(lc.count || 0));
       }
+      const total = Number(countRes[0]?.count || 0);
+
+      return NextResponse.json({
+        success: true,
+        view: "owners",
+        owners: rows.map((o) => ({ ...o, listingsCount: countMap.get(o.id) || 0 })),
+        pagination: { total, page, limit, totalPages: Math.ceil(total / limit) || 1 },
+      });
     }
 
     // 5. REQUEST APPROVALS VIEW
     if (view === "approvals") {
-      try {
-        const rawPendingSpaces = await db
-          .select({
-            id: marketplaceListings.id,
-            title: marketplaceListings.name,
-            requesterName: marketplaceListings.brandName,
-            details: sql<string>`concat(coalesce(total_seats::text, '0'), ' Seats · ', coalesce(total_area_sqft::text, '0'), ' sqft · ', coalesce(city, ''))`,
-            status: marketplaceListings.status,
-            pricingPlans: marketplaceListings.pricingPlans,
-            ownerType: marketplaceOwners.operatorType,
-            ownerEmail: marketplaceOwners.email,
-          })
-          .from(marketplaceListings)
-          .leftJoin(marketplaceOwners, eq(marketplaceListings.marketplaceOwnerId, marketplaceOwners.id))
-          .where(inArray(marketplaceListings.status, ["pending", "pending_review", "resubmitted"]))
-          .limit(50);
+      const rawPendingSpaces = await db
+        .select({
+          id: marketplaceListings.id,
+          title: marketplaceListings.name,
+          requesterName: marketplaceListings.brandName,
+          details: sql<string>`concat(coalesce(total_seats::text, '0'), ' Seats · ', coalesce(total_area_sqft::text, '0'), ' sqft · ', coalesce(city, ''))`,
+          status: marketplaceListings.status,
+          pricingPlans: marketplaceListings.pricingPlans,
+          images: marketplaceListings.images,
+          featuredImage: marketplaceListings.featuredImage,
+          startingPrice: marketplaceListings.startingPrice,
+          ownerType: marketplaceOwners.operatorType,
+          ownerEmail: marketplaceOwners.email,
+          createdAt: marketplaceListings.createdAt,
+        })
+        .from(marketplaceListings)
+        .leftJoin(marketplaceOwners, eq(marketplaceListings.marketplaceOwnerId, marketplaceOwners.id))
+        .where(inArray(marketplaceListings.status, ["pending", "pending_review", "resubmitted"]))
+        .orderBy(desc(marketplaceListings.createdAt))
+        .limit(100);
 
-        const roleLabelMap: Record<string, string> = {
-          commercial_landlord: "Building Owner / Landlord",
-          coworking_operator: "Coworking & Flex Operator",
-          managed_provider: "Managed Office Provider",
-          business_center: "Business Center / Virtual Office Host",
+      const roleLabelMap: Record<string, string> = {
+        commercial_landlord: "Building Owner / Landlord",
+        coworking_operator: "Coworking & Flex Operator",
+        managed_provider: "Managed Office Provider",
+        business_center: "Business Center / Virtual Office Host",
+      };
+
+      const pendingSpaces = rawPendingSpaces.map((row) => {
+        const plans = (row.pricingPlans as any) || {};
+        const rawType = String(plans.ownerType || row.ownerType || "commercial_landlord");
+        return {
+          id: row.id,
+          title: row.title,
+          requesterName: row.requesterName,
+          requesterRole: roleLabelMap[rawType] || rawType,
+          ownerEmail: row.ownerEmail || null,
+          details: row.details,
+          status: row.status,
+          startingPrice: row.startingPrice,
+          images: row.images || [],
+          featuredImage: row.featuredImage || null,
+          specs: plans.specs || null,
+          category: "Space Inventory Approval",
+          complianceDocs: plans.complianceDocs || null,
+          moderation: plans.moderation || null,
         };
+      });
 
-        const pendingSpaces = rawPendingSpaces.map((row) => {
-          const plans = (row.pricingPlans as any) || {};
-          const rawType = String(plans.ownerType || row.ownerType || "commercial_landlord");
-          return {
-            id: row.id,
-            title: row.title,
-            requesterName: row.requesterName,
-            requesterRole: roleLabelMap[rawType] || rawType,
-            ownerEmail: row.ownerEmail || null,
-            details: row.details,
-            status: row.status,
-            category: "Space Inventory Approval",
-            complianceDocs: plans.complianceDocs || null,
-          };
-        });
-
-        return NextResponse.json({
-          success: true,
-          view: "approvals",
-          approvals: pendingSpaces || []
-        });
-      } catch (err) {
-        console.warn("DB approvals fetch note:", err);
-        return NextResponse.json({
-          success: true,
-          view: "approvals",
-          approvals: []
-        });
-      }
+      return NextResponse.json({
+        success: true,
+        view: "approvals",
+        approvals: pendingSpaces,
+      });
     }
 
     // 5b. BOOKINGS VIEW (Day Pass / Meeting Room / Virtual Office)
     if (view === "bookings") {
-      const bookings = await db
-        .select()
-        .from(marketplaceBookings)
-        .orderBy(desc(marketplaceBookings.createdAt))
-        .limit(limit)
-        .offset(offset);
-      return NextResponse.json({ success: true, view: "bookings", bookings });
+      const conditions: any[] = [];
+      if (status && status !== "all") {
+        conditions.push(eq(marketplaceBookings.bookingStatus, status));
+      }
+      if (q.trim()) {
+        const term = `%${q.trim()}%`;
+        conditions.push(
+          or(
+            ilike(marketplaceBookings.bookingCode, term),
+            ilike(marketplaceBookings.seekerName, term),
+            ilike(marketplaceBookings.seekerEmail, term),
+            ilike(marketplaceBookings.listingName, term)
+          )
+        );
+      }
+      const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
+
+      const [bookings, countRes, metricRes] = await Promise.all([
+        db
+          .select()
+          .from(marketplaceBookings)
+          .where(whereClause)
+          .orderBy(desc(marketplaceBookings.createdAt))
+          .limit(limit)
+          .offset(offset),
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(marketplaceBookings)
+          .where(whereClause),
+        db
+          .select({
+            paidGmvInr: sql<number>`coalesce(sum(case when payment_status = 'paid' then total_inr::numeric else 0 end), 0)`,
+            platformFeesInr: sql<number>`coalesce(sum(case when payment_status = 'paid' then platform_fee_inr::numeric else 0 end), 0)`,
+            refundedInr: sql<number>`coalesce(sum(case when payment_status = 'refunded' then total_inr::numeric else 0 end), 0)`,
+          })
+          .from(marketplaceBookings),
+      ]);
+      const total = Number(countRes[0]?.count || 0);
+
+      return NextResponse.json({
+        success: true,
+        view: "bookings",
+        bookings,
+        metrics: {
+          paidGmvInr: Number(metricRes[0]?.paidGmvInr || 0),
+          platformFeesInr: Number(metricRes[0]?.platformFeesInr || 0),
+          refundedInr: Number(metricRes[0]?.refundedInr || 0),
+        },
+        pagination: { total, page, limit, totalPages: Math.ceil(total / limit) || 1 },
+      });
     }
 
     // 5c. REQUIREMENTS VIEW
     if (view === "requirements") {
-      const requirements = await db
-        .select()
-        .from(marketplaceRequirements)
-        .orderBy(desc(marketplaceRequirements.createdAt))
-        .limit(limit)
-        .offset(offset);
-      return NextResponse.json({ success: true, view: "requirements", requirements });
+      const conditions: any[] = [];
+      if (q.trim()) {
+        const term = `%${q.trim()}%`;
+        conditions.push(
+          or(
+            ilike(marketplaceRequirements.companyName, term),
+            ilike(marketplaceRequirements.contactPerson, term),
+            ilike(marketplaceRequirements.email, term),
+            ilike(marketplaceRequirements.targetCity, term)
+          )
+        );
+      }
+      const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
+
+      const [requirements, countRes] = await Promise.all([
+        db
+          .select()
+          .from(marketplaceRequirements)
+          .where(whereClause)
+          .orderBy(desc(marketplaceRequirements.createdAt))
+          .limit(limit)
+          .offset(offset),
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(marketplaceRequirements)
+          .where(whereClause),
+      ]);
+      const total = Number(countRes[0]?.count || 0);
+
+      return NextResponse.json({
+        success: true,
+        view: "requirements",
+        requirements,
+        pagination: { total, page, limit, totalPages: Math.ceil(total / limit) || 1 },
+      });
     }
 
     // 5d. VENDOR KYC APPLICATIONS VIEW (Track B)
@@ -320,18 +479,34 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: true, view: "brokers", brokers });
     }
 
-    // 6. MARKETPLACE SETTINGS VIEW (Persisted in Postgres Platform KV)
+    // 6. MARKETPLACE SETTINGS VIEW (Persisted in Postgres Platform KV + live city counts)
     if (view === "settings") {
-      const persisted = await readPlatformKv(MP_SETTINGS_KV_KEY, SEED_MARKETPLACE_SETTINGS);
+      const [persisted, dbCityRows] = await Promise.all([
+        readPlatformKv<any>(MP_SETTINGS_KV_KEY, SEED_MARKETPLACE_SETTINGS),
+        db.select({ city: marketplaceListings.city }).from(marketplaceListings),
+      ]);
+      const countFor = computeLiveCityCounts(dbCityRows);
+      const mergedLaunchCities = (
+        Array.isArray(persisted?.launchCities) && persisted.launchCities.length > 0
+          ? persisted.launchCities
+          : SEED_MARKETPLACE_SETTINGS.launchCities
+      ).map((item: any) => ({
+        ...item,
+        propertiesCount: countFor(String(item.city || "")),
+      }));
+
       return NextResponse.json({
         success: true,
         view: "settings",
-        settings: persisted,
+        settings: {
+          ...SEED_MARKETPLACE_SETTINGS,
+          ...(persisted || {}),
+          launchCities: mergedLaunchCities,
+        },
       });
     }
 
     // 7. DEFAULT: MARKETPLACE LISTINGS VIEW
-    const status = searchParams.get("status") || "all";
     const conditions: any[] = [];
 
     if (status && status !== "all") {
@@ -366,10 +541,35 @@ export async function GET(request: NextRequest) {
 
     const whereClause = conditions.length > 0 ? sql.join(conditions, sql` AND `) : undefined;
 
-    const [listings, countResult] = await Promise.all([
+    const [listings, countResult, allCounts] = await Promise.all([
       db
-        .select()
+        .select({
+          id: marketplaceListings.id,
+          slug: marketplaceListings.slug,
+          name: marketplaceListings.name,
+          brandName: marketplaceListings.brandName,
+          vertical: marketplaceListings.vertical,
+          status: marketplaceListings.status,
+          city: marketplaceListings.city,
+          locality: marketplaceListings.locality,
+          fullAddress: marketplaceListings.fullAddress,
+          totalAreaSqft: marketplaceListings.totalAreaSqft,
+          totalSeats: marketplaceListings.totalSeats,
+          buildingGrade: marketplaceListings.buildingGrade,
+          images: marketplaceListings.images,
+          featuredImage: marketplaceListings.featuredImage,
+          pricingPlans: marketplaceListings.pricingPlans,
+          startingPrice: marketplaceListings.startingPrice,
+          startingPriceUnit: marketplaceListings.startingPriceUnit,
+          consultantName: marketplaceListings.consultantName,
+          consultantPhone: marketplaceListings.consultantPhone,
+          marketplaceOwnerId: marketplaceListings.marketplaceOwnerId,
+          createdAt: marketplaceListings.createdAt,
+          updatedAt: marketplaceListings.updatedAt,
+          ownerEmail: marketplaceOwners.email,
+        })
         .from(marketplaceListings)
+        .leftJoin(marketplaceOwners, eq(marketplaceListings.marketplaceOwnerId, marketplaceOwners.id))
         .where(whereClause)
         .orderBy(desc(marketplaceListings.createdAt))
         .limit(limit)
@@ -377,37 +577,33 @@ export async function GET(request: NextRequest) {
       db
         .select({ count: sql<number>`count(*)` })
         .from(marketplaceListings)
-        .where(whereClause)
+        .where(whereClause),
+      db
+        .select({
+          status: marketplaceListings.status,
+          count: sql<number>`count(*)`,
+        })
+        .from(marketplaceListings)
+        .groupBy(marketplaceListings.status),
     ]);
 
-    const total = Number(countResult[0]?.count || 0);
-
-    // Compute status counts for admin moderation pills
+    const filteredTotal = Number(countResult[0]?.count || 0);
     let pendingCount = 0;
     let changesRequestedCount = 0;
     let activeCount = 0;
-    try {
-      const allCounts = await db
-        .select({
-          status: marketplaceListings.status,
-          count: sql<number>`count(*)`
-        })
-        .from(marketplaceListings)
-        .groupBy(marketplaceListings.status);
+    let allTotal = 0;
 
-      allCounts.forEach((c: any) => {
-        const cnt = Number(c.count || 0);
-        if (c.status === "pending_review" || c.status === "pending" || c.status === "resubmitted") {
-          pendingCount += cnt;
-        } else if (c.status === "changes_requested") {
-          changesRequestedCount += cnt;
-        } else if (c.status === "active") {
-          activeCount += cnt;
-        }
-      });
-    } catch (countErr) {
-      console.warn("Could not compute status counts:", countErr);
-    }
+    allCounts.forEach((c: any) => {
+      const cnt = Number(c.count || 0);
+      allTotal += cnt;
+      if (c.status === "pending_review" || c.status === "pending" || c.status === "resubmitted") {
+        pendingCount += cnt;
+      } else if (c.status === "changes_requested") {
+        changesRequestedCount += cnt;
+      } else if (c.status === "active") {
+        activeCount += cnt;
+      }
+    });
 
     return NextResponse.json({
       success: true,
@@ -417,14 +613,15 @@ export async function GET(request: NextRequest) {
         pendingCount,
         changesRequestedCount,
         activeCount,
-        total
+        total: allTotal,
+        filteredTotal,
       },
       pagination: {
-        total,
+        total: filteredTotal,
         page,
         limit,
-        totalPages: Math.ceil(total / limit)
-      }
+        totalPages: Math.ceil(filteredTotal / limit) || 1,
+      },
     });
   } catch (err: any) {
     console.error("Admin marketplace GET error:", err);
@@ -442,147 +639,130 @@ export async function POST(request: NextRequest) {
     if (guard.error) return guard.error;
 
     const body = await request.json();
-    const { view = "listing", data } = body;
+    const { view = "listing", data = {} } = body;
 
-    // Create New Lead / Enquiry
     if (view === "enquiry") {
-      const newEnquiry = {
-        id: `enq_${Date.now()}`,
-        seekerName: data.seekerName || "Prospective Tenant",
-        seekerEmail: data.seekerEmail || "client@company.com",
-        seekerPhone: data.seekerPhone || "+91 98000 00000",
-        companyName: data.companyName || "Commercial Enterprise",
-        seatsRequired: Number(data.seatsRequired || 10),
-        moveInDate: data.moveInDate || "Immediate",
-        budget: data.budget || "₹10,000 / seat",
-        vertical: data.vertical || "managed_office",
-        city: data.city || "Noida",
-        listingName: data.listingName || "Executive Corporate Hub",
-        status: "new",
-        notes: data.notes || "Logged manually by Super Admin",
-        createdAt: new Date().toISOString()
-      };
-
-      try {
-        await db.insert(marketplaceEnquiries).values({
-          seekerName: newEnquiry.seekerName,
-          seekerEmail: newEnquiry.seekerEmail,
-          seekerPhone: newEnquiry.seekerPhone,
-          companyName: newEnquiry.companyName,
-          seatsRequired: newEnquiry.seatsRequired,
-          moveInDate: newEnquiry.moveInDate,
-          budget: newEnquiry.budget,
-          vertical: newEnquiry.vertical,
-          city: newEnquiry.city,
-          listingName: newEnquiry.listingName,
-          status: newEnquiry.status,
-          notes: newEnquiry.notes
-        });
-      } catch (err) {
-        console.warn("DB insert error, returning synthesized record:", err);
+      if (!String(data.seekerName || "").trim() || !String(data.seekerEmail || "").trim()) {
+        return NextResponse.json({ error: "Seeker name and email are required." }, { status: 400 });
       }
+      const [created] = await db
+        .insert(marketplaceEnquiries)
+        .values({
+          seekerName: String(data.seekerName).trim(),
+          seekerEmail: String(data.seekerEmail).trim().toLowerCase(),
+          seekerPhone: String(data.seekerPhone || "").trim() || "—",
+          companyName: data.companyName ? String(data.companyName).trim() : null,
+          seatsRequired: data.seatsRequired ? Number(data.seatsRequired) : null,
+          moveInDate: data.moveInDate ? String(data.moveInDate) : null,
+          budget: data.budget ? String(data.budget) : null,
+          vertical: data.vertical || "managed_office",
+          city: data.city || "Noida",
+          listingName: data.listingName || null,
+          status: data.status || "new",
+          notes: data.notes || "Logged by Super Admin",
+        })
+        .returning();
 
-      return NextResponse.json({ success: true, enquiry: newEnquiry });
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Created enquiry ${created.id} (${created.companyName || created.seekerName})`,
+      });
+      return NextResponse.json({ success: true, enquiry: created });
     }
 
-    // Create New Site Visit
     if (view === "visit") {
-      const newVisit = {
-        id: `vis_${Date.now()}`,
-        visitorName: data.visitorName || "Tour Guest",
-        visitorEmail: data.visitorEmail || "",
-        visitorPhone: data.visitorPhone || "",
-        listingName: data.listingName || "Commercial Center",
-        city: data.city || "Gurgaon",
-        scheduledDate: data.scheduledDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
-        scheduledTime: data.scheduledTime || "02:00 PM",
-        status: "scheduled",
-        hostName: data.hostName || "OfficeX Commercial Lead",
-        feedback: "Tour scheduled",
-        createdAt: new Date().toISOString()
-      };
-
-      try {
-        await db.insert(marketplaceSiteVisits).values({
-          visitorName: newVisit.visitorName,
-          visitorEmail: newVisit.visitorEmail,
-          visitorPhone: newVisit.visitorPhone,
-          scheduledDate: newVisit.scheduledDate,
-          scheduledTime: newVisit.scheduledTime,
-          status: newVisit.status,
-          hostName: newVisit.hostName,
-          feedback: newVisit.feedback
-        });
-      } catch (err) {
-        console.warn("DB insert visit notice:", err);
+      if (!String(data.visitorName || "").trim() || !String(data.scheduledDate || "").trim()) {
+        return NextResponse.json({ error: "Visitor name and scheduled date are required." }, { status: 400 });
       }
+      const [created] = await db
+        .insert(marketplaceSiteVisits)
+        .values({
+          enquiryId: data.enquiryId || null,
+          listingId: data.listingId || null,
+          visitorName: String(data.visitorName).trim(),
+          visitorEmail: data.visitorEmail ? String(data.visitorEmail).trim().toLowerCase() : null,
+          visitorPhone: data.visitorPhone ? String(data.visitorPhone).trim() : null,
+          scheduledDate: String(data.scheduledDate),
+          scheduledTime: String(data.scheduledTime || "02:00 PM"),
+          status: data.status || "scheduled",
+          hostName: data.hostName || "OfficeX Commercial Lead",
+          feedback: data.feedback || null,
+        })
+        .returning();
 
-      return NextResponse.json({ success: true, visit: newVisit });
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Scheduled site visit ${created.id} for ${created.visitorName}`,
+      });
+      return NextResponse.json({ success: true, visit: created });
     }
 
-    // Create New Deal
     if (view === "deal") {
-      const dealVal = Number(data.dealValue || 1200000);
-      const commRate = Number(data.commissionRate || 10);
-      const newDeal = {
-        id: `deal_${Date.now()}`,
-        clientName: data.clientName || "Commercial Client",
-        spaceName: data.spaceName || "Selected Workspace",
-        city: data.city || "Noida",
-        seats: Number(data.seats || 20),
-        dealStage: data.dealStage || "inquiry",
-        dealValue: dealVal,
-        commissionRate: commRate,
-        commissionAmount: Math.round((dealVal * commRate) / 100),
-        payoutStatus: "pending",
-        brokerName: data.brokerName || "OfficeX Commercial Broker",
-        targetMoveIn: data.targetMoveIn || new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0],
-        notes: data.notes || "New opportunity created",
-        createdAt: new Date().toISOString()
-      };
-
-      try {
-        await db.insert(marketplaceDeals).values({
-          clientName: newDeal.clientName,
-          dealStage: newDeal.dealStage,
-          dealValue: String(newDeal.dealValue) as any,
-          commissionRate: String(newDeal.commissionRate) as any,
-          commissionAmount: String(newDeal.commissionAmount) as any,
-          notes: newDeal.notes
-        });
-      } catch (err) {
-        console.warn("DB deal insert notice:", err);
+      if (!String(data.clientName || "").trim()) {
+        return NextResponse.json({ error: "Client name is required." }, { status: 400 });
       }
+      const dealVal = Number(data.dealValue || 0);
+      const commRate = Number(data.commissionRate ?? 10);
+      const [created] = await db
+        .insert(marketplaceDeals)
+        .values({
+          enquiryId: data.enquiryId || null,
+          listingId: data.listingId || null,
+          clientName: String(data.clientName).trim(),
+          intentType: data.intentType === "buy" ? "buy" : "lease",
+          dealStage: data.dealStage || "inquiry",
+          dealValue: dealVal > 0 ? String(dealVal) : null,
+          commissionRate: commRate.toFixed(2),
+          commissionAmount: dealVal > 0 ? ((dealVal * commRate) / 100).toFixed(2) : null,
+          brokerEmail: data.brokerEmail ? String(data.brokerEmail).trim().toLowerCase() : null,
+          brokerName: data.brokerName ? String(data.brokerName).trim() : null,
+          targetMoveIn: data.targetMoveIn ? String(data.targetMoveIn) : null,
+          notes: data.notes || null,
+        })
+        .returning();
 
-      return NextResponse.json({ success: true, deal: newDeal });
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Created deal ${created.id} (${created.clientName})`,
+      });
+      return NextResponse.json({ success: true, deal: created });
     }
 
-    // Create New Listing
     if (view === "listing") {
-      const slug = (data.name || "new-space")
+      const name = String(data.name || "").trim();
+      if (!name) {
+        return NextResponse.json({ error: "Listing name is required." }, { status: 400 });
+      }
+      const slug = name
         .toLowerCase()
+        .replace(/myhq/gi, "officex")
         .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
         .concat(`-${Math.floor(1000 + Math.random() * 9000)}`);
 
       const [newListing] = await db
         .insert(marketplaceListings)
         .values({
           slug,
-          name: data.name || "Brand New Commercial Hub",
+          name,
           brandName: data.brandName || "Independent Operator",
           vertical: data.vertical || "coworking",
           city: data.city || "Noida",
           locality: data.locality || "Sector 62",
           startingPrice: String(data.startingPrice || 8500),
-          startingPriceUnit: "per_seat_month",
+          startingPriceUnit: data.startingPriceUnit || "per_seat_month",
           status: data.status || "active",
           totalSeats: Number(data.totalSeats || 100),
           totalAreaSqft: Number(data.totalAreaSqft || 5000),
           buildingGrade: data.buildingGrade || "Grade A",
-          fullAddress: data.fullAddress || `${data.locality || "Central District"}, ${data.city || "Noida"}`
+          fullAddress: data.fullAddress || `${data.locality || "Central District"}, ${data.city || "Noida"}`,
         })
         .returning();
 
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Created marketplace listing ${newListing.slug}`,
+      });
       return NextResponse.json({ success: true, listing: newListing });
     }
 
@@ -609,80 +789,206 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "ID is required" }, { status: 400 });
     }
 
-    // Update Enquiry (Status, Notes, Broker)
+    // Update Enquiry
     if (view === "enquiry") {
-      try {
-        await db
-          .update(marketplaceEnquiries)
-          .set({
-            status: body.status,
-            notes: body.notes,
-            updatedAt: new Date()
-          })
-          .where(eq(marketplaceEnquiries.id, id));
-      } catch (err) {
-        console.warn("DB enquiry update notice:", err);
+      const updates: any = { updatedAt: new Date() };
+      if (body.status !== undefined) updates.status = String(body.status);
+      if (body.notes !== undefined) updates.notes = String(body.notes);
+      const [updated] = await db
+        .update(marketplaceEnquiries)
+        .set(updates)
+        .where(eq(marketplaceEnquiries.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
       }
-      return NextResponse.json({ success: true, id, status: body.status, notes: body.notes });
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Updated enquiry ${id} → status=${updated.status}`,
+      });
+      return NextResponse.json({ success: true, enquiry: updated });
     }
 
     // Update Site Visit
     if (view === "visit") {
-      try {
-        await db
-          .update(marketplaceSiteVisits)
-          .set({
-            status: body.status,
-            scheduledDate: body.scheduledDate,
-            scheduledTime: body.scheduledTime,
-            feedback: body.feedback
-          })
-          .where(eq(marketplaceSiteVisits.id, id));
-      } catch (err) {
-        console.warn("DB visit update notice:", err);
+      const updates: any = {};
+      if (body.status !== undefined) updates.status = String(body.status);
+      if (body.scheduledDate !== undefined) updates.scheduledDate = String(body.scheduledDate);
+      if (body.scheduledTime !== undefined) updates.scheduledTime = String(body.scheduledTime);
+      if (body.feedback !== undefined) updates.feedback = String(body.feedback);
+      const [updated] = await db
+        .update(marketplaceSiteVisits)
+        .set(updates)
+        .where(eq(marketplaceSiteVisits.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Site visit not found" }, { status: 404 });
       }
-      return NextResponse.json({ success: true, id, status: body.status });
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Updated visit ${id} → status=${updated.status}`,
+      });
+      return NextResponse.json({ success: true, visit: updated });
     }
 
     // Update Deal Stage & Financials
     if (view === "deal") {
-      try {
-        await db
-          .update(marketplaceDeals)
-          .set({
-            dealStage: body.dealStage,
-            dealValue: body.dealValue ? String(body.dealValue) as any : undefined,
-            commissionAmount: body.commissionAmount ? String(body.commissionAmount) as any : undefined,
-            notes: body.notes,
-            updatedAt: new Date()
-          })
-          .where(eq(marketplaceDeals.id, id));
-      } catch (err) {
-        console.warn("DB deal update notice:", err);
+      const updates: any = { updatedAt: new Date() };
+      if (body.dealStage !== undefined) updates.dealStage = String(body.dealStage);
+      if (body.dealValue !== undefined && body.dealValue !== "") updates.dealValue = String(body.dealValue);
+      if (body.commissionAmount !== undefined && body.commissionAmount !== "") updates.commissionAmount = String(body.commissionAmount);
+      if (body.commissionRate !== undefined && body.commissionRate !== "") updates.commissionRate = String(body.commissionRate);
+      if (body.notes !== undefined) updates.notes = String(body.notes);
+      const [updated] = await db
+        .update(marketplaceDeals)
+        .set(updates)
+        .where(eq(marketplaceDeals.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Deal not found" }, { status: 404 });
       }
-      return NextResponse.json({ success: true, id, dealStage: body.dealStage });
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Updated deal ${id} → stage=${updated.dealStage}`,
+      });
+      return NextResponse.json({ success: true, deal: updated });
     }
 
-    // Update Operator Verification
-    if (view === "owner") {
-      try {
-        await db
-          .update(marketplaceOwners)
-          .set({
-            verified: body.verified !== undefined ? Boolean(body.verified) : undefined,
-            status: body.status || undefined,
-            updatedAt: new Date()
-          })
-          .where(eq(marketplaceOwners.id, id));
-      } catch (err) {
-        console.warn("DB owner update notice:", err);
+    // Update Instant Booking (cancel / trigger real Razorpay refund when configured)
+    if (view === "booking") {
+      const [existingBooking] = await db
+        .select()
+        .from(marketplaceBookings)
+        .where(eq(marketplaceBookings.id, id))
+        .limit(1);
+      if (!existingBooking) {
+        return NextResponse.json({ error: "Booking not found" }, { status: 404 });
       }
-      return NextResponse.json({ success: true, id, verified: body.verified });
+
+      const nextBookingStatus = body.bookingStatus ? String(body.bookingStatus) : undefined;
+      const nextPaymentStatus = body.paymentStatus ? String(body.paymentStatus) : undefined;
+      let refundNote = body.notes ? String(body.notes) : undefined;
+      let razorpayRefundId: string | null = null;
+      let refundMode: "razorpay_api" | "manual_record" | null = null;
+
+      if (
+        nextPaymentStatus === "refunded" &&
+        existingBooking.paymentStatus === "paid"
+      ) {
+        const keyId = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+        const keySecret = process.env.RAZORPAY_KEY_SECRET;
+        const payId = String(existingBooking.razorpayPaymentId || "").trim();
+        if (keyId && keySecret && payId.startsWith("pay_")) {
+          try {
+            const rzp = new Razorpay({ key_id: keyId, key_secret: keySecret });
+            const refund = await rzp.payments.refund(payId, {
+              amount: Math.max(100, Math.round(Number(existingBooking.totalInr || 0) * 100)),
+              notes: { bookingCode: existingBooking.bookingCode, reason: "Admin cancellation refund" },
+            });
+            razorpayRefundId = (refund as any)?.id || null;
+            refundMode = "razorpay_api";
+            refundNote = `Razorpay refund initiated (${razorpayRefundId || "ok"}).`;
+          } catch (rzpErr: any) {
+            return NextResponse.json(
+              {
+                error:
+                  rzpErr?.error?.description ||
+                  rzpErr?.message ||
+                  "Razorpay refund API call failed. Check Razorpay Dashboard before marking refunded.",
+              },
+              { status: 502 }
+            );
+          }
+        } else {
+          refundMode = "manual_record";
+          refundNote = refundNote || "Marked refunded manually — issue transfer in Razorpay Dashboard.";
+        }
+      }
+
+      const updates: any = { updatedAt: new Date() };
+      if (nextBookingStatus) updates.bookingStatus = nextBookingStatus;
+      if (nextPaymentStatus) updates.paymentStatus = nextPaymentStatus;
+      if (refundNote !== undefined) updates.notes = refundNote;
+
+      const [updated] = await db
+        .update(marketplaceBookings)
+        .set(updates)
+        .where(eq(marketplaceBookings.id, id))
+        .returning();
+
+      if (updated.seekerEmail && (nextBookingStatus === "cancelled" || nextPaymentStatus === "refunded")) {
+        sendMarketplaceEventEmail({
+          to: updated.seekerEmail,
+          subject: `Booking Update: ${updated.bookingCode}`,
+          headline: nextPaymentStatus === "refunded" ? "Booking Refund Initiated" : "Booking Status Updated",
+          bodyText: `Hi ${updated.seekerName || "there"},\n\nYour booking ${updated.bookingCode} for ${updated.listingName} is now marked as ${updated.bookingStatus} (payment: ${updated.paymentStatus}).${razorpayRefundId ? `\n\nRazorpay Refund ID: ${razorpayRefundId}` : ""}${refundNote ? `\n\nNote: ${refundNote}` : ""}`,
+        }).catch(() => {});
+      }
+
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Updated booking ${updated.bookingCode} → ${updated.bookingStatus} / ${updated.paymentStatus}${razorpayRefundId ? ` (refund ${razorpayRefundId})` : ""}`,
+        severity: nextPaymentStatus === "refunded" ? "warning" : "info",
+      });
+      return NextResponse.json({
+        success: true,
+        booking: updated,
+        refundMode,
+        razorpayRefundId,
+        message:
+          refundMode === "razorpay_api"
+            ? `Razorpay refund initiated (${razorpayRefundId})!`
+            : refundMode === "manual_record"
+            ? "Marked refunded in DB (keys or payment ID absent — confirm money transfer in Razorpay Dashboard)."
+            : "Booking updated.",
+      });
+    }
+
+    // Update Requirement status
+    if (view === "requirement") {
+      const updates: any = { updatedAt: new Date() };
+      if (body.status !== undefined) updates.status = String(body.status);
+      const [updated] = await db
+        .update(marketplaceRequirements)
+        .set(updates)
+        .where(eq(marketplaceRequirements.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Requirement not found" }, { status: 404 });
+      }
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Updated requirement ${id} → status=${updated.status}`,
+      });
+      return NextResponse.json({ success: true, requirement: updated });
+    }
+
+    // Update Operator Verification / Status
+    if (view === "owner") {
+      const updates: any = { updatedAt: new Date() };
+      if (body.verified !== undefined) updates.verified = Boolean(body.verified);
+      if (body.status !== undefined) updates.status = String(body.status);
+      const [updated] = await db
+        .update(marketplaceOwners)
+        .set(updates)
+        .where(eq(marketplaceOwners.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Space operator not found" }, { status: 404 });
+      }
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Updated space operator ${updated.email || id} → verified=${updated.verified}, status=${updated.status}`,
+      });
+      return NextResponse.json({ success: true, owner: updated });
     }
 
     // Admin Vendor KYC Approval / Rejection (Track B)
     if (view === "vendor_kyc") {
-      const kycStatus = String(body.kycStatus || (body.action === "approve" ? "approved" : body.action === "reject" ? "rejected" : "pending_review"));
+      const kycStatus = String(
+        body.kycStatus ||
+          (body.action === "approve" ? "approved" : body.action === "reject" ? "rejected" : "pending_review")
+      );
       const [updated] = await db
         .update(vendorApplications)
         .set({
@@ -706,14 +1012,21 @@ export async function PUT(request: NextRequest) {
             updatedAt: new Date(),
           })
           .where(eq(documents.organizationId, updated.organizationId))
-          .catch(() => {});
+          .catch((e) => console.warn("Vendor doc sync warning:", e));
       }
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Vendor KYC ${kycStatus} for ${updated.companyName} (${updated.email})`,
+      });
       return NextResponse.json({ success: true, vendor: updated });
     }
 
     // Admin Broker RERA KYC Approval / Rejection
     if (view === "broker_kyc") {
-      const kycStatus = String(body.kycStatus || (body.action === "approve" ? "approved" : body.action === "reject" ? "rejected" : "pending_review"));
+      const kycStatus = String(
+        body.kycStatus ||
+          (body.action === "approve" ? "approved" : body.action === "reject" ? "rejected" : "pending_review")
+      );
       const [updated] = await db
         .update(brokerApplications)
         .set({
@@ -737,8 +1050,22 @@ export async function PUT(request: NextRequest) {
             updatedAt: new Date(),
           })
           .where(eq(documents.organizationId, updated.organizationId))
-          .catch(() => {});
+          .catch((e) => console.warn("Broker doc sync warning:", e));
       }
+      if (updated.email && (kycStatus === "approved" || kycStatus === "rejected")) {
+        sendMarketplaceEventEmail({
+          to: updated.email,
+          subject: `OfficeX Broker RERA KYC ${kycStatus === "approved" ? "Approved" : "Update Required"}`,
+          headline: kycStatus === "approved" ? "Your Broker Account is Verified" : "Broker Verification Needs Attention",
+          bodyText: `Hi ${updated.contactPerson || updated.companyName},\n\nYour RERA KYC status is now: ${kycStatus.toUpperCase()}.${body.adminNotes ? `\n\nReviewer notes: ${body.adminNotes}` : ""}`,
+          ctaLabel: "Open Broker Portal",
+          ctaUrl: `${getCanonicalAppUrl()}/broker`,
+        }).catch(() => {});
+      }
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Broker KYC ${kycStatus} for ${updated.companyName} (${updated.email})`,
+      });
       return NextResponse.json({ success: true, broker: updated });
     }
 
@@ -760,113 +1087,161 @@ export async function PUT(request: NextRequest) {
       if (!updated) {
         return NextResponse.json({ error: "Marketplace deal not found" }, { status: 404 });
       }
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Brokerage payout ${payoutStatus} for deal ${id} (${txId})`,
+      });
       return NextResponse.json({ success: true, deal: updated });
     }
 
     // Admin Property Listing Moderation (Approval / Reversion Workflow)
     if (view === "moderation" || body.action === "approve" || body.action === "revert") {
-      try {
-        const [existing] = await db
-          .select()
-          .from(marketplaceListings)
-          .where(eq(marketplaceListings.id, id))
-          .limit(1);
+      const [existingRow] = await db
+        .select({
+          listing: marketplaceListings,
+          ownerEmail: marketplaceOwners.email,
+        })
+        .from(marketplaceListings)
+        .leftJoin(marketplaceOwners, eq(marketplaceListings.marketplaceOwnerId, marketplaceOwners.id))
+        .where(eq(marketplaceListings.id, id))
+        .limit(1);
 
-        if (!existing) {
-          return NextResponse.json({ error: "Listing not found" }, { status: 404 });
-        }
-
-        const currentPlans = (existing.pricingPlans as any) || {};
-        const currentMod = currentPlans.moderation || {};
-        const currentHistory = Array.isArray(currentMod.history) ? [...currentMod.history] : [];
-
-        let newStatus = existing.status;
-        let newModeration = { ...currentMod };
-
-        if (body.action === "approve") {
-          newStatus = "active";
-          currentHistory.push({
-            action: "approved",
-            timestamp: new Date().toISOString(),
-            note: body.adminRemarks || "Listing approved and published to public marketplace by Super Admin",
-            by: "super_admin"
-          });
-          newModeration = {
-            ...newModeration,
-            status: "active",
-            approvedAt: new Date().toISOString(),
-            adminRemarks: body.adminRemarks || null,
-            history: currentHistory
-          };
-        } else if (body.action === "revert") {
-          newStatus = "changes_requested";
-          currentHistory.push({
-            action: "changes_requested",
-            timestamp: new Date().toISOString(),
-            note: body.adminRemarks || "Revisions and required documents requested by Super Admin",
-            requestedDocs: body.requestedDocs || [],
-            by: "super_admin"
-          });
-          newModeration = {
-            ...newModeration,
-            status: "changes_requested",
-            revertedAt: new Date().toISOString(),
-            adminRemarks: body.adminRemarks || "Please upload the requested documents to proceed with publishing.",
-            requestedDocs: body.requestedDocs || [],
-            emailNotification: {
-              sent: true,
-              timestamp: new Date().toISOString(),
-              targetEmail: existing.consultantPhone || "operator@workspace.com",
-              notes: body.adminRemarks
-            },
-            history: currentHistory
-          };
-        }
-
-        const [updated] = await db
-          .update(marketplaceListings)
-          .set({
-            status: newStatus,
-            pricingPlans: {
-              ...currentPlans,
-              moderation: newModeration
-            },
-            updatedAt: new Date()
-          })
-          .where(eq(marketplaceListings.id, id))
-          .returning();
-
-        return NextResponse.json({
-          success: true,
-          action: body.action,
-          listing: updated,
-          message: body.action === "approve"
-            ? "Space listing approved and published live to public marketplace!"
-            : "Listing reverted to host. Notification and document checklist dispatched."
-        });
-      } catch (err: any) {
-        console.error("Moderation update error:", err);
-        return NextResponse.json({ error: "Moderation action failed", details: err.message }, { status: 500 });
+      if (!existingRow) {
+        return NextResponse.json({ error: "Listing not found" }, { status: 404 });
       }
+
+      const existing = existingRow.listing;
+      const hostEmail =
+        existingRow.ownerEmail && existingRow.ownerEmail.includes("@")
+          ? existingRow.ownerEmail.trim().toLowerCase()
+          : null;
+      const currentPlans = (existing.pricingPlans as any) || {};
+      const currentMod = currentPlans.moderation || {};
+      const currentHistory = Array.isArray(currentMod.history) ? [...currentMod.history] : [];
+
+      let newStatus = existing.status;
+      let newModeration = { ...currentMod };
+      let emailResult: { sent: boolean; simulated?: boolean; targetEmail: string | null } = {
+        sent: false,
+        targetEmail: hostEmail,
+      };
+
+      if (body.action === "approve") {
+        newStatus = "active";
+        currentHistory.push({
+          action: "approved",
+          timestamp: new Date().toISOString(),
+          note: body.adminRemarks || "Listing approved and published to public marketplace by Super Admin",
+          by: guard.userEmail || "super_admin",
+        });
+        if (hostEmail) {
+          const mail = await sendMarketplaceEventEmail({
+            to: hostEmail,
+            subject: `Listing Approved & Live: ${existing.name}`,
+            headline: "Your Space is Now Live on OfficeX",
+            bodyText: `${existing.name} (${existing.city}) has been verified and published to the public OfficeX Marketplace.${body.adminRemarks ? `\n\nNotes: ${body.adminRemarks}` : ""}`,
+            ctaLabel: "Open Host Dashboard",
+            ctaUrl: `${getCanonicalAppUrl()}/marketplace/dashboard`,
+          });
+          emailResult = { sent: mail.success && !mail.simulated, simulated: mail.simulated, targetEmail: hostEmail };
+        }
+        newModeration = {
+          ...newModeration,
+          status: "active",
+          approvedAt: new Date().toISOString(),
+          adminRemarks: body.adminRemarks || null,
+          emailNotification: { ...emailResult, timestamp: new Date().toISOString() },
+          history: currentHistory,
+        };
+      } else if (body.action === "revert") {
+        newStatus = "changes_requested";
+        const requestedDocs = Array.isArray(body.requestedDocs) ? body.requestedDocs : [];
+        currentHistory.push({
+          action: "changes_requested",
+          timestamp: new Date().toISOString(),
+          note: body.adminRemarks || "Revisions and required documents requested by Super Admin",
+          requestedDocs,
+          by: guard.userEmail || "super_admin",
+        });
+        if (hostEmail) {
+          const docLine = requestedDocs.length > 0 ? `\n\nRequested items:\n- ${requestedDocs.join("\n- ")}` : "";
+          const mail = await sendMarketplaceEventEmail({
+            to: hostEmail,
+            subject: `Action Required on Your Listing: ${existing.name}`,
+            headline: "Listing Reverted for Changes",
+            bodyText: `Please update ${existing.name} (${existing.city}) and resubmit for approval.\n\nReviewer notes: ${body.adminRemarks || "Please upload the requested documents."}${docLine}`,
+            ctaLabel: "Update Listing",
+            ctaUrl: `${getCanonicalAppUrl()}/marketplace/dashboard`,
+          });
+          emailResult = { sent: mail.success && !mail.simulated, simulated: mail.simulated, targetEmail: hostEmail };
+        }
+        newModeration = {
+          ...newModeration,
+          status: "changes_requested",
+          revertedAt: new Date().toISOString(),
+          adminRemarks: body.adminRemarks || "Please upload the requested documents to proceed with publishing.",
+          requestedDocs,
+          emailNotification: { ...emailResult, timestamp: new Date().toISOString(), notes: body.adminRemarks || null },
+          history: currentHistory,
+        };
+      }
+
+      const [updated] = await db
+        .update(marketplaceListings)
+        .set({
+          status: newStatus,
+          pricingPlans: {
+            ...currentPlans,
+            moderation: newModeration,
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(marketplaceListings.id, id))
+        .returning();
+
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Listing ${body.action} for ${existing.name} (${existing.slug})`,
+        severity: body.action === "revert" ? "warning" : "info",
+      });
+
+      return NextResponse.json({
+        success: true,
+        action: body.action,
+        listing: updated,
+        emailNotification: emailResult,
+        message:
+          body.action === "approve"
+            ? "Space listing approved and published live to public marketplace!"
+            : hostEmail
+            ? emailResult.sent
+              ? "Listing reverted and notification email sent to host."
+              : "Listing reverted on host dashboard (SMTP not configured or simulated)."
+            : "Listing reverted on host dashboard (no host email on record).",
+      });
     }
 
     // Update Request Approval
     if (view === "approval") {
-      try {
-        await db
-          .update(marketplaceListings)
-          .set({
-            status: body.status === "approved" ? "active" : "draft",
-            updatedAt: new Date()
-          })
-          .where(eq(marketplaceListings.id, id));
-      } catch (err) {
-        console.warn("DB listing approval update notice:", err);
+      const [updated] = await db
+        .update(marketplaceListings)
+        .set({
+          status: body.status === "approved" ? "active" : "draft",
+          updatedAt: new Date(),
+        })
+        .where(eq(marketplaceListings.id, id))
+        .returning();
+      if (!updated) {
+        return NextResponse.json({ error: "Listing not found" }, { status: 404 });
       }
-      return NextResponse.json({ success: true, id, status: body.status });
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Approval set ${updated.status} for listing ${id}`,
+      });
+      return NextResponse.json({ success: true, listing: updated });
     }
 
-    // Admin manual lead assignment (Proposal Sec. 6.2 & 9 / S02-03)
+    // Admin manual lead assignment
     if (view === "assign_lead") {
       const enquiryId = String(body.enquiryId || id || "").trim();
       const targetBrokerEmail = String(body.brokerEmail || "").trim().toLowerCase();
@@ -947,6 +1322,11 @@ export async function PUT(request: NextRequest) {
           .where(eq(marketplaceDeals.id, d.id));
       }
 
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Assigned enquiry ${enquiryId} to ${assignedBrokerEmail || "Direct Owner (0%)"}`,
+      });
+
       return NextResponse.json({
         success: true,
         enquiry: updatedEnq,
@@ -961,11 +1341,26 @@ export async function PUT(request: NextRequest) {
       const current = await readPlatformKv(MP_SETTINGS_KV_KEY, SEED_MARKETPLACE_SETTINGS);
       const nextSettings = body.settings ? { ...current, ...body.settings } : current;
       await writePlatformKv(MP_SETTINGS_KV_KEY, nextSettings);
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Updated marketplace_settings_v1 (cities=${Array.isArray(nextSettings.launchCities) ? nextSettings.launchCities.filter((c: any) => c.active).map((c: any) => c.city).join(",") : "?"})`,
+      });
       return NextResponse.json({ success: true, settings: nextSettings });
     }
 
     // Update Listing Details
-    const { status, startingPrice, name, brandName, vertical, locality, city } = body;
+    const {
+      status,
+      startingPrice,
+      name,
+      brandName,
+      vertical,
+      locality,
+      city,
+      totalSeats,
+      totalAreaSqft,
+      buildingGrade,
+    } = body;
     const updateFields: any = { updatedAt: new Date() };
     if (status !== undefined) updateFields.status = status;
     if (startingPrice !== undefined) updateFields.startingPrice = String(startingPrice);
@@ -974,18 +1369,25 @@ export async function PUT(request: NextRequest) {
     if (vertical !== undefined) updateFields.vertical = vertical;
     if (locality !== undefined) updateFields.locality = locality;
     if (city !== undefined) updateFields.city = city;
+    if (totalSeats !== undefined) updateFields.totalSeats = Number(totalSeats) || null;
+    if (totalAreaSqft !== undefined) updateFields.totalAreaSqft = Number(totalAreaSqft) || null;
+    if (buildingGrade !== undefined) updateFields.buildingGrade = buildingGrade;
 
-    try {
-      const [updated] = await db
-        .update(marketplaceListings)
-        .set(updateFields)
-        .where(eq(marketplaceListings.id, id))
-        .returning();
+    const [updated] = await db
+      .update(marketplaceListings)
+      .set(updateFields)
+      .where(eq(marketplaceListings.id, id))
+      .returning();
 
-      return NextResponse.json({ success: true, listing: updated || { id, ...updateFields } });
-    } catch {
-      return NextResponse.json({ success: true, listing: { id, ...updateFields } });
+    if (!updated) {
+      return NextResponse.json({ error: "Listing not found" }, { status: 404 });
     }
+
+    await writeAdminMarketplaceAudit({
+      actorEmail: guard.userEmail,
+      action: `Updated listing ${updated.slug} (status=${updated.status})`,
+    });
+    return NextResponse.json({ success: true, listing: updated });
   } catch (err: any) {
     console.error("Admin marketplace PUT error:", err);
     return NextResponse.json({ error: "Failed to update item" }, { status: 500 });
@@ -1011,12 +1413,34 @@ export async function DELETE(request: NextRequest) {
 
     if (view === "listing") {
       try {
-        await db.delete(marketplaceListings).where(eq(marketplaceListings.id, id as any));
-      } catch {}
+        const [deleted] = await db
+          .delete(marketplaceListings)
+          .where(eq(marketplaceListings.id, id))
+          .returning({ id: marketplaceListings.id, slug: marketplaceListings.slug });
+        if (!deleted) {
+          return NextResponse.json({ error: "Listing not found" }, { status: 404 });
+        }
+        await writeAdminMarketplaceAudit({
+          actorEmail: guard.userEmail,
+          action: `Deleted listing ${deleted.slug}`,
+          severity: "warning",
+        });
+        return NextResponse.json({ success: true, deletedId: deleted.id });
+      } catch (err: any) {
+        const msg = String(err?.code || err?.message || "");
+        if (msg.includes("23503") || msg.toLowerCase().includes("foreign key")) {
+          return NextResponse.json(
+            { error: "Cannot delete listing because enquiries, visits, deals, or bookings reference it. Archive/deactivate it instead." },
+            { status: 409 }
+          );
+        }
+        throw err;
+      }
     }
 
-    return NextResponse.json({ success: true, deletedId: id });
+    return NextResponse.json({ error: `Delete not supported for view '${view}'` }, { status: 400 });
   } catch (err: any) {
+    console.error("Admin marketplace DELETE error:", err);
     return NextResponse.json({ error: "Failed to delete item" }, { status: 500 });
   }
 }

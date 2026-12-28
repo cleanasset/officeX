@@ -11,6 +11,7 @@ import {
   ArrowLeftRight, Check, Compass, BatteryCharging, Leaf, Shield, Scale, Send,
   Navigation
 } from "lucide-react";
+import MarketingHeader from "@/components/marketing/MarketingHeader";
 import { savePublicEnquiry, savePublicVisit } from "@/lib/leasingStore";
 
 const RealGoogleMap = dynamic(() => import("@/components/RealGoogleMap"), {
@@ -28,6 +29,7 @@ interface PropertyDetailsClientProps {
   compliances: any[];
   similarProperties: any[];
   isSimilarFallback?: boolean;
+  detailBasePath?: string;
 }
 
 export default function PropertyDetailsClient({
@@ -35,8 +37,14 @@ export default function PropertyDetailsClient({
   units,
   compliances,
   similarProperties,
-  isSimilarFallback
+  isSimilarFallback,
+  detailBasePath = "/public/property"
 }: PropertyDetailsClientProps) {
+  const gradeLabel = (() => {
+    const raw = String(property?.grade || "").trim();
+    if (!raw) return "Grade A";
+    return /^grade\b/i.test(raw) ? raw : `Grade ${raw}`;
+  })();
   const [activeTab, setActiveTab] = useState<"specs" | "compliance" | "location">("specs");
   const [showProposalModal, setShowProposalModal] = useState(false);
   const [showVisitModal, setShowVisitModal] = useState(false);
@@ -312,45 +320,50 @@ export default function PropertyDetailsClient({
 
   const downloadPropertyPack = () => {
     // Generate and download a formatted Property Specification Pack
+    const cityStr = property.city || "Delhi NCR";
+    const cityLower = cityStr.toLowerCase();
+    const fireAuth = cityLower.includes("noida")
+      ? "UP Fire Service (Gautam Buddha Nagar)"
+      : cityLower.includes("gurgaon") || cityLower.includes("gurugram") || cityLower.includes("faridabad")
+      ? "Haryana Fire & Emergency Services"
+      : "Delhi Fire Service (DFS)";
     const content = `===============================================================
 OFFICEX VERIFIED INSTITUTIONAL PROPERTY PACK
 ===============================================================
 
 PROPERTY DETAILS:
 -----------------
-Building Name: ${property.name || property.title || "One BKC — North Wing Executive"}
-Micro-market: ${property.address || property.location || "G Block, Bandra Kurla Complex, Mumbai"}
-Grade: ${property.grade || "Grade A+"}
+Building Name: ${property.name || property.title || "Commercial Property"}
+Micro-market: ${property.address || property.location || cityStr}
+Grade: ${gradeLabel}
 OFFICEX Property Score: ${property.propertyScore || 86} / 100 (Institutional Grade)
-Sustainability Certification: ${property.energyRating || "LEED Gold / IGBC Platinum"}
+Sustainability Certification: ${property.energyRating || "LEED Gold / IGBC Certified"}
 
 COMMERCIAL TERMS:
 -----------------
-Quoted Base Rent: ${property.pricePerSqft || "₹185 / sq.ft. / month"}
-Common Area Maintenance (CAM): ₹18 / sq.ft. / month
-Estimated Monthly Rent (${property.area || "4,500 sq.ft."}): ${property.price || "₹1,25,000 / month"}
-Rate per Seat: ${property.pricePerSeat || "₹12,500 / seat / month"} (${property.capacity || "60 Seats"} Capacity)
-Security Deposit: 3 Months Interest-Free Refundable
-Annual Rent Escalation: 5% Compounded Annually
-Standard Lease Lock-in: 36 Months
+Quoted Base Rent: ${property.pricePerSqft || "On Request"}
+Common Area Maintenance (CAM): As per operator quote
+Estimated Rate (${property.totalArea ? `${property.totalArea} sq.ft.` : property.capacity || "Flexible"}): ${property.price || "On Request"}
+Rate per Seat: ${property.pricePerSeat || "On Request"} (${property.capacity || "Flexible"} Capacity)
+Security Deposit: ${property.pricingPlans?.depositMonths ? `${property.pricingPlans.depositMonths} Months` : "As per terms"}
+Lock-in Period: ${property.pricingPlans?.lockInMonths ? `${property.pricingPlans.lockInMonths} Months` : "Flexible Terms"}
 
 TECHNICAL & INFRASTRUCTURE SPECIFICATIONS:
 ------------------------------------------
-Power Redundancy: 100% N+1 DG Backup (2x 1010 kVA Cummins Synchronized)
-HVAC System: Central Water-Cooled Chillers with VAV Air Handling Units
-Vertical Transportation: 6 High-Speed Passenger Elevators (Schindler Destination Dispatch)
-Floor-to-Ceiling Height: 3.85 Metres Clear Height
-Parking Allocation: 1 Car Park per 1,000 sq.ft. (Multi-Level Basement)
+Power Redundancy: 100% N+1 DG Backup
+HVAC System: Central AC / HVAC
+Vertical Transportation: High-Speed Passenger & Service Elevators
+Parking Allocation: Reserved 2W & 4W Parking
 
 STATUTORY COMPLIANCE REGISTRY:
 ------------------------------
-1. Fire Safety NOC: Mumbai Fire Brigade (Valid till Jan 2027)
-2. Lift Fitness Certificate: PWD Electrical Inspector (Valid till Feb 2027)
-3. MPCB Consent to Operate (CTO): Active
-4. Structural Stability Certificate: MCGM Licensed Structural Auditor
+1. Fire Safety NOC: ${fireAuth}
+2. Lift Fitness Certificate: State Electrical Inspectorate
+3. Pollution Control Board Consent (CTO): Active
+4. Structural Stability Certificate: Licensed Structural Auditor
 
 ===============================================================
-Generated via OFFICEX Operating Platform · https://officex.in
+Generated via OFFICEX Operating Platform · https://www.officex.pro
 ===============================================================`;
 
     const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
@@ -377,6 +390,8 @@ Generated via OFFICEX Operating Platform · https://officex.in
 
   return (
     <div className="min-h-screen bg-gray-50/50 font-sans pb-16">
+      <MarketingHeader activePath="/marketplace" />
+
       {toast && (
         <div className="fixed bottom-6 right-6 z-50 bg-gray-900 text-white text-xs font-bold px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2">
           <CheckCircle size={16} className="text-emerald-400" />
@@ -387,6 +402,8 @@ Generated via OFFICEX Operating Platform · https://officex.in
       {/* Top Breadcrumb Header */}
       <div className="bg-white border-b border-gray-200 px-4 sm:px-8 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-gray-500">
         <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+          <Link href="/" className="hover:text-gray-900">Home</Link>
+          <ChevronRight size={12} />
           <Link href="/marketplace/search" className="hover:text-gray-900">Commercial Spaces</Link>
           <ChevronRight size={12} />
           <Link href={`/marketplace/search?city=${encodeURIComponent(property.city || "Delhi")}`} className="hover:text-gray-900">{property.city || "Delhi"}</Link>
@@ -427,7 +444,7 @@ Generated via OFFICEX Operating Platform · https://officex.in
                   {/* Badges */}
                   <div className="absolute top-4 left-4 flex gap-2 flex-wrap">
                     <span className="px-3 py-1 rounded-lg bg-white/95 backdrop-blur-md text-emerald-700 text-xs font-black shadow-sm flex items-center gap-1">
-                      <ShieldCheck size={14} /> VERIFIED GRADE A
+                      <ShieldCheck size={14} /> VERIFIED {gradeLabel.toUpperCase()}
                     </span>
                     {property.avgRating && (
                       <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-white text-xs font-black shadow-sm flex items-center gap-1">
@@ -525,8 +542,8 @@ Generated via OFFICEX Operating Platform · https://officex.in
                         </div>
                         <div className="text-right">
                           <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">CATEGORY</span>
-                          <p className="text-xs font-bold text-teal-700">{property.furnishing || "Commercial"}</p>
-                          <p className="text-[11px] text-gray-500">{property.grade ? `Grade ${property.grade}` : "Grade A"}</p>
+                          <p className="text-xs font-bold text-teal-700 capitalize">{property.furnishing || "Commercial"}</p>
+                          <p className="text-[11px] text-gray-500">{gradeLabel}</p>
                         </div>
                       </div>
 
@@ -910,7 +927,7 @@ Generated via OFFICEX Operating Platform · https://officex.in
                   <Star size={11} className="fill-teal-600 text-teal-600" /> OFFICEX PROPERTY SCORE
                 </span>
                 <p className="text-3xl font-black text-gray-900 mt-1">
-                  86 <span className="text-xs text-gray-400 font-normal">/ 100</span>
+                  {property.propertyScore || 86} <span className="text-xs text-gray-400 font-normal">/ 100</span>
                 </p>
               </div>
               <span className="px-3 py-1 rounded-xl bg-teal-50 text-[#0F8B7D] text-xs font-black border border-teal-100">
@@ -949,14 +966,15 @@ Generated via OFFICEX Operating Platform · https://officex.in
         </div>
 
         {/* SECTION: Similar Recommended Workspaces */}
+        {similarProperties.length > 0 && (
         <div className="pt-10 border-t border-gray-200 space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-xl font-black text-gray-900">Similar Verified Workspaces in BKC</h2>
-              <p className="text-xs text-gray-400 mt-0.5">Top-scoring Grade A commercial towers in the same micromarket</p>
+              <h2 className="text-xl font-black text-gray-900">Similar Verified Workspaces in {property.city || "Delhi NCR"}</h2>
+              <p className="text-xs text-gray-400 mt-0.5">Top-scoring commercial spaces in the same micromarket</p>
             </div>
             <Link
-              href="/marketplace/search"
+              href={`/marketplace/search?city=${encodeURIComponent(property.city || "Delhi NCR")}`}
               className="text-xs font-bold text-[#0F8B7D] hover:underline flex items-center gap-1"
             >
               Browse All Spaces <ChevronRight size={13} />
@@ -996,24 +1014,23 @@ Generated via OFFICEX Operating Platform · https://officex.in
                   <div>
                     <h3 className="font-bold text-gray-900 text-sm leading-snug">{sim.name}</h3>
                     <p className="text-xs text-gray-400 mt-1 flex items-center gap-1">
-                      <MapPin size={11} className="text-gray-400 shrink-0" /> {sim.address || "BKC, Mumbai"}
+                      <MapPin size={11} className="text-gray-400 shrink-0" /> {sim.address || sim.location || property.city || "Delhi NCR"}
                     </p>
 
                     <div className="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-gray-100 text-[11px]">
                       <div>
                         <span className="text-gray-400 block text-[9px] font-bold uppercase">STARTING RENT</span>
-                        <span className="font-black text-gray-900">₹72K - ₹2.1L</span>
-                        <span className="text-[10px] text-gray-400">/mo</span>
+                        <span className="font-black text-gray-900">{sim.price || "On Request"}</span>
                       </div>
                       <div>
                         <span className="text-gray-400 block text-[9px] font-bold uppercase">CAPACITY</span>
-                        <span className="font-bold text-gray-800">35 - 90 Seats</span>
+                        <span className="font-bold text-gray-800">{sim.capacity || sim.area || "Flexible Layout"}</span>
                       </div>
                     </div>
                   </div>
 
                   <Link
-                    href={`/public/property/${sim.id}`}
+                    href={`${detailBasePath}/${sim.id}`}
                     className="w-full py-2.5 rounded-xl bg-teal-50 hover:bg-[#0F8B7D] text-[#0F8B7D] hover:text-white text-xs font-bold text-center transition-all flex items-center justify-center gap-1 shadow-2xs"
                   >
                     View Space Details <ChevronRight size={12} />
@@ -1023,16 +1040,17 @@ Generated via OFFICEX Operating Platform · https://officex.in
             ))}
           </div>
         </div>
+        )}
       </div>
 
       {/* Official OFFICEX Platform Footer */}
       <footer className="mt-16 bg-gray-950 text-white border-t border-gray-800">
         <div className="max-w-7xl mx-auto px-8 py-12 grid grid-cols-1 md:grid-cols-4 gap-8 text-xs">
           <div className="space-y-3">
-            <div className="flex items-center gap-3">
+            <Link href="/" className="flex items-center gap-3 w-fit">
               <img src="/logo-removebg-preview.png" alt="OfficeX Logo" className="h-8 w-auto object-contain" />
               <img src="/name-removebg-preview.png" alt="OfficeX" className="h-8 w-auto object-contain" />
-            </div>
+            </Link>
             <p className="text-gray-400 leading-relaxed text-[11px]">
               The unified operating platform for commercial workspaces — streamlining discovery, transactions, vendor procurement, and building operations.
             </p>

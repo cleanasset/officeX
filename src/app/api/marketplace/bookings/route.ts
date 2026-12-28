@@ -202,6 +202,62 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Slot & capacity conflict check (prevents double-booking / overbooking)
+    if (bookingType === "day_pass" || bookingType === "meeting_room") {
+      const targetSlug = String(resolvedSource.slug || rawListingSlug || "");
+      const matchCond = dbListing
+        ? eq(marketplaceBookings.listingId, dbListing.id)
+        : targetSlug
+        ? eq(marketplaceBookings.listingSlug, targetSlug)
+        : null;
+
+      if (matchCond) {
+        const sameDayRows = await db
+          .select({
+            id: marketplaceBookings.id,
+            bookingType: marketplaceBookings.bookingType,
+            quantity: marketplaceBookings.quantity,
+            startTime: marketplaceBookings.startTime,
+            endTime: marketplaceBookings.endTime,
+            bookingStatus: marketplaceBookings.bookingStatus,
+            paymentStatus: marketplaceBookings.paymentStatus,
+          })
+          .from(marketplaceBookings)
+          .where(
+            and(
+              matchCond,
+              eq(marketplaceBookings.bookingDate, bookingDate),
+              eq(marketplaceBookings.bookingType, bookingType),
+              inArray(marketplaceBookings.bookingStatus, ["pending_payment", "confirmed", "checked_in"])
+            )
+          );
+
+        if (bookingType === "day_pass") {
+          const capacity = Math.max(10, Number(resolvedSource.totalSeats || 50));
+          const alreadyBooked = sameDayRows.reduce((sum, r) => sum + Number(r.quantity || 1), 0);
+          if (alreadyBooked + quantity > capacity) {
+            return NextResponse.json(
+              { error: `Only ${Math.max(0, capacity - alreadyBooked)} day pass(es) remain available on ${bookingDate}.` },
+              { status: 409 }
+            );
+          }
+        } else if (bookingType === "meeting_room" && body.startTime && body.endTime) {
+          const reqStart = String(body.startTime).trim();
+          const reqEnd = String(body.endTime).trim();
+          const conflict = sameDayRows.some((r) => {
+            if (!r.startTime || !r.endTime) return false;
+            return reqStart < r.endTime && reqEnd > r.startTime;
+          });
+          if (conflict) {
+            return NextResponse.json(
+              { error: `This meeting room slot (${reqStart}–${reqEnd}) on ${bookingDate} is already reserved.` },
+              { status: 409 }
+            );
+          }
+        }
+      }
+    }
+
     const unitPriceInr = resolveAuthoritativeUnitPrice(bookingType, resolvedSource);
     const subtotalInr = round2(unitPriceInr * quantity);
     const gstInr = round2(subtotalInr * 0.18);

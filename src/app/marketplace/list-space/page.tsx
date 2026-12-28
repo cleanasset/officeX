@@ -710,20 +710,20 @@ export default function ListSpacePage() {
                     </div>
                     <div>
                       <label className="block font-bold text-slate-700 mb-1.5">Floor / Total Floors</label>
-                      <div className="flex gap-1.5">
+                      <div className="flex gap-1.5 min-w-0">
                         <input
                           type="text"
                           placeholder="4th"
                           value={formData.floorNumber}
                           onChange={(e) => setFormData({ ...formData, floorNumber: e.target.value })}
-                          className="w-1/2 p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                          className="flex-1 min-w-0 p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                         />
                         <input
                           type="number"
                           placeholder="12"
                           value={formData.totalFloors}
                           onChange={(e) => setFormData({ ...formData, totalFloors: e.target.value })}
-                          className="w-1/2 p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
+                          className="flex-1 min-w-0 p-3 rounded-xl border border-gray-200 bg-slate-50/50 font-medium focus:ring-2 focus:ring-[#0F8B7D] focus:outline-none"
                         />
                       </div>
                     </div>
@@ -774,7 +774,7 @@ export default function ListSpacePage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Total Area (sq.ft.)</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">Total Area (sq.ft.) {formData.vertical !== "virtual_office" && "*"}</label>
                       <input
                         type="number"
                         placeholder="12000"
@@ -784,7 +784,7 @@ export default function ListSpacePage() {
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1.5">Workstations / Seats</label>
+                      <label className="block font-bold text-slate-700 mb-1.5">Workstations / Seats {["coworking", "managed_office", "day_pass", "meeting_room"].includes(formData.vertical) && "*"}</label>
                       <input
                         type="number"
                         placeholder="120"
@@ -839,6 +839,21 @@ export default function ListSpacePage() {
                       const pinCheck = validateLaunchCityPincode(formData.city, formData.pincode);
                       if (!pinCheck.valid) {
                         setLocationError(pinCheck.error || "Invalid city/pincode for active NCR launch markets.");
+                        return;
+                      }
+                      const totalAreaNum = Number(formData.totalAreaSqft || 0);
+                      const carpetAreaNum = Number(formData.carpetAreaSqft || 0);
+                      const totalSeatsNum = Number(formData.totalSeats || 0);
+                      if (formData.vertical !== "virtual_office" && (!Number.isFinite(totalAreaNum) || totalAreaNum <= 0)) {
+                        setLocationError("Please enter a valid Total Area (sq.ft.) greater than 0.");
+                        return;
+                      }
+                      if (carpetAreaNum > 0 && totalAreaNum > 0 && carpetAreaNum > totalAreaNum) {
+                        setLocationError("Carpet Area cannot be greater than Total Area (sq.ft.).");
+                        return;
+                      }
+                      if (["coworking", "managed_office", "day_pass", "meeting_room"].includes(formData.vertical) && (!Number.isFinite(totalSeatsNum) || totalSeatsNum <= 0)) {
+                        setLocationError("Please enter a valid Workstations / Seats count greater than 0.");
                         return;
                       }
                       setLocationError(null);

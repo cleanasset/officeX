@@ -31,7 +31,6 @@ const PUBLIC_EXACT_PATHS = new Set([
   '/thank-you',
   '/platform',
   '/invite',
-  '/onboarding',
   '/discover',
   '/manage',
   '/resources',

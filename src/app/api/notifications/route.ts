@@ -8,7 +8,14 @@ import {
   triggerOpportunisticComplianceReminders,
 } from "@/lib/cm-reminder-engine";
 import { dispute, occupant, payment } from "@/db/rent-roll-schema";
-import { eq, and, desc, sql, inArray } from "drizzle-orm";
+import {
+  marketplaceListings,
+  marketplaceEnquiries,
+  marketplaceRequirements,
+  marketplaceBookings,
+  brokerApplications,
+} from "@/db/marketplace-schema";
+import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
@@ -48,10 +55,171 @@ export async function GET(req: Request) {
     const moduleFilter = (new URL(req.url).searchParams.get("module") || "all").toLowerCase().trim();
     const includeRentRollAlerts =
       moduleFilter === "all" || moduleFilter === "rent_roll" || moduleFilter === "operate";
+    const includeMarketplaceAlerts =
+      moduleFilter === "all" || moduleFilter === "marketplace" || moduleFilter === "admin";
     const includeVisitorAlerts =
       moduleFilter === "all" || moduleFilter === "visitor" || moduleFilter === "vc";
     const includeComplianceAlerts =
       moduleFilter === "all" || moduleFilter === "compliance" || moduleFilter === "cm";
+
+    // =========================================================================
+    // FLOW 0: SUPER ADMIN — OFFICE MARKETPLACE NOTIFICATIONS
+    // =========================================================================
+    if (includeMarketplaceAlerts && isPlatformAdmin) {
+      try {
+        const pendingSpaces = await db
+          .select({
+            id: marketplaceListings.id,
+            name: marketplaceListings.name,
+            city: marketplaceListings.city,
+            status: marketplaceListings.status,
+            updatedAt: marketplaceListings.updatedAt,
+          })
+          .from(marketplaceListings)
+          .where(inArray(marketplaceListings.status, ["pending_review", "resubmitted"]))
+          .orderBy(desc(marketplaceListings.updatedAt))
+          .limit(10);
+
+        for (const s of pendingSpaces) {
+          const isResub = s.status === "resubmitted";
+          notifications.push({
+            id: `admin-mp-space-${s.id}`,
+            title: `${isResub ? "Resubmitted Space" : "Space Pending Approval"}: ${s.name}`,
+            message: `${s.city || "NCR"} listing awaiting Admin verification & publish decision.`,
+            tag: "SPACE APPROVAL",
+            route: "/admin?tab=marketplace&sub=approvals",
+            time: formatRelativeTime(s.updatedAt),
+            unread: true,
+            severity: "warning",
+            timestamp: s.updatedAt || new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching marketplace pending space notifications:", e);
+      }
+
+      try {
+        const newEnquiries = await db
+          .select({
+            id: marketplaceEnquiries.id,
+            seekerName: marketplaceEnquiries.seekerName,
+            listingName: marketplaceEnquiries.listingName,
+            city: marketplaceEnquiries.city,
+            createdAt: marketplaceEnquiries.createdAt,
+          })
+          .from(marketplaceEnquiries)
+          .where(eq(marketplaceEnquiries.status, "new"))
+          .orderBy(desc(marketplaceEnquiries.createdAt))
+          .limit(5);
+
+        for (const enq of newEnquiries) {
+          notifications.push({
+            id: `admin-mp-enq-${enq.id}`,
+            title: `New Seeker Lead: ${enq.seekerName}`,
+            message: `${enq.listingName || "Marketplace Space"}${enq.city ? ` · ${enq.city}` : ""}`,
+            tag: "LEAD",
+            route: "/admin?tab=marketplace&sub=enquiries",
+            time: formatRelativeTime(enq.createdAt),
+            unread: true,
+            severity: "info",
+            timestamp: enq.createdAt || new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching marketplace enquiry notifications:", e);
+      }
+
+      try {
+        const newReqs = await db
+          .select({
+            id: marketplaceRequirements.id,
+            companyName: marketplaceRequirements.companyName,
+            targetCity: marketplaceRequirements.targetCity,
+            createdAt: marketplaceRequirements.createdAt,
+          })
+          .from(marketplaceRequirements)
+          .where(eq(marketplaceRequirements.status, "submitted"))
+          .orderBy(desc(marketplaceRequirements.createdAt))
+          .limit(5);
+
+        for (const reqRow of newReqs) {
+          notifications.push({
+            id: `admin-mp-req-${reqRow.id}`,
+            title: `New Requirement: ${reqRow.companyName || "Enterprise Seeker"}`,
+            message: `Custom requirement submitted${reqRow.targetCity ? ` for ${reqRow.targetCity}` : ""}.`,
+            tag: "REQUIREMENT",
+            route: "/admin?tab=marketplace&sub=requirements",
+            time: formatRelativeTime(reqRow.createdAt),
+            unread: true,
+            severity: "info",
+            timestamp: reqRow.createdAt || new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching marketplace requirement notifications:", e);
+      }
+
+      try {
+        const pendingBrokers = await db
+          .select({
+            id: brokerApplications.id,
+            companyName: brokerApplications.companyName,
+            contactPerson: brokerApplications.contactPerson,
+            createdAt: brokerApplications.createdAt,
+          })
+          .from(brokerApplications)
+          .where(eq(brokerApplications.kycStatus, "pending_review"))
+          .orderBy(desc(brokerApplications.createdAt))
+          .limit(5);
+
+        for (const br of pendingBrokers) {
+          notifications.push({
+            id: `admin-mp-broker-${br.id}`,
+            title: `Broker KYC Pending: ${br.companyName || br.contactPerson || "Partner"}`,
+            message: "Review RERA / PAN documents and approve or reject.",
+            tag: "BROKER KYC",
+            route: "/admin/kyc",
+            time: formatRelativeTime(br.createdAt),
+            unread: true,
+            severity: "warning",
+            timestamp: br.createdAt || new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching pending broker KYC notifications:", e);
+      }
+
+      try {
+        const paidBookings = await db
+          .select({
+            id: marketplaceBookings.id,
+            bookingCode: marketplaceBookings.bookingCode,
+            seekerName: marketplaceBookings.seekerName,
+            totalInr: marketplaceBookings.totalInr,
+            createdAt: marketplaceBookings.createdAt,
+          })
+          .from(marketplaceBookings)
+          .where(eq(marketplaceBookings.paymentStatus, "paid"))
+          .orderBy(desc(marketplaceBookings.createdAt))
+          .limit(3);
+
+        for (const bk of paidBookings) {
+          notifications.push({
+            id: `admin-mp-booking-${bk.id}`,
+            title: `Paid Booking: ${bk.bookingCode || "Pass"}`,
+            message: `${bk.seekerName || "Guest"} · ₹${Math.round(Number(bk.totalInr || 0)).toLocaleString("en-IN")}`,
+            tag: "BOOKING",
+            route: "/admin?tab=marketplace&sub=bookings",
+            time: formatRelativeTime(bk.createdAt),
+            unread: true,
+            severity: "info",
+            timestamp: bk.createdAt || new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching marketplace booking notifications:", e);
+      }
+    }
 
     // =========================================================================
     // FLOW 1: SUPER ADMIN NOTIFICATIONS (Approval Tasks & Platform Governance)
@@ -114,10 +282,10 @@ export async function GET(req: Request) {
         for (const c of pendingContracts) {
           notifications.push({
             id: `admin-contract-${c.id}`,
-            title: `Lease Contract Pending: ${c.code || "Commercial Lease"}`,
-            message: `Agreement submitted for Maker-Checker governance sign-off.`,
-            tag: "APPROVAL",
-            route: "/approvals",
+            title: `Rent Roll Contract Pending: ${c.code || "Commercial Lease"}`,
+            message: `Rent Roll agreement submitted for Maker-Checker sign-off.`,
+            tag: "RENT ROLL",
+            route: "/admin?tab=saas&module=rent_roll&sub=contracts",
             time: formatRelativeTime(c.created_at),
             unread: true,
             severity: "warning",

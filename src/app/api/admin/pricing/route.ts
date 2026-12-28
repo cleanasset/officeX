@@ -85,6 +85,7 @@ const DEFAULT_GLOBAL_PRICING: GlobalPricingConfig = {
       Delhi: { multiplier: 1.1, minPrice: 9500 },
       Gurgaon: { multiplier: 1.15, minPrice: 10000 },
       Noida: { multiplier: 0.95, minPrice: 8000 },
+      Faridabad: { multiplier: 0.85, minPrice: 6500 },
       Hyderabad: { multiplier: 0.9, minPrice: 7500 },
       Pune: { multiplier: 0.85, minPrice: 7000 },
       Chennai: { multiplier: 0.85, minPrice: 7000 },

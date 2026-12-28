@@ -5,6 +5,8 @@ import { marketplaceBookings } from "@/db/marketplace-schema";
 import { and, eq, ne } from "drizzle-orm";
 import { validateCsrf } from "@/lib/csrf";
 import { verifyRazorpayTransaction } from "@/lib/subscription-billing";
+import { sendMarketplaceEventEmail } from "@/lib/email-service";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 
 export const dynamic = "force-dynamic";
 
@@ -115,11 +117,26 @@ export async function POST(request: NextRequest) {
       .where(eq(marketplaceBookings.id, booking.id))
       .returning();
 
+    const passUrl = `/api/marketplace/bookings/${updated.id}/pass?code=${encodeURIComponent(passCode)}`;
+    const fullPassUrl = `${getCanonicalAppUrl()}${passUrl}`;
+
+    // Non-blocking booking confirmation email
+    if (updated.seekerEmail) {
+      sendMarketplaceEventEmail({
+        to: updated.seekerEmail,
+        subject: `Booking Confirmed: ${updated.listingName} (${passCode})`,
+        headline: "Your OfficeX Workspace Booking is Confirmed",
+        bodyText: `Hi ${updated.seekerName || "there"},\n\nBooking Code: ${updated.bookingCode}\nSpace: ${updated.listingName}\nDate: ${updated.bookingDate}\nPass Code: ${passCode}\nAmount Paid: ₹${Number(updated.totalInr || 0).toLocaleString("en-IN")}`,
+        ctaLabel: "View Digital Pass",
+        ctaUrl: fullPassUrl,
+      }).catch(() => {});
+    }
+
     return NextResponse.json({
       success: true,
       booking: updated,
       passCode,
-      passUrl: `/api/marketplace/bookings/${updated.id}/pass?code=${encodeURIComponent(passCode)}`,
+      passUrl,
       message: "Booking confirmed and workspace pass issued.",
     });
   } catch (error) {

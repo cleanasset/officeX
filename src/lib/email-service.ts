@@ -1454,4 +1454,65 @@ export async function sendComplianceReminderEmail(params: {
   }
 }
 
+export async function sendMarketplaceEventEmail(params: {
+  to: string;
+  subject: string;
+  headline: string;
+  bodyText: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+}): Promise<SendEmailResult> {
+  const to = String(params.to || "").trim().toLowerCase();
+  if (!to || !to.includes("@")) {
+    return { success: false, error: "Invalid recipient email." };
+  }
+  const transporter = getTransporter();
+  const fromAddress = process.env.SMTP_FROM || `"OfficeX Marketplace" <${process.env.SMTP_USER}>`;
+  if (!transporter) {
+    console.warn(`[OfficeX Marketplace Email SIMULATED] To: ${to} | Subject: ${params.subject}`);
+    return { success: true, simulated: true };
+  }
+
+  const esc = (s: string) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  const ctaHtml =
+    params.ctaUrl && params.ctaLabel
+      ? `<div style="margin-top:20px;"><a href="${esc(params.ctaUrl)}" style="display:inline-block;padding:11px 20px;background:#0F8B7D;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:13px;">${esc(params.ctaLabel)}</a></div>`
+      : "";
+
+  const html = `<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:24px;background:#f8fafc;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+    <div style="background:#0f172a;padding:18px 24px;color:#ffffff;font-weight:800;font-size:15px;">OfficeX Marketplace</div>
+    <div style="padding:24px;">
+      <h2 style="margin:0 0 12px;font-size:18px;color:#0f172a;">${esc(params.headline)}</h2>
+      <p style="margin:0;font-size:13.5px;line-height:1.6;color:#334155;white-space:pre-line;">${esc(params.bodyText)}</p>
+      ${ctaHtml}
+    </div>
+  </div>
+</body>
+</html>`;
+
+  try {
+    const info = await transporter.sendMail({
+      from: fromAddress,
+      to,
+      subject: params.subject,
+      html,
+      text: `${params.headline}\n\n${params.bodyText}${params.ctaUrl ? `\n\n${params.ctaLabel || "Open"}: ${params.ctaUrl}` : ""}`,
+    });
+    return { success: true, messageId: info.messageId };
+  } catch (error: unknown) {
+    console.error(`[OfficeX Email Error] sendMarketplaceEventEmail failed for ${to}:`, error);
+    return { success: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+
 

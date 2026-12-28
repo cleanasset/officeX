@@ -4,6 +4,7 @@ import { marketplaceListings, marketplaceOwners } from "@/db/marketplace-schema"
 import { and, eq, ilike, or, gte, lte, desc, asc, sql, inArray } from "drizzle-orm";
 import { getMasterListings, cleanImageUrl, sanitizeText } from "@/lib/marketplace-master";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { readPlatformKv } from "@/lib/org-kv-store";
 import {
   getActiveLaunchCities,
   isLaunchCityActive,
@@ -19,6 +20,8 @@ export async function GET(request: NextRequest) {
     const locality = searchParams.get("locality");
     const minPrice = searchParams.get("minPrice") ? Number(searchParams.get("minPrice")) : null;
     const maxPrice = searchParams.get("maxPrice") ? Number(searchParams.get("maxPrice")) : null;
+    const minArea = searchParams.get("minArea") ? Number(searchParams.get("minArea")) : null;
+    const maxArea = searchParams.get("maxArea") ? Number(searchParams.get("maxArea")) : null;
     const brand = searchParams.get("brand");
     const grade = searchParams.get("grade");
     const sort = searchParams.get("sort") || "popular"; // popular | price_asc | price_desc | rating
@@ -171,9 +174,9 @@ export async function GET(request: NextRequest) {
           conditions.push(eq(marketplaceListings.vertical, "virtual_office"));
         } else if (v === "managed" || v === "managed_office") {
           conditions.push(eq(marketplaceListings.vertical, "managed_office"));
-        } else if (v === "commercial" || v === "industry") {
+        } else if (v === "commercial" || v === "industry" || v === "campus") {
           conditions.push(eq(marketplaceListings.vertical, "commercial"));
-        } else if (v === "coworking" || v === "cabins" || v === "office") {
+        } else if (v === "coworking" || v === "cabins" || v === "office" || v === "private_cabin" || v === "dedicated_desk") {
           conditions.push(eq(marketplaceListings.vertical, "coworking"));
         } else {
           conditions.push(eq(marketplaceListings.vertical, v));
@@ -208,6 +211,14 @@ export async function GET(request: NextRequest) {
 
       if (maxPrice != null && !isNaN(maxPrice)) {
         conditions.push(lte(marketplaceListings.startingPrice, String(maxPrice)));
+      }
+
+      if (minArea != null && !isNaN(minArea)) {
+        conditions.push(gte(marketplaceListings.totalAreaSqft, minArea));
+      }
+
+      if (maxArea != null && !isNaN(maxArea)) {
+        conditions.push(lte(marketplaceListings.totalAreaSqft, maxArea));
       }
 
       if (q && q.trim()) {
@@ -291,7 +302,16 @@ export async function GET(request: NextRequest) {
 
     // 2. Query authentic commercial properties from master catalogue (6,767 listings)
     const all = getMasterListings();
-    let filtered = all;
+    let hiddenSet = new Set<string>();
+    try {
+      const mpSettings = await readPlatformKv<{ hiddenMasterIds?: string[] }>("marketplace_settings_v1", {});
+      if (Array.isArray(mpSettings?.hiddenMasterIds)) {
+        hiddenSet = new Set(mpSettings.hiddenMasterIds.map((x: string) => String(x).trim().toLowerCase()).filter(Boolean));
+      }
+    } catch {}
+    let filtered = hiddenSet.size > 0
+      ? all.filter((p) => !hiddenSet.has(String(p.slug || p.id || "").toLowerCase()))
+      : all;
 
     // City Filter: Properties ONLY for currently active launch cities
     if (city && city.toLowerCase() !== "all") {
@@ -337,8 +357,8 @@ export async function GET(request: NextRequest) {
       else if (v === "meeting" || v === "meeting_room" || v === "training" || v === "event") targetV = "meeting_room";
       else if (v === "virtual" || v === "virtual_office") targetV = "virtual_office";
       else if (v === "managed" || v === "managed_office") targetV = "managed_office";
-      else if (v === "commercial" || v === "industry") targetV = "commercial";
-      else if (v === "coworking" || v === "cabins" || v === "office") targetV = "coworking";
+      else if (v === "commercial" || v === "industry" || v === "campus") targetV = "commercial";
+      else if (v === "coworking" || v === "cabins" || v === "office" || v === "private_cabin" || v === "dedicated_desk") targetV = "coworking";
 
       filtered = filtered.filter((p) => p.vertical === targetV);
     }
@@ -379,6 +399,14 @@ export async function GET(request: NextRequest) {
     }
     if (maxPrice != null && !isNaN(maxPrice)) {
       filtered = filtered.filter((p) => p.startingPrice <= maxPrice);
+    }
+
+    // Floor Area Filter
+    if (minArea != null && !isNaN(minArea)) {
+      filtered = filtered.filter((p) => Number(p.totalAreaSqft || 0) >= minArea);
+    }
+    if (maxArea != null && !isNaN(maxArea)) {
+      filtered = filtered.filter((p) => Number(p.totalAreaSqft || 0) <= maxArea);
     }
 
     // 3. COMBINE active DB listings + filtered master listings

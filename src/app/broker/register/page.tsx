@@ -26,6 +26,28 @@ export default function BrokerRegistrationWizard() {
   const [yearsInBusiness, setYearsInBusiness] = useState(4);
   const [teamSizeBand, setTeamSizeBand] = useState("1-10");
   const [typicalDealSizeBand, setTypicalDealSizeBand] = useState("25-100 Seats");
+  const [docUrls, setDocUrls] = useState<Array<{ type: string; number?: string; url: string }>>([]);
+
+  const handleCertUpload = (e: React.ChangeEvent<HTMLInputElement>, docType: "RERA" | "PAN") => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showToast("Certificate file must be 2 MB or smaller.");
+      e.target.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      if (!dataUrl.startsWith("data:")) return;
+      setDocUrls((prev) => [
+        ...prev.filter((d) => d.type !== docType),
+        { type: docType, number: docType === "RERA" ? reraRegistrationNo : pan, url: dataUrl },
+      ]);
+      showToast(`${docType} certificate attached (${file.name}).`);
+    };
+    reader.readAsDataURL(file);
+  };
 
   const [submitting, setSubmitting] = useState(false);
   const [submittedApp, setSubmittedApp] = useState<any | null>(null);
@@ -118,6 +140,7 @@ export default function BrokerRegistrationWizard() {
           yearsInBusiness,
           teamSizeBand,
           typicalDealSizeBand,
+          docUrls,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -268,6 +291,23 @@ export default function BrokerRegistrationWizard() {
                       <input value={bankIfsc} onChange={(e) => setBankIfsc(e.target.value.toUpperCase())} placeholder="HDFC0000240" className="w-full px-3 py-2.5 rounded-xl border border-gray-200 font-mono uppercase" />
                     </div>
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <label className="p-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 cursor-pointer flex flex-col gap-1">
+                    <span className="text-[10px] font-bold text-gray-500 uppercase">Upload RERA Certificate (PDF/Image, ≤2 MB)</span>
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => handleCertUpload(e, "RERA")} className="text-[11px]" />
+                    {docUrls.some((d) => d.type === "RERA") && (
+                      <span className="text-[11px] font-bold text-emerald-700">✓ RERA file attached</span>
+                    )}
+                  </label>
+                  <label className="p-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 cursor-pointer flex flex-col gap-1">
+                    <span className="text-[10px] font-bold text-gray-500 uppercase">Upload PAN Card (PDF/Image, ≤2 MB)</span>
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => handleCertUpload(e, "PAN")} className="text-[11px]" />
+                    {docUrls.some((d) => d.type === "PAN") && (
+                      <span className="text-[11px] font-bold text-emerald-700">✓ PAN file attached</span>
+                    )}
+                  </label>
                 </div>
               </div>
             </>

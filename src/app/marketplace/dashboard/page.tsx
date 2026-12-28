@@ -486,9 +486,11 @@ export default function MarketplaceOwnerDashboard() {
       <aside className="hidden md:flex w-64 shrink-0 bg-slate-900 text-white flex-col border-r border-slate-800 sticky top-0 h-screen">
         <div className="px-5 py-5 border-b border-slate-800">
           <Link href="/marketplace" className="flex items-center gap-2.5 font-black text-base text-white tracking-tight">
-            <span className="w-8 h-8 rounded-lg bg-[#0F8B7D] flex items-center justify-center text-white font-extrabold text-sm shadow-sm">
-              OX
-            </span>
+            <img
+              src="/logo-removebg-preview.png"
+              alt="OfficeX Logo"
+              className="h-8 w-auto object-contain shrink-0"
+            />
             <span className="leading-tight">
               <span className="block text-sm font-black">OfficeX</span>
               <span className="block text-[10px] font-bold text-teal-400 uppercase tracking-wider">Property Owner Portal</span>
@@ -897,6 +899,7 @@ export default function MarketplaceOwnerDashboard() {
                           </span>
                         </div>
 
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent pointer-events-none" />
                         <div className="absolute bottom-3 left-3 right-3 text-white">
                           <h4 className="text-sm font-black truncate">{item.name}</h4>
                           <p className="text-[11px] text-gray-200 flex items-center gap-1 mt-0.5">
@@ -932,7 +935,18 @@ export default function MarketplaceOwnerDashboard() {
 
                           <div className="flex justify-between text-slate-500 pt-1">
                             <span>Target Rate:</span>
-                            <span className="font-bold text-slate-800">₹{Number(item.startingPrice || 8500).toLocaleString("en-IN")}/mo</span>
+                            <span className="font-bold text-slate-800">
+                              ₹{Number(item.startingPrice || 8500).toLocaleString("en-IN")}
+                              {item.startingPriceUnit === "per_sqft_month" || ["commercial", "full_building", "retail", "warehouse"].includes(String(item.vertical || "").toLowerCase())
+                                ? " / sq.ft. / mo"
+                                : item.startingPriceUnit === "per_day" || item.vertical === "day_pass"
+                                ? " / day"
+                                : item.startingPriceUnit === "per_hour" || item.vertical === "meeting_room"
+                                ? " / hr"
+                                : item.startingPriceUnit === "per_seat_month" || ["coworking", "managed_office"].includes(String(item.vertical || "").toLowerCase())
+                                ? " / seat / mo"
+                                : " / mo"}
+                            </span>
                           </div>
                           <div className="flex justify-between text-slate-500">
                             <span>Capacity:</span>

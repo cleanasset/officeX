@@ -521,7 +521,7 @@ export default function LandingPage() {
   const [contactStatus, setContactStatus] = useState<"idle" | "sending" | "success">("idle");
 
   // Search input states
-  const [spaceCity, setSpaceCity] = useState("Delhi NCR");
+  const [spaceCity, setSpaceCity] = useState("all");
   const [spaceArea, setSpaceArea] = useState("");
   const [spaceBudget, setSpaceBudget] = useState("All Ranges");
   const [spaceGrade, setSpaceGrade] = useState("all");
@@ -1107,6 +1107,7 @@ export default function LandingPage() {
                         onChange={(e) => setSpaceCity(e.target.value)}
                         className="w-full text-[11px] sm:text-xs font-bold text-slate-900 bg-transparent focus:outline-none cursor-pointer truncate py-0.5"
                       >
+                        <option value="all">All Active Cities (NCR)</option>
                         {LIVE_MARKETPLACE_CITIES.map((c) => (
                           <option key={c.name} value={c.name}>
                             {c.name} ({c.count} spaces)
@@ -1115,7 +1116,7 @@ export default function LandingPage() {
                       </select>
                     </div>
 
-                    {/* Field 3: Format - Complete myHQ Formats (Row 1 Right on Mobile, Col 8-10 on Desktop) */}
+                    {/* Field 3: Format - Complete Workspace Formats (Row 1 Right on Mobile, Col 8-10 on Desktop) */}
                     <div className="col-span-1 sm:col-span-3 pl-1.5 sm:pl-0 sm:order-3 pb-1.5 sm:pb-0 border-b sm:border-b-0 border-slate-100">
                       <label className="block text-[8.5px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-0.5">
                         Format
@@ -1128,13 +1129,10 @@ export default function LandingPage() {
                         <option value="all">All Workspaces</option>
                         <option value="coworking">Coworking Spaces</option>
                         <option value="managed">Managed Office Suites</option>
-                        <option value="private_cabin">Private Cabins &amp; Offices</option>
-                        <option value="dedicated_desk">Dedicated Desks</option>
                         <option value="commercial">Commercial Floors</option>
                         <option value="virtual_office">Virtual Office</option>
                         <option value="meeting_room">Meeting Rooms</option>
                         <option value="day_pass">Day Pass &amp; Flexi</option>
-                        <option value="campus">Enterprise Campus</option>
                       </select>
                     </div>
 
