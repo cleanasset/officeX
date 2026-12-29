@@ -553,77 +553,131 @@ export default function AdminMarketplaceSubViews({
           )}
         </div>
       ) : activeSub === "enquiries" ? (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-500 border-b border-slate-200">
-              <tr>
-                <th className="p-3">Seeker / Company</th>
-                <th className="p-3">Space / City</th>
-                <th className="p-3">Seats / Budget</th>
-                <th className="p-3">Assigned Broker</th>
-                <th className="p-3">Status</th>
-                <th className="p-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {rows.length === 0 ? (
-                <tr><td colSpan={6} className="p-10 text-center text-slate-400">No enquiries found.</td></tr>
-              ) : rows.map((r) => (
-                <tr key={r.id} className="hover:bg-slate-50/70">
-                  <td className="p-3">
-                    <div className="font-bold text-slate-900">{r.companyName || r.seekerName}</div>
-                    <div className="text-[11px] text-slate-500">{r.seekerEmail} · {r.seekerPhone}</div>
-                  </td>
-                  <td className="p-3">
-                    <div className="font-semibold text-slate-800">{r.listingName || "General Enquiry"}</div>
-                    <div className="text-[11px] text-slate-500">{r.city || "—"}</div>
-                  </td>
-                  <td className="p-3 text-slate-700">
-                    {r.seatsRequired || "—"} seats ·{" "}
-                    {r.budget
-                      ? /^\d+(\.\d+)?$/.test(String(r.budget).trim())
-                        ? `₹${Math.round(Number(r.budget)).toLocaleString("en-IN")}`
-                        : r.budget
-                      : "—"}
-                  </td>
-                  <td className="p-3">
-                    <select
-                      value={r.brokerEmail || ""}
-                      disabled={busyId === r.id}
-                      onChange={(e) => sendUpdate({ view: "assign_lead", id: r.id, enquiryId: r.id, brokerEmail: e.target.value }, "Lead assignment updated!")}
-                      className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold"
-                    >
-                      <option value="">Direct Owner (0%)</option>
-                      {brokers.map((b) => (
-                        <option key={b.id} value={b.email}>{b.companyName || b.contactPerson}</option>
-                      ))}
-                    </select>
-                  </td>
-                  <td className="p-3">
-                    <select
-                      value={r.status}
-                      disabled={busyId === r.id}
-                      onChange={(e) => sendUpdate({ view: "enquiry", id: r.id, status: e.target.value }, "Enquiry status updated!")}
-                      className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold uppercase"
-                    >
-                      {["new", "contacted", "visit_scheduled", "negotiating", "closed_won", "closed_lost"].map((s) => (
-                        <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
-                      ))}
-                    </select>
-                  </td>
-                  <td className="p-3 text-right">
-                    <button
-                      disabled={busyId === r.id}
-                      onClick={() => promoteToDeal(r)}
-                      className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 font-bold text-[11px] cursor-pointer"
-                    >
-                      + Deal
-                    </button>
-                  </td>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <p className="text-[11px] text-slate-500">
+              <b>Round-Robin</b> matches approved brokers by <b>same business area first</b>, then <b>same city</b> — and automatically skips <b>Direct Only (0% Fee)</b> properties.
+            </p>
+            <button
+              disabled={busyId === "rr-all" || brokers.length === 0}
+              onClick={async () => {
+                setBusyId("rr-all");
+                try {
+                  const res = await fetch("/api/admin/marketplace", {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ view: "auto_assign_round_robin" }),
+                  });
+                  const json = await res.json().catch(() => ({}));
+                  notify(json.message || json.error || "Round-Robin completed.");
+                  await loadData();
+                } finally {
+                  setBusyId(null);
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+            >
+              {busyId === "rr-all" ? "Assigning..." : "Auto-Assign Unassigned (Area Round-Robin)"}
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="p-3">Seeker / Company</th>
+                  <th className="p-3">Space / City</th>
+                  <th className="p-3">Seats / Budget</th>
+                  <th className="p-3">Assigned Broker</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.length === 0 ? (
+                  <tr><td colSpan={6} className="p-10 text-center text-slate-400">No enquiries found.</td></tr>
+                ) : rows.map((r) => {
+                  const isDirectOnly = r.listingAllowBrokers === false;
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50/70">
+                      <td className="p-3">
+                        <div className="font-bold text-slate-900">{r.companyName || r.seekerName}</div>
+                        <div className="text-[11px] text-slate-500">{r.seekerEmail} · {r.seekerPhone}</div>
+                      </td>
+                      <td className="p-3">
+                        <div className="font-semibold text-slate-800">{r.listingName || "General Enquiry"}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {r.listingArea ? `${r.listingArea}, ` : ""}{r.city || "—"}
+                        </div>
+                        {isDirectOnly && (
+                          <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-slate-100 border border-slate-300 text-slate-700 text-[9px] font-black uppercase">
+                            Direct Only · No Brokers
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3 text-slate-700">
+                        {r.seatsRequired || "—"} seats ·{" "}
+                        {r.budget
+                          ? /^\d+(\.\d+)?$/.test(String(r.budget).trim())
+                            ? `₹${Math.round(Number(r.budget)).toLocaleString("en-IN")}`
+                            : r.budget
+                          : "—"}
+                      </td>
+                      <td className="p-3">
+                        {isDirectOnly ? (
+                          <span className="text-[11px] font-bold text-slate-600">Direct Owner (0% Fee)</span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={r.brokerEmail || ""}
+                              disabled={busyId === r.id}
+                              onChange={(e) => sendUpdate({ view: "assign_lead", id: r.id, enquiryId: r.id, brokerEmail: e.target.value }, "Lead assignment updated!")}
+                              className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold"
+                            >
+                              <option value="">Direct Owner (0%)</option>
+                              {brokers.map((b) => (
+                                <option key={b.id} value={b.email}>{b.companyName || b.contactPerson}</option>
+                              ))}
+                            </select>
+                            {!r.brokerEmail && brokers.length > 0 && (
+                              <button
+                                disabled={busyId === r.id}
+                                title="Auto-assign via Nearest Area/City Round-Robin"
+                                onClick={() => sendUpdate({ view: "auto_assign_round_robin", id: r.id, enquiryId: r.id }, "Auto-assigned via Round-Robin!")}
+                                className="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F8B7D] font-bold text-[10px] cursor-pointer whitespace-nowrap"
+                              >
+                                Auto
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        <select
+                          value={r.status}
+                          disabled={busyId === r.id}
+                          onChange={(e) => sendUpdate({ view: "enquiry", id: r.id, status: e.target.value }, "Enquiry status updated!")}
+                          className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold uppercase"
+                        >
+                          {["new", "contacted", "visit_scheduled", "negotiating", "closed_won", "closed_lost"].map((s) => (
+                            <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          disabled={busyId === r.id}
+                          onClick={() => promoteToDeal(r)}
+                          className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 font-bold text-[11px] cursor-pointer"
+                        >
+                          + Deal
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : activeSub === "visits" ? (
         <div className="overflow-x-auto">
@@ -706,7 +760,31 @@ export default function AdminMarketplaceSubViews({
                     <td className="p-3 text-slate-600">{d.brokerName || d.brokerEmail || "Direct"}</td>
                     <td className="p-3 font-mono">
                       ₹{Number(d.dealValue || 0).toLocaleString("en-IN")}
-                      <div className="text-[10px] text-[#0F8B7D] font-bold">Comm: ₹{Number(d.commissionAmount || 0).toLocaleString("en-IN")} ({d.commissionRate || 0}%)</div>
+                      <div className="text-[10px] text-[#0F8B7D] font-bold flex items-center gap-1.5 mt-0.5">
+                        <span>Comm: ₹{Number(d.commissionAmount || 0).toLocaleString("en-IN")} ({d.commissionRate || 0}%)</span>
+                        {d.commissionPayoutStatus !== "paid" && (
+                          <button
+                            type="button"
+                            disabled={busyId === d.id}
+                            onClick={() => {
+                              const next = window.prompt(
+                                `Set brokerage commission % for "${d.clientName}" (0–50). Note: 1 month rent ≈ 8.33% of annual TCV.`,
+                                String(d.commissionRate ?? 10)
+                              );
+                              if (next === null) return;
+                              const pct = Number(next.trim());
+                              if (!Number.isFinite(pct) || pct < 0 || pct > 50) {
+                                notify("Enter a valid percentage between 0 and 50.");
+                                return;
+                              }
+                              sendUpdate({ view: "deal", id: d.id, commissionRate: pct }, `Commission updated to ${pct}%!`);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 font-sans font-bold text-[9px] cursor-pointer"
+                          >
+                            Edit %
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="p-3 font-mono text-[11px]">{d.leaseData?.leaseRef || d.loiData?.loiRef || "—"}</td>
                     <td className="p-3">

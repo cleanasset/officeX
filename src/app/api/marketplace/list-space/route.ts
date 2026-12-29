@@ -67,6 +67,7 @@ export async function POST(req: Request) {
       availableFrom,
       ocAvailable,
       fireNocAvailable,
+      allowBrokers = true,
       dedicatedDeskMonthly,
       privateCabinMonthly,
       hotDeskMonthly,
@@ -181,41 +182,55 @@ export async function POST(req: Request) {
       uniqueSlug = `${baseSlug}-${Math.floor(1000 + Math.random() * 9000)}`;
     }
 
-    // Pricing plans mapping
+    // Pricing plans mapping (strictly keep only prices relevant to chosen vertical — no fake defaults)
     const pricingPlans: any = {};
-    if (hotDeskMonthly) pricingPlans.hotDeskMonthly = Number(hotDeskMonthly);
-    if (dedicatedDeskMonthly) pricingPlans.dedicatedDeskMonthly = Number(dedicatedDeskMonthly);
-    if (privateCabinMonthly) pricingPlans.privateCabinMonthly = Number(privateCabinMonthly);
-    if (managedOfficeMonthly) pricingPlans.managedOfficeMonthly = Number(managedOfficeMonthly);
-    if (virtualOfficeMonthly) pricingPlans.virtualOfficeMonthly = Number(virtualOfficeMonthly);
-    if (dayPassPrice) pricingPlans.dayPassPrice = Number(dayPassPrice);
-    if (meetingRoomHourly) pricingPlans.meetingRoomHourly = Number(meetingRoomHourly);
-    if (rentPerSqft) pricingPlans.rentPerSqft = Number(rentPerSqft);
-    if (depositMonths) pricingPlans.depositMonths = Number(depositMonths);
-    if (lockInMonths) pricingPlans.lockInMonths = Number(lockInMonths);
+    const isCommercialVert = ["commercial", "full_building", "retail", "warehouse"].includes(vertical);
+    if (isCommercialVert) {
+      if (rentPerSqft && Number(rentPerSqft) > 0) pricingPlans.rentPerSqft = Number(rentPerSqft);
+    } else if (vertical === "managed_office") {
+      if (managedOfficeMonthly && Number(managedOfficeMonthly) > 0) pricingPlans.managedOfficeMonthly = Number(managedOfficeMonthly);
+    } else {
+      if (hotDeskMonthly && Number(hotDeskMonthly) > 0) pricingPlans.hotDeskMonthly = Number(hotDeskMonthly);
+      if (dedicatedDeskMonthly && Number(dedicatedDeskMonthly) > 0) pricingPlans.dedicatedDeskMonthly = Number(dedicatedDeskMonthly);
+      if (privateCabinMonthly && Number(privateCabinMonthly) > 0) pricingPlans.privateCabinMonthly = Number(privateCabinMonthly);
+      if (managedOfficeMonthly && Number(managedOfficeMonthly) > 0) pricingPlans.managedOfficeMonthly = Number(managedOfficeMonthly);
+      if (virtualOfficeMonthly && Number(virtualOfficeMonthly) > 0) pricingPlans.virtualOfficeMonthly = Number(virtualOfficeMonthly);
+      if (dayPassPrice && Number(dayPassPrice) > 0) pricingPlans.dayPassPrice = Number(dayPassPrice);
+      if (meetingRoomHourly && Number(meetingRoomHourly) > 0) pricingPlans.meetingRoomHourly = Number(meetingRoomHourly);
+      if (rentPerSqft && Number(rentPerSqft) > 0) pricingPlans.rentPerSqft = Number(rentPerSqft);
+    }
+    if (depositMonths && Number(depositMonths) > 0) pricingPlans.depositMonths = Number(depositMonths);
+    if (lockInMonths && Number(lockInMonths) > 0) pricingPlans.lockInMonths = Number(lockInMonths);
 
-    // Starting price determination
-    let startingPrice = 7999;
+    // Starting price determination — require a real owner-entered price (zero fabricated fallbacks)
+    let startingPrice = 0;
     let startingPriceUnit = "per_seat_month";
 
     if (vertical === "coworking") {
-      startingPrice = pricingPlans.dedicatedDeskMonthly || pricingPlans.hotDeskMonthly || pricingPlans.privateCabinMonthly || 7999;
+      startingPrice = pricingPlans.dedicatedDeskMonthly || pricingPlans.hotDeskMonthly || pricingPlans.privateCabinMonthly || 0;
       startingPriceUnit = "per_seat_month";
     } else if (vertical === "virtual_office") {
-      startingPrice = pricingPlans.virtualOfficeMonthly || 999;
+      startingPrice = pricingPlans.virtualOfficeMonthly || 0;
       startingPriceUnit = "per_month";
     } else if (vertical === "managed_office") {
-      startingPrice = pricingPlans.managedOfficeMonthly || 12000;
+      startingPrice = pricingPlans.managedOfficeMonthly || 0;
       startingPriceUnit = "per_seat_month";
-    } else if (["commercial", "full_building", "retail", "warehouse"].includes(vertical)) {
-      startingPrice = pricingPlans.rentPerSqft || 85;
+    } else if (isCommercialVert) {
+      startingPrice = pricingPlans.rentPerSqft || 0;
       startingPriceUnit = "per_sqft_month";
     } else if (vertical === "meeting_room") {
-      startingPrice = pricingPlans.meetingRoomHourly || 750;
+      startingPrice = pricingPlans.meetingRoomHourly || 0;
       startingPriceUnit = "per_hour";
     } else if (vertical === "day_pass") {
-      startingPrice = pricingPlans.dayPassPrice || 499;
+      startingPrice = pricingPlans.dayPassPrice || 0;
       startingPriceUnit = "per_day";
+    }
+
+    if (!startingPrice || startingPrice <= 0) {
+      return NextResponse.json(
+        { error: "Please enter a valid price greater than 0 for your selected space type before submitting." },
+        { status: 400 }
+      );
     }
 
     // Filter valid photos (exclude mock unsplash URLs if user passed empty)
@@ -237,6 +252,7 @@ export async function POST(req: Request) {
     };
 
     // Attach host role & private compliance proof metadata
+    pricingPlans.allowBrokers = allowBrokers !== false;
     pricingPlans.ownerType = String(operatorType);
     pricingPlans.complianceDocs = {
       ownershipDoc: {

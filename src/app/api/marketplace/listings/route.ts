@@ -449,14 +449,100 @@ export async function GET(request: NextRequest) {
     }
 
     const total = combinedListings.length;
-    const paginated = combinedListings.slice(offset, offset + limit).map((item: any) => {
+    const stripPrivate = (item: any) => {
       if (!isPublicCatalogQuery || !item?.pricingPlans || typeof item.pricingPlans !== "object") return item;
       const { complianceDocs: _hiddenDocs, moderation: _hiddenMod, ...publicPlans } = item.pricingPlans;
       return { ...item, pricingPlans: publicPlans };
-    });
+    };
+    const paginated = combinedListings.slice(offset, offset + limit).map(stripPrivate);
+
+    // Smart relevance / fuzzy fallback when exact search returns 0 results
+    let suggestions: any[] = [];
+    if (isPublicCatalogQuery && total === 0 && (q?.trim() || (city && city.toLowerCase() !== "all") || minPrice != null || maxPrice != null || minArea != null || maxArea != null)) {
+      const qClean = String(q || "").toLowerCase().replace(/[^a-z0-9\s]+/g, " ").trim();
+      const bigrams = (str: string): Set<string> => {
+        const s = str.replace(/\s+/g, "");
+        const out = new Set<string>();
+        for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2));
+        return out;
+      };
+      const scoreItem = (item: any): number => {
+        const hay = `${item.name || ""} ${item.brandName || ""} ${item.locality || ""} ${item.microMarket || ""} ${item.city || ""} ${item.vertical || ""}`.toLowerCase();
+        if (!qClean) {
+          let s = 1;
+          if (city && hay.includes(city.toLowerCase().replace(/\bncr\b/g, "").trim())) s += 2;
+          return s;
+        }
+        let score = 0;
+        if (hay.includes(qClean)) score += 100;
+        const words = qClean.split(/\s+/).filter((w) => w.length >= 2);
+        const hayWords = hay.replace(/[^a-z0-9\s]+/g, " ").split(/\s+/).filter(Boolean);
+        for (const w of words) {
+          if (hay.includes(w)) {
+            score += 40;
+          } else {
+            // Partial / typo similarity via character bigram overlap (e.g. "myholid" -> "holdings")
+            const wb = bigrams(w);
+            if (wb.size > 0) {
+              let best = 0;
+              for (const hw of hayWords) {
+                if (hw.length < 2) continue;
+                const hb = bigrams(hw);
+                let overlap = 0;
+                wb.forEach((g) => { if (hb.has(g)) overlap++; });
+                const ratio = (2 * overlap) / (wb.size + hb.size);
+                if (ratio > best) best = ratio;
+              }
+              if (best >= 0.25) score += Math.round(best * 60);
+            }
+          }
+        }
+        // Prefer substring matches anywhere inside word chunks (e.g. 4-char prefix/suffix like "holid" -> "holdings")
+        if (qClean.length >= 4) {
+          for (let i = 0; i <= qClean.length - 4; i++) {
+            if (hay.includes(qClean.slice(i, i + 4))) {
+              score += 18;
+              break;
+            }
+          }
+        }
+        return score;
+      };
+
+      let fallbackPool: any[] = [];
+      try {
+        const fbDb = await db
+          .select()
+          .from(marketplaceListings)
+          .where(eq(marketplaceListings.status, "active"))
+          .orderBy(desc(marketplaceListings.createdAt))
+          .limit(60);
+        fallbackPool.push(...fbDb);
+      } catch {}
+
+      const fbMaster = getMasterListings()
+        .filter((m) => isLaunchCityActive(m.city, activeLaunchCities) && !hiddenSet.has(String(m.slug || m.id).toLowerCase()))
+        .slice(0, 250);
+      fallbackPool.push(...fbMaster);
+
+      const seenFb = new Set<string>();
+      const scored: Array<{ item: any; score: number }> = [];
+      for (const item of fallbackPool) {
+        const key = String(item.slug || item.id || item.name).trim().toLowerCase();
+        if (seenFb.has(key)) continue;
+        seenFb.add(key);
+        const sc = scoreItem(item);
+        if (sc > 0 || !qClean) {
+          scored.push({ item, score: sc });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score);
+      suggestions = scored.slice(0, 6).map((s) => stripPrivate(s.item));
+    }
 
     return NextResponse.json({
       listings: paginated,
+      suggestions,
       pagination: {
         total,
         page,

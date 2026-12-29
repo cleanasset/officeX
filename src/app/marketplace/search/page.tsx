@@ -94,6 +94,7 @@ function MarketplaceSearchContent() {
 
   // Listings Data
   const [listings, setListings] = useState<any[]>([]);
+  const [suggestions, setSuggestions] = useState<any[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -316,6 +317,7 @@ function MarketplaceSearchContent() {
               );
             }
             setListings(items);
+            setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
             setTotalCount(data.pagination?.total || items.length);
           }
         }
@@ -788,11 +790,13 @@ function MarketplaceSearchContent() {
             </div>
 
             {/* Reset Filters Text Button */}
-            {(selectedLocality || searchQuery || selectedBrand !== "All Operators" || selectedPriceRange !== "all" || sortBy !== "popular" || (selectedProduct && selectedProduct !== "all")) && (
+            {(selectedLocality || searchQuery || selectedArea || city !== "all" || selectedBrand !== "All Operators" || selectedPriceRange !== "all" || sortBy !== "popular" || (selectedProduct && selectedProduct !== "all")) && (
               <button
                 onClick={() => {
+                  setCity("all");
                   setSelectedProduct("all");
                   setSelectedLocality("");
+                  setSelectedArea("");
                   setSearchQuery("");
                   setSelectedBrand("All Operators");
                   setSelectedPriceRange("all");
@@ -1115,51 +1119,94 @@ function MarketplaceSearchContent() {
             <p className="text-sm font-bold text-slate-700">Loading verified commercial spaces in {displayCity}...</p>
           </div>
         ) : listings.length === 0 ? (
-          <div className="py-20 px-6 text-center bg-white rounded-2xl border border-slate-200 max-w-2xl mx-auto space-y-4 shadow-xs">
-            <div className="w-14 h-14 rounded-2xl bg-teal-50 text-[#0F8B7D] flex items-center justify-center mx-auto">
-              <Building2 size={28} />
-            </div>
-            <h3 className="text-lg font-black text-slate-900">No Spaces Match Your Exact Filter</h3>
-            <p className="text-xs text-slate-500 leading-relaxed max-w-md mx-auto">
-              {selectedProduct !== "all" ? (
-                <>
-                  No spaces found specifically under <span className="font-bold text-slate-800">{activeProductObj.label}</span> in {selectedLocality || city}. Try switching to <strong>All Workspaces</strong> to view all available coworking hubs and managed offices.
-                </>
-              ) : (
-                <>
-                  We couldn&apos;t find matching properties in {selectedLocality || city} with the chosen price/brand. Our enterprise sourcing desk can scout off-market floors for you.
-                </>
-              )}
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-              {selectedProduct !== "all" && (
+          <div className="space-y-6">
+            <div className="py-12 px-6 text-center bg-white rounded-2xl border border-slate-200 max-w-2xl mx-auto space-y-4 shadow-xs">
+              <div className="w-12 h-12 rounded-2xl bg-teal-50 text-[#0F8B7D] flex items-center justify-center mx-auto">
+                <Building2 size={24} />
+              </div>
+              <h3 className="text-lg font-black text-slate-900">No Exact Match for All Active Filters</h3>
+              <p className="text-xs text-slate-500 leading-relaxed max-w-lg mx-auto">
+                {searchQuery ? (
+                  <>No exact match for <span className="font-bold text-slate-800">&ldquo;{searchQuery}&rdquo;</span> under your current filters ({[city !== "all" ? city : "All Cities", selectedProduct !== "all" ? activeProductObj.label : "", selectedPriceRange !== "all" ? "Price filter" : "", selectedArea ? `Area: ${selectedArea}` : ""].filter(Boolean).join(" · ")}).</>
+                ) : (
+                  <>No spaces matched all active filters ({[city !== "all" ? city : "All Cities", selectedProduct !== "all" ? activeProductObj.label : "", selectedPriceRange !== "all" ? "Price filter" : "", selectedArea ? `Area: ${selectedArea}` : ""].filter(Boolean).join(" · ")}).</>
+                )}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                 <button
-                  onClick={() => setSelectedProduct("all")}
+                  onClick={() => {
+                    setCity("all");
+                    setSelectedProduct("all");
+                    setSelectedLocality("");
+                    setSelectedArea("");
+                    setSearchQuery("");
+                    setSelectedBrand("All Operators");
+                    setSelectedPriceRange("all");
+                    setSortBy("popular");
+                  }}
                   className="px-4 py-2 rounded-lg bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
                 >
-                  View All Workspaces in {displayCity}
+                  Clear All Filters &amp; Show All Spaces
                 </button>
-              )}
-              <button
-                onClick={() => {
-                  setSelectedProduct("all");
-                  setSelectedLocality("");
-                  setSearchQuery("");
-                  setSelectedBrand("All Operators");
-                  setSelectedPriceRange("all");
-                  setSortBy("popular");
-                }}
-                className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-all cursor-pointer"
-              >
-                Clear All Filters
-              </button>
-              <button
-                onClick={() => setActiveModalProperty({ name: `Custom Workspace Scouting in ${displayCity}` })}
-                className="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold transition-all shadow-xs cursor-pointer"
-              >
-                Submit Custom Requirement
-              </button>
+                <button
+                  onClick={() => setActiveModalProperty({ name: `Custom Workspace Scouting in ${displayCity}` })}
+                  className="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold transition-all shadow-xs cursor-pointer"
+                >
+                  Submit Custom Requirement
+                </button>
+              </div>
             </div>
+
+            {suggestions.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-black text-slate-900">
+                    Most Relevant Spaces {searchQuery ? `matching “${searchQuery}”` : "Across Active Cities"}
+                  </h4>
+                  <span className="text-[11px] font-semibold text-slate-500">Closest matches ignoring strict city/price/area filters</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {suggestions.map((s) => (
+                    <Link
+                      key={s.id || s.slug}
+                      href={`/marketplace/${s.slug || s.id}`}
+                      className="bg-white rounded-2xl border border-slate-200 hover:border-[#0F8B7D] overflow-hidden transition shadow-2xs hover:shadow-md flex flex-col"
+                    >
+                      <div className="h-36 bg-slate-100 relative overflow-hidden">
+                        {s.featuredImage || (Array.isArray(s.images) && s.images[0]) ? (
+                          <img
+                            src={s.featuredImage || s.images[0]}
+                            alt={s.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-slate-300">
+                            <Building2 size={32} />
+                          </div>
+                        )}
+                        <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[10px] font-bold uppercase">
+                          {String(s.vertical || "office").replace(/_/g, " ")}
+                        </span>
+                      </div>
+                      <div className="p-3.5 space-y-1 flex-1 flex flex-col justify-between">
+                        <div>
+                          <h5 className="font-bold text-sm text-slate-900 line-clamp-1">{s.name}</h5>
+                          <p className="text-[11px] text-slate-500 line-clamp-1">
+                            {s.locality ? `${s.locality}, ` : ""}{s.city}
+                          </p>
+                        </div>
+                        <div className="pt-2 flex items-center justify-between text-xs">
+                          <span className="font-black text-[#0F8B7D]">
+                            {s.startingPrice ? `₹${Number(s.startingPrice).toLocaleString("en-IN")}${s.startingPriceUnit === "per_sqft_month" ? "/sq.ft./mo" : "/mo"}` : "On Request"}
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-700">View Space →</span>
+                        </div>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : viewMode === "map" ? (
           /* MAP VIEW: Split screen */

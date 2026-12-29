@@ -27,40 +27,38 @@ function round2(val: number): number {
 function resolveAuthoritativeUnitPrice(
   bookingType: string,
   listing: {
+    vertical?: unknown;
     startingPrice?: unknown;
     pricingPlans?: Record<string, unknown> | null;
-  }
-): number {
+  },
+  isDbPartnerListing: boolean
+): number | null {
   const plans = (listing.pricingPlans || {}) as Record<string, unknown>;
-  const hotDesk = Number(plans.hotDeskMonthly || listing.startingPrice || 0);
-  const dedicatedDesk = Number(plans.dedicatedDeskMonthly || 0);
+  const vertical = String(listing.vertical || "").toLowerCase();
+  const isCommercial = ["commercial", "commercial_office", "full_building", "retail", "warehouse"].includes(vertical);
 
   if (bookingType === "day_pass") {
     const explicit = Number(plans.dayPassPrice || plans.dayPassInr || 0);
     if (Number.isFinite(explicit) && explicit > 0) return round2(explicit);
-    const baseMonthly = hotDesk > 0 ? hotDesk : dedicatedDesk;
-    if (Number.isFinite(baseMonthly) && baseMonthly > 0) {
-      return Math.max(399, Math.round(baseMonthly / 20));
-    }
-    return 599;
+    if (isDbPartnerListing || isCommercial) return null;
+    const baseMonthly = Number(plans.hotDeskMonthly || listing.startingPrice || plans.dedicatedDeskMonthly || 0);
+    return Number.isFinite(baseMonthly) && baseMonthly > 0 ? Math.max(399, Math.round(baseMonthly / 20)) : 599;
   }
 
   if (bookingType === "meeting_room") {
     const explicit = Number(plans.meetingRoomHourly || plans.meetingRoomPrice || 0);
     if (Number.isFinite(explicit) && explicit > 0) return round2(explicit);
-    if (Number.isFinite(hotDesk) && hotDesk > 0) {
-      return Math.max(750, Math.round(hotDesk / 10));
-    }
-    return 1200;
+    if (isDbPartnerListing || isCommercial) return null;
+    const hotDesk = Number(plans.hotDeskMonthly || listing.startingPrice || 0);
+    return Number.isFinite(hotDesk) && hotDesk > 0 ? Math.max(750, Math.round(hotDesk / 10)) : 1200;
   }
 
   // virtual_office
   const explicit = Number(plans.virtualOfficeMonthly || plans.virtualOfficePrice || 0);
   if (Number.isFinite(explicit) && explicit > 0) return round2(explicit);
-  if (Number.isFinite(hotDesk) && hotDesk > 0) {
-    return Math.max(1499, Math.round(hotDesk * 0.25));
-  }
-  return 1999;
+  if (isDbPartnerListing || isCommercial) return null;
+  const hotDesk = Number(plans.hotDeskMonthly || listing.startingPrice || 0);
+  return Number.isFinite(hotDesk) && hotDesk > 0 ? Math.max(1499, Math.round(hotDesk * 0.25)) : 1999;
 }
 
 export async function GET(request: NextRequest) {
@@ -258,7 +256,15 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const unitPriceInr = resolveAuthoritativeUnitPrice(bookingType, resolvedSource);
+    const unitPriceInr = resolveAuthoritativeUnitPrice(bookingType, resolvedSource, Boolean(dbListing));
+    if (unitPriceInr === null || unitPriceInr <= 0) {
+      return NextResponse.json(
+        {
+          error: `This property does not offer instant ${bookingType.replace(/_/g, " ")} booking. Please request a commercial proposal or schedule a guided site visit instead.`,
+        },
+        { status: 400 }
+      );
+    }
     const subtotalInr = round2(unitPriceInr * quantity);
     const gstInr = round2(subtotalInr * 0.18);
     const totalInr = round2(subtotalInr + gstInr);

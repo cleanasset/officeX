@@ -5,9 +5,10 @@ import {
   marketplaceDeals,
   marketplaceEnquiries,
   marketplaceListings,
+  marketplaceOwners,
   marketplaceSiteVisits,
 } from "@/db/marketplace-schema";
-import { and, desc, eq, gte, ne, or } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, ne, or } from "drizzle-orm";
 import { validateCsrf } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { readPlatformKv } from "@/lib/org-kv-store";
@@ -24,13 +25,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(request);
-    if (!auth.isSuperAdmin && auth.role !== "broker" && auth.role !== "leasing_manager") {
-      return NextResponse.json(
-        { error: "Forbidden: Broker Portal requires Broker or Channel Partner role." },
-        { status: 403 }
-      );
-    }
-
     const cleanEmail = (auth.userEmail || "").trim().toLowerCase();
     const [application] = cleanEmail
       ? await db
@@ -41,7 +35,14 @@ export async function GET(request: NextRequest) {
           .limit(1)
       : [null];
 
-    const dbListings = await db
+    if (!auth.isSuperAdmin && auth.role !== "broker" && auth.role !== "leasing_manager" && !application) {
+      return NextResponse.json(
+        { error: "Forbidden: Complete Broker RERA KYC registration to access the Broker Portal." },
+        { status: 403 }
+      );
+    }
+
+    const dbListingsRaw = await db
       .select({
         id: marketplaceListings.id,
         slug: marketplaceListings.slug,
@@ -50,14 +51,24 @@ export async function GET(request: NextRequest) {
         vertical: marketplaceListings.vertical,
         city: marketplaceListings.city,
         locality: marketplaceListings.locality,
+        microMarket: marketplaceListings.microMarket,
         startingPrice: marketplaceListings.startingPrice,
+        startingPriceUnit: marketplaceListings.startingPriceUnit,
         totalSeats: marketplaceListings.totalSeats,
         totalAreaSqft: marketplaceListings.totalAreaSqft,
+        pricingPlans: marketplaceListings.pricingPlans,
       })
       .from(marketplaceListings)
       .where(eq(marketplaceListings.status, "active"))
       .orderBy(desc(marketplaceListings.createdAt))
       .limit(100);
+
+    const dbListings = dbListingsRaw
+      .filter((l) => auth.isSuperAdmin || (l.pricingPlans as any)?.allowBrokers !== false)
+      .map(({ pricingPlans, ...rest }) => ({
+        ...rest,
+        allowBrokers: (pricingPlans as any)?.allowBrokers !== false,
+      }));
 
     const activeCities = await getActiveLaunchCities();
     const mpSettings = await readPlatformKv<{ hiddenMasterIds?: string[] }>("marketplace_settings_v1", {});
@@ -65,7 +76,7 @@ export async function GET(request: NextRequest) {
       (Array.isArray(mpSettings?.hiddenMasterIds) ? mpSettings.hiddenMasterIds : [])
         .map((x) => String(x).trim().toLowerCase())
     );
-    const dbSlugs = new Set(dbListings.map((d) => String(d.slug).toLowerCase()));
+    const dbSlugs = new Set(dbListingsRaw.map((d) => String(d.slug).toLowerCase()));
     const masterSample = getMasterListings()
       .filter((m) => isLaunchCityActive(m.city, activeCities) && !hiddenSet.has(String(m.slug || m.id).toLowerCase()) && !dbSlugs.has(String(m.slug || m.id).toLowerCase()))
       .slice(0, 60)
@@ -77,9 +88,12 @@ export async function GET(request: NextRequest) {
         vertical: m.vertical,
         city: m.city,
         locality: m.locality,
+        microMarket: m.locality || null,
         startingPrice: m.startingPrice,
+        startingPriceUnit: (m as any).startingPriceUnit || null,
         totalSeats: m.totalSeats,
         totalAreaSqft: m.totalAreaSqft,
+        allowBrokers: true,
       }));
     const listings = [...dbListings, ...masterSample];
 
@@ -111,6 +125,120 @@ export async function GET(request: NextRequest) {
       ]);
     }
 
+    // Resolve Owner / Property Coordinator contacts ONLY for listings linked to THIS broker's assigned leads/deals
+    const relatedListingIds = Array.from(
+      new Set(
+        [...enquiries, ...deals]
+          .map((row) => (row?.listingId ? String(row.listingId) : ""))
+          .filter((lid) => UUID_RE.test(lid))
+      )
+    );
+
+    const ownerContactMap = new Map<
+      string,
+      {
+        listingName: string;
+        locality: string | null;
+        city: string;
+        allowBrokers: boolean;
+        companyName: string | null;
+        contactName: string | null;
+        email: string | null;
+        phone: string | null;
+        source: "owner" | "coordinator" | "officex_desk";
+      }
+    >();
+
+    if (relatedListingIds.length > 0) {
+      const listingRows = await db
+        .select({
+          id: marketplaceListings.id,
+          name: marketplaceListings.name,
+          city: marketplaceListings.city,
+          locality: marketplaceListings.locality,
+          consultantName: marketplaceListings.consultantName,
+          consultantPhone: marketplaceListings.consultantPhone,
+          marketplaceOwnerId: marketplaceListings.marketplaceOwnerId,
+          pricingPlans: marketplaceListings.pricingPlans,
+        })
+        .from(marketplaceListings)
+        .where(inArray(marketplaceListings.id, relatedListingIds));
+
+      const ownerIds = Array.from(
+        new Set(
+          listingRows
+            .map((l) => (l.marketplaceOwnerId ? String(l.marketplaceOwnerId) : ""))
+            .filter((oid) => UUID_RE.test(oid))
+        )
+      );
+
+      const ownersById = new Map<string, any>();
+      if (ownerIds.length > 0) {
+        const ownerRows = await db
+          .select({
+            id: marketplaceOwners.id,
+            companyName: marketplaceOwners.companyName,
+            contactName: marketplaceOwners.contactName,
+            email: marketplaceOwners.email,
+            phone: marketplaceOwners.phone,
+          })
+          .from(marketplaceOwners)
+          .where(inArray(marketplaceOwners.id, ownerIds));
+        for (const ow of ownerRows) ownersById.set(ow.id, ow);
+      }
+
+      for (const l of listingRows) {
+        const ow = l.marketplaceOwnerId ? ownersById.get(l.marketplaceOwnerId) : null;
+        const allowBrokers = (l.pricingPlans as any)?.allowBrokers !== false;
+        if (ow && (ow.contactName || ow.phone || ow.email)) {
+          ownerContactMap.set(l.id, {
+            listingName: l.name,
+            locality: l.locality,
+            city: l.city,
+            allowBrokers,
+            companyName: ow.companyName || null,
+            contactName: ow.contactName || null,
+            email: ow.email || null,
+            phone: ow.phone || null,
+            source: "owner",
+          });
+        } else if (l.consultantName || l.consultantPhone) {
+          ownerContactMap.set(l.id, {
+            listingName: l.name,
+            locality: l.locality,
+            city: l.city,
+            allowBrokers,
+            companyName: null,
+            contactName: l.consultantName || "Property Coordinator",
+            email: null,
+            phone: l.consultantPhone || null,
+            source: "coordinator",
+          });
+        } else {
+          ownerContactMap.set(l.id, {
+            listingName: l.name,
+            locality: l.locality,
+            city: l.city,
+            allowBrokers,
+            companyName: "OfficeX Leasing Desk",
+            contactName: "Admin Property Coordinator",
+            email: null,
+            phone: null,
+            source: "officex_desk",
+          });
+        }
+      }
+    }
+
+    const enrichedEnquiries = enquiries.map((e) => {
+      const oc = e.listingId ? ownerContactMap.get(String(e.listingId)) || null : null;
+      return { ...e, ownerContact: oc };
+    });
+    const enrichedDeals = deals.map((d) => {
+      const oc = d.listingId ? ownerContactMap.get(String(d.listingId)) || null : null;
+      return { ...d, ownerContact: oc };
+    });
+
     const commissionSummary = deals.reduce(
       (acc, d) => {
         const val = Number(d.dealValue || 0);
@@ -127,13 +255,21 @@ export async function GET(request: NextRequest) {
       { totalTcv: 0, wonTcv: 0, earnedCommission: 0, paidCommission: 0, pendingCommission: 0 }
     );
 
+    const stdBrokeragePct = Number((mpSettings as any)?.commissionRules?.standardBrokeragePct ?? 10);
+
     return NextResponse.json({
       success: true,
+      user: {
+        email: cleanEmail,
+        name: application?.contactPerson || application?.companyName || cleanEmail || "Partner",
+        isSuperAdmin: Boolean(auth.isSuperAdmin),
+      },
+      defaultCommissionPct: Number.isFinite(stdBrokeragePct) && stdBrokeragePct >= 0 ? stdBrokeragePct : 10,
       application: application || null,
       listings,
-      enquiries,
+      enquiries: enrichedEnquiries,
       visits,
-      deals,
+      deals: enrichedDeals,
       commissionSummary,
     });
   } catch (error) {
@@ -152,13 +288,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(request);
-    if (!auth.isSuperAdmin && auth.role !== "broker" && auth.role !== "leasing_manager") {
-      return NextResponse.json(
-        { error: "Forbidden: Only Brokers or Super Admin can register brokered leads." },
-        { status: 403 }
-      );
-    }
-
     const body = await request.json().catch(() => ({}));
     const clientName = String(body.clientName || body.companyName || "").trim();
     const contactName = String(body.contactName || body.seekerName || clientName).trim();
@@ -187,7 +316,7 @@ export async function POST(request: NextRequest) {
       const kycState = brokerApp?.kycStatus || "not_submitted";
       return NextResponse.json(
         {
-          error: `RERA KYC approval required before registering client leads. Current KYC status: ${kycState}.`,
+          error: `Broker KYC approval required before registering client leads. Current KYC status: ${kycState}.`,
           kycStatus: kycState,
         },
         { status: 403 }
@@ -201,6 +330,13 @@ export async function POST(request: NextRequest) {
         .from(marketplaceListings)
         .where(eq(marketplaceListings.id, rawListingId))
         .limit(1);
+    }
+
+    if (resolvedListing && (resolvedListing.pricingPlans as any)?.allowBrokers === false && !auth.isSuperAdmin) {
+      return NextResponse.json(
+        { error: "This property is marked Direct Only — the owner does not accept broker submissions." },
+        { status: 403 }
+      );
     }
 
     // First-touch duplicate-client lock (14-day active window matching S02-04 SLA)
@@ -331,10 +467,6 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(request);
-    if (!auth.isSuperAdmin && auth.role !== "broker" && auth.role !== "leasing_manager") {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-
     const body = await request.json().catch(() => ({}));
     const dealId = String(body.id || "").trim();
     if (!dealId || !UUID_RE.test(dealId)) {

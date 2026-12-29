@@ -45,16 +45,24 @@ export default function PropertyDetailsClient({
     if (!raw) return "Grade A";
     return /^grade\b/i.test(raw) ? raw : `Grade ${raw}`;
   })();
+  const isSqftSpace =
+    ["commercial", "commercial_office", "office", "full_building", "retail", "warehouse"].includes(
+      String(property?.vertical || "").toLowerCase()
+    ) ||
+    String(property?.verticalLabel || "").toLowerCase().includes("commercial") ||
+    String(property?.price || "").toLowerCase().includes("sq.ft");
   const [activeTab, setActiveTab] = useState<"specs" | "compliance" | "location">("specs");
   const [showProposalModal, setShowProposalModal] = useState(false);
   const [showVisitModal, setShowVisitModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [currentImageIdx, setCurrentImageIdx] = useState(0);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   // Proposal Form State
   const [proposalForm, setProposalForm] = useState({
     companyName: "",
-    seats: "60",
+    seats: "",
+    areaSqft: "",
     moveInDate: "Immediate",
     email: "",
     phone: ""
@@ -67,11 +75,42 @@ export default function PropertyDetailsClient({
     visitorEmail: "",
     visitorPhone: "",
     companyName: "",
-    seats: "20"
+    seats: "",
+    areaSqft: "",
+    purpose: ""
   });
   const [visitDate, setVisitDate] = useState("");
   const [visitTime, setVisitTime] = useState("10:00 AM - 11:00 AM");
+  const [bookedSlots, setBookedSlots] = useState<string[]>([]);
   const [isSubmittingVisit, setIsSubmittingVisit] = useState(false);
+
+  const VISIT_TIME_SLOTS = [
+    "10:00 AM - 11:00 AM",
+    "11:00 AM - 12:00 PM",
+    "02:00 PM - 03:00 PM",
+    "04:00 PM - 05:00 PM",
+  ];
+
+  React.useEffect(() => {
+    if (!showVisitModal || !visitDate || !property?.id) {
+      setBookedSlots([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/marketplace/enquiries/availability?listingId=${encodeURIComponent(property.id)}&date=${encodeURIComponent(visitDate)}`)
+      .then((r) => (r.ok ? r.json() : { bookedSlots: [] }))
+      .then((d) => {
+        if (cancelled) return;
+        const taken = Array.isArray(d.bookedSlots) ? d.bookedSlots : [];
+        setBookedSlots(taken);
+        if (taken.includes(visitTime)) {
+          const firstOpen = VISIT_TIME_SLOTS.find((s) => !taken.includes(s));
+          if (firstOpen) setVisitTime(firstOpen);
+        }
+      })
+      .catch(() => { if (!cancelled) setBookedSlots([]); });
+    return () => { cancelled = true; };
+  }, [showVisitModal, visitDate, property?.id]);
 
   // Instant Booking (Day Pass / Meeting Room / Virtual Office + Razorpay) State
   const [showBookingModal, setShowBookingModal] = useState(false);
@@ -126,7 +165,8 @@ export default function PropertyDetailsClient({
           seekerEmail: proposalForm.email,
           seekerPhone: proposalForm.phone,
           companyName: proposalForm.companyName,
-          seatsRequired: Number(proposalForm.seats) || 20,
+          seatsRequired: !isSqftSpace && Number(proposalForm.seats) > 0 ? Number(proposalForm.seats) : null,
+          notes: isSqftSpace && proposalForm.areaSqft.trim() ? `Required area: ${proposalForm.areaSqft.trim()} sq.ft.` : undefined,
           moveInDate: proposalForm.moveInDate,
           budget: property.baseRentPsf ? `₹${property.baseRentPsf}/sq.ft.` : undefined,
           city: property.city,
@@ -154,7 +194,7 @@ export default function PropertyDetailsClient({
       });
 
       showToast(`Formal leasing proposal generated for ${proposalForm.companyName}! Added to Marketplace Leads.`);
-      setProposalForm({ companyName: "", seats: "60", moveInDate: "Immediate", email: "", phone: "" });
+      setProposalForm({ companyName: "", seats: "", areaSqft: "", moveInDate: "Immediate", email: "", phone: "" });
       setShowProposalModal(false);
     } catch (err) {
       console.error("Proposal submit error:", err);
@@ -184,7 +224,11 @@ export default function PropertyDetailsClient({
           seekerEmail: visitForm.visitorEmail.trim(),
           seekerPhone: visitForm.visitorPhone.trim(),
           companyName: visitForm.companyName.trim() || visitForm.visitorName.trim(),
-          seatsRequired: Number(visitForm.seats) || 10,
+          seatsRequired: !isSqftSpace && Number(visitForm.seats) > 0 ? Number(visitForm.seats) : null,
+          notes: [
+            visitForm.purpose ? `Purpose: ${visitForm.purpose}` : "",
+            isSqftSpace && visitForm.areaSqft.trim() ? `Required area: ${visitForm.areaSqft.trim()} sq.ft.` : "",
+          ].filter(Boolean).join(" · ") || undefined,
           city: property.city,
           isSiteVisit: true,
           visitDate: visitDate,
@@ -206,8 +250,8 @@ export default function PropertyDetailsClient({
         phone: visitForm.visitorPhone
       });
 
-      showToast(`Site visit booked for ${visitDate} at ${visitTime}!`);
-      setVisitForm({ visitorName: "", visitorEmail: "", visitorPhone: "", companyName: "", seats: "20" });
+      showToast(`Visit request sent for ${visitDate} (${visitTime}). Pending owner confirmation!`);
+      setVisitForm({ visitorName: "", visitorEmail: "", visitorPhone: "", companyName: "", seats: "", areaSqft: "", purpose: "" });
       setShowVisitModal(false);
     } catch (err) {
       console.error("Visit submit error:", err);
@@ -319,54 +363,46 @@ export default function PropertyDetailsClient({
   };
 
   const downloadPropertyPack = () => {
-    // Generate and download a formatted Property Specification Pack
     const cityStr = property.city || "Delhi NCR";
-    const cityLower = cityStr.toLowerCase();
-    const fireAuth = cityLower.includes("noida")
-      ? "UP Fire Service (Gautam Buddha Nagar)"
-      : cityLower.includes("gurgaon") || cityLower.includes("gurugram") || cityLower.includes("faridabad")
-      ? "Haryana Fire & Emergency Services"
-      : "Delhi Fire Service (DFS)";
-    const content = `===============================================================
-OFFICEX VERIFIED INSTITUTIONAL PROPERTY PACK
-===============================================================
+    const specs = property.specs || property.pricingPlans?.specs || {};
+    const plans = property.pricingPlans || {};
+    const lines = [
+      "===============================================================",
+      "OFFICEX VERIFIED PROPERTY SPECIFICATION PACK",
+      "===============================================================",
+      "",
+      "PROPERTY DETAILS:",
+      `Building Name: ${property.name || property.title || "Commercial Property"}`,
+      `Address: ${property.address || property.location || cityStr}`,
+      `Category: ${property.verticalLabel || property.furnishing || "Commercial"}`,
+      `Grade: ${gradeLabel}`,
+      property.totalArea ? `Total Area: ${Number(property.totalArea).toLocaleString("en-IN")} sq.ft.` : null,
+      specs.carpetAreaSqft ? `Carpet Area: ${Number(specs.carpetAreaSqft).toLocaleString("en-IN")} sq.ft.` : null,
+      property.totalSeats ? `Capacity / Seats: ${Number(property.totalSeats).toLocaleString("en-IN")} seats` : null,
+      specs.floorNumber ? `Floor: ${specs.floorNumber}${specs.totalFloors ? ` of ${specs.totalFloors}` : ""}` : null,
+      property.furnishing ? `Furnishing: ${property.furnishing}` : null,
+      "",
+      "COMMERCIAL TERMS (AS SUBMITTED BY OWNER):",
+      `Quoted Rate: ${property.price || "On Request"}`,
+      specs.camPerSqft ? `Maintenance / CAM: ₹${specs.camPerSqft} / sq.ft. / mo` : null,
+      specs.escalationPct != null ? `Annual Escalation: ${specs.escalationPct}%` : null,
+      `Security Deposit: ${plans.depositMonths ? `${plans.depositMonths} Months` : "Not specified"}`,
+      `Lock-in Period: ${plans.lockInMonths ? `${plans.lockInMonths} Months` : "Not specified"}`,
+      specs.availableFrom ? `Available From: ${specs.availableFrom}` : null,
+      `Broker Policy: ${property.allowBrokers === false ? "Direct Only (No Brokers)" : "Verified Brokers Welcome"}`,
+      "",
+      "OWNER-DECLARED INFRASTRUCTURE & STATUTORY STATUS:",
+      specs.powerBackupKva ? `Power Backup: ${specs.powerBackupKva} kVA` : null,
+      specs.parkingSlots != null ? `Parking Slots: ${specs.parkingSlots}` : null,
+      `Occupancy Certificate (OC): ${specs.ocAvailable ? "Declared Available" : "Not provided yet"}`,
+      `Fire NOC: ${specs.fireNocAvailable ? "Declared Available" : "Not provided yet"}`,
+      "",
+      "===============================================================",
+      "Generated via OFFICEX · https://www.officex.pro",
+      "===============================================================",
+    ].filter((x) => x !== null).join("\n");
 
-PROPERTY DETAILS:
------------------
-Building Name: ${property.name || property.title || "Commercial Property"}
-Micro-market: ${property.address || property.location || cityStr}
-Grade: ${gradeLabel}
-OFFICEX Property Score: ${property.propertyScore || 86} / 100 (Institutional Grade)
-Sustainability Certification: ${property.energyRating || "LEED Gold / IGBC Certified"}
-
-COMMERCIAL TERMS:
------------------
-Quoted Base Rent: ${property.pricePerSqft || "On Request"}
-Common Area Maintenance (CAM): As per operator quote
-Estimated Rate (${property.totalArea ? `${property.totalArea} sq.ft.` : property.capacity || "Flexible"}): ${property.price || "On Request"}
-Rate per Seat: ${property.pricePerSeat || "On Request"} (${property.capacity || "Flexible"} Capacity)
-Security Deposit: ${property.pricingPlans?.depositMonths ? `${property.pricingPlans.depositMonths} Months` : "As per terms"}
-Lock-in Period: ${property.pricingPlans?.lockInMonths ? `${property.pricingPlans.lockInMonths} Months` : "Flexible Terms"}
-
-TECHNICAL & INFRASTRUCTURE SPECIFICATIONS:
-------------------------------------------
-Power Redundancy: 100% N+1 DG Backup
-HVAC System: Central AC / HVAC
-Vertical Transportation: High-Speed Passenger & Service Elevators
-Parking Allocation: Reserved 2W & 4W Parking
-
-STATUTORY COMPLIANCE REGISTRY:
-------------------------------
-1. Fire Safety NOC: ${fireAuth}
-2. Lift Fitness Certificate: State Electrical Inspectorate
-3. Pollution Control Board Consent (CTO): Active
-4. Structural Stability Certificate: Licensed Structural Auditor
-
-===============================================================
-Generated via OFFICEX Operating Platform · https://www.officex.pro
-===============================================================`;
-
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob([lines], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -378,15 +414,6 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
 
     showToast("Downloaded verified OFFICEX Property Pack!");
   };
-
-  const propertyScoreDimensions = [
-    { label: "Location & Micro-market", score: 94, bar: 94 },
-    { label: "Building Quality & Infrastructure", score: 89, bar: 89 },
-    { label: "Transit & Commute Accessibility", score: 91, bar: 91 },
-    { label: "Amenities & Food Services", score: 84, bar: 84 },
-    { label: "Commercial Value Ratio", score: 82, bar: 82 },
-    { label: "Operational Readiness", score: 88, bar: 88 }
-  ];
 
   return (
     <div className="min-h-screen bg-gray-50/50 font-sans pb-16">
@@ -420,550 +447,625 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Multi-Image Hero Gallery Grid */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
         {(() => {
           const imageList: string[] = Array.isArray(property.images) && property.images.length > 0
             ? property.images
             : [property.imageUrl || "/images/workspace_managed_suite.jpg"];
-
           const activeImg = imageList[currentImageIdx] || imageList[0];
+          const plans = property.pricingPlans || {};
+          const specs = property.specs || plans.specs || {};
+          const isCommercialType =
+            ["commercial", "commercial_office", "office", "full_building", "retail", "warehouse"].includes(
+              String(property.vertical || "").toLowerCase()
+            ) ||
+            String(property.verticalLabel || "").toLowerCase().includes("commercial") ||
+            String(property.price || "").toLowerCase().includes("sq.ft");
+          const hasInstantBook =
+            !isCommercialType &&
+            Boolean(plans.dayPassPrice || plans.meetingRoomHourly || plans.virtualOfficeMonthly);
+          const visiblePlans: Array<{ label: string; value: string; highlight?: boolean }> = [];
+          if (isCommercialType) {
+            if (plans.rentPerSqft) visiblePlans.push({ label: "Base Rent", value: `₹${Number(plans.rentPerSqft).toLocaleString("en-IN")}/sq.ft./mo`, highlight: true });
+            if (specs.camPerSqft) visiblePlans.push({ label: "Maintenance / CAM", value: `₹${Number(specs.camPerSqft).toLocaleString("en-IN")}/sq.ft./mo` });
+            if (specs.escalationPct != null) visiblePlans.push({ label: "Annual Escalation", value: `${specs.escalationPct}%` });
+          } else {
+            if (plans.dedicatedDeskMonthly) visiblePlans.push({ label: "Dedicated Desk", value: `₹${Number(plans.dedicatedDeskMonthly).toLocaleString("en-IN")}/seat/mo`, highlight: true });
+            if (plans.privateCabinMonthly) visiblePlans.push({ label: "Private Cabin", value: `₹${Number(plans.privateCabinMonthly).toLocaleString("en-IN")}/seat/mo` });
+            if (plans.hotDeskMonthly) visiblePlans.push({ label: "Hot Desk", value: `₹${Number(plans.hotDeskMonthly).toLocaleString("en-IN")}/mo` });
+            if (plans.managedOfficeMonthly) visiblePlans.push({ label: "Managed Suite", value: `₹${Number(plans.managedOfficeMonthly).toLocaleString("en-IN")}/seat/mo` });
+            if (plans.virtualOfficeMonthly) visiblePlans.push({ label: "Virtual Office", value: `₹${Number(plans.virtualOfficeMonthly).toLocaleString("en-IN")}/mo` });
+            if (plans.dayPassPrice) visiblePlans.push({ label: "Day Pass", value: `₹${Number(plans.dayPassPrice).toLocaleString("en-IN")}/day` });
+            if (plans.meetingRoomHourly) visiblePlans.push({ label: "Meeting Room", value: `₹${Number(plans.meetingRoomHourly).toLocaleString("en-IN")}/hr` });
+            if (plans.rentPerSqft) visiblePlans.push({ label: "Warm Shell Rent", value: `₹${Number(plans.rentPerSqft).toLocaleString("en-IN")}/sq.ft./mo` });
+          }
 
           return (
-            <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6">
-              {/* Left: Interactive Carousel + Thumbnails */}
-              <div className="space-y-3">
-                <div className="h-[280px] sm:h-[400px] rounded-3xl overflow-hidden relative shadow-sm border border-gray-200 group bg-slate-900">
-                  <img
-                    src={activeImg}
-                    alt={property.name}
-                    className="w-full h-full object-cover transition-opacity duration-300"
-                    onError={(e) => { e.currentTarget.src = "/images/showcase_commercial_warmshell.jpg"; }}
-                  />
+            <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-6 items-start">
+              {/* LEFT COLUMN: Hero + Tabs + Content (NO wasted vertical gap!) */}
+              <div className="space-y-5 min-w-0">
+                {/* Hero Image Gallery (Full uncropped preview + click-to-zoom Lightbox) */}
+                <div className="space-y-3">
+                  <div
+                    onClick={() => setLightboxOpen(true)}
+                    className="h-[300px] sm:h-[430px] rounded-3xl overflow-hidden relative shadow-sm border border-gray-200 group bg-slate-900 cursor-zoom-in"
+                  >
+                    {/* Subtle blurred backdrop fills edges nicely for portrait/square images */}
+                    <img
+                      src={activeImg}
+                      alt=""
+                      aria-hidden="true"
+                      className="absolute inset-0 w-full h-full object-cover blur-2xl scale-110 opacity-45"
+                    />
+                    <img
+                      src={activeImg}
+                      alt={property.name}
+                      className="relative z-10 w-full h-full object-contain transition-opacity duration-300"
+                      onError={(e) => { e.currentTarget.src = "/images/showcase_commercial_warmshell.jpg"; }}
+                    />
 
-                  {/* Badges */}
-                  <div className="absolute top-4 left-4 flex gap-2 flex-wrap">
-                    <span className="px-3 py-1 rounded-lg bg-white/95 backdrop-blur-md text-emerald-700 text-xs font-black shadow-sm flex items-center gap-1">
-                      <ShieldCheck size={14} /> VERIFIED {gradeLabel.toUpperCase()}
-                    </span>
-                    {property.avgRating && (
-                      <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-white text-xs font-black shadow-sm flex items-center gap-1">
-                        <Star size={12} className="fill-white" /> {property.avgRating} ({property.totalReviews || 12})
+                    {/* Badges (real values only — no fake 0.00 (12)!) */}
+                    <div className="absolute top-4 left-4 z-20 flex gap-2 flex-wrap">
+                      <span className="px-3 py-1 rounded-lg bg-white/95 backdrop-blur-md text-emerald-700 text-xs font-black shadow-sm flex items-center gap-1">
+                        <ShieldCheck size={14} /> VERIFIED {gradeLabel.toUpperCase()}
                       </span>
+                      {property.avgRating && Number(property.avgRating) > 0 && Number(property.totalReviews) > 0 && (
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-white text-xs font-black shadow-sm flex items-center gap-1">
+                          <Star size={12} className="fill-white" /> {property.avgRating} ({property.totalReviews})
+                        </span>
+                      )}
+                      <span className="px-3 py-1 rounded-lg bg-teal-600/90 backdrop-blur-md text-white text-xs font-black shadow-sm">
+                        {property.verticalLabel || property.furnishing || "Commercial"}
+                      </span>
+                    </div>
+
+                    <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
+                      {imageList.length > 1 && (
+                        <div className="bg-black/60 backdrop-blur-md text-white text-xs font-bold px-3 py-1 rounded-full flex items-center gap-1.5 shadow-md">
+                          <Camera size={13} />
+                          <span>{currentImageIdx + 1} / {imageList.length}</span>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLightboxOpen(true);
+                        }}
+                        className="bg-black/60 hover:bg-black/80 backdrop-blur-md text-white text-[11px] font-bold px-3 py-1 rounded-full shadow-md cursor-pointer"
+                      >
+                        Full View
+                      </button>
+                    </div>
+
+                    {imageList.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCurrentImageIdx((prev) => (prev === 0 ? imageList.length - 1 : prev - 1));
+                          }}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white/85 hover:bg-white text-slate-800 flex items-center justify-center shadow-lg transition cursor-pointer"
+                          title="Previous Photo"
+                        >
+                          <ChevronLeft size={18} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCurrentImageIdx((prev) => (prev === imageList.length - 1 ? 0 : prev + 1));
+                          }}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white/85 hover:bg-white text-slate-800 flex items-center justify-center shadow-lg transition cursor-pointer"
+                          title="Next Photo"
+                        >
+                          <ChevronRight size={18} />
+                        </button>
+                      </>
                     )}
-                    <span className="px-3 py-1 rounded-lg bg-teal-600/90 backdrop-blur-md text-white text-xs font-black shadow-sm">
-                      {property.furnishing || "Coworking Space"}
-                    </span>
+
+                    <div className="absolute bottom-4 left-4 right-4 sm:right-auto z-20 bg-black/70 backdrop-blur-md text-white p-3.5 px-5 rounded-2xl">
+                      <h1 className="text-xl sm:text-2xl font-black">{property.name || "Commercial Property"}</h1>
+                      <p className="text-xs text-gray-200 flex items-center gap-1.5 mt-0.5">
+                        <MapPin size={13} className="text-teal-400 shrink-0" /> {property.address || property.city || "Commercial Micro-Market"}
+                      </p>
+                    </div>
                   </div>
 
-                  {/* Photo Counter */}
-                  {imageList.length > 1 && (
-                    <div className="absolute top-4 right-4 bg-black/60 backdrop-blur-md text-white text-xs font-bold px-3 py-1 rounded-full flex items-center gap-1.5 shadow-md">
-                      <Camera size={13} />
-                      <span>{currentImageIdx + 1} / {imageList.length} Photos</span>
+                  {/* Full-Screen Photo Lightbox */}
+                  {lightboxOpen && (
+                    <div
+                      className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4"
+                      onClick={() => setLightboxOpen(false)}
+                    >
+                      <div className="w-full max-w-5xl flex items-center justify-between text-white text-xs pb-3" onClick={(e) => e.stopPropagation()}>
+                        <span className="font-bold truncate">{property.name} · Photo {currentImageIdx + 1} of {imageList.length}</span>
+                        <button
+                          type="button"
+                          onClick={() => setLightboxOpen(false)}
+                          className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <X size={14} /> Close
+                        </button>
+                      </div>
+                      <div className="relative w-full max-w-5xl flex-1 flex items-center justify-center min-h-0" onClick={(e) => e.stopPropagation()}>
+                        {imageList.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setCurrentImageIdx((prev) => (prev === 0 ? imageList.length - 1 : prev - 1))}
+                            className="absolute left-2 w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 text-white flex items-center justify-center cursor-pointer"
+                          >
+                            <ChevronLeft size={22} />
+                          </button>
+                        )}
+                        <img
+                          src={activeImg}
+                          alt={property.name}
+                          className="max-h-[78vh] max-w-full object-contain rounded-xl shadow-2xl"
+                        />
+                        {imageList.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setCurrentImageIdx((prev) => (prev === imageList.length - 1 ? 0 : prev + 1))}
+                            className="absolute right-2 w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 text-white flex items-center justify-center cursor-pointer"
+                          >
+                            <ChevronRight size={22} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
-                  {/* Next / Previous Controls */}
                   {imageList.length > 1 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCurrentImageIdx((prev) => (prev === 0 ? imageList.length - 1 : prev - 1));
-                        }}
-                        className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/80 hover:bg-white text-slate-800 flex items-center justify-center shadow-lg transition opacity-0 group-hover:opacity-100 cursor-pointer"
-                        title="Previous Photo"
-                      >
-                        <ChevronLeft size={18} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCurrentImageIdx((prev) => (prev === imageList.length - 1 ? 0 : prev + 1));
-                        }}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/80 hover:bg-white text-slate-800 flex items-center justify-center shadow-lg transition opacity-0 group-hover:opacity-100 cursor-pointer"
-                        title="Next Photo"
-                      >
-                        <ChevronRight size={18} />
-                      </button>
-                    </>
+                    <div className="flex gap-2.5 overflow-x-auto pb-1 scrollbar-none">
+                      {imageList.map((url, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setCurrentImageIdx(idx)}
+                          className={`relative w-20 h-14 sm:w-24 sm:h-16 rounded-xl overflow-hidden shrink-0 border-2 transition-all cursor-pointer ${
+                            currentImageIdx === idx ? "border-[#0F8B7D] ring-2 ring-teal-200 shadow-md scale-105" : "border-gray-200 opacity-60 hover:opacity-100"
+                          }`}
+                        >
+                          <img
+                            src={url}
+                            alt={`Thumbnail ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                            onError={(e) => { e.currentTarget.src = "/images/showcase_commercial_warmshell.jpg"; }}
+                          />
+                        </button>
+                      ))}
+                    </div>
                   )}
-
-                  {/* Property Title Overlay */}
-                  <div className="absolute bottom-4 left-4 right-4 sm:right-auto bg-black/65 backdrop-blur-md text-white p-3.5 px-5 rounded-2xl">
-                    <h1 className="text-xl sm:text-2xl font-black">{property.name || "Commercial Property"}</h1>
-                    <p className="text-xs text-gray-200 flex items-center gap-1.5 mt-0.5">
-                      <MapPin size={13} className="text-teal-400 shrink-0" /> {property.address || property.city || "Commercial Micro-Market"}
-                    </p>
-                  </div>
                 </div>
 
-                {/* Thumbnail Strip */}
-                {imageList.length > 1 && (
-                  <div className="flex gap-2.5 overflow-x-auto pb-1 scrollbar-none">
-                    {imageList.map((url, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setCurrentImageIdx(idx)}
-                        className={`relative w-20 h-14 sm:w-24 sm:h-16 rounded-xl overflow-hidden shrink-0 border-2 transition-all cursor-pointer ${
-                          currentImageIdx === idx ? "border-[#0F8B7D] ring-2 ring-teal-200 shadow-md scale-105" : "border-gray-200 opacity-60 hover:opacity-100"
-                        }`}
-                      >
-                        <img
-                          src={url}
-                          alt={`Thumbnail ${idx + 1}`}
-                          className="w-full h-full object-cover"
-                          onError={(e) => { e.currentTarget.src = "/images/showcase_commercial_warmshell.jpg"; }}
-                        />
-                      </button>
-                    ))}
+                {/* Tabs Header */}
+                <div className="bg-white rounded-2xl border border-gray-200 p-1.5 flex flex-col sm:flex-row gap-1.5 sm:gap-2 shadow-xs">
+                  {[
+                    { id: "specs", label: "Specifications & Amenities" },
+                    { id: "compliance", label: "Compliance Status" },
+                    { id: "location", label: "Location & Map" }
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id as any)}
+                      className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold transition-all text-center cursor-pointer ${
+                        activeTab === tab.id
+                          ? "bg-[#0F8B7D] text-white shadow-xs"
+                          : "text-gray-600 hover:text-gray-900"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Tab 1: Real Owner-Entered Specifications & Amenities */}
+                {activeTab === "specs" && (
+                  <div className="bg-white rounded-3xl border border-gray-200 p-5 sm:p-7 shadow-sm space-y-6">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-base font-bold text-gray-900">Property Specifications</h2>
+                      <span className="text-[11px] text-slate-500 font-medium">As submitted by owner / operator</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Total Area</p>
+                        <p className="font-bold text-slate-900">
+                          {property.totalArea ? `${Number(property.totalArea).toLocaleString("en-IN")} sq.ft.` : "Not specified"}
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Carpet Area</p>
+                        <p className="font-bold text-slate-900">
+                          {specs.carpetAreaSqft ? `${Number(specs.carpetAreaSqft).toLocaleString("en-IN")} sq.ft.` : "Not specified"}
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Capacity / Seats</p>
+                        <p className="font-bold text-slate-900">
+                          {property.totalSeats ? `${Number(property.totalSeats).toLocaleString("en-IN")} seats` : "Not specified"}
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Floor</p>
+                        <p className="font-bold text-slate-900">
+                          {specs.floorNumber
+                            ? `${specs.floorNumber}${specs.totalFloors ? ` / ${specs.totalFloors} floors` : ""}`
+                            : "Not specified"}
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Furnishing</p>
+                        <p className="font-bold text-slate-900">{property.furnishing || "Not specified"}</p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Building Type</p>
+                        <p className="font-bold text-slate-900">{property.buildingType || gradeLabel}</p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Power Backup</p>
+                        <p className="font-bold text-slate-900">
+                          {specs.powerBackupKva ? `${Number(specs.powerBackupKva).toLocaleString("en-IN")} kVA` : "Not specified"}
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Parking Slots</p>
+                        <p className="font-bold text-slate-900">
+                          {specs.parkingSlots != null && specs.parkingSlots !== "" ? `${specs.parkingSlots} slots` : "Not specified"}
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-0.5">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase">Available From</p>
+                        <p className="font-bold text-slate-900">{specs.availableFrom || "Immediate / On Request"}</p>
+                      </div>
+                    </div>
+
+                    {property.description && (
+                      <div className="pt-4 border-t border-gray-100 space-y-2">
+                        <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">About This Workspace</h3>
+                        <p className="text-xs leading-relaxed text-gray-700 font-normal whitespace-pre-line">
+                          {property.description}
+                        </p>
+                      </div>
+                    )}
+
+                    {(property.operatingHours?.monSat || property.nearestMetro) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
+                        {property.operatingHours?.monSat && (
+                          <div className="p-3.5 rounded-2xl bg-teal-50/50 border border-teal-100/60 space-y-1">
+                            <span className="text-[10px] font-bold text-teal-800 uppercase tracking-wider block">Operating Hours</span>
+                            <p className="font-bold text-slate-800">Mon - Sat: {property.operatingHours.monSat}</p>
+                            <p className="text-[11px] text-slate-500">Sunday: {property.operatingHours.sun || "Closed"}</p>
+                          </div>
+                        )}
+                        {property.nearestMetro && (
+                          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
+                            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Nearest Metro</span>
+                            <p className="font-bold text-slate-900">{property.nearestMetro}</p>
+                            <p className="text-[11px] text-slate-500">{property.metroDistance || "Distance not specified"}</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="pt-4 border-t border-gray-100">
+                      <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3">Amenities Selected by Owner</h3>
+                      {Array.isArray(property.amenities) && property.amenities.length > 0 ? (
+                        <div className="flex flex-wrap gap-2 text-xs">
+                          {property.amenities.map((amenity: string) => (
+                            <span key={amenity} className="px-3 py-1.5 rounded-xl bg-gray-50 border border-gray-200 text-gray-700 font-semibold flex items-center gap-1.5">
+                              <Check size={12} className="text-teal-600" /> {amenity}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-500">No amenities listed by the owner yet.</p>
+                      )}
+                    </div>
                   </div>
                 )}
-              </div>
 
-              {/* Sticky Commercial Pricing Card with Plans */}
-              {(() => {
-                const plans = property.pricingPlans || {};
-                const hasPlans = Object.keys(plans).length > 0;
+                {/* Tab 2: Real Compliance Status (NO fabricated dates or insurers!) */}
+                {activeTab === "compliance" && (
+                  <div className="bg-white rounded-3xl border border-gray-200 p-5 sm:p-7 shadow-sm space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-base font-bold text-gray-900">Statutory Compliance Status</h2>
+                      <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold border border-slate-200">
+                        {Array.isArray(compliances) && compliances.length > 0 ? "From Verified Registry" : "Owner-Declared"}
+                      </span>
+                    </div>
 
-                return (
-                  <div className="bg-white rounded-3xl border border-gray-200 p-5 sm:p-6 shadow-sm flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-baseline justify-between border-b border-gray-100 pb-4">
-                        <div>
-                          <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">STARTING FROM</span>
-                          <p className="text-2xl sm:text-3xl font-black text-gray-900 mt-0.5">
-                            {property.price || "On Request"}
+                    {Array.isArray(compliances) && compliances.length > 0 ? (
+                      <div className="border border-gray-200 rounded-2xl overflow-x-auto text-xs">
+                        <div className="min-w-[460px]">
+                          <div className="grid grid-cols-4 bg-gray-50 p-3 px-4 font-bold text-[10px] text-gray-400 uppercase">
+                            <span>Certificate</span>
+                            <span>Authority</span>
+                            <span>Expiry Date</span>
+                            <span className="text-right">Status</span>
+                          </div>
+                          {compliances.map((c: any, idx: number) => (
+                            <div key={c.id || c.name || idx} className="grid grid-cols-4 p-3.5 px-4 border-t border-gray-100 items-center">
+                              <span className="font-bold text-gray-900">{c.name || c.title}</span>
+                              <span className="text-gray-600">{c.authority || "—"}</span>
+                              <span className="text-gray-600 font-mono">{c.expiryDate || c.expiry || "—"}</span>
+                              <span className="text-right">
+                                <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold border border-emerald-200">
+                                  {c.status || "Valid"}
+                                </span>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-900">Occupancy Certificate (OC)</span>
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${specs.ocAvailable ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-700"}`}>
+                              {specs.ocAvailable ? "Declared Available" : "Not Provided"}
+                            </span>
+                          </div>
+                          <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-900">Fire Safety NOC</span>
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${specs.fireNocAvailable ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-700"}`}>
+                              {specs.fireNocAvailable ? "Declared Available" : "Not Provided"}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-500 bg-amber-50/70 border border-amber-200/80 rounded-xl p-3">
+                          OfficeX only displays certificate numbers, insurers, and expiry dates once verified documents are uploaded. Request the compliance pack during site visit or LOI review.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Tab 3: Real Location & Map (NO fake commute score or drive times!) */}
+                {activeTab === "location" && (() => {
+                  const city = (property.city || "").toLowerCase();
+                  const defaultLat = city.includes("noida") ? 28.5355 : city.includes("gurgaon") || city.includes("gurugram") ? 28.4595 : 28.6139;
+                  const defaultLng = city.includes("noida") ? 77.3910 : city.includes("gurgaon") || city.includes("gurugram") ? 77.0266 : 77.2090;
+                  const realLat = Number(property.latitude) || defaultLat;
+                  const realLng = Number(property.longitude) || defaultLng;
+
+                  return (
+                    <div className="bg-white rounded-3xl border border-gray-200 p-5 sm:p-7 shadow-sm space-y-5">
+                      <div>
+                        <h2 className="text-base font-bold text-gray-900">Location &amp; Connectivity</h2>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          {property.address || `${property.locality || ""}, ${property.city}`}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="p-4 rounded-2xl bg-teal-50/50 border border-teal-100">
+                          <p className="text-[10px] font-bold text-teal-700 uppercase">Nearest Metro</p>
+                          <p className="font-bold text-gray-900 mt-1">{property.nearestMetro || "Not specified"}</p>
+                          {property.metroDistance && <p className="text-[11px] text-gray-500">{property.metroDistance}</p>}
+                        </div>
+                        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                          <p className="text-[10px] font-bold text-slate-500 uppercase">City / Locality</p>
+                          <p className="font-bold text-gray-900 mt-1">
+                            {[property.locality, property.city, property.pincode].filter(Boolean).join(" · ") || property.city}
                           </p>
                         </div>
-                        <div className="text-right">
-                          <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">CATEGORY</span>
-                          <p className="text-xs font-bold text-teal-700 capitalize">{property.furnishing || "Commercial"}</p>
-                          <p className="text-[11px] text-gray-500">{gradeLabel}</p>
-                        </div>
                       </div>
 
-                      {/* Pricing Plans Breakdown if Available */}
-                      <div className="py-3 space-y-2 border-b border-gray-100">
-                        <span className="text-[10px] font-extrabold text-gray-400 uppercase tracking-wider block">AVAILABLE WORKSPACE PLANS</span>
-                        <div className="space-y-1.5 text-xs">
-                          {plans.dedicatedDeskMonthly && (
-                            <div className="flex justify-between items-center py-1 px-2.5 rounded-lg bg-teal-50/60 text-slate-800">
-                              <span className="font-semibold text-slate-700">Dedicated Desk</span>
-                              <span className="font-bold text-[#0F8B7D]">₹{plans.dedicatedDeskMonthly.toLocaleString("en-IN")}/seat/mo</span>
-                            </div>
-                          )}
-                          {plans.privateCabinMonthly && (
-                            <div className="flex justify-between items-center py-1 px-2.5 rounded-lg bg-slate-50 text-slate-800">
-                              <span className="font-semibold text-slate-700">Private Cabin</span>
-                              <span className="font-bold text-slate-900">₹{plans.privateCabinMonthly.toLocaleString("en-IN")}/seat/mo</span>
-                            </div>
-                          )}
-                          {plans.hotDeskMonthly && (
-                            <div className="flex justify-between items-center py-1 px-2.5 rounded-lg bg-slate-50 text-slate-800">
-                              <span className="font-semibold text-slate-700">Hot Desk</span>
-                              <span className="font-bold text-slate-900">₹{plans.hotDeskMonthly.toLocaleString("en-IN")}/mo</span>
-                            </div>
-                          )}
-                          {plans.managedOfficeMonthly && (
-                            <div className="flex justify-between items-center py-1 px-2.5 rounded-lg bg-slate-50 text-slate-800">
-                              <span className="font-semibold text-slate-700">Managed Suite</span>
-                              <span className="font-bold text-slate-900">₹{plans.managedOfficeMonthly.toLocaleString("en-IN")}/seat/mo</span>
-                            </div>
-                          )}
-                          {plans.virtualOfficeMonthly && (
-                            <div className="flex justify-between items-center py-1 px-2.5 rounded-lg bg-slate-50 text-slate-800">
-                              <span className="font-semibold text-slate-700">Virtual Office</span>
-                              <span className="font-bold text-slate-900">₹{plans.virtualOfficeMonthly.toLocaleString("en-IN")}/mo</span>
-                            </div>
-                          )}
-                          {plans.dayPassPrice && (
-                            <div className="flex justify-between items-center py-1 px-2.5 rounded-lg bg-slate-50 text-slate-800">
-                              <span className="font-semibold text-slate-700">Day Pass</span>
-                              <span className="font-bold text-slate-900">₹{plans.dayPassPrice.toLocaleString("en-IN")}/day</span>
-                            </div>
-                          )}
-                          {plans.meetingRoomHourly && (
-                            <div className="flex justify-between items-center py-1 px-2.5 rounded-lg bg-slate-50 text-slate-800">
-                              <span className="font-semibold text-slate-700">Meeting Room</span>
-                              <span className="font-bold text-slate-900">₹{plans.meetingRoomHourly.toLocaleString("en-IN")}/hr</span>
-                            </div>
-                          )}
-                          {plans.rentPerSqft && (
-                            <div className="flex justify-between items-center py-1 px-2.5 rounded-lg bg-slate-50 text-slate-800">
-                              <span className="font-semibold text-slate-700">Warm Shell Rent</span>
-                              <span className="font-bold text-slate-900">₹{plans.rentPerSqft}/sq.ft./mo</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Commercial Terms Summary */}
-                      <div className="space-y-2 py-3 text-xs">
-                        <div className="flex justify-between text-gray-600">
-                          <span>Lock-in Period</span>
-                          <span className="font-bold text-gray-900">{plans.lockInMonths ? `${plans.lockInMonths} Months` : "Flexible Terms"}</span>
-                        </div>
-                        <div className="flex justify-between text-gray-600">
-                          <span>Security Deposit</span>
-                          <span className="font-bold text-gray-900">{plans.depositMonths ? `${plans.depositMonths} Months` : "2 Months"}</span>
-                        </div>
-                        <div className="flex justify-between text-gray-600">
-                          <span>Operational Readiness</span>
-                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[10px]">
-                            Immediate Move-in
-                          </span>
+                      <div className="space-y-2">
+                        <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Map View</h3>
+                        <div className="h-80 w-full rounded-2xl overflow-hidden border border-gray-200 relative shadow-inner">
+                          <RealGoogleMap
+                            properties={[{
+                              id: property.id || "space-1",
+                              title: property.name,
+                              buildingName: property.name,
+                              location: property.address || `${property.locality || ""}, ${property.city}`,
+                              subLocation: property.locality || property.city,
+                              area: property.totalArea ? `${Number(property.totalArea).toLocaleString("en-IN")} sq.ft.` : "—",
+                              capacity: property.capacity || "—",
+                              furnishing: property.furnishing || property.verticalLabel || "Commercial",
+                              price: property.price || "On Request",
+                              pricePerSqft: property.pricePerSqft || "",
+                              pricePerSeat: property.pricePerSeat || "",
+                              energyRating: gradeLabel,
+                              propertyScore: property.avgRating ? Math.round(Number(property.avgRating) * 20) : 0,
+                              commuteScore: 0,
+                              readiness: specs.availableFrom || "On Request",
+                              lat: realLat,
+                              lng: realLng,
+                              image: property.imageUrl || imageList[0],
+                            }]}
+                            selectedProperty={null}
+                            onSelectProperty={() => {}}
+                          />
                         </div>
                       </div>
                     </div>
-
-                    <div className="space-y-2.5 pt-4 border-t border-gray-100">
-                      <button
-                        onClick={() => { setConfirmedPass(null); setShowBookingModal(true); }}
-                        className="w-full py-3 rounded-xl bg-[#192A56] hover:bg-[#122044] text-white text-xs font-bold shadow-md cursor-pointer flex items-center justify-center gap-1.5 transition-all"
-                      >
-                        <Zap size={13} /> Book Day Pass / Meeting Room
-                      </button>
-                      <button
-                        onClick={() => setShowProposalModal(true)}
-                        className="w-full py-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-md cursor-pointer flex items-center justify-center gap-1.5 transition-all"
-                      >
-                        <Send size={13} /> Request Commercial Proposal
-                      </button>
-                      <button
-                        onClick={() => setShowVisitModal(true)}
-                        className="w-full py-3 rounded-xl border border-gray-200 hover:bg-gray-50 text-gray-800 text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5 transition-all"
-                      >
-                        <Calendar size={13} /> Schedule Guided Site Visit
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          );
-        })()}
-
-        {/* 2-Column Main Section: Left Specifications/Tabs + Right OFFICEX Property Score Card */}
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6 items-start">
-          {/* Left Column: Property Tabs & Details */}
-          <div className="space-y-6">
-            {/* Tabs Header */}
-            <div className="bg-white rounded-2xl border border-gray-200 p-1.5 flex flex-col sm:flex-row gap-1.5 sm:gap-2 shadow-xs">
-              {[
-                { id: "specs", label: "Building Specifications & Amenities" },
-                { id: "compliance", label: "Statutory Compliance & Certifications" },
-                { id: "location", label: "Transit & Commute Insights" }
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id as any)}
-                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold transition-all text-center ${
-                    activeTab === tab.id
-                      ? "bg-[#0F8B7D] text-white shadow-xs"
-                      : "text-gray-600 hover:text-gray-900"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Tab 1: Specifications & Amenities */}
-            {activeTab === "specs" && (
-              <div className="bg-white rounded-3xl border border-gray-200 p-5 sm:p-8 shadow-sm space-y-6">
-                <h2 className="text-base font-bold text-gray-900">Technical Infrastructure & Amenities</h2>
-                
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4 text-xs">
-                  <div className="p-4 rounded-2xl bg-gray-50/80 border border-gray-100 space-y-1">
-                    <p className="text-[10px] font-bold text-gray-400 uppercase">POWER BACKUP</p>
-                    <p className="font-bold text-gray-900">100% DG Sync Backup</p>
-                    <p className="text-[11px] text-gray-500">Uninterrupted Operations</p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-gray-50/80 border border-gray-100 space-y-1">
-                    <p className="text-[10px] font-bold text-gray-400 uppercase">HVAC COOLING</p>
-                    <p className="font-bold text-gray-900">Central AC / HVAC</p>
-                    <p className="text-[11px] text-gray-500">Acoustic Air Handling</p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-gray-50/80 border border-gray-100 space-y-1">
-                    <p className="text-[10px] font-bold text-gray-400 uppercase">VERTICAL TRANSPORT</p>
-                    <p className="font-bold text-gray-900">High-Speed Passenger Elevators</p>
-                    <p className="text-[11px] text-gray-500">Dedicated Service Lifts</p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-gray-50/80 border border-gray-100 space-y-1">
-                    <p className="text-[10px] font-bold text-gray-400 uppercase">PARKING ALLOCATION</p>
-                    <p className="font-bold text-gray-900">Reserved 2W &amp; 4W Parking</p>
-                    <p className="text-[11px] text-gray-500">Multi-Level / Basement</p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-gray-50/80 border border-gray-100 space-y-1">
-                    <p className="text-[10px] font-bold text-gray-400 uppercase">FIRE &amp; LIFE SAFETY</p>
-                    <p className="font-bold text-gray-900">NBC Code Compliant</p>
-                    <p className="text-[11px] text-gray-500">Automated Smoke Detection &amp; Sprinklers</p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-gray-50/80 border border-gray-100 space-y-1">
-                    <p className="text-[10px] font-bold text-gray-400 uppercase">INTERNET &amp; FIBRE</p>
-                    <p className="font-bold text-gray-900">High-Speed Fiber WiFi</p>
-                    <p className="text-[11px] text-gray-500">Dual-Ring ISP Redundancy</p>
-                  </div>
-                </div>
-
-                {/* Workspace Description & Operating Hours */}
-                {property.description && (
-                  <div className="pt-4 border-t border-gray-100 space-y-2">
-                    <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">About This Workspace</h3>
-                    <p className="text-xs leading-relaxed text-gray-700 font-normal whitespace-pre-line">
-                      {property.description}
-                    </p>
-                  </div>
-                )}
-
-                {/* Operating Hours & Transit */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
-                  {property.operatingHours?.monSat && (
-                    <div className="p-3.5 rounded-2xl bg-teal-50/50 border border-teal-100/60 space-y-1">
-                      <span className="text-[10px] font-bold text-teal-800 uppercase tracking-wider block">OPERATING HOURS</span>
-                      <p className="font-bold text-slate-800">Mon - Sat: {property.operatingHours.monSat}</p>
-                      <p className="text-[11px] text-slate-500">Sunday: {property.operatingHours.sun || "Closed"}</p>
-                    </div>
-                  )}
-                  {property.nearestMetro && (
-                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">NEAREST METRO</span>
-                      <p className="font-bold text-slate-900">{property.nearestMetro}</p>
-                      <p className="text-[11px] text-slate-500">{property.metroDistance || "Directly Accessible"}</p>
-                    </div>
-                  )}
-                </div>
-
-                <div className="pt-4 border-t border-gray-100">
-                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3">Campus Amenities</h3>
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    {(Array.isArray(property.amenities) && property.amenities.length > 0 ? property.amenities : [
-                      "High-Speed Fiber WiFi", "Centralized AC", "100% DG Power Backup", "Dedicated Parking", "Cafeteria & Pantry", "Meeting & Conference Rooms", "24/7 Security & CCTV"
-                    ]).map((amenity: string) => (
-                      <span key={amenity} className="px-3 py-1.5 rounded-xl bg-gray-50 border border-gray-200 text-gray-700 font-semibold flex items-center gap-1.5">
-                        <Check size={12} className="text-teal-600" /> {amenity}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
-            )}
 
-            {/* Tab 2: Compliance */}
-            {activeTab === "compliance" && (() => {
-              const city = (property.city || "").toLowerCase();
-              let fireAuth = "Delhi Fire Service (DFS)";
-              let pollutionAuth = "Delhi Pollution Control Committee (DPCC)";
-              let municipalAuth = "Municipal Corporation of Delhi (MCD)";
-              let liftAuth = "Electrical Inspectorate Delhi";
-
-              if (city.includes("noida") || city.includes("greater noida")) {
-                fireAuth = "UP Fire Service (Gautam Buddha Nagar)";
-                pollutionAuth = "UP Pollution Control Board (UPPCB)";
-                municipalAuth = "NOIDA Authority Building Cell";
-                liftAuth = "Directorate of Electrical Safety UP";
-              } else if (city.includes("gurgaon") || city.includes("gurugram") || city.includes("faridabad")) {
-                fireAuth = "Haryana Fire & Emergency Services";
-                pollutionAuth = "Haryana State Pollution Control Board (HSPCB)";
-                municipalAuth = "Municipal Corporation / HSVP";
-                liftAuth = "Chief Electrical Inspector Haryana";
-              }
-
-              return (
-                <div className="bg-white rounded-3xl border border-gray-200 p-5 sm:p-8 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-base font-bold text-gray-900">Statutory Compliance Certificates</h2>
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200">
-                      100% Audit Verified
-                    </span>
+              {/* RIGHT STICKY COLUMN: Pricing Card + Honest Listing Summary (NO fake 94/100 score!) */}
+              <div className="space-y-5 lg:sticky lg:top-6">
+                <div className="bg-white rounded-3xl border border-gray-200 p-5 sm:p-6 shadow-sm space-y-4">
+                  <div className="flex items-baseline justify-between border-b border-gray-100 pb-4">
+                    <div>
+                      <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Starting From</span>
+                      <p className="text-2xl sm:text-3xl font-black text-gray-900 mt-0.5 whitespace-nowrap">
+                        {property.price || "On Request"}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Category</span>
+                      <p className="text-xs font-bold text-teal-700 capitalize">{property.verticalLabel || "Commercial"}</p>
+                      <p className="text-[11px] text-gray-500">{gradeLabel}</p>
+                    </div>
                   </div>
 
-                  <div className="border border-gray-200 rounded-2xl overflow-x-auto text-xs">
-                    <div className="min-w-[500px]">
-                      <div className="grid grid-cols-4 bg-gray-50 p-3 px-4 font-bold text-[10px] text-gray-400 uppercase">
-                        <span>CERTIFICATE</span>
-                        <span>AUTHORITY</span>
-                        <span>EXPIRY DATE</span>
-                        <span className="text-right">STATUS</span>
-                      </div>
-                      {[
-                        { name: "Fire NOC", auth: fireAuth, expiry: "12-Sep-2026", status: "Valid" },
-                        { name: "Lift Fitness License", auth: liftAuth, expiry: "01-Jan-2027", status: "Valid" },
-                        { name: "Pollution Control Board Consent", auth: pollutionAuth, expiry: "30-Nov-2026", status: "Valid" },
-                        { name: "Structural Stability Certificate", auth: municipalAuth, expiry: "Permanent", status: "Valid" },
-                        { name: "Building Comprehensive Insurance", auth: "National Insurance / HDFC Ergo", expiry: "15-Aug-2026", status: "Valid" }
-                      ].map((c) => (
-                        <div key={c.name} className="grid grid-cols-4 p-3.5 px-4 border-t border-gray-100 items-center">
-                          <span className="font-bold text-gray-900">{c.name}</span>
-                          <span className="text-gray-600">{c.auth}</span>
-                          <span className="text-gray-600 font-mono">{c.expiry}</span>
-                          <span className="text-right">
-                            <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold border border-emerald-200">
-                              {c.status}
-                            </span>
-                          </span>
+                  {visiblePlans.length > 0 && (
+                    <div className="space-y-1.5 pb-3 border-b border-gray-100 text-xs">
+                      <span className="text-[10px] font-extrabold text-gray-400 uppercase tracking-wider block mb-1">
+                        {isCommercialType ? "Lease Pricing" : "Available Plans"}
+                      </span>
+                      {visiblePlans.map((vp) => (
+                        <div
+                          key={vp.label}
+                          className={`flex justify-between items-center py-1.5 px-2.5 rounded-lg ${
+                            vp.highlight ? "bg-teal-50/70" : "bg-slate-50"
+                          }`}
+                        >
+                          <span className="font-semibold text-slate-700">{vp.label}</span>
+                          <span className={`font-bold ${vp.highlight ? "text-[#0F8B7D]" : "text-slate-900"}`}>{vp.value}</span>
                         </div>
                       ))}
                     </div>
+                  )}
+
+                  <div className="space-y-2 text-xs">
+                    <div className="flex justify-between text-gray-600">
+                      <span>Lock-in Period</span>
+                      <span className="font-bold text-gray-900">{plans.lockInMonths ? `${plans.lockInMonths} Months` : "Not specified"}</span>
+                    </div>
+                    <div className="flex justify-between text-gray-600">
+                      <span>Security Deposit</span>
+                      <span className="font-bold text-gray-900">{plans.depositMonths ? `${plans.depositMonths} Months` : "Not specified"}</span>
+                    </div>
+                    <div className="flex justify-between text-gray-600">
+                      <span>Availability</span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[10px]">
+                        {specs.availableFrom || "Immediate / On Request"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 pt-3 border-t border-gray-100">
+                    {hasInstantBook && (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                          Option 1 · Quick Paid Booking (No Tour Needed)
+                        </span>
+                        <button
+                          onClick={() => {
+                            setConfirmedPass(null);
+                            const firstType = plans.dayPassPrice
+                              ? "day_pass"
+                              : plans.meetingRoomHourly
+                              ? "meeting_room"
+                              : "virtual_office";
+                            setBookingForm((prev) => ({ ...prev, bookingType: firstType }));
+                            setShowBookingModal(true);
+                          }}
+                          className="w-full py-2.5 px-3 rounded-xl bg-[#192A56] hover:bg-[#122044] text-white text-xs font-bold shadow-md cursor-pointer transition-all text-left flex items-center gap-2.5"
+                        >
+                          <Zap size={15} className="shrink-0 text-amber-300" />
+                          <span>
+                            <span className="block leading-tight">Book Day Pass / Meeting Room</span>
+                            <span className="block text-[10px] font-medium text-slate-300 mt-0.5">
+                              Paid 1-day desk, hourly room, or virtual address — instant pass
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                        {hasInstantBook ? "Option 2 · Rent / Lease Office Space" : "How to Lease This Space"}
+                      </span>
+                      <div className="grid grid-cols-4 gap-1 text-[9px] font-bold text-center text-slate-600 bg-slate-50 border border-slate-100 rounded-xl p-2">
+                        <div><span className="block text-[#0F8B7D] font-black">1</span>Visit / Quote</div>
+                        <div><span className="block text-[#0F8B7D] font-black">2</span>LOI Terms</div>
+                        <div><span className="block text-[#0F8B7D] font-black">3</span>Accept LOI</div>
+                        <div><span className="block text-[#0F8B7D] font-black">4</span>Lease Signed</div>
+                      </div>
+                      <button
+                        onClick={() => setShowVisitModal(true)}
+                        className="w-full py-2.5 px-3 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-md cursor-pointer transition-all text-left flex items-center gap-2.5"
+                      >
+                        <Calendar size={15} className="shrink-0 text-teal-100" />
+                        <span>
+                          <span className="block leading-tight">Schedule Guided Site Visit (Free)</span>
+                          <span className="block text-[10px] font-medium text-teal-50/90 mt-0.5">
+                            Free walkthrough tour with owner or broker before leasing
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => setShowProposalModal(true)}
+                        className="w-full py-2.5 px-3 rounded-xl border border-gray-200 hover:bg-gray-50 text-gray-800 text-xs font-bold cursor-pointer transition-all text-left flex items-center gap-2.5"
+                      >
+                        <Send size={15} className="shrink-0 text-[#0F8B7D]" />
+                        <span>
+                          <span className="block leading-tight">Request Commercial Proposal</span>
+                          <span className="block text-[10px] font-medium text-slate-500 mt-0.5">
+                            Skip tour — get custom rent, deposit &amp; lease quote directly
+                          </span>
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-              );
-            })()}
 
-            {/* Tab 3: Location & Interactive Google Map */}
-            {activeTab === "location" && (() => {
-              const city = (property.city || "").toLowerCase();
-              let airport = "Indira Gandhi International Airport (IGI T3)";
-              let airportDist = "30-40 mins drive";
-              let highway = "Noida-Greater Noida Expressway / DND";
-              let highwayDist = "Direct arterial access";
-
-              if (city.includes("gurgaon") || city.includes("gurugram")) {
-                airportDist = "15-20 mins drive";
-                highway = "NH-48 / Golf Course Road Extension";
-              } else if (city.includes("delhi")) {
-                airportDist = "20-30 mins drive";
-                highway = "Ring Road / Outer Ring Road Corridor";
-              } else if (city.includes("faridabad")) {
-                airportDist = "45-55 mins drive";
-                highway = "Delhi-Agra National Highway (Mathura Rd)";
-              }
-
-              const metroName = property.nearestMetro || `${property.locality || property.city} Metro Station`;
-              const metroDist = property.metroDistance || "Directly Accessible";
-
-              const defaultLat = city.includes("noida") ? 28.5355 : city.includes("gurgaon") ? 28.4595 : 28.6139;
-              const defaultLng = city.includes("noida") ? 77.3910 : city.includes("gurgaon") ? 77.0266 : 77.2090;
-              const realLat = Number(property.latitude) || defaultLat;
-              const realLng = Number(property.longitude) || defaultLng;
-
-              return (
-                <div className="bg-white rounded-3xl border border-gray-200 p-5 sm:p-8 shadow-sm space-y-6">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <h2 className="text-base font-bold text-gray-900">Transit &amp; Commute Accessibility</h2>
-                      <p className="text-xs text-gray-400 mt-0.5">{property.name} · {property.address || `${property.locality || ""}, ${property.city}`}</p>
-                    </div>
-                    <span className="px-3 py-1 rounded-xl bg-teal-50 text-teal-800 text-xs font-black border border-teal-200 self-start sm:self-auto">
-                      Commute Score: 94/100
+                {/* Listing Facts & Verification Card (replaces fabricated 94/100 score!) */}
+                <div className="bg-white rounded-3xl border border-gray-200 p-5 shadow-sm space-y-3 text-xs">
+                  <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                    <span className="text-[11px] font-black text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+                      <ShieldCheck size={14} className="text-[#0F8B7D]" /> Listing Summary
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        property.allowBrokers === false
+                          ? "bg-slate-100 text-slate-700"
+                          : "bg-teal-50 text-[#0F8B7D]"
+                      }`}
+                    >
+                      {property.allowBrokers === false ? "Direct Only" : "Brokers Welcome"}
                     </span>
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-                    <div className="p-4 rounded-2xl bg-teal-50/50 border border-teal-100">
-                      <p className="text-[10px] font-bold text-teal-700 uppercase">METRO CONNECTIVITY</p>
-                      <p className="font-bold text-gray-900 mt-1">{metroName}</p>
-                      <p className="text-[11px] text-gray-500">{metroDist}</p>
-                    </div>
-                    <div className="p-4 rounded-2xl bg-blue-50/50 border border-blue-100">
-                      <p className="text-[10px] font-bold text-blue-700 uppercase">AIRPORT DISTANCE</p>
-                      <p className="font-bold text-gray-900 mt-1">{airport}</p>
-                      <p className="text-[11px] text-gray-500">{airportDist}</p>
-                    </div>
-                    <div className="p-4 rounded-2xl bg-purple-50/50 border border-purple-100">
-                      <p className="text-[10px] font-bold text-purple-700 uppercase">HIGHWAY ACCESS</p>
-                      <p className="font-bold text-gray-900 mt-1">{highway}</p>
-                      <p className="text-[11px] text-gray-500">{highwayDist}</p>
-                    </div>
-                  </div>
-
-                  {/* Embedded Real Google Map with Exact Property Coordinates */}
                   <div className="space-y-2">
-                    <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Live Google Map &amp; Satellite View</h3>
-                    <div className="h-80 w-full rounded-2xl overflow-hidden border border-gray-200 relative shadow-inner">
-                      <RealGoogleMap
-                        properties={[{
-                          id: property.id || "space-1",
-                          title: property.name,
-                          buildingName: property.name,
-                          location: property.address || `${property.locality || ""}, ${property.city}`,
-                          subLocation: `${property.locality || property.city}`,
-                          area: property.totalArea ? `${property.totalArea} sq.ft.` : "Flexible Layout",
-                          capacity: property.capacity || "Flexible",
-                          furnishing: property.furnishing || "Fully Furnished Grade A",
-                          price: property.price || "On Request",
-                          pricePerSqft: property.pricePerSqft || "₹145/sq.ft.",
-                          pricePerSeat: property.pricePerSeat || "₹8,500/seat",
-                          energyRating: "Grade A Institutional",
-                          propertyScore: 86,
-                          commuteScore: 94,
-                          readiness: "Immediate Move-in",
-                          lat: realLat,
-                          lng: realLng,
-                          image: property.imageUrl || (property.images && property.images[0]) || "/images/workspace_managed_suite.jpg"
-                        }]}
-                        selectedProperty={null}
-                        onSelectProperty={() => {}}
-                      />
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500">Property Type</span>
+                      <span className="font-bold text-slate-900">{property.verticalLabel || "Commercial"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500">Area</span>
+                      <span className="font-bold text-slate-900">
+                        {property.totalArea ? `${Number(property.totalArea).toLocaleString("en-IN")} sq.ft.` : "—"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500">Seats</span>
+                      <span className="font-bold text-slate-900">
+                        {property.totalSeats ? Number(property.totalSeats).toLocaleString("en-IN") : "—"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500">OC Status</span>
+                      <span className="font-bold text-slate-900">{specs.ocAvailable ? "Declared" : "Not provided"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500">Fire NOC</span>
+                      <span className="font-bold text-slate-900">{specs.fireNocAvailable ? "Declared" : "Not provided"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500">Broker Policy</span>
+                      <span className="font-bold text-slate-900">
+                        {property.allowBrokers === false ? "Direct (0% fee)" : "Brokers Allowed"}
+                      </span>
                     </div>
                   </div>
-
-                  <div className="p-4 bg-gray-50/80 rounded-2xl border border-gray-100 text-xs text-gray-600 space-y-1.5">
-                    <p className="font-bold text-gray-900">Micromarket Highlights:</p>
-                    <p className="text-[11px] leading-relaxed text-gray-500">
-                      Situated in the high-demand commercial corridor of {property.locality ? `${property.locality}, ${property.city}` : property.city}, offering direct arterial access to transit stations, business hubs, and institutional grade enterprise facilities.
-                    </p>
-                  </div>
+                  <p className="text-[11px] text-slate-400 pt-2 border-t border-gray-100">
+                    All specs shown above come directly from the owner&apos;s submission. No estimated scores or unverified dates are displayed.
+                  </p>
                 </div>
-              );
-            })()}
-          </div>
-
-          {/* Right Column: Proprietary OFFICEX Property Score (86/100) */}
-          <div className="bg-white rounded-3xl border border-gray-200 p-6 shadow-sm space-y-5">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
-              <div>
-                <span className="text-[10px] font-bold text-teal-700 uppercase tracking-wider flex items-center gap-1">
-                  <Star size={11} className="fill-teal-600 text-teal-600" /> OFFICEX PROPERTY SCORE
-                </span>
-                <p className="text-3xl font-black text-gray-900 mt-1">
-                  {property.propertyScore || 86} <span className="text-xs text-gray-400 font-normal">/ 100</span>
-                </p>
               </div>
-              <span className="px-3 py-1 rounded-xl bg-teal-50 text-[#0F8B7D] text-xs font-black border border-teal-100">
-                Institutional Grade
-              </span>
             </div>
-
-            <p className="text-xs text-gray-500 leading-relaxed">
-              Proprietary operational rating benchmarked against Grade A commercial properties in the {property.locality || property.city} corridor.
-            </p>
-
-            <div className="space-y-3.5 pt-1">
-              {propertyScoreDimensions.map((dim) => (
-                <div key={dim.label} className="space-y-1">
-                  <div className="flex justify-between text-xs font-semibold">
-                    <span className="text-gray-700">{dim.label}</span>
-                    <span className="font-bold text-gray-900">{dim.score}</span>
-                  </div>
-                  <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-teal-500 to-[#0F8B7D] rounded-full"
-                      style={{ width: `${dim.bar}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="p-4 bg-gray-50 rounded-2xl border border-gray-100 text-xs text-gray-600 space-y-1">
-              <p className="font-bold text-gray-900">Tenant Decision Note:</p>
-              <p className="text-[11px] leading-relaxed">
-                Ranked in top 5% for building quality, power redundancy, and operational readiness in {property.locality ? `${property.locality}, ${property.city}` : property.city}.
-              </p>
-            </div>
-          </div>
-        </div>
+          );
+        })()}
 
         {/* SECTION: Similar Recommended Workspaces */}
         {similarProperties.length > 0 && (
@@ -1003,11 +1105,13 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
                     </span>
                   </div>
 
-                  <div className="absolute bottom-3 right-3 bg-gray-900/90 backdrop-blur-md text-white px-2.5 py-1 rounded-xl flex items-center gap-1.5 shadow-md">
-                    <Star size={11} className="text-amber-400 fill-amber-400" />
-                    <span className="text-xs font-black">{sim.propertyScore || 88}</span>
-                    <span className="text-[9px] text-gray-300">/100</span>
-                  </div>
+                  {Number(sim.propertyScore) > 0 && (
+                    <div className="absolute bottom-3 right-3 bg-gray-900/90 backdrop-blur-md text-white px-2.5 py-1 rounded-xl flex items-center gap-1.5 shadow-md">
+                      <Star size={11} className="text-amber-400 fill-amber-400" />
+                      <span className="text-xs font-black">{sim.propertyScore}</span>
+                      <span className="text-[9px] text-gray-300">/100</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
@@ -1102,11 +1206,11 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
 
             <form onSubmit={handleProposalSubmit} className="space-y-4 text-xs">
               <div>
-                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">COMPANY NAME</label>
+                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">NAME / COMPANY *</label>
                 <input
                   value={proposalForm.companyName}
                   onChange={(e) => setProposalForm({ ...proposalForm, companyName: e.target.value })}
-                  placeholder="e.g. Tata Digital Ltd"
+                  placeholder="Your name or company name"
                   className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-[#0F8B7D]"
                   required
                 />
@@ -1114,11 +1218,21 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">REQUIRED SEATS</label>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
+                    {isSqftSpace ? "REQUIRED AREA (SQ.FT.)" : "REQUIRED SEATS"}
+                  </label>
                   <input
                     type="number"
-                    value={proposalForm.seats}
-                    onChange={(e) => setProposalForm({ ...proposalForm, seats: e.target.value })}
+                    min={1}
+                    placeholder={isSqftSpace ? "e.g. 5000" : "e.g. 25"}
+                    value={isSqftSpace ? proposalForm.areaSqft : proposalForm.seats}
+                    onChange={(e) =>
+                      setProposalForm(
+                        isSqftSpace
+                          ? { ...proposalForm, areaSqft: e.target.value }
+                          : { ...proposalForm, seats: e.target.value }
+                      )
+                    }
                     className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-[#0F8B7D]"
                   />
                 </div>
@@ -1193,7 +1307,11 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
             <div className="flex items-center justify-between border-b border-gray-100 pb-4">
               <div>
                 <h3 className="text-lg font-black text-gray-900">Schedule Guided Site Visit</h3>
-                <p className="text-xs text-gray-400 mt-0.5">Assigned broker will meet you at the reception.</p>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  {property.allowBrokers === false
+                    ? "The property owner's team will confirm your visit."
+                    : "Our property team or assigned advisor will confirm your visit."}
+                </p>
               </div>
               <button onClick={() => setShowVisitModal(false)} className="text-gray-400 hover:text-gray-600">
                 <X size={18} />
@@ -1214,7 +1332,7 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">COMPANY NAME</label>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">COMPANY / BRAND (OPTIONAL)</label>
                   <input
                     type="text"
                     value={visitForm.companyName}
@@ -1254,6 +1372,7 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
                 <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">SELECT DATE *</label>
                 <input
                   type="date"
+                  min={new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0]}
                   value={visitDate}
                   onChange={(e) => setVisitDate(e.target.value)}
                   className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-[#0F8B7D]"
@@ -1269,22 +1388,70 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
                     onChange={(e) => setVisitTime(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-white"
                   >
-                    <option>10:00 AM - 11:00 AM</option>
-                    <option>11:00 AM - 12:00 PM</option>
-                    <option>02:00 PM - 03:00 PM</option>
-                    <option>04:00 PM - 05:00 PM</option>
+                    {VISIT_TIME_SLOTS.map((slot) => {
+                      const isTaken = bookedSlots.includes(slot);
+                      return (
+                        <option key={slot} value={slot} disabled={isTaken}>
+                          {slot}{isTaken ? " (Already Booked)" : ""}
+                        </option>
+                      );
+                    })}
                   </select>
+                  {bookedSlots.length > 0 && (
+                    <span className="text-[10px] text-amber-700 font-semibold block mt-1">
+                      {bookedSlots.length} slot(s) already reserved on this date.
+                    </span>
+                  )}
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">SEATS NEEDED</label>
+                  <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
+                    {isSqftSpace ? "AREA NEEDED (SQ.FT.)" : "SEATS NEEDED (OPTIONAL)"}
+                  </label>
                   <input
                     type="number"
                     min={1}
-                    value={visitForm.seats}
-                    onChange={(e) => setVisitForm({ ...visitForm, seats: e.target.value })}
+                    placeholder={isSqftSpace ? "e.g. 5000" : "e.g. 20"}
+                    value={isSqftSpace ? visitForm.areaSqft : visitForm.seats}
+                    onChange={(e) =>
+                      setVisitForm(
+                        isSqftSpace
+                          ? { ...visitForm, areaSqft: e.target.value }
+                          : { ...visitForm, seats: e.target.value }
+                      )
+                    }
                     className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
+                  WHAT ARE YOU LOOKING FOR? (OPTIONAL)
+                </label>
+                <select
+                  value={visitForm.purpose}
+                  onChange={(e) => setVisitForm({ ...visitForm, purpose: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-white"
+                >
+                  <option value="">Select purpose...</option>
+                  {isSqftSpace ? (
+                    <>
+                      <option value="Full Floor / Long-Term Office Lease">Full Floor / Long-Term Office Lease</option>
+                      <option value="Partial Floor / Commercial Space">Partial Floor / Commercial Space</option>
+                      <option value="Inspection Before Proposal">Inspection Before Proposal</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="Private Cabin / Managed Office">Private Cabin / Managed Office</option>
+                      <option value="Dedicated Desks (Monthly)">Dedicated Desks (Monthly)</option>
+                      <option value="Large Meeting Room / Event Space">Large Meeting Room / Event Space</option>
+                      <option value="Just Exploring Before Booking">Just Exploring Before Booking</option>
+                    </>
+                  )}
+                </select>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Request only — no payment required. The owner or assigned advisor confirms your slot by email.
+                </p>
               </div>
 
               <div className="flex justify-end gap-3 pt-2">
@@ -1297,10 +1464,10 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingVisit}
-                  className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold shadow-md cursor-pointer"
+                  disabled={isSubmittingVisit || (Boolean(visitDate) && bookedSlots.length >= VISIT_TIME_SLOTS.length)}
+                  className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold shadow-md cursor-pointer disabled:opacity-50"
                 >
-                  {isSubmittingVisit ? "Scheduling..." : "Confirm Site Visit"}
+                  {isSubmittingVisit ? "Sending Request..." : "Request Site Visit"}
                 </button>
               </div>
             </form>
@@ -1354,26 +1521,37 @@ Generated via OFFICEX Operating Platform · https://www.officex.pro
               </div>
             ) : (
               <form onSubmit={handleInstantBooking} className="space-y-3.5 text-xs">
-                <div className="grid grid-cols-3 gap-2">
-                  {[
+                {(() => {
+                  const modalPlans = property.pricingPlans || {};
+                  const offeredTypes = [
+                    modalPlans.dayPassPrice ? { id: "day_pass", label: "Day Pass" } : null,
+                    modalPlans.meetingRoomHourly ? { id: "meeting_room", label: "Meeting Room" } : null,
+                    modalPlans.virtualOfficeMonthly ? { id: "virtual_office", label: "Virtual Office" } : null,
+                  ].filter(Boolean) as Array<{ id: string; label: string }>;
+                  const list = offeredTypes.length > 0 ? offeredTypes : [
                     { id: "day_pass", label: "Day Pass" },
                     { id: "meeting_room", label: "Meeting Room" },
                     { id: "virtual_office", label: "Virtual Office" },
-                  ].map((bt) => (
-                    <button
-                      key={bt.id}
-                      type="button"
-                      onClick={() => setBookingForm({ ...bookingForm, bookingType: bt.id as any })}
-                      className={`py-2 px-2 rounded-xl border font-bold text-[11px] transition-all cursor-pointer ${
-                        bookingForm.bookingType === bt.id
-                          ? "bg-[#192A56] text-white border-[#192A56]"
-                          : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
-                      }`}
-                    >
-                      {bt.label}
-                    </button>
-                  ))}
-                </div>
+                  ];
+                  return (
+                    <div className={`grid gap-2 ${list.length === 1 ? "grid-cols-1" : list.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
+                      {list.map((bt) => (
+                        <button
+                          key={bt.id}
+                          type="button"
+                          onClick={() => setBookingForm({ ...bookingForm, bookingType: bt.id as any })}
+                          className={`py-2 px-2 rounded-xl border font-bold text-[11px] transition-all cursor-pointer ${
+                            bookingForm.bookingType === bt.id
+                              ? "bg-[#192A56] text-white border-[#192A56]"
+                              : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
+                          }`}
+                        >
+                          {bt.label}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>

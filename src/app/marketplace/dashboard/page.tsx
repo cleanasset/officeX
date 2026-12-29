@@ -14,7 +14,9 @@ import {
   Filter,
   Plus,
   ArrowUpRight,
+  ChevronLeft,
   ChevronRight,
+  Bell,
   Eye,
   CheckCircle2,
   Clock,
@@ -53,6 +55,24 @@ type OwnerTab =
 export default function MarketplaceOwnerDashboard() {
   const [activeTab, setActiveTab] = useState<OwnerTab>("overview");
   const [ownerUser, setOwnerUser] = useState<{ fullName: string; email: string } | null>(null);
+  const [visitViewMode, setVisitViewMode] = useState<"calendar" | "list">("calendar");
+  const [calMonth, setCalMonth] = useState<Date>(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [selectedCalDate, setSelectedCalDate] = useState<string>("");
+  const [ownerAlerts, setOwnerAlerts] = useState<any[]>([]);
+  const [bellOpen, setBellOpen] = useState(false);
+
+  async function loadOwnerAlerts() {
+    try {
+      const res = await fetch("/api/notifications?module=visits", { cache: "no-store" });
+      if (res.ok) {
+        const d = await res.json();
+        setOwnerAlerts(Array.isArray(d.notifications) ? d.notifications : []);
+      }
+    } catch {}
+  }
   const [editingListing, setEditingListing] = useState<any | null>(null);
   const [editForm, setEditForm] = useState({
     name: "",
@@ -61,6 +81,8 @@ export default function MarketplaceOwnerDashboard() {
     totalSeats: "",
     furnishingStatus: "Warm Shell",
     description: "",
+    allowBrokers: true,
+    images: [] as string[],
   });
   const [editSaving, setEditSaving] = useState(false);
   const [listings, setListings] = useState<any[]>([]);
@@ -229,6 +251,7 @@ export default function MarketplaceOwnerDashboard() {
         setDeals(eData.deals || []);
         setBookings(eData.bookings || []);
       }
+      await loadOwnerAlerts();
     } catch (err) {
       console.error("Failed to load marketplace dashboard data:", err);
     } finally {
@@ -421,6 +444,8 @@ export default function MarketplaceOwnerDashboard() {
           totalSeats: editForm.totalSeats ? Number(editForm.totalSeats) : undefined,
           furnishingStatus: editForm.furnishingStatus,
           description: editForm.description.trim(),
+          allowBrokers: editForm.allowBrokers,
+          images: editForm.images,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -544,10 +569,10 @@ export default function MarketplaceOwnerDashboard() {
             <ExternalLink size={13} />
           </Link>
           <Link
-            href="/operate/rent-roll"
-            className="flex items-center justify-between px-3 py-2 rounded-lg text-teal-300 hover:bg-slate-800 hover:text-teal-200 font-semibold text-[11px]"
+            href="/marketplace"
+            className="flex items-center justify-between px-3 py-2 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white font-semibold"
           >
-            <span>Optional: OfficeX.PRO SaaS</span>
+            <span>Exit Dashboard</span>
             <ArrowRight size={13} />
           </Link>
           <button
@@ -574,7 +599,64 @@ export default function MarketplaceOwnerDashboard() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 relative">
+            {/* Owner 1-Day-Before Visit Reminder Bell */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !bellOpen;
+                  setBellOpen(next);
+                  if (next) loadOwnerAlerts();
+                }}
+                title="Upcoming Visit Reminders"
+                className="relative p-2 rounded-xl border border-gray-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+              >
+                <Bell size={15} />
+                {ownerAlerts.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">
+                    {ownerAlerts.length > 9 ? "9+" : ownerAlerts.length}
+                  </span>
+                )}
+              </button>
+              {bellOpen && (
+                <div className="absolute right-0 mt-2 w-80 bg-white rounded-2xl border border-gray-200 shadow-2xl z-40 overflow-hidden">
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-gray-100 flex items-center justify-between">
+                    <span className="text-xs font-black text-slate-900">Visit Reminders</span>
+                    <button onClick={() => setBellOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-gray-100">
+                    {ownerAlerts.length === 0 ? (
+                      <div className="p-5 text-center text-xs text-slate-400">No visits scheduled for today or tomorrow.</div>
+                    ) : (
+                      ownerAlerts.map((a) => (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => {
+                            setBellOpen(false);
+                            setActiveTab("visits");
+                          }}
+                          className="w-full text-left px-4 py-3 hover:bg-teal-50/50 transition cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${a.tag === "VISIT TODAY" ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-800"}`}>
+                              {a.tag}
+                            </span>
+                            <span className="text-[10px] text-slate-400">{a.time}</span>
+                          </div>
+                          <p className="text-xs font-bold text-slate-900 mt-1">{a.title}</p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">{a.message}</p>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={loadData}
@@ -785,12 +867,34 @@ export default function MarketplaceOwnerDashboard() {
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-gray-100">
                   <span className="text-slate-500">Active Site Visits</span>
-                  <span className="font-bold text-slate-900">{visits.filter((v) => v.status === "scheduled").length}</span>
+                  <span className="font-bold text-slate-900">
+                    {visits.filter((v) => ["requested", "scheduled", "confirmed"].includes(String(v.status || "").toLowerCase())).length}
+                  </span>
                 </div>
                 <div className="flex justify-between py-1.5">
                   <span className="text-slate-500">Est. Broker Commission</span>
                   <span className="font-bold text-indigo-700">₹{Math.round(totalBrokerageOwed).toLocaleString("en-IN")}</span>
                 </div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-gray-200 p-5 text-xs">
+              <h2 className="text-sm font-black text-slate-900 mb-3">How Office Leasing Works (4 Steps)</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                {[
+                  { n: "1", title: "Lead / Visit Request", desc: "Direct (0% fee) or broker-assisted enquiry lands in your dashboard." },
+                  { n: "2", title: "Confirm & Tour", desc: "Confirm the slot in Site Visits, host the tour, then Log Feedback & Complete." },
+                  { n: "3", title: "Issue LOI", desc: "Open LOIs & Leases → set rent, deposit, lock-in & term for seeker review." },
+                  { n: "4", title: "Finalize Lease", desc: "Once seeker accepts LOI, click Finalize Lease to mark Closed Won." },
+                ].map((s) => (
+                  <div key={s.n} className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                    <span className="inline-flex w-5 h-5 rounded-full bg-[#0F8B7D] text-white text-[10px] font-black items-center justify-center">
+                      {s.n}
+                    </span>
+                    <p className="font-bold text-slate-900">{s.title}</p>
+                    <p className="text-[11px] text-slate-500">{s.desc}</p>
+                  </div>
+                ))}
               </div>
             </div>
 
@@ -936,16 +1040,22 @@ export default function MarketplaceOwnerDashboard() {
                           <div className="flex justify-between text-slate-500 pt-1">
                             <span>Target Rate:</span>
                             <span className="font-bold text-slate-800">
-                              ₹{Number(item.startingPrice || 8500).toLocaleString("en-IN")}
-                              {item.startingPriceUnit === "per_sqft_month" || ["commercial", "full_building", "retail", "warehouse"].includes(String(item.vertical || "").toLowerCase())
-                                ? " / sq.ft. / mo"
-                                : item.startingPriceUnit === "per_day" || item.vertical === "day_pass"
-                                ? " / day"
-                                : item.startingPriceUnit === "per_hour" || item.vertical === "meeting_room"
-                                ? " / hr"
-                                : item.startingPriceUnit === "per_seat_month" || ["coworking", "managed_office"].includes(String(item.vertical || "").toLowerCase())
-                                ? " / seat / mo"
-                                : " / mo"}
+                              {item.startingPrice && Number(item.startingPrice) > 0 ? (
+                                <>
+                                  ₹{Number(item.startingPrice).toLocaleString("en-IN")}
+                                  {item.startingPriceUnit === "per_sqft_month" || ["commercial", "full_building", "retail", "warehouse"].includes(String(item.vertical || "").toLowerCase())
+                                    ? " / sq.ft. / mo"
+                                    : item.startingPriceUnit === "per_day" || item.vertical === "day_pass"
+                                    ? " / day"
+                                    : item.startingPriceUnit === "per_hour" || item.vertical === "meeting_room"
+                                    ? " / hr"
+                                    : item.startingPriceUnit === "per_seat_month" || ["coworking", "managed_office"].includes(String(item.vertical || "").toLowerCase())
+                                    ? " / seat / mo"
+                                    : " / mo"}
+                                </>
+                              ) : (
+                                "On Request"
+                              )}
                             </span>
                           </div>
                           <div className="flex justify-between text-slate-500">
@@ -1013,7 +1123,31 @@ export default function MarketplaceOwnerDashboard() {
                           <div className="flex justify-between items-center text-slate-600 border-b border-gray-100 pb-2">
                             <span>Starting Price</span>
                             <span className="font-extrabold text-[#0F8B7D] text-sm">
-                              ₹{Math.round(Number(item.startingPrice || 8500)).toLocaleString("en-IN")}/mo
+                              {item.startingPrice
+                                ? `₹${Math.round(Number(item.startingPrice)).toLocaleString("en-IN")}${
+                                    item.startingPriceUnit === "per_sqft_month" || item.vertical === "commercial"
+                                      ? "/sq.ft./mo"
+                                      : item.startingPriceUnit === "per_day" || item.vertical === "day_pass"
+                                      ? "/day"
+                                      : item.startingPriceUnit === "per_hour" || item.vertical === "meeting_room"
+                                      ? "/hr"
+                                      : item.startingPriceUnit === "per_month" && item.vertical === "virtual_office"
+                                      ? "/mo"
+                                      : "/seat/mo"
+                                  }`
+                                : "On Request"}
+                            </span>
+                          </div>
+                          <div className="flex justify-between items-center text-slate-500">
+                            <span>Broker Policy:</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                item.pricingPlans?.allowBrokers === false
+                                  ? "bg-slate-100 text-slate-700 border border-slate-200"
+                                  : "bg-teal-50 text-[#0F8B7D] border border-teal-200"
+                              }`}
+                            >
+                              {item.pricingPlans?.allowBrokers === false ? "Direct Only (0% Fee)" : "Brokers Welcome"}
                             </span>
                           </div>
                           <div className="flex justify-between text-slate-500">
@@ -1047,6 +1181,8 @@ export default function MarketplaceOwnerDashboard() {
                                   totalSeats: String(item.totalSeats || ""),
                                   furnishingStatus: item.furnishingStatus || "Warm Shell",
                                   description: item.description || "",
+                                  allowBrokers: item.pricingPlans?.allowBrokers !== false,
+                                  images: Array.isArray(item.images) ? [...item.images] : (item.featuredImage ? [item.featuredImage] : []),
                                 });
                               }}
                               className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
@@ -1094,6 +1230,8 @@ export default function MarketplaceOwnerDashboard() {
                                   totalSeats: String(item.totalSeats || ""),
                                   furnishingStatus: item.furnishingStatus || "Warm Shell",
                                   description: item.description || "",
+                                  allowBrokers: item.pricingPlans?.allowBrokers !== false,
+                                  images: Array.isArray(item.images) ? [...item.images] : (item.featuredImage ? [item.featuredImage] : []),
                                 });
                               }}
                               className="inline-flex items-center gap-1 text-xs font-bold text-[#0F8B7D] hover:underline cursor-pointer"
@@ -1171,7 +1309,12 @@ export default function MarketplaceOwnerDashboard() {
                       </td>
                       <td className="p-3.5 font-semibold text-slate-800">{lead.listingName || "Commercial Space"}</td>
                       <td className="p-3.5">
-                        <span className="font-bold text-slate-900">{lead.seatsRequired ? `${lead.seatsRequired} Seats` : "Custom Req."}</span>
+                        <span className="font-bold text-slate-900">
+                          {lead.seatsRequired ? `${lead.seatsRequired} Seats` : "Area / Custom Req."}
+                        </span>
+                        {lead.notes && (
+                          <p className="text-[11px] text-slate-500 mt-0.5 max-w-[220px]">{lead.notes}</p>
+                        )}
                       </td>
                       <td className="p-3.5 text-slate-600">{lead.moveInDate || "Immediate"}</td>
                       <td className="p-3.5">
@@ -1184,6 +1327,7 @@ export default function MarketplaceOwnerDashboard() {
                           <option value="new">NEW</option>
                           <option value="contacted">CONTACTED</option>
                           <option value="visit_scheduled">VISIT SCHEDULED</option>
+                          <option value="visit_completed">VISIT COMPLETED</option>
                           <option value="converted">CONVERTED</option>
                           <option value="archived">ARCHIVED</option>
                         </select>
@@ -1211,83 +1355,316 @@ export default function MarketplaceOwnerDashboard() {
           </div>
         )}
 
-        {/* Tab 3: Site Visits */}
-        {activeTab === "visits" && (
-          <div className="bg-white rounded-2xl border border-gray-200 p-6 shadow-2xs space-y-4">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Scheduled Space Tours &amp; Site Visits</h3>
-                <p className="text-xs text-slate-500">Corporate client visits booked for your centers ({visits.length} total).</p>
-              </div>
-            </div>
+        {/* Tab 3: Site Visits (Monthly Calendar Grid + List Toggle + 1-Day-Before Reminder Banner) */}
+        {activeTab === "visits" && (() => {
+          const nowIstMs = Date.now() + 330 * 60 * 1000;
+          const todayIst = new Date(nowIstMs).toISOString().split("T")[0];
+          const tomorrowIst = new Date(nowIstMs + 86400000).toISOString().split("T")[0];
 
-            {visits.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
-                No guided site visits scheduled for your listings yet.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {visits.map((v: any) => {
-                  const dateLabel = v.scheduledDate || v.visitDate || "TBD";
-                  const timeLabel = v.scheduledTime || v.visitTime || "11:00 AM";
-                  const visitorName = v.visitorName || v.seekerName || "Visitor";
-                  const visitorContact = v.visitorPhone || v.seekerPhone || v.visitorEmail || v.seekerEmail || "—";
-                  const propLabel = v.hostName || v.listingName || "Workspace Tour";
-                  return (
-                  <div key={v.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
-                    <div className="flex justify-between items-center">
-                      <span className="px-2 py-0.5 rounded-full bg-teal-600 text-white font-bold text-[10px]">
-                        {dateLabel} · {timeLabel}
+          const pendingVisits = visits.filter((v: any) =>
+            ["requested", "scheduled"].includes(String(v.status || "").toLowerCase())
+          );
+          const calendarVisits = visits.filter(
+            (v: any) => !["requested", "scheduled"].includes(String(v.status || "").toLowerCase())
+          );
+          const activeVisitsList = visitViewMode === "list" ? pendingVisits : calendarVisits;
+
+          const groupedByDate = activeVisitsList.reduce((acc: Record<string, any[]>, v: any) => {
+            const key = String(v.scheduledDate || v.visitDate || "TBD");
+            if (!acc[key]) acc[key] = [];
+            acc[key].push(v);
+            return acc;
+          }, {});
+          const sortedDates = Object.keys(groupedByDate).sort();
+          const upcomingSoon = calendarVisits.filter((v: any) =>
+            [todayIst, tomorrowIst].includes(String(v.scheduledDate || "")) &&
+            String(v.status || "").toLowerCase() === "confirmed"
+          );
+
+          const yr = calMonth.getFullYear();
+          const mo = calMonth.getMonth();
+          const firstDayIdx = (new Date(yr, mo, 1).getDay() + 6) % 7; // Mon=0..Sun=6
+          const daysInMonth = new Date(yr, mo + 1, 0).getDate();
+          const monthLabel = calMonth.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+          const calCells: Array<{ day: number | null; iso: string }> = [];
+          for (let i = 0; i < firstDayIdx; i++) calCells.push({ day: null, iso: "" });
+          for (let d = 1; d <= daysInMonth; d++) {
+            const iso = `${yr}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+            calCells.push({ day: d, iso });
+          }
+
+          const visibleDates =
+            visitViewMode === "calendar" && selectedCalDate
+              ? sortedDates.filter((dt) => dt === selectedCalDate)
+              : sortedDates;
+
+          return (
+            <div className="bg-white rounded-2xl border border-gray-200 p-6 shadow-2xs space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Site Visits — Requests &amp; Calendar</h3>
+                  <p className="text-xs text-slate-500">
+                    Approve new requests in <b>Visit Requests</b>; confirmed tours appear in your <b>Calendar</b> with automatic 1-day-before alerts.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex rounded-xl border border-gray-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => { setVisitViewMode("list"); setSelectedCalDate(""); }}
+                      className={`px-3 py-1.5 rounded-lg cursor-pointer flex items-center gap-1.5 ${visitViewMode === "list" ? "bg-[#0F8B7D] text-white" : "text-slate-600"}`}
+                    >
+                      <span>Visit Requests</span>
+                      <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-black ${visitViewMode === "list" ? "bg-white/20 text-white" : "bg-amber-100 text-amber-800"}`}>
+                        {pendingVisits.length}
                       </span>
-                      <span className="font-bold uppercase text-teal-800 text-[10px]">{v.status}</span>
-                    </div>
-                    <h4 className="font-bold text-slate-900 text-sm">{visitorName}</h4>
-                    <p className="text-slate-600 flex items-center gap-1">
-                      <MapPin size={12} className="text-[#0F8B7D]" /> {propLabel}
-                    </p>
-                    <p className="text-slate-500 text-[11px]">
-                      Contact: {visitorContact}
-                      {v.brokerEmail ? ` · Broker: ${v.brokerEmail}` : ""}
-                    </p>
-                    {(v.rating || v.feedback) && (
-                      <div className="p-2 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-700">
-                        {v.rating ? <span className="font-bold text-amber-600 mr-1.5">{"★".repeat(v.rating)} ({v.rating}/5)</span> : null}
-                        {v.feedback ? <span>{v.feedback}</span> : null}
-                      </div>
-                    )}
-                    <div className="flex gap-2 pt-1">
-                      {v.status !== "completed" && v.status !== "cancelled" && (
-                        <button
-                          type="button"
-                          disabled={updatingId === v.id}
-                          onClick={() => {
-                            setVisitModalItem(v);
-                            setVisitFeedback(v.feedback || "");
-                            setVisitRating(String(v.rating || 5));
-                          }}
-                          className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 cursor-pointer"
-                        >
-                          Log Feedback &amp; Complete
-                        </button>
-                      )}
-                      {v.status !== "cancelled" && v.status !== "completed" && (
-                        <button
-                          type="button"
-                          disabled={updatingId === v.id}
-                          onClick={() => patchCrmRecord("visit", v.id, "cancelled")}
-                          className="px-3 py-1 rounded-lg border border-gray-300 text-slate-700 text-[11px] font-bold hover:bg-white cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      )}
-                    </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisitViewMode("calendar")}
+                      className={`px-3 py-1.5 rounded-lg cursor-pointer flex items-center gap-1.5 ${visitViewMode === "calendar" ? "bg-[#0F8B7D] text-white" : "text-slate-600"}`}
+                    >
+                      <span>Calendar</span>
+                      <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-black ${visitViewMode === "calendar" ? "bg-white/20 text-white" : "bg-emerald-100 text-emerald-800"}`}>
+                        {calendarVisits.length}
+                      </span>
+                    </button>
                   </div>
-                  );
-                })}
+                </div>
               </div>
-            )}
-          </div>
-        )}
+
+              {upcomingSoon.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                  <div className="flex items-center gap-2">
+                    <Bell size={15} className="text-amber-600 shrink-0" />
+                    <span>
+                      <b>Reminder:</b> You have <b>{upcomingSoon.length}</b> site visit{upcomingSoon.length > 1 ? "s" : ""} scheduled for <b>Today / Tomorrow</b>.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCalDate(String(upcomingSoon[0].scheduledDate))}
+                    className="px-2.5 py-1 rounded-lg bg-amber-200/70 hover:bg-amber-200 font-bold text-[11px] cursor-pointer"
+                  >
+                    View Next Visit
+                  </button>
+                </div>
+              )}
+
+              {visitViewMode === "calendar" && (
+                <div className="border border-slate-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => setCalMonth(new Date(yr, mo - 1, 1))}
+                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <ChevronLeft size={15} />
+                    </button>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-black text-slate-900">{monthLabel}</span>
+                      {selectedCalDate && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCalDate("")}
+                          className="text-[11px] font-bold text-[#0F8B7D] hover:underline cursor-pointer"
+                        >
+                          Show all dates
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCalMonth(new Date(yr, mo + 1, 1))}
+                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <ChevronRight size={15} />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold uppercase text-slate-400">
+                    {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
+                      <div key={d} className="py-1">{d}</div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 gap-1.5">
+                    {calCells.map((cell, idx) => {
+                      if (!cell.day) return <div key={`e-${idx}`} className="h-14 sm:h-16 rounded-xl bg-slate-50/50" />;
+                      const dayVisits = groupedByDate[cell.iso] || [];
+                      const isToday = cell.iso === todayIst;
+                      const isTomorrow = cell.iso === tomorrowIst;
+                      const isSelected = cell.iso === selectedCalDate;
+                      return (
+                        <button
+                          key={cell.iso}
+                          type="button"
+                          onClick={() => setSelectedCalDate(isSelected ? "" : cell.iso)}
+                          className={`h-14 sm:h-16 p-1.5 rounded-xl border text-left flex flex-col justify-between transition cursor-pointer ${
+                            isSelected
+                              ? "border-[#0F8B7D] bg-teal-50 ring-2 ring-teal-200"
+                              : dayVisits.length > 0
+                              ? "border-slate-300 bg-white hover:border-[#0F8B7D]"
+                              : "border-slate-100 bg-slate-50/40 hover:bg-slate-100/70"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className={`text-[11px] font-bold ${isToday ? "text-[#0F8B7D]" : "text-slate-700"}`}>
+                              {cell.day}
+                            </span>
+                            {isTomorrow && dayVisits.length > 0 && (
+                              <span className="text-[8px] font-black uppercase px-1 rounded bg-amber-100 text-amber-800">Tmr</span>
+                            )}
+                          </div>
+                          {dayVisits.length > 0 && (
+                            <div className="flex flex-wrap gap-0.5">
+                              {dayVisits.slice(0, 3).map((dv: any) => {
+                                const ds = String(dv.status || "").toLowerCase();
+                                const dotColor =
+                                  ds === "confirmed"
+                                    ? "bg-emerald-500"
+                                    : ds === "completed"
+                                    ? "bg-teal-600"
+                                    : ds === "cancelled"
+                                    ? "bg-rose-400"
+                                    : "bg-amber-500";
+                                return <span key={dv.id} className={`w-2 h-2 rounded-full ${dotColor}`} title={`${dv.visitorName} · ${dv.scheduledTime} (${ds})`} />;
+                              })}
+                              {dayVisits.length > 3 && <span className="text-[9px] font-bold text-slate-500">+{dayVisits.length - 3}</span>}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-[10px] font-semibold text-slate-500 pt-1">
+                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" /> Confirmed</span>
+                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-teal-600" /> Completed</span>
+                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-rose-400" /> Cancelled</span>
+                  </div>
+                </div>
+              )}
+
+              {activeVisitsList.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                  {visitViewMode === "list"
+                    ? "No pending site visit requests waiting for approval."
+                    : "No confirmed site visits on the calendar yet. Confirm a request from Visit Requests."}
+                </div>
+              ) : visibleDates.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                  No visits on <b>{selectedCalDate}</b>. Click &ldquo;Show all dates&rdquo; to view every scheduled tour.
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {visibleDates.map((dateKey) => (
+                    <div key={dateKey} className="space-y-2.5">
+                      <div className="flex items-center gap-2 text-xs font-black text-slate-800">
+                        <Calendar size={14} className="text-[#0F8B7D]" />
+                        <span>{dateKey}</span>
+                        {dateKey === tomorrowIst && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black uppercase">
+                            Tomorrow
+                          </span>
+                        )}
+                        {dateKey === todayIst && (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-black uppercase">
+                            Today
+                          </span>
+                        )}
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                          {groupedByDate[dateKey].length} slot{groupedByDate[dateKey].length > 1 ? "s" : ""}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {groupedByDate[dateKey].map((v: any) => {
+                          const timeLabel = v.scheduledTime || v.visitTime || "11:00 AM";
+                          const visitorName = v.visitorName || v.seekerName || "Visitor";
+                          const visitorContact = v.visitorPhone || v.seekerPhone || v.visitorEmail || v.seekerEmail || "—";
+                          const propLabel = v.hostName || v.listingName || "Workspace Tour";
+                          const st = String(v.status || "requested").toLowerCase();
+                          const isPending = st === "requested" || st === "scheduled";
+                          const isConfirmed = st === "confirmed";
+                          return (
+                            <div key={v.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                              <div className="flex justify-between items-center gap-2">
+                                <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white font-bold text-[10px]">
+                                  {timeLabel}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-bold uppercase text-[10px] border ${
+                                    isConfirmed
+                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                      : isPending
+                                      ? "bg-amber-50 text-amber-800 border-amber-200"
+                                      : st === "completed"
+                                      ? "bg-teal-50 text-teal-800 border-teal-200"
+                                      : "bg-rose-50 text-rose-700 border-rose-200"
+                                  }`}
+                                >
+                                  {isPending ? "Pending Confirmation" : st}
+                                </span>
+                              </div>
+                              <h4 className="font-bold text-slate-900 text-sm">{visitorName}</h4>
+                              <p className="text-slate-600 flex items-center gap-1">
+                                <MapPin size={12} className="text-[#0F8B7D]" /> {propLabel}
+                              </p>
+                              <p className="text-slate-500 text-[11px]">
+                                Contact: {visitorContact}
+                                {v.visitorEmail && v.visitorPhone ? ` · ${v.visitorEmail}` : ""}
+                                {v.brokerEmail ? ` · Broker: ${v.brokerEmail}` : ""}
+                              </p>
+                              {(v.rating || v.feedback) && (
+                                <div className="p-2 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-700">
+                                  {v.rating ? <span className="font-bold text-amber-600 mr-1.5">{"★".repeat(v.rating)} ({v.rating}/5)</span> : null}
+                                  {v.feedback ? <span>{v.feedback}</span> : null}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap gap-2 pt-1">
+                                {isPending && (
+                                  <button
+                                    type="button"
+                                    disabled={updatingId === v.id}
+                                    onClick={() => patchCrmRecord("visit", v.id, "confirmed")}
+                                    className="px-3 py-1 rounded-lg bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Confirm Visit
+                                  </button>
+                                )}
+                                {v.status !== "completed" && v.status !== "cancelled" && (
+                                  <button
+                                    type="button"
+                                    disabled={updatingId === v.id}
+                                    onClick={() => {
+                                      setVisitModalItem(v);
+                                      setVisitFeedback(v.feedback || "");
+                                      setVisitRating(String(v.rating || 5));
+                                    }}
+                                    className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 cursor-pointer"
+                                  >
+                                    Log Feedback &amp; Complete
+                                  </button>
+                                )}
+                                {v.status !== "cancelled" && v.status !== "completed" && (
+                                  <button
+                                    type="button"
+                                    disabled={updatingId === v.id}
+                                    onClick={() => patchCrmRecord("visit", v.id, "cancelled")}
+                                    className="px-3 py-1 rounded-lg border border-gray-300 text-slate-700 text-[11px] font-bold hover:bg-white cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Tab 4: Standalone Pillar 1 Pipeline (Deal -> LOI -> Lease) */}
         {activeTab === "pipeline" && (
@@ -1424,21 +1801,13 @@ export default function MarketplaceOwnerDashboard() {
                             )}
                           </div>
                         ) : lease?.rentRollContractCode ? (
-                          <Link
-                            href="/operate/rent-roll/register"
-                            className="block text-center py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px] hover:bg-slate-200"
-                          >
-                            Synced to OfficeX.PRO ({lease.rentRollContractCode}) →
-                          </Link>
+                          <span className="block text-center py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[10px]">
+                            ✓ Active Lease ({lease.leaseRef})
+                          </span>
                         ) : (
-                          <button
-                            type="button"
-                            disabled={convertingDealId === d.id}
-                            onClick={() => convertDealToRentRoll(d.id)}
-                            className="w-full py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-[10px] cursor-pointer disabled:opacity-60"
-                          >
-                            {convertingDealId === d.id ? "Syncing..." : "Optional: Send to OfficeX.PRO →"}
-                          </button>
+                          <span className="block text-center py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[10px]">
+                            ✓ Lease Finalized
+                          </span>
                         )}
                       </div>
                     );
@@ -1530,19 +1899,10 @@ export default function MarketplaceOwnerDashboard() {
                                   </button>
                                 )}
                               </div>
-                            ) : lease.rentRollContractCode ? (
-                              <Link href="/operate/rent-roll/register" className="text-[11px] font-bold text-[#0F8B7D] hover:underline">
-                                Synced ({lease.rentRollContractCode}) →
-                              </Link>
                             ) : (
-                              <button
-                                type="button"
-                                disabled={convertingDealId === d.id}
-                                onClick={() => convertDealToRentRoll(d.id)}
-                                className="px-3 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-[11px] cursor-pointer"
-                              >
-                                Send to OfficeX.PRO →
-                              </button>
+                              <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[10px]">
+                                ✓ Lease Finalized
+                              </span>
                             )}
                           </td>
                         </tr>
@@ -1767,6 +2127,87 @@ export default function MarketplaceOwnerDashboard() {
                 className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-slate-50"
               />
             </div>
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block font-bold text-slate-700">Property Photos ({editForm.images.length}/10)</label>
+                <label className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F8B7D] text-[11px] font-bold cursor-pointer">
+                  + Add Photos
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = e.target.files;
+                      if (!files?.length) return;
+                      const slots = Math.max(0, 10 - editForm.images.length);
+                      Array.from(files).slice(0, slots).forEach((file) => {
+                        if (!file.type.startsWith("image/") || file.size > 3 * 1024 * 1024) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          const dataUrl = String(reader.result || "");
+                          if (dataUrl) {
+                            setEditForm((prev) => ({ ...prev, images: [...prev.images, dataUrl].slice(0, 10) }));
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                      });
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+              {editForm.images.length > 0 ? (
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {editForm.images.map((url, idx) => (
+                    <div key={idx} className="relative aspect-video rounded-lg overflow-hidden border border-gray-200 bg-slate-900">
+                      <img src={url} alt={`Photo ${idx + 1}`} className="w-full h-full object-contain" />
+                      {idx === 0 ? (
+                        <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#0F8B7D] text-white text-[8px] font-bold">Cover</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const copy = [...editForm.images];
+                            const [picked] = copy.splice(idx, 1);
+                            copy.unshift(picked);
+                            setEditForm({ ...editForm, images: copy });
+                          }}
+                          className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[8px] font-bold cursor-pointer"
+                        >
+                          Cover
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setEditForm({ ...editForm, images: editForm.images.filter((_, i) => i !== idx) })}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400">No photos uploaded yet. Click &ldquo;+ Add Photos&rdquo; to upload multiple images.</p>
+              )}
+            </div>
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editForm.allowBrokers}
+                onChange={(e) => setEditForm({ ...editForm, allowBrokers: e.target.checked })}
+                className="w-4 h-4 accent-[#0F8B7D] mt-0.5"
+              />
+              <span>
+                <span className="font-bold text-slate-800 block">Allow Verified Brokers</span>
+                <span className="text-[11px] text-slate-500">
+                  {editForm.allowBrokers
+                    ? "Approved brokers can pitch this property & bring attributed leads."
+                    : "Direct Only (0% brokerage) — brokers are hidden/blocked from this property."}
+                </span>
+              </span>
+            </label>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setEditingListing(null)} className="px-4 py-2 rounded-xl border border-gray-200 font-bold cursor-pointer">Cancel</button>
               <button type="submit" disabled={editSaving} className="px-5 py-2 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold cursor-pointer disabled:opacity-60">
@@ -2005,7 +2446,21 @@ export default function MarketplaceOwnerDashboard() {
               </div>
               <div className="flex justify-between border-b border-slate-100 pb-1.5">
                 <span className="text-slate-500">Starting Price:</span>
-                <span className="font-bold text-teal-700">₹{Number(previewListing.startingPrice || 8500).toLocaleString("en-IN")}/mo</span>
+                <span className="font-bold text-teal-700">
+                  {previewListing.startingPrice && Number(previewListing.startingPrice) > 0
+                    ? `₹${Number(previewListing.startingPrice).toLocaleString("en-IN")}${
+                        previewListing.startingPriceUnit === "per_sqft_month" || ["commercial", "full_building", "retail", "warehouse"].includes(String(previewListing.vertical || "").toLowerCase())
+                          ? " / sq.ft. / mo"
+                          : previewListing.startingPriceUnit === "per_day" || previewListing.vertical === "day_pass"
+                          ? " / day"
+                          : previewListing.startingPriceUnit === "per_hour" || previewListing.vertical === "meeting_room"
+                          ? " / hr"
+                          : previewListing.startingPriceUnit === "per_seat_month" || ["coworking", "managed_office"].includes(String(previewListing.vertical || "").toLowerCase())
+                          ? " / seat / mo"
+                          : " / mo"
+                      }`
+                    : "On Request"}
+                </span>
               </div>
               <div className="flex justify-between border-b border-slate-100 pb-1.5">
                 <span className="text-slate-500">Capacity:</span>

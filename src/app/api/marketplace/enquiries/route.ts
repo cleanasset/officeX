@@ -132,6 +132,30 @@ export async function POST(request: NextRequest) {
     const brokerEmail = isBrokerCaller && callerAuth?.userEmail ? callerAuth.userEmail.trim().toLowerCase() : null;
     const brokerName = isBrokerCaller ? String(body.brokerName || callerAuth?.userEmail || "Registered Broker").trim() : null;
 
+    // Prevent double-booking the same property + date + time slot
+    if (isSiteVisit && resolvedListingId && visitDate) {
+      const existingSlot = await db
+        .select({ id: marketplaceSiteVisits.id })
+        .from(marketplaceSiteVisits)
+        .where(
+          and(
+            eq(marketplaceSiteVisits.listingId, resolvedListingId),
+            eq(marketplaceSiteVisits.scheduledDate, visitDate),
+            eq(marketplaceSiteVisits.scheduledTime, visitTime),
+            inArray(marketplaceSiteVisits.status, ["requested", "scheduled", "confirmed"])
+          )
+        )
+        .limit(1);
+      if (existingSlot.length > 0) {
+        return NextResponse.json(
+          {
+            error: `The ${visitTime} slot on ${visitDate} is already reserved for this property. Please pick a different date or time slot.`,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const [enquiry] = await db
       .insert(marketplaceEnquiries)
       .values({
@@ -167,7 +191,7 @@ export async function POST(request: NextRequest) {
           scheduledTime: visitTime,
           hostName: resolvedListingName || null,
           brokerEmail,
-          status: "scheduled",
+          status: "requested",
         })
         .returning();
       siteVisit = visit;
@@ -212,11 +236,11 @@ export async function POST(request: NextRequest) {
             sendMarketplaceEventEmail({
               to: owner.email,
               subject: isSiteVisit
-                ? `New Site Visit Request: ${resolvedListingName || "Your Space"}`
+                ? `Action Required — Site Visit Request: ${resolvedListingName || "Your Space"}`
                 : `New Workspace Enquiry: ${resolvedListingName || "Your Space"}`,
-              headline: isSiteVisit ? "New Site Visit Scheduled" : "New Enquiry Received",
-              bodyText: `From: ${companyName ? `${companyName} (${seekerName})` : seekerName}\nEmail: ${seekerEmail || "—"}\nPhone: ${seekerPhone || "—"}\nSeats: ${seatsRequired || "—"}\nMove-in: ${moveInDate || "—"}${isSiteVisit && visitDate ? `\nVisit: ${visitDate} at ${visitTime}` : ""}${notes ? `\n\nNotes: ${notes}` : ""}`,
-              ctaLabel: "Open Host Dashboard",
+              headline: isSiteVisit ? "New Site Visit Request (Pending Your Confirmation)" : "New Enquiry Received",
+              bodyText: `From: ${companyName ? `${companyName} (${seekerName})` : seekerName}\nEmail: ${seekerEmail || "—"}\nPhone: ${seekerPhone || "—"}\nSeats: ${seatsRequired || "—"}\nMove-in: ${moveInDate || "—"}${isSiteVisit && visitDate ? `\nRequested Slot: ${visitDate} · ${visitTime}` : ""}${notes ? `\n\nNotes: ${notes}` : ""}`,
+              ctaLabel: isSiteVisit ? "Confirm / Manage Visit" : "Open Host Dashboard",
               ctaUrl: `${getCanonicalAppUrl()}/marketplace/dashboard`,
             }).catch(() => {});
           }
@@ -224,10 +248,28 @@ export async function POST(request: NextRequest) {
         .catch(() => {});
     }
 
+    // Send acknowledgement email to the visitor / requester as well
+    if (seekerEmail && seekerEmail.includes("@") && !seekerEmail.endsWith(".local")) {
+      sendMarketplaceEventEmail({
+        to: seekerEmail,
+        subject: isSiteVisit
+          ? `Visit Request Received: ${resolvedListingName || "Workspace Tour"}`
+          : `Enquiry Received: ${resolvedListingName || "OfficeX Workspace"}`,
+        headline: isSiteVisit
+          ? "Your Site Visit Request Has Been Sent"
+          : "Your Workspace Enquiry Has Been Received",
+        bodyText: isSiteVisit
+          ? `Hi ${seekerName},\n\nWe received your request to tour ${resolvedListingName || "the workspace"} on ${visitDate} at ${visitTime}.\n\nStatus: Pending confirmation from the property owner / advisor.\nWe will notify you by email once the slot is confirmed.`
+          : `Hi ${seekerName},\n\nThank you for enquiring about ${resolvedListingName || "the workspace"}. Our team or the property owner will share your proposal shortly.`,
+        ctaLabel: "Track My Requests",
+        ctaUrl: `${getCanonicalAppUrl()}/marketplace/my-requests`,
+      }).catch(() => {});
+    }
+
     return NextResponse.json({
       success: true,
       message: isSiteVisit
-        ? "Site visit successfully scheduled! Our space host will confirm shortly."
+        ? `Visit request sent for ${visitDate} (${visitTime}). Pending owner/advisor confirmation — check My Requests for live status.`
         : "Requirement submitted successfully! Our workspace advisory team will contact you shortly.",
       enquiryId: enquiry.id,
       siteVisitId: siteVisit?.id || null,
@@ -410,6 +452,32 @@ export async function PATCH(request: NextRequest) {
               inArray(marketplaceEnquiries.status, ["new", "contacted", "visit_scheduled"])
             )
           );
+      }
+
+      // Email visitor when Owner/Admin confirms or cancels the visit
+      if (
+        (nextStatus === "confirmed" || nextStatus === "cancelled") &&
+        existing.visitorEmail &&
+        existing.visitorEmail.includes("@") &&
+        !existing.visitorEmail.endsWith(".local")
+      ) {
+        sendMarketplaceEventEmail({
+          to: existing.visitorEmail,
+          subject:
+            nextStatus === "confirmed"
+              ? `Site Visit Confirmed: ${existing.hostName || "Workspace Tour"} (${existing.scheduledDate})`
+              : `Site Visit Cancelled: ${existing.hostName || "Workspace Tour"} (${existing.scheduledDate})`,
+          headline:
+            nextStatus === "confirmed"
+              ? "Your Site Visit Is Confirmed!"
+              : "Your Site Visit Request Was Cancelled",
+          bodyText:
+            nextStatus === "confirmed"
+              ? `Hi ${existing.visitorName},\n\nYour guided tour of ${existing.hostName || "the property"} is confirmed for ${existing.scheduledDate} (${existing.scheduledTime}).\nPlease arrive 5–10 minutes early at reception.`
+              : `Hi ${existing.visitorName},\n\nYour requested tour of ${existing.hostName || "the property"} on ${existing.scheduledDate} (${existing.scheduledTime}) was cancelled by the property host. Feel free to request another date.`,
+          ctaLabel: "View My Requests",
+          ctaUrl: `${getCanonicalAppUrl()}/marketplace/my-requests`,
+        }).catch(() => {});
       }
 
       return NextResponse.json({ success: true, visit: updated });

@@ -26,23 +26,34 @@ export default function MarketplaceSlugPage() {
           const mpData = await mpRes.json();
           if (mpData.listing) {
             const l = mpData.listing;
+            const plans = (l.pricingPlans && typeof l.pricingPlans === "object") ? l.pricingPlans : {};
+            const specs = (plans.specs && typeof plans.specs === "object") ? plans.specs : {};
+            const rawRating = Number(l.avgRating || 0);
+            const rawReviews = Number(l.totalReviews || 0);
             setProperty({
               id: l.id,
               slug: l.slug,
               name: l.name,
               title: l.name,
               brandName: l.brandName,
-              address: l.fullAddress || `${l.locality || ""}, ${l.city}`,
-              location: `${l.locality || l.microMarket || ""}, ${l.city}`,
+              vertical: l.vertical,
+              address: l.fullAddress || [l.locality || l.microMarket, l.city, l.pincode].filter(Boolean).join(", "),
+              location: [l.locality || l.microMarket, l.city].filter(Boolean).join(", "),
+              locality: l.locality || l.microMarket || "",
+              pincode: l.pincode || "",
               city: l.city,
-              grade: l.buildingGrade || "Grade A",
-              totalArea: l.totalAreaSqft,
-              total_area: l.totalAreaSqft,
-              capacity: l.totalSeats ? `${l.totalSeats} Seats` : "20-250 Workstations",
-              furnishing: (l.vertical || "Coworking").replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase()),
-              baseRentPsf: l.pricingPlans?.rentPerSqft || (l.buildingGrade === "Grade A" ? 145 : 95),
+              grade: l.buildingGrade || "",
+              buildingType: l.buildingType || "",
+              totalArea: l.totalAreaSqft || null,
+              total_area: l.totalAreaSqft || null,
+              totalSeats: l.totalSeats || null,
+              capacity: l.totalSeats ? `${Number(l.totalSeats).toLocaleString("en-IN")} Seats` : null,
+              furnishing: l.furnishingStatus || "",
+              verticalLabel: (l.vertical || "Commercial").replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase()),
+              baseRentPsf: plans.rentPerSqft ? Number(plans.rentPerSqft) : null,
               price: (() => {
-                const num = Number(l.startingPrice || 8500);
+                const num = Number(l.startingPrice || 0);
+                if (!num) return "On Request";
                 const fmt = "₹" + Math.round(num).toLocaleString("en-IN");
                 if (l.startingPriceUnit === "per_sqft_month" || l.vertical === "commercial") return `${fmt} / sq.ft.`;
                 if (l.startingPriceUnit === "per_day" || l.vertical === "day_pass") return `${fmt} / day`;
@@ -50,23 +61,27 @@ export default function MarketplaceSlugPage() {
                 if (l.startingPriceUnit === "per_month" && l.vertical === "virtual_office") return `${fmt} / mo`;
                 return `${fmt} / seat`;
               })(),
-              pricePerSeat: l.pricingPlans?.dedicatedDeskMonthly 
-                ? `₹${Math.round(l.pricingPlans.dedicatedDeskMonthly).toLocaleString("en-IN")} / seat / mo`
-                : (l.startingPrice ? `₹${Math.round(Number(l.startingPrice)).toLocaleString("en-IN")} / seat / mo` : "₹8,500 / seat / mo"),
-              pricePerSqft: l.pricingPlans?.rentPerSqft ? `₹${l.pricingPlans.rentPerSqft} / sq.ft.` : "₹145 / sq.ft.",
-              imageUrl: l.featuredImage || (l.images && l.images[0]) || "/images/workspace_managed_suite.jpg",
+              pricePerSeat: plans.dedicatedDeskMonthly
+                ? `₹${Math.round(Number(plans.dedicatedDeskMonthly)).toLocaleString("en-IN")} / seat / mo`
+                : null,
+              pricePerSqft: plans.rentPerSqft ? `₹${plans.rentPerSqft} / sq.ft.` : null,
+              imageUrl: l.featuredImage || (Array.isArray(l.images) && l.images[0]) || "/images/workspace_managed_suite.jpg",
               images: Array.isArray(l.images) && l.images.length > 0 ? l.images : [l.featuredImage || "/images/workspace_managed_suite.jpg"],
-              pricingPlans: l.pricingPlans || {},
+              pricingPlans: plans,
+              specs,
+              allowBrokers: plans.allowBrokers !== false,
+              ownerType: plans.ownerType || "",
               amenities: Array.isArray(l.amenities) ? l.amenities : [],
-              description: l.description,
+              description: l.description || "",
               operatingHours: l.operatingHours || {},
-              avgRating: l.avgRating || "4.50",
-              totalReviews: l.totalReviews || 12,
-              nearestMetro: l.nearestMetro,
-              metroDistance: l.metroDistance,
+              avgRating: rawRating > 0 && rawReviews > 0 ? rawRating.toFixed(1) : null,
+              totalReviews: rawReviews,
+              nearestMetro: l.nearestMetro || "",
+              metroDistance: l.metroDistance || "",
               latitude: l.latitude,
               longitude: l.longitude,
-              propertyScore: 94
+              propertyScore: null,
+              createdAt: l.createdAt || null,
             });
 
             if (Array.isArray(mpData.similar) && mpData.similar.length > 0) {
@@ -74,9 +89,9 @@ export default function MarketplaceSlugPage() {
                 id: s.slug || s.id,
                 name: s.name,
                 title: s.name,
-                grade: (s.buildingGrade || "Grade A").toUpperCase(),
+                grade: (s.buildingGrade || "").toUpperCase(),
                 location: `${s.locality || s.microMarket || ""}, ${s.city}`.replace(/^,\s*/, ""),
-                area: s.totalAreaSqft ? `${Number(s.totalAreaSqft).toLocaleString("en-IN")} sq.ft.` : (s.totalSeats ? `${s.totalSeats} Seats` : "Flexible Layout"),
+                area: s.totalAreaSqft ? `${Number(s.totalAreaSqft).toLocaleString("en-IN")} sq.ft.` : (s.totalSeats ? `${s.totalSeats} Seats` : "—"),
                 capacity: s.totalSeats ? `${s.totalSeats} Seats` : undefined,
                 price: s.startingPrice ? `₹${Math.round(Number(s.startingPrice)).toLocaleString("en-IN")}` : "On Request",
                 imageUrl: s.featuredImage || (s.images && s.images[0]) || "/images/workspace_dedicated_desks.jpg"

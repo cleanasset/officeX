@@ -67,22 +67,23 @@ export default function ListSpacePage() {
     buildingType: "Commercial Tech Park",
     furnishingStatus: "Warm Shell",
     
-    // Step 3: Commercials & Pricing
-    rentPerSqft: "85",
+    // Step 3: Commercials & Pricing (no fake pre-filled defaults)
+    rentPerSqft: "",
     camPerSqft: "",
-    escalationPct: "5",
+    escalationPct: "",
     availableFrom: "",
     ocAvailable: false,
     fireNocAvailable: false,
-    managedOfficeMonthly: "12000",
-    dedicatedDeskMonthly: "8500",
-    privateCabinMonthly: "12500",
-    hotDeskMonthly: "6500",
-    virtualOfficeMonthly: "1200",
-    meetingRoomHourly: "750",
-    dayPassPrice: "499",
-    lockInMonths: "12",
-    depositMonths: "3",
+    allowBrokers: true,
+    managedOfficeMonthly: "",
+    dedicatedDeskMonthly: "",
+    privateCabinMonthly: "",
+    hotDeskMonthly: "",
+    virtualOfficeMonthly: "",
+    meetingRoomHourly: "",
+    dayPassPrice: "",
+    lockInMonths: "",
+    depositMonths: "",
     
     // Amenities
     amenities: [
@@ -126,38 +127,67 @@ export default function ListSpacePage() {
       .catch(() => {});
   }, []);
 
-  // Handle direct file upload via FileReader (converts to base64 data URLs)
+  // Handle direct multi-file upload via FileReader (supports up to 10 photos, ≤3 MB each)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    const remainingSlots = Math.max(0, 10 - formData.photos.length);
+    if (remainingSlots === 0) {
+      setErrorMsg("Maximum 10 photos allowed per listing. Remove a photo to add another.");
+      e.target.value = "";
+      return;
+    }
+
+    const picked = Array.from(files).slice(0, remainingSlots);
+    const validFiles = picked.filter((f) => {
+      if (!f.type.startsWith("image/")) return false;
+      if (f.size > 3 * 1024 * 1024) {
+        setErrorMsg(`"${f.name}" is larger than 3 MB. Please pick smaller images.`);
+        return false;
+      }
+      return true;
+    });
+    if (validFiles.length === 0) {
+      e.target.value = "";
+      return;
+    }
 
     setIsUploading(true);
     const newPhotos: string[] = [];
     let processed = 0;
-
-    Array.from(files).forEach((file) => {
-      if (!file.type.startsWith("image/")) {
-        processed++;
-        if (processed === files.length) setIsUploading(false);
-        return;
+    const finishOne = () => {
+      processed++;
+      if (processed === validFiles.length) {
+        if (newPhotos.length > 0) {
+          setFormData((prev) => ({
+            ...prev,
+            photos: [...prev.photos, ...newPhotos].slice(0, 10),
+          }));
+        }
+        setIsUploading(false);
       }
+    };
 
+    validFiles.forEach((file) => {
       const reader = new FileReader();
       reader.onload = (event) => {
         const result = event.target?.result as string;
-        if (result) {
-          newPhotos.push(result);
-        }
-        processed++;
-        if (processed === files.length) {
-          setFormData((prev) => ({
-            ...prev,
-            photos: [...prev.photos, ...newPhotos]
-          }));
-          setIsUploading(false);
-        }
+        if (result) newPhotos.push(result);
+        finishOne();
       };
+      reader.onerror = finishOne;
       reader.readAsDataURL(file);
+    });
+    e.target.value = "";
+  };
+
+  const setAsCoverPhoto = (index: number) => {
+    setFormData((prev) => {
+      if (index <= 0 || index >= prev.photos.length) return prev;
+      const copy = [...prev.photos];
+      const [chosen] = copy.splice(index, 1);
+      copy.unshift(chosen);
+      return { ...prev, photos: copy };
     });
   };
 
@@ -263,10 +293,26 @@ export default function ListSpacePage() {
     setErrorMsg(null);
 
     try {
+      const isCommercialVertical = ["commercial", "full_building", "retail", "warehouse"].includes(formData.vertical);
+      const payload = {
+        ...formData,
+        // Never send hidden/unrelated plan prices for commercial listings
+        ...(isCommercialVertical
+          ? {
+              managedOfficeMonthly: "",
+              dedicatedDeskMonthly: "",
+              privateCabinMonthly: "",
+              hotDeskMonthly: "",
+              virtualOfficeMonthly: "",
+              meetingRoomHourly: "",
+              dayPassPrice: "",
+            }
+          : {}),
+      };
       const res = await fetch("/api/marketplace/list-space", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData)
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -1082,6 +1128,22 @@ export default function ListSpacePage() {
                       />
                       Fire NOC Available
                     </label>
+                    <label className="flex items-start gap-2 font-bold text-slate-800 cursor-pointer w-full pt-2 border-t border-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={formData.allowBrokers}
+                        onChange={(e) => setFormData({ ...formData, allowBrokers: e.target.checked })}
+                        className="w-4 h-4 accent-[#0F8B7D] mt-0.5"
+                      />
+                      <span>
+                        Allow Verified Brokers to bring clients to this property
+                        <span className="block text-[11px] font-medium text-slate-500">
+                          {formData.allowBrokers
+                            ? "Checked: Approved OfficeX brokers can pitch this space & earn agreed brokerage."
+                            : "Direct Only (0% brokerage): Brokers are blocked from pitching this space; leads come straight to you."}
+                        </span>
+                      </span>
+                    </label>
                   </div>
 
                   {/* Amenities Checklist */}
@@ -1126,7 +1188,29 @@ export default function ListSpacePage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setStep(4)}
+                    onClick={() => {
+                      const v = formData.vertical;
+                      const isComm = ["commercial", "full_building", "retail", "warehouse"].includes(v);
+                      const hasPrice = isComm
+                        ? Number(formData.rentPerSqft) > 0
+                        : v === "managed_office"
+                        ? Number(formData.managedOfficeMonthly) > 0
+                        : v === "virtual_office"
+                        ? Number(formData.virtualOfficeMonthly) > 0
+                        : v === "meeting_room"
+                        ? Number(formData.meetingRoomHourly) > 0
+                        : v === "day_pass"
+                        ? Number(formData.dayPassPrice) > 0
+                        : Number(formData.dedicatedDeskMonthly) > 0 ||
+                          Number(formData.hotDeskMonthly) > 0 ||
+                          Number(formData.privateCabinMonthly) > 0;
+                      if (!hasPrice) {
+                        setErrorMsg("Please enter a valid price greater than 0 for your selected space type before continuing.");
+                        return;
+                      }
+                      setErrorMsg(null);
+                      setStep(4);
+                    }}
                     className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     Next: Photos &amp; Media <ArrowRight size={13} />
@@ -1203,16 +1287,24 @@ export default function ListSpacePage() {
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       {formData.photos.map((url, idx) => (
-                        <div key={idx} className="relative group rounded-xl overflow-hidden border border-gray-200 aspect-video bg-slate-100 shadow-2xs">
+                        <div key={idx} className="relative group rounded-xl overflow-hidden border border-gray-200 aspect-video bg-slate-900 shadow-2xs">
                           <img
                             src={url}
                             alt={`Workspace ${idx + 1}`}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-contain"
                           />
-                          {idx === 0 && (
+                          {idx === 0 ? (
                             <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-[#0F8B7D] text-white text-[9px] font-bold shadow-xs">
                               Cover Photo
                             </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setAsCoverPhoto(idx)}
+                              className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded bg-black/70 hover:bg-[#0F8B7D] text-white text-[9px] font-bold cursor-pointer"
+                            >
+                              Make Cover
+                            </button>
                           )}
                           <button
                             type="button"

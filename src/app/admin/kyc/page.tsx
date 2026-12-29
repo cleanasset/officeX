@@ -1,8 +1,25 @@
 "use client";
 import React, { useState, useEffect } from "react";
-import { CheckCircle, XCircle, ShieldCheck, Building2, Users, Wrench, Loader2 } from "lucide-react";
+import { CheckCircle, XCircle, ShieldCheck, Building2, Users, Wrench, Loader2, X, ExternalLink, Download, FileText } from "lucide-react";
 
 type KycTab = "vendors" | "brokers" | "listings" | "leads";
+
+function dataUrlToBlobUrl(url: string): { blobUrl: string; mime: string } | null {
+  try {
+    if (!url || !url.startsWith("data:")) return null;
+    const [header, base64] = url.split(",");
+    if (!base64) return null;
+    const mimeMatch = header.match(/data:([^;]+);/i);
+    const mime = mimeMatch ? mimeMatch[1].toLowerCase() : "application/octet-stream";
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mime });
+    return { blobUrl: URL.createObjectURL(blob), mime };
+  } catch {
+    return null;
+  }
+}
 
 export default function AdminUnifiedKYCDashboard() {
   const [tab, setTab] = useState<KycTab>("listings");
@@ -16,6 +33,29 @@ export default function AdminUnifiedKYCDashboard() {
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; blobUrl: string | null; mime: string } | null>(null);
+
+  function openDocumentPreview(title: string, rawUrl: string) {
+    if (!rawUrl) {
+      showToast("No document file URL attached.");
+      return;
+    }
+    const converted = dataUrlToBlobUrl(rawUrl);
+    if (converted) {
+      setPreviewDoc({ title, url: rawUrl, blobUrl: converted.blobUrl, mime: converted.mime });
+    } else {
+      const lower = rawUrl.toLowerCase();
+      const mime = lower.endsWith(".pdf") ? "application/pdf" : "image/*";
+      setPreviewDoc({ title, url: rawUrl, blobUrl: null, mime });
+    }
+  }
+
+  function closeDocumentPreview() {
+    if (previewDoc?.blobUrl) {
+      try { URL.revokeObjectURL(previewDoc.blobUrl); } catch {}
+    }
+    setPreviewDoc(null);
+  }
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -46,9 +86,13 @@ export default function AdminUnifiedKYCDashboard() {
       setListings(lList);
       setEnquiries(eList);
 
-      if (tab === "vendors") setSelectedItem(vList[0] || null);
-      else if (tab === "brokers") setSelectedItem(bList[0] || null);
-      else if (tab === "listings") setSelectedItem(lList[0] || null);
+      if (tab === "vendors") {
+        setSelectedItem((prev: any) => vList.find((x: any) => x.id === prev?.id) || vList[0] || null);
+      } else if (tab === "brokers") {
+        setSelectedItem((prev: any) => bList.find((x: any) => x.id === prev?.id) || bList[0] || null);
+      } else if (tab === "listings") {
+        setSelectedItem((prev: any) => lList.find((x: any) => x.id === prev?.id) || lList[0] || null);
+      }
     } catch {
       showToast("Failed to load KYC queues.");
     } finally {
@@ -238,11 +282,25 @@ export default function AdminUnifiedKYCDashboard() {
                       : "border-gray-200 hover:bg-gray-50"
                   }`}
                 >
-                  <div className="flex justify-between items-center text-xs">
+                  <div className="flex justify-between items-center text-xs gap-2">
                     <span className="font-bold text-gray-900 truncate">{item.companyName || item.title}</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">
-                      {item.kycStatus || item.status}
-                    </span>
+                    {(() => {
+                      const rawSt = String(item.kycStatus || item.status || "").toLowerCase();
+                      const isActive = rawSt === "approved" || rawSt === "active";
+                      return (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                            isActive
+                              ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                              : rawSt === "rejected"
+                              ? "bg-rose-100 text-rose-700"
+                              : "bg-amber-50 text-amber-800 border border-amber-200"
+                          }`}
+                        >
+                          {isActive ? "ACTIVE" : rawSt.replace(/_/g, " ")}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <p className="text-[11px] text-gray-500 mt-1 truncate">
                     {item.email || item.requesterName || item.details}
@@ -264,9 +322,23 @@ export default function AdminUnifiedKYCDashboard() {
                       {selectedItem.contactPerson || selectedItem.requesterName || "Applicant"} · {selectedItem.email || selectedItem.details || ""}
                     </p>
                   </div>
-                  <span className="px-3 py-1 rounded-full text-xs font-bold uppercase bg-teal-50 text-[#0F8B7D] border border-teal-200">
-                    {selectedItem.kycStatus || selectedItem.status}
-                  </span>
+                  {(() => {
+                    const rawSt = String(selectedItem.kycStatus || selectedItem.status || "").toLowerCase();
+                    const isActive = rawSt === "approved" || rawSt === "active";
+                    return (
+                      <span
+                        className={`px-3 py-1 rounded-full text-xs font-bold uppercase border ${
+                          isActive
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : rawSt === "rejected"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                        }`}
+                      >
+                        {isActive ? "● ACTIVE · APPROVED" : rawSt.replace(/_/g, " ")}
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs bg-slate-50 rounded-2xl p-4 border border-slate-200">
@@ -312,17 +384,17 @@ export default function AdminUnifiedKYCDashboard() {
                   )}
                   {Array.isArray(selectedItem.docUrls) && selectedItem.docUrls.length > 0 && (
                     <div className="col-span-2 sm:col-span-3 pt-2 border-t border-slate-200 flex flex-wrap gap-2">
-                      <span className="w-full text-[10px] font-bold text-gray-400 uppercase">UPLOADED CERTIFICATES</span>
+                      <span className="w-full text-[10px] font-bold text-gray-400 uppercase">UPLOADED CERTIFICATES (CLICK TO PREVIEW)</span>
                       {selectedItem.docUrls.map((d: any, idx: number) => (
-                        <a
+                        <button
                           key={idx}
-                          href={d.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 font-bold text-[11px] hover:bg-teal-100"
+                          type="button"
+                          onClick={() => openDocumentPreview(`${d.type || "Document"}${d.number ? ` (${d.number})` : ""}`, d.url)}
+                          className="px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 font-bold text-[11px] hover:bg-teal-100 inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          {d.type || "Document"}{d.number ? ` (${d.number})` : ""}
-                        </a>
+                          <FileText size={12} />
+                          <span>{d.type || "Document"}{d.number ? ` (${d.number})` : ""}</span>
+                        </button>
                       ))}
                     </div>
                   )}
@@ -338,15 +410,18 @@ export default function AdminUnifiedKYCDashboard() {
                         </span>
                       </div>
                       {selectedItem.complianceDocs?.ownershipDoc?.dataUrl ? (
-                        <a
-                          href={selectedItem.complianceDocs.ownershipDoc.dataUrl}
-                          download={selectedItem.complianceDocs.ownershipDoc.fileName || "ownership-proof"}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[11px] hover:bg-emerald-100"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openDocumentPreview(
+                              selectedItem.complianceDocs.ownershipDoc.fileName || "Ownership Proof",
+                              selectedItem.complianceDocs.ownershipDoc.dataUrl
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[11px] hover:bg-emerald-100 inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          ✓ Download Proof: {selectedItem.complianceDocs.ownershipDoc.fileName}
-                        </a>
+                          <FileText size={12} /> View Proof: {selectedItem.complianceDocs.ownershipDoc.fileName}
+                        </button>
                       ) : (
                         <span className="px-3 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
                           ⚠ No Proof Document Attached
@@ -366,24 +441,105 @@ export default function AdminUnifiedKYCDashboard() {
                   />
                 </div>
 
-                <div className="flex justify-end gap-3">
-                  <button
-                    disabled={actionLoading}
-                    onClick={() => handleModeration("reject")}
-                    className="px-5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <XCircle size={14} /> {tab === "listings" ? "Revert for Changes" : "Reject KYC"}
-                  </button>
-                  <button
-                    disabled={actionLoading}
-                    onClick={() => handleModeration("approve")}
-                    className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-md flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ShieldCheck size={14} /> {actionLoading ? "Saving..." : "Approve & Activate"}
-                  </button>
-                </div>
+                {(() => {
+                  const rawSt = String(selectedItem.kycStatus || selectedItem.status || "").toLowerCase();
+                  const isActive = rawSt === "approved" || rawSt === "active";
+                  return isActive ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+                      <div className="flex items-center gap-2 text-xs text-emerald-900">
+                        <CheckCircle size={18} className="text-emerald-600 shrink-0" />
+                        <span>
+                          <b>Active &amp; Verified.</b> This {tab === "brokers" ? "broker can pitch spaces, register leads, and receive Round-Robin leads" : tab === "vendors" ? "vendor is active for RFQs" : "property is live on the Marketplace"}.
+                        </span>
+                      </div>
+                      <button
+                        disabled={actionLoading}
+                        onClick={() => handleModeration("reject")}
+                        className="px-4 py-2 rounded-xl border border-rose-200 bg-white text-rose-700 text-xs font-bold hover:bg-rose-50 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <XCircle size={13} /> {tab === "listings" ? "Revert Listing" : "Revoke / Reject KYC"}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex justify-end gap-3">
+                      <button
+                        disabled={actionLoading}
+                        onClick={() => handleModeration("reject")}
+                        className="px-5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <XCircle size={14} /> {tab === "listings" ? "Revert for Changes" : "Reject KYC"}
+                      </button>
+                      <button
+                        disabled={actionLoading}
+                        onClick={() => handleModeration("approve")}
+                        className="px-6 py-2.5 rounded-xl bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-xs font-bold shadow-md flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ShieldCheck size={14} /> {actionLoading ? "Saving..." : "Approve & Activate"}
+                      </button>
+                    </div>
+                  );
+                })()}
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Document Preview Modal (safe Blob URL for PDFs & Images) */}
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={closeDocumentPreview}
+        >
+          <div
+            className="bg-white rounded-2xl border border-gray-200 max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText size={16} className="text-teal-400 shrink-0" />
+                <span className="font-bold text-sm truncate">{previewDoc.title}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 text-xs">
+                <a
+                  href={previewDoc.blobUrl || previewDoc.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 font-bold inline-flex items-center gap-1"
+                >
+                  <ExternalLink size={12} /> Open
+                </a>
+                <a
+                  href={previewDoc.blobUrl || previewDoc.url}
+                  download={previewDoc.title.replace(/[^a-z0-9._-]+/gi, "_")}
+                  className="px-3 py-1.5 rounded-lg bg-[#0F8B7D] hover:bg-[#0D7A6E] font-bold inline-flex items-center gap-1"
+                >
+                  <Download size={12} /> Download
+                </a>
+                <button
+                  type="button"
+                  onClick={closeDocumentPreview}
+                  className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-100 p-4 overflow-auto flex items-center justify-center min-h-[420px]">
+              {previewDoc.mime.includes("pdf") ? (
+                <iframe
+                  src={previewDoc.blobUrl || previewDoc.url}
+                  title={previewDoc.title}
+                  className="w-full h-[70vh] rounded-xl border border-gray-200 bg-white"
+                />
+              ) : (
+                <img
+                  src={previewDoc.blobUrl || previewDoc.url}
+                  alt={previewDoc.title}
+                  className="max-w-full max-h-[70vh] object-contain rounded-xl border border-gray-200 bg-white shadow-sm"
+                />
+              )}
+            </div>
           </div>
         </div>
       )}

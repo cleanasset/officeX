@@ -24,6 +24,101 @@ import { getMasterListings } from "@/lib/marketplace-master";
 import { getCanonicalAppUrl } from "@/lib/app-url";
 
 const MP_SETTINGS_KV_KEY = "marketplace_settings_v1";
+const BROKER_RR_KV_KEY = "broker_rr_state_v1";
+
+function normalizeToken(val?: string | null): string {
+  return String(val || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function cityMatches(brokerCities: string[], targetCity?: string | null): boolean {
+  const target = normalizeToken(targetCity);
+  if (!target) return false;
+  const targetBase = target.replace(/\bncr\b/g, "").trim();
+  return brokerCities.some((raw) => {
+    const bc = normalizeToken(raw);
+    if (!bc) return false;
+    const bcBase = bc.replace(/\bncr\b/g, "").trim();
+    return (
+      bc === target ||
+      (bcBase && targetBase && (bcBase === targetBase || bcBase.includes(targetBase) || targetBase.includes(bcBase))) ||
+      bc.includes(target) ||
+      target.includes(bc)
+    );
+  });
+}
+
+function areaMatches(brokerAreas: string[], targetArea?: string | null): boolean {
+  const target = normalizeToken(targetArea);
+  if (!target) return false;
+  return brokerAreas.some((raw) => {
+    const ba = normalizeToken(raw);
+    return Boolean(ba && (ba === target || ba.includes(target) || target.includes(ba)));
+  });
+}
+
+function verticalToBrokerService(vertical?: string | null): string | null {
+  const v = normalizeToken(vertical);
+  if (!v) return null;
+  if (v.includes("managed")) return "MANAGED_OFFICE";
+  if (v.includes("cowork") || v.includes("day pass") || v.includes("meeting") || v.includes("virtual")) return "COWORKING_ADVISORY";
+  if (v.includes("retail")) return "RETAIL_SPACES";
+  if (v.includes("warehouse") || v.includes("industrial")) return "WAREHOUSE_INDUSTRIAL";
+  if (v.includes("commercial") || v.includes("office") || v.includes("building")) return "COMMERCIAL_LEASING";
+  return null;
+}
+
+function brokerOffersService(brokerServices: any, requiredService: string | null): boolean {
+  if (!requiredService) return true;
+  if (!Array.isArray(brokerServices) || brokerServices.length === 0) return false;
+  return brokerServices.some((s) => String(s || "").trim().toUpperCase() === requiredService);
+}
+
+function pickNextRoundRobinBroker(
+  approvedBrokers: any[],
+  city?: string | null,
+  area?: string | null,
+  vertical?: string | null,
+  rrPointers: Record<string, number> = {}
+): { broker: any; tier: "area_service" | "city_service"; groupKey: string; service: string | null } | null {
+  if (!approvedBrokers.length) return null;
+
+  const requiredService = verticalToBrokerService(vertical);
+  const sorted = [...approvedBrokers].sort((a, b) =>
+    String(a.email || "").toLowerCase().localeCompare(String(b.email || "").toLowerCase())
+  );
+
+  // Only brokers who explicitly offer the required space service are eligible (else stays Direct Owner 0%)
+  const serviceEligible = sorted.filter((b) => brokerOffersService(b.services, requiredService));
+  if (serviceEligible.length === 0) return null;
+
+  // Tier 1: Nearest match (same city + overlapping business area + matching service)
+  const areaGroup = serviceEligible.filter((b) => {
+    const cities = Array.isArray(b.operatingCities) ? b.operatingCities : [];
+    const areas = Array.isArray(b.operatingMicroMarkets) ? b.operatingMicroMarkets : [];
+    return cityMatches(cities, city) && areaMatches(areas, area);
+  });
+
+  // Tier 2: Same city + matching service fallback
+  const cityGroup = serviceEligible.filter((b) => {
+    const cities = Array.isArray(b.operatingCities) ? b.operatingCities : [];
+    return cityMatches(cities, city);
+  });
+
+  const pool = areaGroup.length > 0 ? areaGroup : cityGroup;
+  if (pool.length === 0) return null;
+
+  const tier: "area_service" | "city_service" = areaGroup.length > 0 ? "area_service" : "city_service";
+  const cityKey = normalizeToken(city) || "unknown";
+  const areaKey = tier === "area_service" ? normalizeToken(area) || "all" : "all";
+  const svcKey = (requiredService || "any").toLowerCase();
+  const groupKey = `${tier}:${cityKey}:${areaKey}:${svcKey}`;
+
+  const lastIdx = Number.isInteger(rrPointers[groupKey]) ? rrPointers[groupKey] : -1;
+  const nextIdx = (lastIdx + 1) % pool.length;
+  rrPointers[groupKey] = nextIdx;
+
+  return { broker: pool[nextIdx], tier, groupKey, service: requiredService };
+}
 
 const SEED_MARKETPLACE_SETTINGS = {
   launchCities: [
@@ -154,10 +249,42 @@ export async function GET(request: NextRequest) {
       ]);
       const total = Number(countRes[0]?.count || 0);
 
+      // Attach listing allowBrokers & area metadata so Admin sees Direct Only flags
+      const enqListingIds = Array.from(
+        new Set(rows.map((r) => (r.listingId ? String(r.listingId) : "")).filter(Boolean))
+      );
+      const listingMetaMap = new Map<string, { allowBrokers: boolean; area: string | null }>();
+      if (enqListingIds.length > 0) {
+        const lRows = await db
+          .select({
+            id: marketplaceListings.id,
+            locality: marketplaceListings.locality,
+            microMarket: marketplaceListings.microMarket,
+            pricingPlans: marketplaceListings.pricingPlans,
+          })
+          .from(marketplaceListings)
+          .where(inArray(marketplaceListings.id, enqListingIds));
+        for (const lr of lRows) {
+          listingMetaMap.set(lr.id, {
+            allowBrokers: (lr.pricingPlans as any)?.allowBrokers !== false,
+            area: lr.microMarket || lr.locality || null,
+          });
+        }
+      }
+
+      const enrichedRows = rows.map((r) => {
+        const meta = r.listingId ? listingMetaMap.get(String(r.listingId)) : null;
+        return {
+          ...r,
+          listingAllowBrokers: meta ? meta.allowBrokers : true,
+          listingArea: meta?.area || null,
+        };
+      });
+
       return NextResponse.json({
         success: true,
         view: "enquiries",
-        enquiries: rows,
+        enquiries: enrichedRows,
         pagination: { total, page, limit, totalPages: Math.ceil(total / limit) || 1 },
       });
     }
@@ -785,7 +912,12 @@ export async function PUT(request: NextRequest) {
     const body = await request.json();
     const { view = "listing", id } = body;
 
-    if (!id && !(view === "assign_lead" && body.enquiryId) && view !== "settings") {
+    if (
+      !id &&
+      !(view === "assign_lead" && body.enquiryId) &&
+      view !== "settings" &&
+      view !== "auto_assign_round_robin"
+    ) {
       return NextResponse.json({ error: "ID is required" }, { status: 400 });
     }
 
@@ -831,13 +963,35 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ success: true, visit: updated });
     }
 
-    // Update Deal Stage & Financials
+    // Update Deal Stage & Financials (recalculates commission ₹ when rate or value changes)
     if (view === "deal") {
+      const [existingDeal] = await db
+        .select()
+        .from(marketplaceDeals)
+        .where(eq(marketplaceDeals.id, id))
+        .limit(1);
+      if (!existingDeal) {
+        return NextResponse.json({ error: "Deal not found" }, { status: 404 });
+      }
       const updates: any = { updatedAt: new Date() };
       if (body.dealStage !== undefined) updates.dealStage = String(body.dealStage);
       if (body.dealValue !== undefined && body.dealValue !== "") updates.dealValue = String(body.dealValue);
-      if (body.commissionAmount !== undefined && body.commissionAmount !== "") updates.commissionAmount = String(body.commissionAmount);
-      if (body.commissionRate !== undefined && body.commissionRate !== "") updates.commissionRate = String(body.commissionRate);
+      if (body.commissionRate !== undefined && body.commissionRate !== "") {
+        const parsedRate = Number(body.commissionRate);
+        if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 50) {
+          return NextResponse.json({ error: "Commission rate must be between 0% and 50%." }, { status: 400 });
+        }
+        updates.commissionRate = parsedRate.toFixed(2);
+      }
+      if (body.commissionAmount !== undefined && body.commissionAmount !== "") {
+        updates.commissionAmount = String(body.commissionAmount);
+      } else if (updates.commissionRate !== undefined || updates.dealValue !== undefined) {
+        const effectiveValue = Number(updates.dealValue ?? existingDeal.dealValue ?? 0);
+        const effectiveRate = Number(updates.commissionRate ?? existingDeal.commissionRate ?? 0);
+        if (effectiveValue > 0) {
+          updates.commissionAmount = ((effectiveValue * effectiveRate) / 100).toFixed(2);
+        }
+      }
       if (body.notes !== undefined) updates.notes = String(body.notes);
       const [updated] = await db
         .update(marketplaceDeals)
@@ -849,7 +1003,7 @@ export async function PUT(request: NextRequest) {
       }
       await writeAdminMarketplaceAudit({
         actorEmail: guard.userEmail,
-        action: `Updated deal ${id} → stage=${updated.dealStage}`,
+        action: `Updated deal ${id} → stage=${updated.dealStage}, commRate=${updated.commissionRate}%`,
       });
       return NextResponse.json({ success: true, deal: updated });
     }
@@ -1263,6 +1417,21 @@ export async function PUT(request: NextRequest) {
       let commRate = 0;
 
       if (targetBrokerEmail) {
+        // Respect owner's "Direct Only (No Brokers)" preference
+        if (enq.listingId && !body.forceOverride) {
+          const [linkedListing] = await db
+            .select({ pricingPlans: marketplaceListings.pricingPlans })
+            .from(marketplaceListings)
+            .where(eq(marketplaceListings.id, enq.listingId))
+            .limit(1);
+          if (linkedListing && (linkedListing.pricingPlans as any)?.allowBrokers === false) {
+            return NextResponse.json(
+              { error: "This property is marked Direct Only (0% brokerage) — owner has opted out of brokers." },
+              { status: 400 }
+            );
+          }
+        }
+
         const [broker] = await db
           .select()
           .from(brokerApplications)
@@ -1279,7 +1448,8 @@ export async function PUT(request: NextRequest) {
         assignedBrokerName = broker.companyName || broker.contactPerson || assignedBrokerEmail;
         const mpSettings = await readPlatformKv<any>(MP_SETTINGS_KV_KEY, SEED_MARKETPLACE_SETTINGS);
         const stdPct = Number(mpSettings?.commissionRules?.standardBrokeragePct ?? 10);
-        commRate = Number.isFinite(stdPct) && stdPct >= 0 && stdPct <= 50 ? stdPct : 10;
+        const requestedRate = body.commissionRate !== undefined && body.commissionRate !== "" ? Number(body.commissionRate) : stdPct;
+        commRate = Number.isFinite(requestedRate) && requestedRate >= 0 && requestedRate <= 50 ? requestedRate : 10;
       }
 
       const [updatedEnq] = await db
@@ -1333,6 +1503,158 @@ export async function PUT(request: NextRequest) {
         assignedBroker: assignedBrokerEmail
           ? { id: assignedBrokerId, email: assignedBrokerEmail, name: assignedBrokerName, commissionRate: commRate }
           : null,
+      });
+    }
+
+    // Nearest Area / City Group + Round-Robin Auto-Assign (skips Direct Only properties!)
+    if (view === "auto_assign_round_robin") {
+      const singleEnquiryId = String(body.enquiryId || id || "").trim();
+      const approvedBrokers = await db
+        .select()
+        .from(brokerApplications)
+        .where(eq(brokerApplications.kycStatus, "approved"));
+
+      if (approvedBrokers.length === 0) {
+        return NextResponse.json(
+          { error: "No approved brokers available yet. Approve at least one broker under KYC first." },
+          { status: 400 }
+        );
+      }
+
+      const targets = singleEnquiryId
+        ? await db.select().from(marketplaceEnquiries).where(eq(marketplaceEnquiries.id, singleEnquiryId)).limit(1)
+        : await db
+            .select()
+            .from(marketplaceEnquiries)
+            .where(sql`${marketplaceEnquiries.brokerEmail} IS NULL AND ${marketplaceEnquiries.status} NOT IN ('closed_won', 'closed_lost')`)
+            .orderBy(desc(marketplaceEnquiries.createdAt))
+            .limit(50);
+
+      if (targets.length === 0) {
+        return NextResponse.json({
+          success: true,
+          assignedCount: 0,
+          skippedDirectOnly: 0,
+          skippedNoMatch: 0,
+          message: "No unassigned active leads found.",
+        });
+      }
+
+      const targetListingIds = Array.from(
+        new Set(targets.map((t) => (t.listingId ? String(t.listingId) : "")).filter(Boolean))
+      );
+      const listingMap = new Map<string, { allowBrokers: boolean; area: string | null; city: string | null; vertical: string | null }>();
+      if (targetListingIds.length > 0) {
+        const lRows = await db
+          .select({
+            id: marketplaceListings.id,
+            city: marketplaceListings.city,
+            locality: marketplaceListings.locality,
+            microMarket: marketplaceListings.microMarket,
+            vertical: marketplaceListings.vertical,
+            pricingPlans: marketplaceListings.pricingPlans,
+          })
+          .from(marketplaceListings)
+          .where(inArray(marketplaceListings.id, targetListingIds));
+        for (const lr of lRows) {
+          listingMap.set(lr.id, {
+            allowBrokers: (lr.pricingPlans as any)?.allowBrokers !== false,
+            area: lr.microMarket || lr.locality || null,
+            city: lr.city || null,
+            vertical: lr.vertical || null,
+          });
+        }
+      }
+
+      const mpSettings = await readPlatformKv<any>(MP_SETTINGS_KV_KEY, SEED_MARKETPLACE_SETTINGS);
+      const stdPct = Number(mpSettings?.commissionRules?.standardBrokeragePct ?? 10);
+      const commRate = Number.isFinite(stdPct) && stdPct >= 0 && stdPct <= 50 ? stdPct : 10;
+      const rrPointers = await readPlatformKv<Record<string, number>>(BROKER_RR_KV_KEY, {});
+
+      const assignments: any[] = [];
+      let skippedDirectOnly = 0;
+      let skippedNoMatch = 0;
+
+      for (const enq of targets) {
+        const lMeta = enq.listingId ? listingMap.get(String(enq.listingId)) : null;
+        if (lMeta && !lMeta.allowBrokers) {
+          skippedDirectOnly += 1;
+          continue;
+        }
+        const matchCity = lMeta?.city || enq.city || null;
+        const matchArea = lMeta?.area || enq.notes || null;
+        const matchVertical = lMeta?.vertical || enq.vertical || null;
+        const picked = pickNextRoundRobinBroker(approvedBrokers, matchCity, matchArea, matchVertical, rrPointers);
+        if (!picked) {
+          skippedNoMatch += 1;
+          continue;
+        }
+        const broker = picked.broker;
+        const assignedEmail = String(broker.email).trim().toLowerCase();
+        const assignedName = broker.companyName || broker.contactPerson || assignedEmail;
+
+        await db
+          .update(marketplaceEnquiries)
+          .set({
+            brokerId: broker.id,
+            brokerEmail: assignedEmail,
+            brokerName: assignedName,
+            updatedAt: new Date(),
+          })
+          .where(eq(marketplaceEnquiries.id, enq.id));
+
+        await db
+          .update(marketplaceSiteVisits)
+          .set({ brokerId: broker.id, brokerEmail: assignedEmail })
+          .where(eq(marketplaceSiteVisits.enquiryId, enq.id));
+
+        const linkedDeals = await db
+          .select()
+          .from(marketplaceDeals)
+          .where(eq(marketplaceDeals.enquiryId, enq.id));
+        for (const d of linkedDeals) {
+          const dv = Number(d.dealValue || 0);
+          const commAmt = dv > 0 ? (dv * commRate) / 100 : 0;
+          await db
+            .update(marketplaceDeals)
+            .set({
+              brokerId: broker.id,
+              brokerEmail: assignedEmail,
+              brokerName: assignedName,
+              commissionRate: commRate.toFixed(2),
+              commissionAmount: commAmt.toFixed(2),
+              updatedAt: new Date(),
+            })
+            .where(eq(marketplaceDeals.id, d.id));
+        }
+
+        assignments.push({
+          enquiryId: enq.id,
+          brokerEmail: assignedEmail,
+          brokerName: assignedName,
+          matchTier: picked.tier,
+          groupKey: picked.groupKey,
+        });
+      }
+
+      await writePlatformKv(BROKER_RR_KV_KEY, rrPointers);
+      await writeAdminMarketplaceAudit({
+        actorEmail: guard.userEmail,
+        action: `Round-Robin auto-assign: ${assignments.length} assigned, ${skippedDirectOnly} direct-only skipped, ${skippedNoMatch} no-city-match`,
+      });
+
+      return NextResponse.json({
+        success: true,
+        assignedCount: assignments.length,
+        skippedDirectOnly,
+        skippedNoMatch,
+        assignments,
+        message:
+          assignments.length > 0
+            ? `Assigned ${assignments.length} lead${assignments.length > 1 ? "s" : ""} via Area/City Round-Robin${skippedDirectOnly ? ` (${skippedDirectOnly} Direct-Only skipped)` : ""}${skippedNoMatch ? ` (${skippedNoMatch} had no matching broker)` : ""}.`
+            : skippedDirectOnly > 0 && skippedNoMatch === 0
+              ? `Skipped ${skippedDirectOnly} Direct-Only lead(s) — owners opted out of brokers.`
+              : `No approved broker matched the city/area & service type — ${skippedNoMatch} lead(s) stay Direct to Owner (0% fee).`,
       });
     }
 

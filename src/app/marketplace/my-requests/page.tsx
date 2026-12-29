@@ -96,10 +96,6 @@ export default function SeekerMyRequestsPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans flex flex-col">
-      <EcosystemPillarBar
-        active="property"
-        subtitle="Track your Property Marketplace enquiries, site visits, LOIs, finalized leases, and Day Passes"
-      />
       {toast && (
         <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white text-xs font-bold px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2">
           <CheckCircle2 size={15} className="text-emerald-400" />
@@ -136,6 +132,28 @@ export default function SeekerMyRequestsPage() {
           </div>
         ) : (
           <>
+            <div className="bg-white rounded-2xl border border-gray-200 p-4 text-xs">
+              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">
+                How Your Request Moves Forward
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {[
+                  { n: "1", t: "Visit / Quote Sent", d: "Pending owner or advisor review" },
+                  { n: "2", t: "Slot Confirmed", d: "Confirmed by email & listed here" },
+                  { n: "3", t: "Review & Accept LOI", d: "Open LOIs & Leases tab to accept" },
+                  { n: "4", t: "Lease Signed", d: "Owner finalizes — ready to move in" },
+                ].map((step) => (
+                  <div key={step.n} className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+                    <span className="inline-flex w-4 h-4 rounded-full bg-[#0F8B7D] text-white text-[9px] font-black items-center justify-center mr-1.5">
+                      {step.n}
+                    </span>
+                    <span className="font-bold text-slate-900">{step.t}</span>
+                    <span className="block text-[10px] text-slate-500 mt-0.5">{step.d}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2 border-b border-gray-200 pb-2 text-xs font-bold">
               {[
                 { id: "enquiries", label: `My Enquiries (${enquiries.length})`, icon: Send },

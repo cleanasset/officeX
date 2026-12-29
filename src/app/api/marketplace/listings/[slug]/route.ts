@@ -192,7 +192,18 @@ export async function PATCH(
     if (body.locality !== undefined) updateFields.locality = String(body.locality).trim();
     if (body.fullAddress !== undefined) updateFields.fullAddress = String(body.fullAddress).trim();
     if (body.pincode !== undefined) updateFields.pincode = String(body.pincode).trim();
-    if (body.pricingPlans !== undefined) updateFields.pricingPlans = body.pricingPlans;
+    if (body.pricingPlans !== undefined) {
+      updateFields.pricingPlans = {
+        ...((existing.pricingPlans as any) || {}),
+        ...(body.pricingPlans || {}),
+      };
+    }
+    if (body.allowBrokers !== undefined) {
+      updateFields.pricingPlans = {
+        ...((updateFields.pricingPlans || existing.pricingPlans || {}) as any),
+        allowBrokers: Boolean(body.allowBrokers),
+      };
+    }
     if (body.amenities !== undefined && Array.isArray(body.amenities)) updateFields.amenities = body.amenities;
     if (body.images !== undefined && Array.isArray(body.images)) {
       updateFields.images = body.images;

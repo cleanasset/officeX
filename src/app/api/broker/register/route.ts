@@ -82,6 +82,23 @@ export async function POST(request: NextRequest) {
     const rawEmail = String(body.email || "").trim().toLowerCase();
     const email = auth.isSuperAdmin ? (rawEmail || verifiedEmail) : (verifiedEmail || rawEmail);
     const phone = body.phone ? String(body.phone).trim() : null;
+    if (phone) {
+      const phoneDigits = phone.replace(/\D/g, "");
+      if (phone.startsWith("+91")) {
+        const localDigits = phoneDigits.slice(2);
+        if (localDigits.length !== 10) {
+          return NextResponse.json(
+            { error: "Indian mobile number (+91) must be exactly 10 digits." },
+            { status: 400 }
+          );
+        }
+      } else if (phoneDigits.length < 8 || phoneDigits.length > 15) {
+        return NextResponse.json(
+          { error: "Please enter a valid phone number (8–15 digits)." },
+          { status: 400 }
+        );
+      }
+    }
     const reraApplicable = body.reraApplicable !== false;
     const reraRegistrationNo = body.reraRegistrationNo ? String(body.reraRegistrationNo).trim().toUpperCase() : null;
     const pan = body.pan ? String(body.pan).trim().toUpperCase() : null;
@@ -96,6 +113,31 @@ export async function POST(request: NextRequest) {
     if (reraApplicable && !reraRegistrationNo) {
       return NextResponse.json(
         { error: "RERA Registration Number is required when RERA is applicable." },
+        { status: 400 }
+      );
+    }
+    if (reraApplicable && reraRegistrationNo && !/^[A-Z0-9/-]{6,20}$/.test(reraRegistrationNo)) {
+      return NextResponse.json(
+        { error: "RERA Registration Number must be 6–20 characters with no spaces." },
+        { status: 400 }
+      );
+    }
+    if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      return NextResponse.json(
+        { error: "PAN must be a valid 10-character Indian PAN (e.g. ABCDE1234F)." },
+        { status: 400 }
+      );
+    }
+    if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) {
+      return NextResponse.json(
+        { error: "GSTIN must be a valid 15-character Indian GSTIN." },
+        { status: 400 }
+      );
+    }
+    const rawIfsc = body.bankIfsc ? String(body.bankIfsc).trim().toUpperCase() : "";
+    if (rawIfsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(rawIfsc)) {
+      return NextResponse.json(
+        { error: "IFSC must be a valid 11-character Indian bank IFSC (e.g. HDFC0000240)." },
         { status: 400 }
       );
     }

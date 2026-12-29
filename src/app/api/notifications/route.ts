@@ -10,7 +10,10 @@ import {
 import { dispute, occupant, payment } from "@/db/rent-roll-schema";
 import {
   marketplaceListings,
+  marketplaceOwners,
+  marketplaceSiteVisits,
   marketplaceEnquiries,
+  marketplaceDeals,
   marketplaceRequirements,
   marketplaceBookings,
   brokerApplications,
@@ -218,6 +221,163 @@ export async function GET(req: Request) {
         }
       } catch (e) {
         console.warn("Error fetching marketplace booking notifications:", e);
+      }
+    }
+
+    // =========================================================================
+    // FLOW 0B: BROKER NOTIFICATIONS (Assigned Leads & Brokerage Payouts)
+    // =========================================================================
+    const cleanBrokerEmail = (auth.userEmail || "").trim().toLowerCase();
+    if (
+      cleanBrokerEmail &&
+      (moduleFilter === "broker" || (!isPlatformAdmin && includeMarketplaceAlerts))
+    ) {
+      try {
+        const assignedEnqs = await db
+          .select({
+            id: marketplaceEnquiries.id,
+            companyName: marketplaceEnquiries.companyName,
+            seekerName: marketplaceEnquiries.seekerName,
+            listingName: marketplaceEnquiries.listingName,
+            city: marketplaceEnquiries.city,
+            updatedAt: marketplaceEnquiries.updatedAt,
+          })
+          .from(marketplaceEnquiries)
+          .where(eq(marketplaceEnquiries.brokerEmail, cleanBrokerEmail))
+          .orderBy(desc(marketplaceEnquiries.updatedAt))
+          .limit(8);
+
+        for (const enq of assignedEnqs) {
+          notifications.push({
+            id: `broker-lead-${enq.id}`,
+            title: `Lead Assigned: ${enq.companyName || enq.seekerName}`,
+            message: `${enq.listingName || "Marketplace Requirement"}${enq.city ? ` · ${enq.city}` : ""} — open Client Leads to coordinate.`,
+            tag: "LEAD ASSIGNED",
+            route: "/broker?tab=leads",
+            time: formatRelativeTime(enq.updatedAt),
+            unread: true,
+            severity: "info",
+            timestamp: enq.updatedAt || new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching broker lead notifications:", e);
+      }
+
+      try {
+        const paidDeals = await db
+          .select({
+            id: marketplaceDeals.id,
+            clientName: marketplaceDeals.clientName,
+            commissionAmount: marketplaceDeals.commissionAmount,
+            commissionTxId: marketplaceDeals.commissionTxId,
+            updatedAt: marketplaceDeals.updatedAt,
+          })
+          .from(marketplaceDeals)
+          .where(
+            and(
+              eq(marketplaceDeals.brokerEmail, cleanBrokerEmail),
+              eq(marketplaceDeals.commissionPayoutStatus, "paid")
+            )
+          )
+          .orderBy(desc(marketplaceDeals.updatedAt))
+          .limit(5);
+
+        for (const d of paidDeals) {
+          notifications.push({
+            id: `broker-comm-paid-${d.id}`,
+            title: `Commission Paid: ₹${Math.round(Number(d.commissionAmount || 0)).toLocaleString("en-IN")}`,
+            message: `${d.clientName}${d.commissionTxId ? ` · TX ${d.commissionTxId}` : ""}`,
+            tag: "COMMISSION PAID",
+            route: "/broker?tab=commissions",
+            time: formatRelativeTime(d.updatedAt),
+            unread: true,
+            severity: "info",
+            timestamp: d.updatedAt || new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching broker commission notifications:", e);
+      }
+    }
+
+    // =========================================================================
+    // FLOW 0C: 1-DAY-BEFORE SITE VISIT REMINDERS (Owner, Broker, Visitor, Admin)
+    // =========================================================================
+    const currentEmail = (auth.userEmail || "").trim().toLowerCase();
+    if (currentEmail && (includeMarketplaceAlerts || moduleFilter === "broker" || moduleFilter === "visits")) {
+      try {
+        const nowIstMs = Date.now() + 330 * 60 * 1000;
+        const todayIst = new Date(nowIstMs).toISOString().split("T")[0];
+        const tomorrowIst = new Date(nowIstMs + 86400000).toISOString().split("T")[0];
+
+        // Resolve listings owned by this user so Owners see reminders for their properties
+        let ownedListingIds: string[] = [];
+        try {
+          const myOwners = await db
+            .select({ id: marketplaceOwners.id })
+            .from(marketplaceOwners)
+            .where(eq(marketplaceOwners.email, currentEmail));
+          if (myOwners.length > 0) {
+            const myListings = await db
+              .select({ id: marketplaceListings.id })
+              .from(marketplaceListings)
+              .where(inArray(marketplaceListings.marketplaceOwnerId, myOwners.map((o) => o.id)));
+            ownedListingIds = myListings.map((l) => l.id);
+          }
+        } catch {}
+
+        const upcomingVisits = await db
+          .select({
+            id: marketplaceSiteVisits.id,
+            listingId: marketplaceSiteVisits.listingId,
+            visitorName: marketplaceSiteVisits.visitorName,
+            visitorEmail: marketplaceSiteVisits.visitorEmail,
+            brokerEmail: marketplaceSiteVisits.brokerEmail,
+            hostName: marketplaceSiteVisits.hostName,
+            scheduledDate: marketplaceSiteVisits.scheduledDate,
+            scheduledTime: marketplaceSiteVisits.scheduledTime,
+            status: marketplaceSiteVisits.status,
+          })
+          .from(marketplaceSiteVisits)
+          .where(
+            and(
+              inArray(marketplaceSiteVisits.scheduledDate, [todayIst, tomorrowIst]),
+              inArray(marketplaceSiteVisits.status, ["requested", "scheduled", "confirmed"])
+            )
+          )
+          .limit(30);
+
+        for (const v of upcomingVisits) {
+          const isOwner = Boolean(v.listingId && ownedListingIds.includes(v.listingId));
+          const isBroker = Boolean(v.brokerEmail && v.brokerEmail.trim().toLowerCase() === currentEmail);
+          const isVisitor = Boolean(v.visitorEmail && v.visitorEmail.trim().toLowerCase() === currentEmail);
+          if (!isPlatformAdmin && !isOwner && !isBroker && !isVisitor) continue;
+
+          const isTomorrow = v.scheduledDate === tomorrowIst;
+          const label = isTomorrow ? "VISIT TOMORROW" : "VISIT TODAY";
+          const route = isOwner
+            ? "/marketplace/dashboard"
+            : isBroker
+            ? "/broker?tab=visits"
+            : isVisitor
+            ? "/marketplace/my-requests"
+            : "/admin?tab=marketplace&sub=visits";
+
+          notifications.push({
+            id: `visit-rem-${v.id}-${v.scheduledDate}`,
+            title: `${label}: ${v.visitorName} · ${v.scheduledTime}`,
+            message: `${v.hostName || "Property Tour"} on ${v.scheduledDate} (${v.status === "confirmed" ? "Confirmed" : "Pending Confirmation"}).`,
+            tag: label,
+            route,
+            time: isTomorrow ? "In 1 day" : "Today",
+            unread: true,
+            severity: isTomorrow ? "warning" : "critical",
+            timestamp: new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching site visit reminder notifications:", e);
       }
     }
 
