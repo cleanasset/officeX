@@ -454,27 +454,44 @@ export async function PATCH(request: NextRequest) {
           );
       }
 
-      // Email visitor when Owner/Admin confirms or cancels the visit
+      // Email visitor on Confirm / Cancel / Visited (Thank You) / Did Not Visit (No-Show)
       if (
-        (nextStatus === "confirmed" || nextStatus === "cancelled") &&
+        (nextStatus === "confirmed" || nextStatus === "cancelled" || nextStatus === "completed" || nextStatus === "no_show") &&
         existing.visitorEmail &&
         existing.visitorEmail.includes("@") &&
         !existing.visitorEmail.endsWith(".local")
       ) {
+        const propName = existing.hostName || "the property";
+        const emailMeta =
+          nextStatus === "confirmed"
+            ? {
+                subject: `Site Visit Confirmed: ${propName} (${existing.scheduledDate})`,
+                headline: "Your Site Visit Is Confirmed!",
+                bodyText: `Hi ${existing.visitorName},\n\nYour guided tour of ${propName} is confirmed for ${existing.scheduledDate} (${existing.scheduledTime}).\nPlease arrive 5–10 minutes early at reception.`,
+              }
+            : nextStatus === "cancelled"
+            ? {
+                subject: `Site Visit Cancelled: ${propName} (${existing.scheduledDate})`,
+                headline: "Your Site Visit Request Was Cancelled",
+                bodyText: `Hi ${existing.visitorName},\n\nYour requested tour of ${propName} on ${existing.scheduledDate} (${existing.scheduledTime}) was cancelled by the property host. Feel free to request another date.`,
+              }
+            : nextStatus === "completed"
+            ? {
+                subject: `Thank You for Visiting ${propName}!`,
+                headline: "Thank You for Touring With Us",
+                bodyText: `Hi ${existing.visitorName},\n\nThank you for visiting ${propName} on ${existing.scheduledDate} (${existing.scheduledTime}).\nIf you'd like to proceed, our property team will be glad to share commercial terms or an LOI. Track your updates anytime in My Requests.`,
+              }
+            : {
+                subject: `We Missed You — ${propName} Site Visit`,
+                headline: "Would You Like to Reschedule Your Tour?",
+                bodyText: `Hi ${existing.visitorName},\n\nWe noticed you weren't able to make it to your scheduled tour of ${propName} on ${existing.scheduledDate} (${existing.scheduledTime}).\nNo worries at all — you can easily pick a new date and time slot anytime on OfficeX.`,
+              };
+
         sendMarketplaceEventEmail({
           to: existing.visitorEmail,
-          subject:
-            nextStatus === "confirmed"
-              ? `Site Visit Confirmed: ${existing.hostName || "Workspace Tour"} (${existing.scheduledDate})`
-              : `Site Visit Cancelled: ${existing.hostName || "Workspace Tour"} (${existing.scheduledDate})`,
-          headline:
-            nextStatus === "confirmed"
-              ? "Your Site Visit Is Confirmed!"
-              : "Your Site Visit Request Was Cancelled",
-          bodyText:
-            nextStatus === "confirmed"
-              ? `Hi ${existing.visitorName},\n\nYour guided tour of ${existing.hostName || "the property"} is confirmed for ${existing.scheduledDate} (${existing.scheduledTime}).\nPlease arrive 5–10 minutes early at reception.`
-              : `Hi ${existing.visitorName},\n\nYour requested tour of ${existing.hostName || "the property"} on ${existing.scheduledDate} (${existing.scheduledTime}) was cancelled by the property host. Feel free to request another date.`,
+          subject: emailMeta.subject,
+          headline: emailMeta.headline,
+          bodyText: emailMeta.bodyText,
           ctaLabel: "View My Requests",
           ctaUrl: `${getCanonicalAppUrl()}/marketplace/my-requests`,
         }).catch(() => {});

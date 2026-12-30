@@ -61,6 +61,7 @@ export default function PropertyDetailsClient({
   // Proposal Form State
   const [proposalForm, setProposalForm] = useState({
     companyName: "",
+    leasingType: "",
     seats: "",
     areaSqft: "",
     moveInDate: "Immediate",
@@ -147,7 +148,11 @@ export default function PropertyDetailsClient({
   const handleProposalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!proposalForm.companyName.trim() || !proposalForm.email.trim() || !proposalForm.phone.trim()) {
-      showToast("Please fill in company name, email, and phone number.");
+      showToast("Please fill in name/company, email, and phone number.");
+      return;
+    }
+    if (!proposalForm.leasingType) {
+      showToast("Please select how you want to lease this property.");
       return;
     }
     setIsSubmittingProposal(true);
@@ -166,11 +171,14 @@ export default function PropertyDetailsClient({
           seekerPhone: proposalForm.phone,
           companyName: proposalForm.companyName,
           seatsRequired: !isSqftSpace && Number(proposalForm.seats) > 0 ? Number(proposalForm.seats) : null,
-          notes: isSqftSpace && proposalForm.areaSqft.trim() ? `Required area: ${proposalForm.areaSqft.trim()} sq.ft.` : undefined,
+          notes: [
+            `Leasing Type: ${proposalForm.leasingType}`,
+            isSqftSpace && proposalForm.areaSqft.trim() ? `Required area: ${proposalForm.areaSqft.trim()} sq.ft.` : "",
+          ].filter(Boolean).join(" · "),
           moveInDate: proposalForm.moveInDate,
           budget: property.baseRentPsf ? `₹${property.baseRentPsf}/sq.ft.` : undefined,
           city: property.city,
-          vertical: property.furnishing || "Coworking",
+          vertical: property.vertical || "commercial",
           isSiteVisit: false
         })
       });
@@ -194,7 +202,7 @@ export default function PropertyDetailsClient({
       });
 
       showToast(`Formal leasing proposal generated for ${proposalForm.companyName}! Added to Marketplace Leads.`);
-      setProposalForm({ companyName: "", seats: "", areaSqft: "", moveInDate: "Immediate", email: "", phone: "" });
+      setProposalForm({ companyName: "", leasingType: "", seats: "", areaSqft: "", moveInDate: "Immediate", email: "", phone: "" });
       setShowProposalModal(false);
     } catch (err) {
       console.error("Proposal submit error:", err);
@@ -1214,6 +1222,58 @@ export default function PropertyDetailsClient({
                   className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-[#0F8B7D]"
                   required
                 />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">HOW DO YOU WANT TO LEASE THIS PROPERTY? *</label>
+                <select
+                  required
+                  value={proposalForm.leasingType}
+                  onChange={(e) => setProposalForm({ ...proposalForm, leasingType: e.target.value })}
+                  className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white focus:outline-none focus:border-[#0F8B7D] font-semibold"
+                >
+                  <option value="">Select leasing option...</option>
+                  {isSqftSpace ? (
+                    <>
+                      <option value="Long-Term Office Lease (1–5+ yrs)">Long-Term Office Lease (1–5+ yrs)</option>
+                      <option value="Short-Term / Flexible Lease (< 12 months)">Short-Term / Flexible Lease (&lt; 12 months)</option>
+                      <option value="Full Floor / Full Building Lease">Full Floor / Full Building Lease</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="Dedicated Desks (Monthly)">Dedicated Desks (Monthly)</option>
+                      <option value="Private Cabin / Managed Office (Monthly)">Private Cabin / Managed Office (Monthly)</option>
+                      {property.pricingPlans?.dayPassPrice && (
+                        <option value="Day Pass (1 Day — Instant Booking)">Day Pass (1 Day — Instant Booking)</option>
+                      )}
+                      {property.pricingPlans?.meetingRoomHourly && (
+                        <option value="Meeting / Conference Room (Hourly — Instant Booking)">Meeting / Conference Room (Hourly)</option>
+                      )}
+                      {property.pricingPlans?.virtualOfficeMonthly && (
+                        <option value="Virtual Office (Address Only — Monthly)">Virtual Office (Address Only)</option>
+                      )}
+                    </>
+                  )}
+                </select>
+                {proposalForm.leasingType.includes("Instant Booking") || proposalForm.leasingType.startsWith("Meeting /") || proposalForm.leasingType.startsWith("Virtual Office") ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextType = proposalForm.leasingType.startsWith("Day Pass")
+                        ? "day_pass"
+                        : proposalForm.leasingType.startsWith("Meeting")
+                        ? "meeting_room"
+                        : "virtual_office";
+                      setShowProposalModal(false);
+                      setConfirmedPass(null);
+                      setBookingForm((prev) => ({ ...prev, bookingType: nextType }));
+                      setShowBookingModal(true);
+                    }}
+                    className="mt-1.5 w-full py-2 px-3 rounded-xl bg-[#192A56] hover:bg-[#122044] text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Switch to Instant Online Booking (No Wait / No Quote) →
+                  </button>
+                ) : null}
               </div>
 
               <div className="grid grid-cols-2 gap-3">

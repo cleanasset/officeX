@@ -63,6 +63,7 @@ export default function MarketplaceOwnerDashboard() {
   const [selectedCalDate, setSelectedCalDate] = useState<string>("");
   const [ownerAlerts, setOwnerAlerts] = useState<any[]>([]);
   const [bellOpen, setBellOpen] = useState(false);
+  const [dismissedFollowups, setDismissedFollowups] = useState<string[]>([]);
 
   async function loadOwnerAlerts() {
     try {
@@ -1629,7 +1630,7 @@ export default function MarketplaceOwnerDashboard() {
                                     Confirm Visit
                                   </button>
                                 )}
-                                {v.status !== "completed" && v.status !== "cancelled" && (
+                                {v.status !== "completed" && v.status !== "cancelled" && v.status !== "no_show" && (
                                   <button
                                     type="button"
                                     disabled={updatingId === v.id}
@@ -1640,10 +1641,20 @@ export default function MarketplaceOwnerDashboard() {
                                     }}
                                     className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 cursor-pointer"
                                   >
-                                    Log Feedback &amp; Complete
+                                    Visited / Log Feedback
                                   </button>
                                 )}
-                                {v.status !== "cancelled" && v.status !== "completed" && (
+                                {v.status === "confirmed" && (
+                                  <button
+                                    type="button"
+                                    disabled={updatingId === v.id}
+                                    onClick={() => patchCrmRecord("visit", v.id, "no_show")}
+                                    className="px-3 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-bold hover:bg-amber-100 cursor-pointer"
+                                  >
+                                    Did Not Visit
+                                  </button>
+                                )}
+                                {v.status !== "cancelled" && v.status !== "completed" && v.status !== "no_show" && (
                                   <button
                                     type="button"
                                     disabled={updatingId === v.id}
@@ -2742,6 +2753,67 @@ export default function MarketplaceOwnerDashboard() {
           </form>
         </div>
       )}
+
+      {/* Closable Side Popup: Post-Visit Attendance Check (for past confirmed/scheduled visits) */}
+      {(() => {
+        const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+        const dueVisit = visits.find(
+          (v: any) =>
+            ["confirmed", "scheduled"].includes(String(v.status || "").toLowerCase()) &&
+            v.scheduledDate &&
+            String(v.scheduledDate) < todayIst &&
+            !dismissedFollowups.includes(String(v.id))
+        );
+        if (!dueVisit) return null;
+        return (
+          <div className={`fixed right-6 z-40 w-80 bg-white rounded-2xl border border-amber-300 shadow-2xl p-4 space-y-3 text-xs ${toast ? "bottom-20" : "bottom-6"}`}>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[9px] font-black uppercase">
+                  Visit Follow-Up
+                </span>
+                <h4 className="font-black text-slate-900 text-sm mt-1">Did the visitor attend?</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDismissedFollowups((prev) => [...prev, String(dueVisit.id)])}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                title="Close reminder"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              <b>{dueVisit.visitorName || "Visitor"}</b> had a visit at <b>{dueVisit.hostName || "your property"}</b> on{" "}
+              <b>{dueVisit.scheduledDate}</b> ({dueVisit.scheduledTime}). Marking sends an automatic email to them.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={updatingId === dueVisit.id}
+                onClick={async () => {
+                  await patchCrmRecord("visit", dueVisit.id, "completed");
+                  setDismissedFollowups((prev) => [...prev, String(dueVisit.id)]);
+                }}
+                className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+              >
+                ✓ Visited
+              </button>
+              <button
+                type="button"
+                disabled={updatingId === dueVisit.id}
+                onClick={async () => {
+                  await patchCrmRecord("visit", dueVisit.id, "no_show");
+                  setDismissedFollowups((prev) => [...prev, String(dueVisit.id)]);
+                }}
+                className="flex-1 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer"
+              >
+                ✗ Not Visited
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Toast Notification */}
       {toast && (
