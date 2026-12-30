@@ -508,8 +508,8 @@ export default function MarketplaceOwnerDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans flex">
-      {/* Left Sidebar */}
-      <aside className="hidden md:flex w-64 shrink-0 bg-slate-900 text-white flex-col border-r border-slate-800 sticky top-0 h-screen">
+      {/* Left Sidebar (Fixed to viewport — never scrolls away) */}
+      <aside className="hidden md:flex md:fixed md:inset-y-0 md:left-0 z-30 w-64 shrink-0 bg-slate-900 text-white flex-col border-r border-slate-800 h-screen">
         <div className="px-5 py-5 border-b border-slate-800">
           <Link href="/marketplace" className="flex items-center gap-2.5 font-black text-base text-white tracking-tight">
             <img
@@ -588,7 +588,7 @@ export default function MarketplaceOwnerDashboard() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col md:pl-64">
         {/* Clean Single Top Bar */}
         <header className="bg-white border-b border-gray-200 px-4 sm:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20">
           <div className="min-w-0">
@@ -743,7 +743,8 @@ export default function MarketplaceOwnerDashboard() {
           </div>
         )}
 
-        {/* KPI Bento Grid */}
+        {/* KPI Bento Grid (shown on Overview only so sub-tabs sit cleanly at the top) */}
+        {activeTab === "overview" && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 mb-2">
@@ -797,6 +798,7 @@ export default function MarketplaceOwnerDashboard() {
             <span className="text-[11px] text-slate-500 font-medium">Corporate inquiries</span>
           </div>
         </div>
+        )}
 
         {authRequired && (
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 text-center space-y-2">
@@ -1452,107 +1454,242 @@ export default function MarketplaceOwnerDashboard() {
                 </div>
               )}
 
-              {visitViewMode === "calendar" && (
-                <div className="border border-slate-200 rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => setCalMonth(new Date(yr, mo - 1, 1))}
-                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <ChevronLeft size={15} />
-                    </button>
-                    <div className="flex items-center gap-2">
+              {visitViewMode === "calendar" ? (
+                <div className="grid grid-cols-1 lg:grid-cols-[330px_1fr] gap-5 items-start">
+                  {/* Compact Mini-Calendar (fits completely above the fold) */}
+                  <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-black text-slate-900">{monthLabel}</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const now = new Date();
+                            setCalMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                            setSelectedCalDate(todayIst);
+                          }}
+                          className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[10px] font-bold text-slate-700 cursor-pointer"
+                        >
+                          Today
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCalMonth(new Date(yr, mo - 1, 1))}
+                          className="p-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 cursor-pointer"
+                          title="Previous Month"
+                        >
+                          <ChevronLeft size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCalMonth(new Date(yr, mo + 1, 1))}
+                          className="p-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 cursor-pointer"
+                          title="Next Month"
+                        >
+                          <ChevronRight size={14} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold uppercase text-slate-400">
+                      {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
+                        <div key={`${d}-${i}`} className="py-1">{d}</div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-1">
+                      {calCells.map((cell, idx) => {
+                        if (!cell.day) return <div key={`e-${idx}`} className="h-9" />;
+                        const dayVisits = groupedByDate[cell.iso] || [];
+                        const isToday = cell.iso === todayIst;
+                        const isSelected = cell.iso === selectedCalDate;
+                        const hasConfirmed = dayVisits.some((dv: any) => String(dv.status).toLowerCase() === "confirmed");
+                        const hasCompleted = dayVisits.some((dv: any) => String(dv.status).toLowerCase() === "completed");
+                        const dotColor = hasConfirmed
+                          ? "bg-emerald-500"
+                          : hasCompleted
+                          ? "bg-teal-600"
+                          : "bg-rose-400";
+                        return (
+                          <button
+                            key={cell.iso}
+                            type="button"
+                            onClick={() => setSelectedCalDate(isSelected ? "" : cell.iso)}
+                            className={`h-9 rounded-xl flex flex-col items-center justify-center relative text-xs font-bold transition cursor-pointer ${
+                              isSelected
+                                ? "bg-[#0F8B7D] text-white shadow-xs"
+                                : dayVisits.length > 0
+                                ? "bg-teal-50 text-[#064E46] border border-teal-200 hover:bg-teal-100"
+                                : isToday
+                                ? "bg-white border-2 border-[#0F8B7D] text-[#0F8B7D]"
+                                : "text-slate-700 hover:bg-white"
+                            }`}
+                          >
+                            <span className="leading-none">{cell.day}</span>
+                            {dayVisits.length > 0 && (
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full mt-0.5 ${isSelected ? "bg-white" : dotColor}`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold text-slate-500">
+                      <div className="flex flex-wrap gap-2.5">
+                        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" /> Confirmed</span>
+                        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-teal-600" /> Completed</span>
+                        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-rose-400" /> Cancelled</span>
+                      </div>
+                      {selectedCalDate && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCalDate("")}
+                          className="text-[#0F8B7D] font-bold hover:underline cursor-pointer"
+                        >
+                          All Dates
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right Side: Live Agenda / Selected Day Schedule */}
+                  <div className="space-y-3 min-w-0">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-black uppercase tracking-wider text-slate-500">
+                        {selectedCalDate ? `Schedule for ${selectedCalDate}` : `All Confirmed Visits (${calendarVisits.length})`}
+                      </h4>
                       {selectedCalDate && (
                         <button
                           type="button"
                           onClick={() => setSelectedCalDate("")}
                           className="text-[11px] font-bold text-[#0F8B7D] hover:underline cursor-pointer"
                         >
-                          Show all dates
+                          Show all
                         </button>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setCalMonth(new Date(yr, mo + 1, 1))}
-                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <ChevronRight size={15} />
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold uppercase text-slate-400">
-                    {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
-                      <div key={d} className="py-1">{d}</div>
-                    ))}
-                  </div>
-                  <div className="grid grid-cols-7 gap-1.5">
-                    {calCells.map((cell, idx) => {
-                      if (!cell.day) return <div key={`e-${idx}`} className="h-14 sm:h-16 rounded-xl bg-slate-50/50" />;
-                      const dayVisits = groupedByDate[cell.iso] || [];
-                      const isToday = cell.iso === todayIst;
-                      const isTomorrow = cell.iso === tomorrowIst;
-                      const isSelected = cell.iso === selectedCalDate;
-                      return (
-                        <button
-                          key={cell.iso}
-                          type="button"
-                          onClick={() => setSelectedCalDate(isSelected ? "" : cell.iso)}
-                          className={`h-14 sm:h-16 p-1.5 rounded-xl border text-left flex flex-col justify-between transition cursor-pointer ${
-                            isSelected
-                              ? "border-[#0F8B7D] bg-teal-50 ring-2 ring-teal-200"
-                              : dayVisits.length > 0
-                              ? "border-slate-300 bg-white hover:border-[#0F8B7D]"
-                              : "border-slate-100 bg-slate-50/40 hover:bg-slate-100/70"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className={`text-[11px] font-bold ${isToday ? "text-[#0F8B7D]" : "text-slate-700"}`}>
-                              {cell.day}
-                            </span>
-                            {isTomorrow && dayVisits.length > 0 && (
-                              <span className="text-[8px] font-black uppercase px-1 rounded bg-amber-100 text-amber-800">Tmr</span>
-                            )}
-                          </div>
-                          {dayVisits.length > 0 && (
-                            <div className="flex flex-wrap gap-0.5">
-                              {dayVisits.slice(0, 3).map((dv: any) => {
-                                const ds = String(dv.status || "").toLowerCase();
-                                const dotColor =
-                                  ds === "confirmed"
-                                    ? "bg-emerald-500"
-                                    : ds === "completed"
-                                    ? "bg-teal-600"
-                                    : ds === "cancelled"
-                                    ? "bg-rose-400"
-                                    : "bg-amber-500";
-                                return <span key={dv.id} className={`w-2 h-2 rounded-full ${dotColor}`} title={`${dv.visitorName} · ${dv.scheduledTime} (${ds})`} />;
-                              })}
-                              {dayVisits.length > 3 && <span className="text-[9px] font-bold text-slate-500">+{dayVisits.length - 3}</span>}
-                            </div>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="flex flex-wrap gap-3 text-[10px] font-semibold text-slate-500 pt-1">
-                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" /> Confirmed</span>
-                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-teal-600" /> Completed</span>
-                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-rose-400" /> Cancelled</span>
-                  </div>
-                </div>
-              )}
 
-              {activeVisitsList.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
-                  {visitViewMode === "list"
-                    ? "No pending site visit requests waiting for approval."
-                    : "No confirmed site visits on the calendar yet. Confirm a request from Visit Requests."}
+                    {calendarVisits.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-2xl">
+                        No confirmed site visits on the calendar yet. Confirm a request from <b>Visit Requests</b>.
+                      </div>
+                    ) : visibleDates.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-2xl">
+                        No visits on <b>{selectedCalDate}</b>.
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {visibleDates.map((dateKey) => (
+                          <div key={dateKey} className="space-y-2">
+                            <div className="flex items-center gap-2 text-xs font-black text-slate-800">
+                              <Calendar size={13} className="text-[#0F8B7D]" />
+                              <span>{dateKey}</span>
+                              {dateKey === tomorrowIst && groupedByDate[dateKey].some((gv: any) => String(gv.status).toLowerCase() === "confirmed") && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-black uppercase">Tomorrow</span>
+                              )}
+                              {dateKey === todayIst && groupedByDate[dateKey].some((gv: any) => String(gv.status).toLowerCase() === "confirmed") && (
+                                <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[9px] font-black uppercase">Today</span>
+                              )}
+                            </div>
+                            {groupedByDate[dateKey].map((v: any) => {
+                              const st = String(v.status || "confirmed").toLowerCase();
+                              const isConfirmed = st === "confirmed";
+                              const isReleased = ["completed", "cancelled", "no_show"].includes(st);
+                              const completedEarly = st === "completed" && v.scheduledDate && String(v.scheduledDate) > todayIst;
+                              return (
+                                <div key={v.id} className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2.5 text-xs">
+                                  <div className="flex flex-wrap justify-between items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="px-2.5 py-0.5 rounded-full bg-slate-900 text-white font-bold text-[10px]">
+                                        {v.scheduledTime || "11:00 AM"}
+                                      </span>
+                                      {isReleased && String(v.scheduledDate || "") >= todayIst && (
+                                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-[10px]">
+                                          Slot Open Again
+                                        </span>
+                                      )}
+                                      {completedEarly && (
+                                        <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[10px]">
+                                          Completed Early
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className={`px-2 py-0.5 rounded-full font-bold uppercase text-[10px] border ${
+                                      isConfirmed
+                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                        : st === "completed"
+                                        ? "bg-teal-50 text-teal-800 border-teal-200"
+                                        : "bg-rose-50 text-rose-700 border-rose-200"
+                                    }`}>
+                                      {st.replace(/_/g, " ")}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <h4 className="font-bold text-slate-900 text-sm">{v.visitorName || "Visitor"}</h4>
+                                    <p className="text-slate-600 flex items-center gap-1 mt-0.5">
+                                      <MapPin size={12} className="text-[#0F8B7D]" /> {v.hostName || "Workspace Tour"}
+                                    </p>
+                                    <p className="text-slate-500 text-[11px] mt-0.5">
+                                      {v.visitorPhone || "—"} {v.visitorEmail ? `· ${v.visitorEmail}` : ""}
+                                      {v.brokerEmail ? ` · Broker: ${v.brokerEmail}` : ""}
+                                    </p>
+                                  </div>
+                                  {(v.rating || v.feedback) && (
+                                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-700">
+                                      {v.rating ? <span className="font-bold text-amber-600 mr-1.5">{"★".repeat(v.rating)} ({v.rating}/5)</span> : null}
+                                      {v.feedback ? <span>{v.feedback}</span> : null}
+                                    </div>
+                                  )}
+                                  <div className="flex flex-wrap gap-2 pt-0.5">
+                                    {v.status !== "completed" && v.status !== "cancelled" && v.status !== "no_show" && (
+                                      <button
+                                        type="button"
+                                        disabled={updatingId === v.id}
+                                        onClick={() => {
+                                          setVisitModalItem(v);
+                                          setVisitFeedback(v.feedback || "");
+                                          setVisitRating(String(v.rating || 5));
+                                        }}
+                                        className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 cursor-pointer"
+                                      >
+                                        Visited / Log Feedback
+                                      </button>
+                                    )}
+                                    {v.status === "confirmed" && (
+                                      <button
+                                        type="button"
+                                        disabled={updatingId === v.id}
+                                        onClick={() => patchCrmRecord("visit", v.id, "no_show")}
+                                        className="px-3 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-bold hover:bg-amber-100 cursor-pointer"
+                                      >
+                                        Did Not Visit
+                                      </button>
+                                    )}
+                                    {v.status !== "cancelled" && v.status !== "completed" && v.status !== "no_show" && (
+                                      <button
+                                        type="button"
+                                        disabled={updatingId === v.id}
+                                        onClick={() => patchCrmRecord("visit", v.id, "cancelled")}
+                                        className="px-3 py-1 rounded-lg border border-gray-300 text-slate-700 text-[11px] font-bold hover:bg-slate-50 cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              ) : visibleDates.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
-                  No visits on <b>{selectedCalDate}</b>. Click &ldquo;Show all dates&rdquo; to view every scheduled tour.
+              ) : activeVisitsList.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                  No pending site visit requests waiting for approval.
                 </div>
               ) : (
                 <div className="space-y-5">
@@ -1562,112 +1699,53 @@ export default function MarketplaceOwnerDashboard() {
                         <Calendar size={14} className="text-[#0F8B7D]" />
                         <span>{dateKey}</span>
                         {dateKey === tomorrowIst && (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black uppercase">
-                            Tomorrow
-                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black uppercase">Tomorrow</span>
                         )}
                         {dateKey === todayIst && (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-black uppercase">
-                            Today
-                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-black uppercase">Today</span>
                         )}
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
-                          {groupedByDate[dateKey].length} slot{groupedByDate[dateKey].length > 1 ? "s" : ""}
+                          {groupedByDate[dateKey].length} request{groupedByDate[dateKey].length > 1 ? "s" : ""}
                         </span>
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {groupedByDate[dateKey].map((v: any) => {
-                          const timeLabel = v.scheduledTime || v.visitTime || "11:00 AM";
-                          const visitorName = v.visitorName || v.seekerName || "Visitor";
-                          const visitorContact = v.visitorPhone || v.seekerPhone || v.visitorEmail || v.seekerEmail || "—";
-                          const propLabel = v.hostName || v.listingName || "Workspace Tour";
-                          const st = String(v.status || "requested").toLowerCase();
-                          const isPending = st === "requested" || st === "scheduled";
-                          const isConfirmed = st === "confirmed";
-                          return (
-                            <div key={v.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
-                              <div className="flex justify-between items-center gap-2">
-                                <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white font-bold text-[10px]">
-                                  {timeLabel}
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded-full font-bold uppercase text-[10px] border ${
-                                    isConfirmed
-                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                      : isPending
-                                      ? "bg-amber-50 text-amber-800 border-amber-200"
-                                      : st === "completed"
-                                      ? "bg-teal-50 text-teal-800 border-teal-200"
-                                      : "bg-rose-50 text-rose-700 border-rose-200"
-                                  }`}
-                                >
-                                  {isPending ? "Pending Confirmation" : st}
-                                </span>
-                              </div>
-                              <h4 className="font-bold text-slate-900 text-sm">{visitorName}</h4>
-                              <p className="text-slate-600 flex items-center gap-1">
-                                <MapPin size={12} className="text-[#0F8B7D]" /> {propLabel}
-                              </p>
-                              <p className="text-slate-500 text-[11px]">
-                                Contact: {visitorContact}
-                                {v.visitorEmail && v.visitorPhone ? ` · ${v.visitorEmail}` : ""}
-                                {v.brokerEmail ? ` · Broker: ${v.brokerEmail}` : ""}
-                              </p>
-                              {(v.rating || v.feedback) && (
-                                <div className="p-2 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-700">
-                                  {v.rating ? <span className="font-bold text-amber-600 mr-1.5">{"★".repeat(v.rating)} ({v.rating}/5)</span> : null}
-                                  {v.feedback ? <span>{v.feedback}</span> : null}
-                                </div>
-                              )}
-                              <div className="flex flex-wrap gap-2 pt-1">
-                                {isPending && (
-                                  <button
-                                    type="button"
-                                    disabled={updatingId === v.id}
-                                    onClick={() => patchCrmRecord("visit", v.id, "confirmed")}
-                                    className="px-3 py-1 rounded-lg bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-[11px] font-bold cursor-pointer"
-                                  >
-                                    Confirm Visit
-                                  </button>
-                                )}
-                                {v.status !== "completed" && v.status !== "cancelled" && v.status !== "no_show" && (
-                                  <button
-                                    type="button"
-                                    disabled={updatingId === v.id}
-                                    onClick={() => {
-                                      setVisitModalItem(v);
-                                      setVisitFeedback(v.feedback || "");
-                                      setVisitRating(String(v.rating || 5));
-                                    }}
-                                    className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 cursor-pointer"
-                                  >
-                                    Visited / Log Feedback
-                                  </button>
-                                )}
-                                {v.status === "confirmed" && (
-                                  <button
-                                    type="button"
-                                    disabled={updatingId === v.id}
-                                    onClick={() => patchCrmRecord("visit", v.id, "no_show")}
-                                    className="px-3 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-bold hover:bg-amber-100 cursor-pointer"
-                                  >
-                                    Did Not Visit
-                                  </button>
-                                )}
-                                {v.status !== "cancelled" && v.status !== "completed" && v.status !== "no_show" && (
-                                  <button
-                                    type="button"
-                                    disabled={updatingId === v.id}
-                                    onClick={() => patchCrmRecord("visit", v.id, "cancelled")}
-                                    className="px-3 py-1 rounded-lg border border-gray-300 text-slate-700 text-[11px] font-bold hover:bg-white cursor-pointer"
-                                  >
-                                    Cancel
-                                  </button>
-                                )}
-                              </div>
+                        {groupedByDate[dateKey].map((v: any) => (
+                          <div key={v.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                            <div className="flex justify-between items-center gap-2">
+                              <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white font-bold text-[10px]">
+                                {v.scheduledTime || "11:00 AM"}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full font-bold uppercase text-[10px] border bg-amber-50 text-amber-800 border-amber-200">
+                                Pending Confirmation
+                              </span>
                             </div>
-                          );
-                        })}
+                            <h4 className="font-bold text-slate-900 text-sm">{v.visitorName || "Visitor"}</h4>
+                            <p className="text-slate-600 flex items-center gap-1">
+                              <MapPin size={12} className="text-[#0F8B7D]" /> {v.hostName || "Workspace Tour"}
+                            </p>
+                            <p className="text-slate-500 text-[11px]">
+                              Contact: {v.visitorPhone || "—"} {v.visitorEmail ? `· ${v.visitorEmail}` : ""}
+                            </p>
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled={updatingId === v.id}
+                                onClick={() => patchCrmRecord("visit", v.id, "confirmed")}
+                                className="px-3.5 py-1.5 rounded-lg bg-[#0F8B7D] hover:bg-[#0D7A6E] text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Confirm Visit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={updatingId === v.id}
+                                onClick={() => patchCrmRecord("visit", v.id, "cancelled")}
+                                className="px-3 py-1.5 rounded-lg border border-gray-300 text-slate-700 text-[11px] font-bold hover:bg-white cursor-pointer"
+                              >
+                                Decline / Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   ))}

@@ -9,6 +9,7 @@ import {
   createTenantInviteToken,
   isOwnerSubscriptionActiveServer,
 } from "@/lib/rent-roll/invite-token";
+import { getCanonicalAppUrl } from "@/lib/app-url";
 
 export const dynamic = "force-dynamic";
 
@@ -100,18 +101,12 @@ export async function POST(req: Request) {
 
     const ownerSubActive = auth.isSuperAdmin || (await isOwnerSubscriptionActiveServer(req, rec.occupant.org_id));
     const inviteToken = createTenantInviteToken(rec.occupant.id, ownerSubActive);
-    const origin =
-      process.env.NEXT_PUBLIC_APP_URL ||
-      (req.headers.get("origin") && !req.headers.get("origin")!.includes("null")
-        ? req.headers.get("origin")!
-        : "");
+    const origin = getCanonicalAppUrl();
 
     return NextResponse.json({
       success: true,
       invite_token: inviteToken,
-      invite_url: origin
-        ? `${origin}/invite?token=${encodeURIComponent(inviteToken)}`
-        : `/invite?token=${encodeURIComponent(inviteToken)}`,
+      invite_url: `${origin}/invite?token=${encodeURIComponent(inviteToken)}`,
     });
   } catch (err: any) {
     console.error("POST /api/rent-roll/tenants/invite error:", err);

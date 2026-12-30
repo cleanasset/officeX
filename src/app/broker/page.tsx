@@ -490,8 +490,8 @@ export default function BrokerPartnerDashboard() {
         </div>
       )}
 
-      {/* Left Dark Sidebar (Desktop) */}
-      <aside className="hidden md:flex w-64 shrink-0 bg-slate-900 text-slate-100 flex-col border-r border-slate-800 sticky top-0 h-screen">
+      {/* Left Dark Sidebar (Fixed to viewport — never scrolls away) */}
+      <aside className="hidden md:flex md:fixed md:inset-y-0 md:left-0 z-30 w-64 shrink-0 bg-slate-900 text-slate-100 flex-col border-r border-slate-800 h-screen">
         <div className="px-5 py-4 border-b border-slate-800 flex items-center gap-2.5">
           <Link href="/marketplace" className="flex items-center gap-2.5 min-w-0">
             <img src="/logo-removebg-preview.png" alt="OfficeX Logo" className="h-7 w-auto object-contain shrink-0" />
@@ -582,7 +582,7 @@ export default function BrokerPartnerDashboard() {
       </aside>
 
       {/* Right Main Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col md:pl-64">
         {/* Clean Single Sticky Top Bar */}
         <header className="bg-white border-b border-gray-200 px-4 sm:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
