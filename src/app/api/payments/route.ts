@@ -227,7 +227,7 @@ export async function POST(req: NextRequest) {
     }
 
     const auth = getAuthContext(req);
-    if (!hasAllowedRole(auth, RR_FINANCE_APPROVER_ROLES)) {
+    if (!hasAllowedRole(auth, RR_FINANCE_APPROVER_ROLES) && auth.role !== "finance_maker") {
       return NextResponse.json({ error: "Forbidden: Role cannot record payments" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);

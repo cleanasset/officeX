@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { contract, contract_charge, space, building, deals, rent_step } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
+import { requireActiveRentRollSubscription } from "@/lib/rent-roll/subscription-guard";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import {
   addMonthsYmd,
@@ -34,6 +35,8 @@ export async function GET(req: Request) {
     if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Portfolio forecast restricted to owner/PM/finance/auditor" }, { status: 403 });
     }
+    const subGate = await requireActiveRentRollSubscription(auth);
+    if (subGate) return subGate;
 
     const { searchParams } = new URL(req.url);
     const includeAllOrgs = searchParams.get("all_orgs") === "1" && auth.isSuperAdmin;

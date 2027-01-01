@@ -21,6 +21,8 @@ import {
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
+import { resolveIndiaGstStateCode } from "@/lib/rent-roll/india-gst-states";
+import { requireActiveRentRollSubscription } from "@/lib/rent-roll/subscription-guard";
 import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import {
@@ -773,11 +775,13 @@ export async function POST(req: Request) {
 
     const auth = getAuthContext(req);
     const ALLOWED_BILLING_RUN_POST_ROLES = new Set([
-      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "approver", "property_manager", "super_admin",
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_maker", "finance_checker", "finance_controller", "finance", "approver", "property_manager", "super_admin",
     ]);
     if (!auth.isSuperAdmin && !ALLOWED_BILLING_RUN_POST_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to trigger billing runs" }, { status: 403 });
     }
+    const subGate = await requireActiveRentRollSubscription(auth);
+    if (subGate) return subGate;
 
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin ? await resolveScopedAccessTargets(scope, false) : null;
@@ -1220,34 +1224,10 @@ export async function POST(req: Request) {
     }
     let invoiceSeq = maxExistingSeq + 1;
 
-    // Helper: Map state name/code to 2-digit Indian GST State Code
-    function resolveStateCode(input?: string | null): string {
-      if (!input) return "27"; // Default Maharashtra (27)
-      const cleaned = input.trim().toUpperCase();
-      if (/^\d{2}$/.test(cleaned)) return cleaned;
-      const stateMap: Record<string, string> = {
-        MAHARASHTRA: "27",
-        MH: "27",
-        KARNATAKA: "29",
-        KA: "29",
-        DELHI: "07",
-        DL: "07",
-        "TAMIL NADU": "33",
-        TN: "33",
-        HARYANA: "06",
-        HR: "06",
-        "UTTAR PRADESH": "09",
-        UP: "09",
-        GUJARAT: "24",
-        GJ: "24",
-        TELANGANA: "36",
-        TS: "36",
-        "WEST BENGAL": "19",
-        WB: "19",
-        RAJASTHAN: "08",
-        RJ: "08",
-      };
-      return stateMap[cleaned] || "27";
+    // Helper: Map ALL 28 Indian States + 8 Union Territories (36 + 97 Other Territory) to official 2-digit GST codes
+    // NEVER silently defaults unknown states (e.g., Kerala 32) to Maharashtra (27).
+    function resolveStateCode(input?: string | null): string | null {
+      return resolveIndiaGstStateCode(input);
     }
 
     for (const c of activeContracts) {
@@ -1268,11 +1248,13 @@ export async function POST(req: Request) {
         continue;
       }
 
-      // Determine GST Place of Supply (POS)
+      // Determine GST Place of Supply (POS) using all 36 official Indian States/UTs
       const propStateCode = resolveStateCode(c.property_state);
-      const occupantGst = (c.occupant_gst || "").trim();
-      const occStateCode = occupantGst.length >= 2 ? occupantGst.slice(0, 2) : propStateCode;
-      const isInterState = occStateCode !== propStateCode;
+      const occupantGst = (c.occupant_gst || "").trim().toUpperCase();
+      const occGstPrefix = occupantGst.length >= 2 ? resolveStateCode(occupantGst.slice(0, 2)) : null;
+      const occStateCode = occGstPrefix || propStateCode || "NA";
+      const isInterState =
+        propStateCode && occGstPrefix ? occGstPrefix !== propStateCode : false;
 
       const computed = await computeContractPeriodCharges({
         contractRow: c,

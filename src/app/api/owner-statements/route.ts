@@ -19,6 +19,7 @@ import { computeCoOwnerSplit } from "@/lib/rent-roll/billing/advanced-calculatio
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { hasAllowedRole, RR_FINANCE_ONLY_READ_ROLES, RR_FINANCE_APPROVER_ROLES } from "@/lib/rent-roll/permissions";
+import { requireActiveRentRollSubscription } from "@/lib/rent-roll/subscription-guard";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
@@ -36,6 +37,8 @@ export async function GET(req: Request) {
     if (!hasAllowedRole(auth, RR_FINANCE_ONLY_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Owner/Finance/Auditor role required for owner statements" }, { status: 403 });
     }
+    const subGate = await requireActiveRentRollSubscription(auth);
+    if (subGate) return subGate;
     const scope = await resolveWorkspaceDelegationScope(auth);
     const scopedOrgIds = scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId];
 

@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { contract, occupant, space, building, invoice, property, contract_charge, expenses, camPools, camPoolCosts } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
+import { requireActiveRentRollSubscription } from "@/lib/rent-roll/subscription-guard";
 import { sql, eq, and, or, inArray } from "drizzle-orm";
 
 export async function GET(req: Request) {
@@ -14,6 +15,8 @@ export async function GET(req: Request) {
     if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    const subGate = await requireActiveRentRollSubscription(auth);
+    if (subGate) return subGate;
     const { searchParams } = new URL(req.url);
     const format = searchParams.get("format") || "json";
     const rawPeriod = (searchParams.get("period") || "").trim();

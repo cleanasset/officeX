@@ -34,6 +34,7 @@ import MarketingHeader from "@/components/marketing/MarketingHeader";
 import Footer from "@/components/Footer";
 import EnquirySlideIn from "@/components/marketing/EnquirySlideIn";
 import { ModuleCoverFlow } from "@/components/marketing/ModuleCoverFlow";
+import HeroFilm from "@/components/marketing/film/HeroFilm";
 import OperatePricingSection from "@/components/operate/OperatePricingSection";
 import { getClientUserEmail, getClientAuthHeaders } from "@/lib/auth-storage";
 import { supabase } from "@/lib/supabase";
@@ -168,117 +169,115 @@ export default function OperatePage() {
       {/* ═══════════════════════════════════════════════════════════
           1. HERO SECTION — Ultra-Clean Institutional SaaS Operations Command Center
           ═══════════════════════════════════════════════════════════ */}
-      <section className="relative w-full overflow-hidden pt-12 sm:pt-16 pb-16 lg:pb-24 bg-gradient-to-b from-slate-50 via-white to-slate-50/80 border-b border-slate-200/80">
-        {/* Subtle Architectural Dot Grid & Ambient Glow (No dirty raster images) */}
-        <div className="absolute inset-0 bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:24px_24px] opacity-60 pointer-events-none" />
-        <div className="absolute -top-32 left-1/2 -translate-x-1/2 w-[720px] h-[360px] bg-gradient-to-tr from-teal-500/12 via-[#0D7B6C]/10 to-emerald-400/12 blur-3xl pointer-events-none rounded-full" />
-        <div className="absolute top-1/2 -left-48 w-96 h-96 bg-teal-500/5 blur-3xl rounded-full pointer-events-none" />
-        <div className="absolute top-1/2 -right-48 w-96 h-96 bg-emerald-500/5 blur-3xl rounded-full pointer-events-none" />
+      <HeroFilm
+        name="operate"
+        copyAt={4.7}
+        loop
+        layout="centre"
+        above={58}
+        label="Five work areas light up one after another: rent is received, a visitor checks in, compliance certificates are ticked off, a chiller is serviced and a helpdesk ticket is resolved. Lines of light then join them all to OfficeX."
+      >
+        {/* Eyebrow Badge */}
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0b2a31] border border-teal-300/30 text-[#7fe3cf] text-xs sm:text-sm font-black tracking-wide mb-5">
+          <span className="w-2 h-2 rounded-full bg-[#7fe3cf] animate-pulse shrink-0" />
+          <span>ENTERPRISE FACILITY MANAGEMENT &amp; CMMS · LIVE ENGINE</span>
+        </div>
 
-        {/* Hero Content Container */}
-        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col items-center text-center">
-          {/* Eyebrow Badge */}
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-teal-200/90 text-[#0D7B6C] text-xs sm:text-sm font-black tracking-wide mb-5 shadow-xs">
-            <span className="w-2 h-2 rounded-full bg-[#0D7B6C] animate-pulse shrink-0" />
-            <span>ENTERPRISE FACILITY MANAGEMENT &amp; CMMS · LIVE ENGINE</span>
-          </div>
+        {/* Main Headline */}
+        <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.08] mb-5 text-center max-w-4xl">
+          The Modern Operating System for{" "}
+          <span className="block sm:inline text-[#7fe3cf]">
+            Commercial Workspaces
+          </span>
+        </h1>
 
-          {/* Main Headline */}
-          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-slate-950 tracking-tight leading-[1.08] mb-5 text-center max-w-4xl">
-            The Modern Operating System for{" "}
-            <span className="block sm:inline bg-gradient-to-r from-slate-950 via-[#0D7B6C] to-emerald-700 bg-clip-text text-transparent">
-              Commercial Workspaces
-            </span>
-          </h1>
+        {/* Subheadline */}
+        <p className="max-w-2xl mx-auto text-sm sm:text-base md:text-lg text-slate-100 font-medium leading-relaxed mb-8 text-center">
+          One unified institutional platform for 52-week automated PPM, tenant rent roll,
+          optical speed-gates, commercial leasing, and statutory compliance across 15M+ sq.ft.
+        </p>
 
-          {/* Subheadline */}
-          <p className="max-w-2xl mx-auto text-sm sm:text-base md:text-lg text-slate-600 font-medium leading-relaxed mb-8 text-center">
-            One unified institutional platform for 52-week automated PPM, tenant rent roll,
-            optical speed-gates, commercial leasing, and statutory compliance across 15M+ sq.ft.
-          </p>
-
-          {/* Action CTAs — Context-aware for Active Subscribers vs Prospects */}
-          <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 mb-6">
-            {isSubscribed ? (
-              <a
-                href="#saas-modules"
-                className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm tracking-wide shadow-lg shadow-[#0D7B6C]/25 hover:shadow-xl hover:shadow-[#0D7B6C]/35 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
-              >
-                <CheckCircle2 className="w-4 h-4 text-emerald-200" />
-                <span>Open Active Consoles</span>
-                <ArrowRight className="w-4 h-4 text-emerald-100 group-hover:translate-x-1 transition-transform" />
-              </a>
-            ) : (
-              <button
-                onClick={() => openEnquiry("General Platform")}
-                className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm tracking-wide shadow-lg shadow-[#0D7B6C]/25 hover:shadow-xl hover:shadow-[#0D7B6C]/35 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
-              >
-                <Calendar className="w-4 h-4 text-emerald-200 group-hover:scale-110 transition-transform" />
-                <span>Request Walkthrough</span>
-                <ArrowRight className="w-4 h-4 text-emerald-100 group-hover:translate-x-1 transition-transform" />
-              </button>
-            )}
-
+        {/* Action CTAs — Context-aware for Active Subscribers vs Prospects */}
+        <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 mb-6">
+          {isSubscribed ? (
             <a
               href="#saas-modules"
-              className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white hover:bg-slate-50 text-slate-800 hover:text-[#0D7B6C] font-bold text-xs sm:text-sm border border-slate-200/90 hover:border-teal-300 shadow-2xs hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group backdrop-blur-sm"
+              className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#ffc672] hover:bg-[#ffd797] text-[#14262b] font-extrabold text-xs sm:text-sm tracking-wide shadow-lg shadow-black/30 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
             >
-              <Layers className="w-4 h-4 text-[#0D7B6C] group-hover:scale-110 transition-transform" />
-              <span>Explore SaaS Modules</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:translate-y-0.5 transition-transform" />
+              <CheckCircle2 className="w-4 h-4 text-[#14262b]" />
+              <span>Open Active Consoles</span>
+              <ArrowRight className="w-4 h-4 text-[#14262b] group-hover:translate-x-1 transition-transform" />
             </a>
-
-            <a
-              href="#pricing"
-              className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-teal-50 hover:bg-teal-100 text-[#0D7B6C] font-black text-xs sm:text-sm border border-teal-200/90 shadow-2xs hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
+          ) : (
+            <button
+              onClick={() => openEnquiry("General Platform")}
+              className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#ffc672] hover:bg-[#ffd797] text-[#14262b] font-extrabold text-xs sm:text-sm tracking-wide shadow-lg shadow-black/30 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
             >
-              <CreditCard className="w-4 h-4 text-[#0D7B6C]" />
-              <span>{isSubscribed ? "Active Plan & Quota" : "Pricing & Plans"}</span>
-            </a>
-          </div>
+              <Calendar className="w-4 h-4 text-[#14262b] group-hover:scale-110 transition-transform" />
+              <span>Request Walkthrough</span>
+              <ArrowRight className="w-4 h-4 text-[#14262b] group-hover:translate-x-1 transition-transform" />
+            </button>
+          )}
 
-          {/* Trust Assurance Strip — Unified Institutional Badges */}
-          <div className="inline-flex flex-wrap items-center justify-center gap-2.5 sm:gap-4 px-4 sm:px-6 py-2 rounded-full bg-white/90 backdrop-blur-md border border-slate-200/80 shadow-2xs text-[11px] sm:text-xs text-slate-600 mb-8 sm:mb-10">
-            <div className="flex items-center gap-1.5 font-bold text-slate-700">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>Zero ERP Re-Keying</span>
-            </div>
-            <span className="hidden sm:inline w-1 h-1 rounded-full bg-slate-300" />
-            <div className="flex items-center gap-1.5 font-bold text-slate-700">
-              <ShieldCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-              <span>DPDP Act 2023 &amp; AES-256</span>
-            </div>
-            <span className="hidden sm:inline w-1 h-1 rounded-full bg-slate-300" />
-            <div className="flex items-center gap-1.5 font-bold text-slate-700">
-              <Sparkles className="w-3.5 h-3.5 text-[#0D7B6C] shrink-0" />
-              <span>100% Statutory Compliance</span>
-            </div>
-          </div>
+          <a
+            href="#saas-modules"
+            className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-[#0e262d] hover:bg-[#143139] text-white font-bold text-xs sm:text-sm border border-white/30 hover:border-white/60 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group backdrop-blur-sm"
+          >
+            <Layers className="w-4 h-4 text-[#7fe3cf] group-hover:scale-110 transition-transform" />
+            <span>Explore SaaS Modules</span>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-300 group-hover:translate-y-0.5 transition-transform" />
+          </a>
 
-          {/* SaaS Modules Quick Navigation — Interactive 3D Fanned CoverFlow */}
-          <div className="w-full max-w-5xl mb-6">
-            <ModuleCoverFlow />
-          </div>
+          <a
+            href="#pricing"
+            className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-[#0c3437] hover:bg-[#114448] text-[#9becdc] font-black text-xs sm:text-sm border border-teal-300/40 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer group"
+          >
+            <CreditCard className="w-4 h-4 text-[#7fe3cf]" />
+            <span>{isSubscribed ? "Active Plan & Quota" : "Pricing & Plans"}</span>
+          </a>
+        </div>
 
-          {/* Institutional Commercial Hubs Strip */}
-          <div className="w-full max-w-5xl mt-6 sm:mt-8 pt-6 sm:pt-8 border-t border-slate-200/70">
-            <p className="text-[10px] sm:text-[11px] font-extrabold uppercase tracking-widest text-slate-400 text-center mb-3 sm:mb-4">
-              COMMERCIAL OPERATING HUBS ACROSS TIER-1 METROS
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-x-6 sm:gap-x-10 gap-y-2.5 text-xs sm:text-sm font-black tracking-wider text-slate-500">
-              <span>DELHI NCR</span>
-              <span className="text-teal-500">•</span>
-              <span>BENGALURU</span>
-              <span className="text-teal-500">•</span>
-              <span>MUMBAI MMR</span>
-              <span className="text-teal-500">•</span>
-              <span>PUNE</span>
-              <span className="text-teal-500">•</span>
-              <span>HYDERABAD</span>
-            </div>
+        {/* Trust Assurance Strip — Unified Institutional Badges */}
+        <div className="inline-flex flex-wrap items-center justify-center gap-2.5 sm:gap-4 px-4 sm:px-6 py-2 rounded-full bg-[#0a2027] border border-white/15 text-[11px] sm:text-xs text-slate-200 mb-8 sm:mb-10">
+          <div className="flex items-center gap-1.5 font-bold text-slate-100">
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#7fe3cf] shrink-0" />
+            <span>Zero ERP Re-Keying</span>
+          </div>
+          <span className="hidden sm:inline w-1 h-1 rounded-full bg-slate-500" />
+          <div className="flex items-center gap-1.5 font-bold text-slate-100">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#7fe3cf] shrink-0" />
+            <span>DPDP Act 2023 &amp; AES-256</span>
+          </div>
+          <span className="hidden sm:inline w-1 h-1 rounded-full bg-slate-500" />
+          <div className="flex items-center gap-1.5 font-bold text-slate-100">
+            <Sparkles className="w-3.5 h-3.5 text-[#7fe3cf] shrink-0" />
+            <span>100% Statutory Compliance</span>
           </div>
         </div>
-      </section>
+
+        {/* SaaS Modules Quick Navigation — Interactive 3D Fanned CoverFlow */}
+        <div className="w-full max-w-5xl mb-6">
+          <ModuleCoverFlow />
+        </div>
+
+        {/* Institutional Commercial Hubs Strip */}
+        <div className="w-full max-w-5xl mt-6 sm:mt-8 pt-6 sm:pt-8 border-t border-white/15">
+          <p className="text-[10px] sm:text-[11px] font-extrabold uppercase tracking-widest text-slate-300 text-center mb-3 sm:mb-4">
+            COMMERCIAL OPERATING HUBS ACROSS TIER-1 METROS
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-x-6 sm:gap-x-10 gap-y-2.5 text-xs sm:text-sm font-black tracking-wider text-slate-100">
+            <span>DELHI NCR</span>
+            <span className="text-[#7fe3cf]">•</span>
+            <span>BENGALURU</span>
+            <span className="text-[#7fe3cf]">•</span>
+            <span>MUMBAI MMR</span>
+            <span className="text-[#7fe3cf]">•</span>
+            <span>PUNE</span>
+            <span className="text-[#7fe3cf]">•</span>
+            <span>HYDERABAD</span>
+          </div>
+        </div>
+      </HeroFilm>
 
       {/* ═══════════════════════════════════════════════════════════
           2. SAAS PRODUCT SHOWCASE — Core Built-In Commercial Modules

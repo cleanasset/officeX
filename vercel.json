@@ -1,4 +1,10 @@
 {
+  "crons": [
+    {
+      "path": "/api/cron/rent-roll-billing",
+      "schedule": "0 3 1 * *"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

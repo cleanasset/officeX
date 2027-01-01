@@ -1,0 +1,140 @@
+/* Evening and paper tones that carry the hero's look down a landing page. */
+
+.section {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 76px 20px;
+}
+
+.night {
+  background: #06161c;
+  color: #c3d6d9;
+}
+
+.dusk {
+  background: #0b242b;
+  color: #c3d6d9;
+}
+
+.mint {
+  background: #e4f0ec;
+  color: #33484d;
+}
+
+.warm {
+  background: #f6eee0;
+  color: #40464a;
+}
+
+/* Lamp light at the foot of the last dark section */
+.lamp {
+  background: radial-gradient(ellipse 60% 70% at 50% 118%, rgba(255, 198, 114, 0.26), rgba(255, 198, 114, 0) 70%), #06161c;
+}
+
+.inner {
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+/* The drawing keeps to one edge and fades out before it reaches the words; narrow screens have no room for it */
+.plan {
+  display: none;
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  width: 760px;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.right {
+  right: -380px;
+  mask-image: linear-gradient(270deg, #000 30%, transparent 78%);
+}
+
+.left {
+  left: -380px;
+  mask-image: linear-gradient(90deg, #000 30%, transparent 78%);
+}
+
+.top {
+  top: 0;
+  transform: translateY(-34%);
+}
+
+.bottom {
+  top: auto;
+  bottom: 0;
+  transform: translateY(54%);
+}
+
+/* Cut at another height, so neighbouring bands do not repeat each other */
+.dusk .top {
+  transform: translateY(-52%);
+}
+
+.night .plan,
+.dusk .plan {
+  color: #7fe3cf;
+  opacity: 0.13;
+}
+
+.mint .plan {
+  color: #0a6357;
+  opacity: 0.13;
+}
+
+.warm .plan {
+  color: #8a5a1c;
+  opacity: 0.13;
+}
+
+/* Only set by script, and only on sections still below the screen, so nothing can stay hidden without it */
+.inner[data-wait] {
+  opacity: 0;
+  transform: translateY(26px);
+}
+
+.inner {
+  transition: opacity 0.7s ease, transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (min-width: 640px) {
+  .section {
+    padding: 92px 32px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .section {
+    padding: 120px 32px;
+  }
+
+  .plan {
+    display: block;
+  }
+}
+
+@media (min-width: 1280px) {
+  .right {
+    right: -170px;
+  }
+
+  .left {
+    left: -170px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inner {
+    transition: none;
+  }
+}
+
+@media print {
+  .inner[data-wait] {
+    opacity: 1;
+    transform: none;
+  }
+}

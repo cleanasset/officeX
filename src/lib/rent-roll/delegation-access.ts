@@ -473,6 +473,25 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
         "owner_principal",
         "client_principal",
       ]);
+      // Invited finance approver roles MUST be able to approve invoices (never forced to "draft_only")
+      const FINANCE_APPROVAL_AUTHORITY_ROLES = new Set([
+        "finance_manager",
+        "finance_checker",
+        "finance_controller",
+        "finance",
+        "approver",
+        "asset_manager",
+      ]);
+      const FINANCE_APPROVER_RIGHTS_CONFIG: DelegationRightsConfig = {
+        ...DEFAULT_DELEGATION_RIGHTS,
+        leaseIssuance: "full_authority",
+        monthlyInvoicing: "full_authority",
+        concessionLimit: 0,
+        depositRefunds: "requires_approval",
+        spendingThreshold: 0,
+        utilitySubmetering: "state_tariff_only",
+        evictionNotice: "owner_only",
+      };
       const AUDITOR_RIGHTS_CONFIG: DelegationRightsConfig = {
         ...DEFAULT_DELEGATION_RIGHTS,
         leaseIssuance: "restricted",
@@ -529,6 +548,8 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
             ? AUDITOR_RIGHTS_CONFIG
             : FULL_AUTHORITY_ROLES.has(normMemRole)
             ? DEFAULT_DELEGATION_RIGHTS
+            : FINANCE_APPROVAL_AUTHORITY_ROLES.has(normMemRole)
+            ? FINANCE_APPROVER_RIGHTS_CONFIG
             : RESTRICTED_RIGHTS_CONFIG;
         for (const p of scopeProps) {
           if (delegatedProperties.some((d) => d.propertyId === p.id)) continue;
@@ -792,6 +813,44 @@ export async function markDelegatedManagerActiveByEmail(
   } catch (err) {
     console.warn("[delegation-access] Failed to mark manager active by email:", err);
     return 0;
+  }
+}
+
+/**
+ * Returns true when the organization has at most 1 active team member/approver
+ * (a solo Property Owner managing alone — no 2nd approver exists yet to sign off).
+ * The instant a 2nd approver joins the org, strict 2-person maker-checker turns on automatically.
+ */
+export async function isSoloOwnerOrg(orgId?: string | null): Promise<boolean> {
+  if (!orgId) return false;
+  try {
+    const APPROVER_MEMBERSHIP_ROLES = [
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "approver",
+    ];
+    const rows = await db
+      .select({ userId: organizationMemberships.userId })
+      .from(organizationMemberships)
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, orgId),
+          eq(organizationMemberships.status, "active"),
+          inArray(organizationMemberships.role, APPROVER_MEMBERSHIP_ROLES)
+        )
+      );
+    const uniqueApprovers = new Set(rows.map((r) => r.userId).filter(Boolean));
+    return uniqueApprovers.size <= 1;
+  } catch (err) {
+    console.warn("[delegation-access] isSoloOwnerOrg check warning:", err);
+    return false; // Fail closed to strict maker-checker on DB error
   }
 }
 

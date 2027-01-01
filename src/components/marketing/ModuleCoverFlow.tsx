@@ -371,8 +371,8 @@ export function ModuleCoverFlow() {
                 }}
                 className={`absolute left-1/2 top-1/2 w-[142px] sm:w-[158px] h-[175px] sm:h-[195px] rounded-2xl cursor-pointer transition-all duration-300 ease-out select-none ${
                   isHovered || isSelected
-                    ? "ring-4 ring-[#0D7B6C] shadow-2xl shadow-[#0D7B6C]/40 ring-offset-2 ring-offset-[#F8FAFC]"
-                    : "shadow-lg shadow-slate-900/15 hover:shadow-xl"
+                    ? "ring-4 ring-[#7fe3cf] shadow-2xl shadow-[#7fe3cf]/25 ring-offset-2 ring-offset-[#06161c]"
+                    : "shadow-xl shadow-black/50"
                 }`}
               >
                 {/* Card Container with Rich Logo-palette Deep Jewel Background */}
@@ -415,18 +415,18 @@ export function ModuleCoverFlow() {
       <div className="text-center mt-3 sm:mt-4 animate-in fade-in duration-200">
         
         {/* Category Pill */}
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 border border-teal-200/80 text-[11px] font-extrabold text-[#0D7B6C] mb-1.5 shadow-2xs">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#0b2a31] border border-teal-300/30 text-[11px] font-extrabold text-[#7fe3cf] mb-1.5">
           <ActiveIcon size={13} />
           <span>{activeModule.category}</span>
         </div>
 
         {/* Big Active Title */}
-        <h3 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight">
+        <h3 className="text-lg sm:text-2xl font-black text-white tracking-tight">
           {activeModule.name}
         </h3>
 
         {/* Active Tagline */}
-        <p className="text-xs sm:text-sm text-slate-600 font-medium max-w-lg mx-auto line-clamp-1 mt-1">
+        <p className="text-xs sm:text-sm text-slate-200 font-medium max-w-lg mx-auto line-clamp-1 mt-1">
           {activeModule.tagline}
         </p>
 
@@ -461,10 +461,10 @@ export function ModuleCoverFlow() {
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold transition-all duration-200 cursor-pointer ${
                   isTabActive
                     ? "bg-[#0D7B6C] text-white shadow-sm scale-105"
-                    : "bg-white text-slate-600 hover:text-slate-900 border border-slate-200/80 hover:border-teal-300"
+                    : "bg-[#0e262d] text-slate-100 border border-white/20 hover:border-white/50"
                 }`}
               >
-                <TabIcon size={12} className={isTabActive ? "text-teal-200" : "text-slate-500"} />
+                <TabIcon size={12} className={isTabActive ? "text-teal-200" : "text-[#7fe3cf]"} />
                 <span>{m.shortName}</span>
               </button>
             );

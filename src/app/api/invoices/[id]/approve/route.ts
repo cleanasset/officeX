@@ -8,6 +8,7 @@ import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
   resolveWorkspaceDelegationScope,
   resolvePropertyRightsForScope,
+  isSoloOwnerOrg,
 } from "@/lib/rent-roll/delegation-access";
 import { issueAndNotifyInvoice } from "@/lib/rent-roll/billing/auto-billing-engine";
 import { getOrgHostBooksConfig, markHostBooksSynced, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
@@ -133,7 +134,13 @@ export async function POST(
       );
     }
 
-    // RR-73: Strict maker-checker — creator of the draft invoice lines cannot approve it
+    // RR-73: Strict maker-checker when 2+ approvers exist in org.
+    // Solo Property Owner (only 1 active approver in org) can approve their own draft with audit flag.
+    const SOLO_OWNER_ROLES = new Set(["owner", "org_admin", "owner_principal", "client_principal"]);
+    const isSoloOwner =
+      SOLO_OWNER_ROLES.has(auth.role) &&
+      (await isSoloOwnerOrg(existing.org_id || auth.orgId));
+
     const lineMakers = await db
       .select({ created_by: invoice_line.created_by })
       .from(invoice_line)
@@ -141,7 +148,7 @@ export async function POST(
     const createdByCurrentUser = lineMakers.some(
       (ln) => ln.created_by && auth.userId && ln.created_by === auth.userId
     );
-    if (createdByCurrentUser) {
+    if (createdByCurrentUser && !isSoloOwner) {
       return NextResponse.json(
         {
           error:
@@ -151,13 +158,13 @@ export async function POST(
       );
     }
 
-    // RR-73: Persistent 2-approver gate for high-value invoices (> ₹10,00,000)
+    // RR-73: Persistent 2-approver gate for high-value invoices (> ₹10,00,000) when 2+ approvers exist
     const DUAL_APPROVAL_THRESHOLD = 1_000_000;
     const grossTotalNum = Number(existing.gross_total || 0);
     const dualEntityKey = `invoice:${existing.id}`;
     let stage1Approver: { userId?: string | null; email?: string | null } | null = null;
 
-    if (grossTotalNum > DUAL_APPROVAL_THRESHOLD) {
+    if (grossTotalNum > DUAL_APPROVAL_THRESHOLD && !isSoloOwner) {
       const [stage1Log] = await db
         .select({ newValues: rentRollAuditLogs.newValues })
         .from(rentRollAuditLogs)

@@ -578,19 +578,6 @@ export default function SubscriptionAndQuotaPage() {
           </div>
         </div>
 
-        {/* One-Time Lifetime Capacity — No Time Commitment Needed */}
-        <div className="p-4 sm:p-5 rounded-2xl bg-teal-50/70 border border-teal-200 flex items-center gap-3 text-teal-950">
-          <div className="w-9 h-9 rounded-xl bg-[#0F8B7D] text-white flex items-center justify-center shrink-0">
-            <ShieldCheck size={18} />
-          </div>
-          <div className="text-xs">
-            <p className="font-black text-slate-900">One-Time Sq.Ft Capacity · No Expiry Clock</p>
-            <p className="text-slate-600 mt-0.5">
-              Buy your sq.ft limit once and use it anytime — even if you start adding properties months later.
-            </p>
-          </div>
-        </div>
-
         {/* Live Money Calculation & Breakdown Card ("Money Info") */}
         <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 text-slate-900 shadow-xs space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200">

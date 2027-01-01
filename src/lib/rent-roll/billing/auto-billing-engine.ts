@@ -624,10 +624,23 @@ export async function issueAndNotifyInvoice(params: {
 }
 
 /**
- * Auto-releases any queued 2-hour buffer draft invoices whose release timestamp has passed
- * and have not been paused. Safe and idempotent to call from cron OR dashboard/portal reads.
+ * RR-73 Safety Guard: Unapproved 2-hour auto-release is DISABLED.
+ * Draft invoices (especially > ₹10,00,000) MUST NOT be issued or emailed automatically
+ * without explicit approval (or solo-owner approval) in Approvals Inbox.
  */
 export async function releaseExpiredBufferInvoices(params?: {
+  orgId?: string;
+  orgIds?: string[];
+  now?: Date;
+}): Promise<{ releasedCount: number; releasedInvoices: string[] }> {
+  void params;
+  return { releasedCount: 0, releasedInvoices: [] };
+}
+
+/**
+ * Legacy helper retained strictly for backwards compatibility during cleanup.
+ */
+async function _legacyReleaseExpiredBufferInvoicesDisabled(params?: {
   orgId?: string;
   orgIds?: string[];
   now?: Date;

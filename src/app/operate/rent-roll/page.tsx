@@ -7,13 +7,11 @@ import {
   Building2,
   FileSpreadsheet,
   CheckCircle2,
-  ShieldCheck,
   TrendingUp,
   ArrowRight,
   Receipt,
   FileText,
   AlertTriangle,
-  Lock,
   ArrowUpRight,
   Landmark,
   Calculator,
@@ -23,10 +21,11 @@ import {
   ChevronRight,
   ChevronDown,
   Calendar,
-  Tag,
   ArrowDown
 } from "lucide-react";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
+import RentRollHero from "@/components/marketing/RentRollHero";
+import LandingSection from "@/components/marketing/LandingSection";
 import Footer from "@/components/Footer";
 import { getClientUserEmail, getClientAuthHeaders, setAuthCookie, isUserSubscribedSync } from "@/lib/auth-storage";
 import { supabase } from "@/lib/supabase";
@@ -95,24 +94,6 @@ export default function RentRollProductPage() {
   const toggleFaq = (index: number) => {
     setActiveFaq(activeFaq === index ? null : index);
   };
-
-  const [liveData, setLiveData] = useState<any>(null);
-
-  useEffect(() => {
-    async function loadRegister() {
-      try {
-        const authHeaders = getClientAuthHeaders();
-        const res = await fetch("/api/rent-roll/register", { headers: authHeaders });
-        const json = await res.json().catch(() => ({}));
-        if (json.success) setLiveData(json);
-      } catch (e) {}
-    }
-    loadRegister();
-  }, []);
-
-  const visibleLeases = liveData?.rows?.filter((r: any) => r.type === "contract") || [];
-  const totalRentRoll = visibleLeases.reduce((sum: number, r: any) => sum + (r.monthly_base_rent || 0), 0);
-  const totalArea = visibleLeases.reduce((sum: number, r: any) => sum + (r.area_sqft || 0), 0);
 
   const features = [
     {
@@ -187,334 +168,142 @@ export default function RentRollProductPage() {
         </div>
       </div>
 
-      {/* ═══════════════════════════════════════════════════════════════
-          1. HERO SECTION — Bright, Daylight, Enterprise Institutional
-          ═══════════════════════════════════════════════════════════════ */}
-      <section className="relative pt-12 pb-16 sm:pt-16 sm:pb-20 px-4 sm:px-6 lg:px-8 bg-white border-b border-slate-200/80 overflow-hidden">
-        {/* Subtle daylight ambient glow */}
-        <div className="absolute top-0 right-1/4 w-96 h-96 bg-teal-50/70 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 left-1/4 w-96 h-96 bg-slate-50/90 rounded-full blur-3xl pointer-events-none" />
-
-        <div className="max-w-7xl mx-auto relative z-10">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-            
-            {/* Left Content Column (6 cols) */}
-            <div className="lg:col-span-6 flex flex-col items-start text-left">
-              
-              {/* Module Badge */}
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-50 border border-teal-200/80 text-[#0D7B6C] text-xs sm:text-sm font-extrabold tracking-wide mb-4 sm:mb-5 shadow-2xs">
-                <Building2 size={15} className="text-[#0D7B6C]" />
-                <span>OFFICEX · RENT ROLL &amp; CAM BILLING</span>
-              </div>
-
-              <h1 className="text-3xl sm:text-5xl lg:text-[46px] font-extrabold tracking-tight text-[#0F172A] leading-[1.14] mb-4">
-                Automated Rent Roll &amp;{" "}
-                <span className="text-[#0D7B6C]">
-                  CAM Billing Engine
-                </span>
-              </h1>
-
-              <p className="text-base sm:text-lg text-slate-600 leading-relaxed mb-8 max-w-xl">
-                Replace spreadsheet chaos. Eliminate billing disputes, automate step-up lease escalations, streamline CAM reconciliations, and enforce timely collection through institutional escrow workflows.
-              </p>
-
-              {/* Action Buttons — Context-aware for Prospects vs Active Subscribers */}
-              <div className="flex flex-wrap items-center gap-3 mb-4 w-full sm:w-auto">
-                <Link
-                  href={
-                    isLoggedIn
-                      ? (isSubscribed ? "/properties/rent-roll" : "/operate/rent-roll/pricing")
-                      : "/login?context=rent-roll&redirect=/operate/rent-roll/pricing"
-                  }
-                  className="px-6 py-3.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm transition-all shadow-md shadow-[#0D7B6C]/25 hover:shadow-lg hover:scale-102 active:scale-98 flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto group"
-                >
-                  <Building2 size={16} className="text-teal-200 group-hover:scale-110 transition-transform" />
-                  <span>
-                    {isLoggedIn
-                      ? (isSubscribed ? "Go to Dashboard" : "Subscribe to Rent Roll")
-                      : "Get Started"}
-                  </span>
-                  <ArrowRight size={15} />
-                </Link>
-                {!(isLoggedIn && isSubscribed) && (
-                  <a
-                    href="https://calendly.com/admin-cleanasset/30min"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-calendly="true"
-                    data-calendly-url="https://calendly.com/admin-cleanasset/30min"
-                    className="px-5 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto hover:border-teal-300"
-                  >
-                    <Calendar size={15} className="text-[#0D7B6C]" />
-                    <span>Book a Demo</span>
-                  </a>
-                )}
-                {isLoggedIn && isSubscribed ? (
-                  <Link
-                    href="/operate/subscription"
-                    className="px-5 py-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold text-xs sm:text-sm border border-emerald-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer w-full sm:w-auto"
-                  >
-                    <CheckCircle2 size={15} className="text-emerald-600" />
-                    <span>Active Plan &amp; Quota</span>
-                  </Link>
-                ) : (
-                  <Link
-                    href="/operate/rent-roll/pricing"
-                    className="px-5 py-3.5 rounded-xl bg-teal-50/80 hover:bg-teal-100 text-[#0D7B6C] font-extrabold text-xs sm:text-sm border border-teal-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer w-full sm:w-auto"
-                  >
-                    <Tag size={15} />
-                    <span>Pricing &amp; Plans</span>
-                  </Link>
-                )}
-              </div>
-
-              {/* Direct Institutional Value Ribbon */}
-              <div className="mb-7 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-100/90 border border-slate-200/90 text-[11px] text-slate-700 font-medium shadow-2xs">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                <span>Standalone SaaS Product · Zero ERP Re-Keying · 100% Statutory GST &amp; TDS Compliant</span>
-              </div>
-
-              {/* Trust Badges */}
-              <div className="flex flex-wrap items-center gap-4 sm:gap-6 text-xs text-slate-500 font-semibold border-t border-slate-100 pt-5">
-                <span className="flex items-center gap-1.5"><ShieldCheck size={15} className="text-[#0D7B6C]" /> 100% Audit-Ready</span>
-                <span className="flex items-center gap-1.5"><Lock size={15} className="text-[#0D7B6C]" /> Automated Direct Settlement</span>
-                <span className="flex items-center gap-1.5"><CheckCircle2 size={15} className="text-[#0D7B6C]" /> RERA &amp; BOMA Compliant</span>
-              </div>
-
-            </div>
-
-            {/* Right Interactive Mockup Column (6 cols) — Clean Daylight Window */}
-            <div className="lg:col-span-6 w-full">
-              <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xl p-5 sm:p-6 text-slate-900 relative">
-                
-                {/* Window Topbar */}
-                <div className="flex items-center justify-between border-b border-slate-200/80 -mx-5 -mt-5 sm:-mx-6 sm:-mt-6 px-5 py-3 sm:px-6 rounded-t-3xl bg-slate-50 mb-4 text-xs">
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded-full bg-red-400" />
-                    <div className="w-3 h-3 rounded-full bg-amber-400" />
-                    <div className="w-3 h-3 rounded-full bg-emerald-400" />
-                    <span className="font-mono text-[11px] text-slate-500 ml-2">
-                      app.officex.in/rent-roll/portfolio-ledger
-                    </span>
-                  </div>
-                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-teal-50 text-[#0D7B6C] border border-teal-200">
-                    LIVE RECOVERY LEDGER
-                  </span>
-                </div>
-
-                {/* Key Metric Header */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-                    <span className="text-[10px] uppercase font-bold text-slate-500 block">Monthly Rent Roll</span>
-                    <span className="text-lg sm:text-xl font-black text-slate-900 mt-0.5 block">
-                      ₹{Math.round(totalRentRoll).toLocaleString("en-IN")}
-                    </span>
-                    <span className="text-[10px] font-semibold text-emerald-700">Live Active Billing</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-                    <span className="text-[10px] uppercase font-bold text-slate-500 block">Active Leases</span>
-                    <span className="text-lg sm:text-xl font-black text-slate-900 mt-0.5 block">
-                      {visibleLeases.length} {visibleLeases.length === 1 ? "Tenant" : "Tenants"}
-                    </span>
-                    <span className="text-[10px] font-semibold text-slate-500">
-                      {totalArea.toLocaleString("en-IN")} Sq.Ft.
-                    </span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 col-span-2 sm:col-span-1">
-                    <span className="text-[10px] uppercase font-bold text-slate-500 block">Upcoming Escalations</span>
-                    <span className="text-lg sm:text-xl font-black text-[#0D7B6C] mt-0.5 block">0 Leases</span>
-                    <span className="text-[10px] font-semibold text-teal-700">Next 90 Days</span>
-                  </div>
-                </div>
-
-                {/* Ledger Rows */}
-                <div className="space-y-2.5">
-                  {visibleLeases.length > 0 ? (
-                    visibleLeases.slice(0, 4).map((row: any, idx: number) => (
-                      <div key={idx} className="bg-white hover:bg-slate-50 transition-colors p-3 rounded-xl border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs shadow-2xs">
-                        <div>
-                          <div className="font-extrabold text-slate-900 text-xs sm:text-sm">{row.occupant_name}</div>
-                          <div className="text-[11px] text-slate-500 font-medium">
-                            {row.space_name} · <span className="text-slate-700 font-semibold">{row.area_sqft ? Number(row.area_sqft).toLocaleString("en-IN") : 0} Sq.Ft.</span>
-                          </div>
-                        </div>
-                        <div className="flex sm:flex-col items-end justify-between sm:justify-center shrink-0">
-                          <div className="font-mono font-black text-slate-900 text-xs sm:text-sm">
-                            ₹{Math.round(row.monthly_base_rent || 0).toLocaleString("en-IN")} <span className="text-[10px] text-slate-500 font-normal">/mo</span>
-                          </div>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className="text-[9.5px] font-bold px-2 py-0.5 rounded-full border text-emerald-700 bg-emerald-50 border-emerald-200">
-                              {row.status?.replace(/_/g, " ")}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="py-8 px-4 text-center rounded-xl bg-slate-50/70 border border-dashed border-slate-200 text-slate-500 text-xs">
-                      No leases recorded in the database yet. Click below to add your first contract.
-                    </div>
-                  )}
-                </div>
-
-                {/* Bottom Status Bar */}
-                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-medium">
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                    Automated Bank Escrow Reconciled
-                  </span>
-                  <Link href="/properties/rent-roll" className="text-[#0D7B6C] hover:text-[#0A6357] font-bold flex items-center gap-1">
-                    <span>Open Full Portal</span>
-                    <ArrowRight size={12} />
-                  </Link>
-                </div>
-
-              </div>
-            </div>
-
-          </div>
-        </div>
-      </section>
+      {/* ── 1. Hero: animated building that is its own rent roll ── */}
+      <RentRollHero isLoggedIn={isLoggedIn} isSubscribed={isSubscribed} />
 
       {/* ═══════════════════════════════════════════════════════════════
           2. PROBLEM VS SOLUTION STRIP
           ═══════════════════════════════════════════════════════════════ */}
-      <section className="py-14 bg-[#F8FAFC] border-b border-slate-200/80 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-7xl mx-auto">
-          <div className="text-center max-w-3xl mx-auto mb-10">
-            <span className="text-xs font-black uppercase tracking-widest text-[#0D7B6C] bg-teal-50 px-3 py-1 rounded-full border border-teal-200/80">
+      <LandingSection tone="night" plan="right" planAt="top">
+          <div className="max-w-3xl mb-14 lg:mb-16">
+            <span className="block text-[13px] font-bold tracking-wide text-[#7fe3cf] mb-4">
               SOLVING CRE BILLING CHAOS
             </span>
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight mt-3">
+            <h2 className="text-3xl sm:text-4xl lg:text-[44px] font-semibold text-white tracking-tight leading-[1.15] text-balance">
               Why Institutional Landlords Replace Spreadsheets with OfficeX
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-2xs">
-              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center font-black mb-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-7">
+            <div className="bg-[#0c222a] p-7 lg:p-9 rounded-3xl">
+              <div className="w-11 h-11 rounded-full bg-[#3a1f22] text-[#ffa79b] flex items-center justify-center font-black mb-7">
                 ✕
               </div>
-              <h3 className="text-base font-extrabold text-slate-900 mb-2">The Spreadsheet Trap</h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-medium">
+              <h3 className="text-xl font-bold text-white mb-3">The Spreadsheet Trap</h3>
+              <p className="text-[15px] sm:text-base leading-relaxed text-[#c9dbde]">
                 Multiple offline Excel versions, manual CAM formula errors, missed escalation dates causing revenue slippage, and uncoordinated billing reconciliations.
               </p>
             </div>
 
-            <div className="bg-white p-6 rounded-2xl border border-teal-300 shadow-md relative">
-              <div className="w-10 h-10 rounded-xl bg-teal-50 text-[#0D7B6C] flex items-center justify-center font-black mb-4">
+            <div className="bg-[#0d4443] p-7 lg:p-9 rounded-3xl relative">
+              <div className="w-11 h-11 rounded-full bg-[#7fe3cf] text-[#06262b] flex items-center justify-center font-black mb-7">
                 ✓
               </div>
-              <h3 className="text-base font-extrabold text-slate-900 mb-2">OfficeX Intelligent Rent Roll</h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-medium">
+              <h3 className="text-xl font-bold text-white mb-3">OfficeX Intelligent Rent Roll</h3>
+              <p className="text-[15px] sm:text-base leading-relaxed text-[#c9dbde]">
                 Single source of truth. Automatic 90-day step-up escalation alerts, verified CAM square-foot cost pooling, and automated statutory GST invoices delivered on time.
               </p>
             </div>
 
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-2xs">
-              <div className="w-10 h-10 rounded-xl bg-teal-50 text-[#0D7B6C] flex items-center justify-center font-black mb-4">
+            <div className="bg-[#0c222a] p-7 lg:p-9 rounded-3xl">
+              <div className="w-11 h-11 rounded-full bg-[#3a3120] text-[#ffc672] flex items-center justify-center font-black mb-7">
                 ★
               </div>
-              <h3 className="text-base font-extrabold text-slate-900 mb-2">Direct Nodal Settlement</h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-medium">
+              <h3 className="text-xl font-bold text-white mb-3">Direct Nodal Settlement</h3>
+              <p className="text-[15px] sm:text-base leading-relaxed text-[#c9dbde]">
                 Tenant deposits are captured in RBI-compliant nodal escrow accounts with automated split settlements, zero payment reconciliation lags, and instant ledger updates.
               </p>
             </div>
           </div>
-        </div>
-      </section>
+      </LandingSection>
 
       {/* ═══════════════════════════════════════════════════════════════
           3. FEATURE DEEP DIVE GRID
           ═══════════════════════════════════════════════════════════════ */}
-      <section id="features" className="py-16 px-4 sm:px-6 lg:px-8 bg-white border-b border-slate-200/80">
-        <div className="max-w-7xl mx-auto">
-          <div className="text-center max-w-3xl mx-auto mb-12">
-            <span className="text-xs font-black uppercase tracking-widest text-[#0D7B6C]">
+      <LandingSection id="features" tone="mint" plan="right" planAt="top">
+          <div className="max-w-3xl mb-14 lg:mb-20">
+            <span className="block text-[13px] font-bold tracking-wide text-[#0a6357] mb-4">
               BUILT FOR ENTERPRISE ASSET MANAGERS
             </span>
-            <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight mt-2">
+            <h2 className="text-3xl sm:text-4xl lg:text-[44px] font-semibold text-[#0b262d] tracking-tight leading-[1.15] text-balance">
               Everything You Need for Flawless Lease Revenue Governance
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-12 lg:gap-x-16 gap-y-12 lg:gap-y-16">
             {features.map((feat, idx) => {
               const Icon = feat.icon;
               return (
-                <div key={idx} className="p-6 rounded-2xl border border-slate-200 bg-white hover:border-teal-300 hover:shadow-lg transition-all">
-                  <div className="w-10 h-10 rounded-xl bg-teal-50 text-[#0D7B6C] border border-teal-200/80 flex items-center justify-center mb-4">
+                <div key={idx}>
+                  <div className="w-12 h-12 rounded-2xl bg-[#0b262d] text-[#7fe3cf] flex items-center justify-center mb-6">
                     <Icon size={20} />
                   </div>
-                  <h3 className="text-base font-extrabold text-slate-900 mb-2">{feat.title}</h3>
-                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-medium">{feat.desc}</p>
+                  <h3 className="text-xl font-bold text-[#0b262d] leading-snug mb-3">{feat.title}</h3>
+                  <p className="text-[15px] sm:text-base leading-relaxed text-[#33484d]">{feat.desc}</p>
                 </div>
               );
             })}
           </div>
-        </div>
-      </section>
+      </LandingSection>
 
       {/* ═══════════════════════════════════════════════════════════════
-          4. FAST ONBOARDING WORKFLOW (Clean Bright Theme)
+          4. FAST ONBOARDING WORKFLOW
           ═══════════════════════════════════════════════════════════════ */}
-      <section className="py-16 bg-[#F8FAFC] px-4 sm:px-6 lg:px-8 border-b border-slate-200/80">
-        <div className="max-w-7xl mx-auto">
-          <div className="text-center max-w-2xl mx-auto mb-12">
-            <span className="text-xs font-black uppercase tracking-widest text-[#0D7B6C] bg-teal-50 px-3 py-1 rounded-full border border-teal-200">
+      <LandingSection tone="dusk" plan="right" planAt="top">
+          <div className="max-w-2xl mb-14 lg:mb-20">
+            <span className="block text-[13px] font-bold tracking-wide text-[#7fe3cf] mb-4">
               FAST ONBOARDING
             </span>
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight mt-3">
+            <h2 className="text-3xl sm:text-4xl lg:text-[44px] font-semibold text-white tracking-tight leading-[1.15] text-balance">
               Deploy in Under 7 Days Across Your Portfolio
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-10 gap-y-12">
             {[
               { step: "01", title: "Upload Lease Deeds", desc: "Bulk import executed lease contracts, square footage measurements, and tenant GSTINs." },
               { step: "02", title: "Configure Escalations", desc: "Set anniversary step-ups, lock-in clauses, CAM recovery formulas, and security deposit terms." },
               { step: "03", title: "Automate Monthly Cycles", desc: "Invoices auto-generate on the 1st of each month with automated reminders and escrow collection." },
               { step: "04", title: "Export Board Packs", desc: "Generate audited rent roll summaries, tenant concentration indices, and WALE reports in seconds." }
             ].map((step, idx) => (
-              <div key={idx} className="p-6 rounded-2xl bg-white border border-slate-200/90 shadow-2xs relative">
-                <span className="text-3xl font-black text-[#0D7B6C] block mb-3 font-mono">{step.step}</span>
-                <h4 className="text-base font-extrabold text-slate-900 mb-2">{step.title}</h4>
-                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-medium">{step.desc}</p>
+              <div key={idx} className="relative pt-9 before:absolute before:left-0 before:top-0 before:h-3 before:w-3 before:rounded-full before:bg-[#ffc672] before:shadow-[0_0_18px_4px_rgba(255,198,114,0.45)] after:absolute after:left-6 after:right-0 lg:after:-right-6 after:top-[5px] after:h-0.5 after:bg-[#7fe3cf]/25 lg:last:after:right-0">
+                <span className="text-4xl font-extrabold text-[#ffc672] tracking-tight tabular-nums block mb-4">{step.step}</span>
+                <h4 className="text-xl font-bold text-white mb-3">{step.title}</h4>
+                <p className="text-[15px] sm:text-base leading-relaxed text-[#c9dbde]">{step.desc}</p>
               </div>
             ))}
           </div>
-        </div>
-      </section>
+      </LandingSection>
 
       {/* ═══════════════════════════════════════════════════════════════
           5. FAQ ACCORDION
           ═══════════════════════════════════════════════════════════════ */}
-      <section className="py-16 px-4 sm:px-6 lg:px-8 bg-white border-b border-slate-200/80">
-        <div className="max-w-3xl mx-auto">
-          <div className="text-center mb-10">
-            <span className="text-xs font-black uppercase tracking-widest text-[#0D7B6C]">
+      <LandingSection tone="warm" plan="left" planAt="bottom">
+        <div className="grid gap-12 lg:grid-cols-[0.8fr_1.2fr] lg:gap-20">
+          <div className="max-w-xl">
+            <span className="block text-[13px] font-bold tracking-wide text-[#0a6357] mb-4">
               FREQUENTLY ASKED QUESTIONS
             </span>
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight mt-2">
+            <h2 className="text-3xl sm:text-4xl lg:text-[44px] font-semibold text-[#0b262d] tracking-tight leading-[1.15] text-balance">
               Common Questions About OfficeX Rent Roll
             </h2>
           </div>
 
-          <div className="space-y-3">
+          <div className="divide-y divide-[#0b262d]/15 lg:-mt-6">
             {faqs.map((faq, idx) => {
               const isOpen = activeFaq === idx;
               return (
-                <div key={idx} className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+                <div key={idx}>
                   <button
                     type="button"
                     onClick={() => toggleFaq(idx)}
-                    className="w-full text-left p-4.5 bg-slate-50/70 hover:bg-slate-50 flex items-center justify-between text-xs sm:text-sm font-bold text-slate-900 cursor-pointer transition-colors"
+                    className="w-full text-left py-6 flex items-center justify-between gap-6 text-base sm:text-lg font-bold text-[#0b262d] hover:text-[#0a6357] rounded-lg focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-[#0a6357] cursor-pointer transition-colors"
                   >
                     <span>{faq.q}</span>
-                    <ChevronDown size={16} className={`text-slate-500 transition-transform ${isOpen ? "rotate-180 text-[#0D7B6C]" : ""}`} />
+                    <ChevronDown size={20} className={`shrink-0 text-[#0a6357] transition-transform ${isOpen ? "rotate-180" : ""}`} />
                   </button>
                   {isOpen && (
-                    <div className="p-4.5 text-xs sm:text-sm text-slate-600 leading-relaxed bg-white border-t border-slate-100 font-medium">
+                    <div className="pb-7 pr-10 text-[15px] sm:text-base leading-relaxed text-[#40464a]">
                       {faq.a}
                     </div>
                   )}
@@ -523,34 +312,33 @@ export default function RentRollProductPage() {
             })}
           </div>
         </div>
-      </section>
+      </LandingSection>
 
       {/* ═══════════════════════════════════════════════════════════════
           6. DEDICATED DEMO & GET STARTED CALLOUT SECTION
           ═══════════════════════════════════════════════════════════════ */}
-      <section className="py-16 bg-gradient-to-b from-white via-slate-50 to-[#F8FAFC] border-b border-slate-200/80 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-5xl mx-auto rounded-3xl bg-white border border-slate-200/90 shadow-sm p-8 sm:p-10 text-center relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-72 h-72 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 border border-teal-200/80 text-[11px] font-bold text-[#0D7B6C] mb-3">
-            <Sparkles size={13} />
+      <LandingSection tone="mint" plan="right">
+        <div className="max-w-3xl">
+          <div className="flex items-center gap-2 text-[13px] font-bold tracking-wide text-[#0a6357] mb-4">
+            <Sparkles size={16} className="shrink-0" />
             <span>{isLoggedIn && isSubscribed ? "ACTIVE RENT ROLL WORKSPACE" : "ENTERPRISE WALKTHROUGH & ONBOARDING"}</span>
           </div>
-          <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+          <h2 className="text-3xl sm:text-4xl lg:text-[44px] font-semibold text-[#0b262d] tracking-tight leading-[1.15] text-balance">
             Experience Institutional Rent Roll &amp; CAM Automation
           </h2>
-          <p className="text-xs sm:text-sm text-slate-600 font-medium max-w-xl mx-auto mt-2 mb-6 leading-relaxed">
+          <p className="text-base sm:text-lg text-[#33484d] max-w-2xl mt-5 mb-9 leading-relaxed">
             From single commercial towers to pan-India REIT portfolios. Manage your properties, units, tenants, and contracts with complete audit confidence.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Link
               href={
                 isLoggedIn
                   ? (isSubscribed ? "/properties/rent-roll" : "/operate/rent-roll/pricing")
                   : "/login?context=rent-roll&redirect=/operate/rent-roll/pricing"
               }
-              className="px-6 py-3.5 rounded-xl bg-[#0D7B6C] hover:bg-[#0A6357] text-white font-extrabold text-xs sm:text-sm shadow-md transition flex items-center gap-2 group cursor-pointer"
+              className="min-h-[52px] px-7 rounded-xl font-bold text-[15px] transition-colors flex items-center gap-2 cursor-pointer bg-[#0b262d] hover:bg-[#123a43] text-white focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#0b262d]"
             >
-              <Building2 size={16} className="text-teal-200 group-hover:scale-110 transition-transform" />
+              <Building2 size={16} className="text-[#7fe3cf]" />
               <span>
                 {isLoggedIn
                   ? (isSubscribed ? "Go to Dashboard" : "Subscribe to Rent Roll")
@@ -561,9 +349,9 @@ export default function RentRollProductPage() {
             {isLoggedIn && isSubscribed ? (
               <Link
                 href="/operate/subscription"
-                className="px-6 py-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs sm:text-sm border border-emerald-200 shadow-2xs transition-all flex items-center gap-2 cursor-pointer"
+                className="min-h-[52px] px-7 rounded-xl font-bold text-[15px] transition-colors flex items-center gap-2 cursor-pointer bg-white hover:bg-[#f3faf7] text-[#0b262d] focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#0b262d]"
               >
-                <CheckCircle2 size={15} className="text-emerald-600" />
+                <CheckCircle2 size={15} className="text-[#0a6357]" />
                 <span>Manage Plan &amp; Quota</span>
               </Link>
             ) : (
@@ -573,25 +361,25 @@ export default function RentRollProductPage() {
                 rel="noopener noreferrer"
                 data-calendly="true"
                 data-calendly-url="https://calendly.com/admin-cleanasset/30min"
-                className="px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs sm:text-sm border border-slate-200 shadow-2xs transition-all flex items-center gap-2 cursor-pointer hover:border-teal-300"
+                className="min-h-[52px] px-7 rounded-xl font-bold text-[15px] transition-colors flex items-center gap-2 cursor-pointer bg-white hover:bg-[#f3faf7] text-[#0b262d] focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#0b262d]"
               >
-                <Calendar size={15} className="text-[#0D7B6C]" />
+                <Calendar size={15} className="text-[#0a6357]" />
                 <span>Book a Demo with Us</span>
               </a>
             )}
           </div>
         </div>
-      </section>
+      </LandingSection>
 
       {/* ═══════════════════════════════════════════════════════════════
           7. BOTTOM CALL TO ACTION
           ═══════════════════════════════════════════════════════════════ */}
-      <section className="py-16 bg-gradient-to-r from-[#0D7B6C] to-[#0A6357] text-white px-4 sm:px-6 text-center">
-        <div className="max-w-3xl mx-auto">
-          <h2 className="text-2xl sm:text-4xl font-extrabold mb-3 tracking-tight">
+      <LandingSection tone="night" plan="left" lamp>
+        <div className="max-w-3xl mx-auto text-center">
+          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-semibold text-white mb-6 tracking-tight leading-[1.12]">
             Ready to Streamline Your Commercial Portfolio?
           </h2>
-          <p className="text-sm sm:text-base text-teal-50 mb-8 font-medium max-w-xl mx-auto leading-relaxed">
+          <p className="text-base sm:text-lg text-[#c9dbde] mb-10 max-w-xl mx-auto leading-relaxed">
             Eliminate revenue leakage, manage tenants and contracts, and assign third-party property managers effortlessly.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3.5">
@@ -601,9 +389,9 @@ export default function RentRollProductPage() {
                   ? (isSubscribed ? "/properties/rent-roll" : "/operate/rent-roll/pricing")
                   : "/login?context=rent-roll&redirect=/operate/rent-roll/pricing"
               }
-              className="px-7 py-3.5 bg-white text-[#0D7B6C] hover:bg-slate-100 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition-all cursor-pointer flex items-center gap-2 group"
+              className="min-h-[52px] px-7 rounded-xl font-bold text-[15px] transition-colors flex items-center gap-2 cursor-pointer bg-[#ffc672] hover:bg-[#ffd797] text-[#14262b] focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#7fe3cf]"
             >
-              <Building2 size={16} className="text-[#0D7B6C] group-hover:scale-110 transition-transform" />
+              <Building2 size={16} className="text-[#14262b]" />
               <span>
                 {isLoggedIn
                   ? (isSubscribed ? "Go to Dashboard" : "Subscribe to Rent Roll")
@@ -614,9 +402,9 @@ export default function RentRollProductPage() {
             {isLoggedIn && isSubscribed ? (
               <Link
                 href="/operate/subscription"
-                className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all cursor-pointer flex items-center gap-2"
+                className="min-h-[52px] px-7 rounded-xl font-bold text-[15px] transition-colors flex items-center gap-2 cursor-pointer bg-[#12323a] hover:bg-[#1a434d] text-white focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#7fe3cf]"
               >
-                <CheckCircle2 size={15} className="text-emerald-300" />
+                <CheckCircle2 size={15} className="text-[#7fe3cf]" />
                 <span>Manage Subscription &amp; Quota</span>
               </Link>
             ) : (
@@ -626,15 +414,15 @@ export default function RentRollProductPage() {
                 rel="noopener noreferrer"
                 data-calendly="true"
                 data-calendly-url="https://calendly.com/admin-cleanasset/30min"
-                className="px-7 py-3.5 bg-teal-800/80 hover:bg-teal-900 text-white font-bold rounded-xl text-xs sm:text-sm border border-teal-300/40 transition-all cursor-pointer flex items-center gap-2"
+                className="min-h-[52px] px-7 rounded-xl font-bold text-[15px] transition-colors flex items-center gap-2 cursor-pointer bg-[#12323a] hover:bg-[#1a434d] text-white focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#7fe3cf]"
               >
-                <Calendar size={15} className="text-teal-200" />
+                <Calendar size={15} className="text-[#7fe3cf]" />
                 <span>Book a Demo with Us</span>
               </a>
             )}
           </div>
         </div>
-      </section>
+      </LandingSection>
 
       <Footer />
 

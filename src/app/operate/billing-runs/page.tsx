@@ -48,6 +48,23 @@ export default function BillingRunsPage() {
   const [step, setStep] = useState<1 | 2 | 3>(1); // 1: Validation, 2: Preview & Split Config, 3: Issued
   const [executing, setExecuting] = useState(false);
   const [issuedSummary, setIssuedSummary] = useState<any>(null);
+  const [isSubscribed, setIsSubscribed] = useState<boolean>(true);
+  const [subChecked, setSubChecked] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/subscription/status", { headers: getClientAuthHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!active || !j) return;
+        setIsSubscribed(Boolean(j.subscribed));
+        setSubChecked(true);
+      })
+      .catch(() => {
+        if (active) setSubChecked(true);
+      });
+    return () => { active = false; };
+  }, []);
 
   const fetchPreChecks = async () => {
     setLoading(true);
@@ -74,6 +91,10 @@ export default function BillingRunsPage() {
   }, [period, propertyId, scopeReady]);
 
   const handleExecuteBillingRun = async (action: "approve" | "draft" | "issue") => {
+    if (!isSubscribed) {
+      alert("Active OfficeX Rent Roll subscription required. Please unlock your plan at /operate/subscription.");
+      return;
+    }
     setExecuting(true);
     try {
       const res = await fetch("/api/billing-runs", {
@@ -160,6 +181,26 @@ export default function BillingRunsPage() {
   return (
     <div className="min-h-screen bg-slate-50/50 p-6 md:p-8 space-y-6">
       {/* Header */}
+      {subChecked && !isSubscribed && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm">
+              <p className="font-black text-amber-900">Subscription Required to Run Billing</p>
+              <p className="text-amber-800 mt-0.5">
+                Activate your one-time sq.ft capacity plan to execute monthly billing runs and generate GST invoices.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/operate/subscription"
+            className="px-4 py-2 bg-[#0D7B6C] hover:bg-[#09574C] text-white rounded-xl text-xs font-bold shrink-0 self-start sm:self-auto"
+          >
+            Unlock Rent Roll →
+          </Link>
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <div>
           <div className="flex items-center gap-2 mb-1">

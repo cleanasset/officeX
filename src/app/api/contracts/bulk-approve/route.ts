@@ -9,7 +9,7 @@ import {
 } from "@/db/validation";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { resolveWorkspaceDelegationScope, isSoloOwnerOrg } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, inArray } from "drizzle-orm";
 
 const ALLOWED_APPROVER_ROLES = [
@@ -84,6 +84,16 @@ export async function POST(req: Request) {
     const byId = new Map(rows.map((r) => [r.id, r]));
     const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
 
+    const SOLO_OWNER_ROLES = new Set(["owner", "org_admin", "owner_principal", "client_principal"]);
+    const soloOrgCache = new Map<string, boolean>();
+    const canSoloApproveOrg = async (orgId?: string | null) => {
+      if (!orgId || !SOLO_OWNER_ROLES.has(auth.role)) return false;
+      if (!soloOrgCache.has(orgId)) {
+        soloOrgCache.set(orgId, await isSoloOwnerOrg(orgId));
+      }
+      return Boolean(soloOrgCache.get(orgId));
+    };
+
     const approvedIds: string[] = [];
     const failed: Array<{ id: string; contract_code?: string | null; error: string }> = [];
 
@@ -103,9 +113,9 @@ export async function POST(req: Request) {
         continue;
       }
 
-      // Strict maker-checker per contract (RR-73)
+      // Strict maker-checker per contract (RR-73) when 2+ approvers exist; solo owner allowed when alone
       const makerCheck = validateMakerCannotApprove(existing.created_by, auth.userId);
-      if (!makerCheck.isValid) {
+      if (!makerCheck.isValid && !(await canSoloApproveOrg(existing.org_id))) {
         failed.push({
           id,
           contract_code: existing.contract_code,

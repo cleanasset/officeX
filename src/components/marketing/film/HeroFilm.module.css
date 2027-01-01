@@ -1,0 +1,514 @@
+/* Shared look of the film heroes: picture on a dark set, copy on a solid dark area. */
+
+.hero {
+  --night: #06161c;
+  --text: #ffffff;
+  --soft: #c3d6d9;
+  --mint: #7fe3cf;
+  --lamp: #ffc672;
+
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--night);
+  color: var(--text);
+}
+
+.stage {
+  position: relative;
+  height: 330px;
+  overflow: hidden;
+  background: linear-gradient(180deg, #0b1f33 0%, #17283a 58%, #0a1820 100%);
+}
+
+/* The first frame as a picture, there from the very first paint; the film starts on top of it */
+.stage {
+  background-image: var(--first-small);
+  background-position: 50% 50%;
+  background-size: cover;
+}
+
+.stage video,
+.stage img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 50%;
+  pointer-events: none;
+}
+
+/* The moving background waits, invisible, until it is running */
+.stage video[data-part="loop"]:not([data-on]) {
+  opacity: 0;
+}
+
+.scrim {
+  position: absolute;
+  inset: auto 0 0;
+  height: 70px;
+  background: linear-gradient(0deg, var(--night), rgba(6, 22, 28, 0));
+  pointer-events: none;
+}
+
+.skip {
+  position: absolute;
+  z-index: 3;
+  right: 16px;
+  top: 14px;
+  min-height: 38px;
+  padding: 0 16px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 19px;
+  background: rgba(6, 22, 28, 0.55);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.skip:hover {
+  background: rgba(6, 22, 28, 0.85);
+}
+
+/* ── Copy ── */
+
+.inner {
+  position: relative;
+  z-index: 2;
+  padding: 28px 16px 44px;
+}
+
+.copy {
+  max-width: 600px;
+}
+
+.badge {
+  margin: 0 0 22px;
+  color: var(--mint);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}
+
+.title {
+  margin: 0 0 24px;
+  color: var(--text);
+  font-size: clamp(32px, 8.6vw, 54px);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+}
+
+.title > span {
+  display: block;
+}
+
+.title em {
+  font-style: normal;
+  color: var(--mint);
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.lede {
+  margin: 0 0 36px;
+  max-width: 46ch;
+  color: #bfd0d3;
+  font-size: 17px;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 28px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 52px;
+  border-radius: 26px;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.btnPrimary {
+  flex: 1 1 100%;
+  padding: 0 30px;
+  background: var(--lamp);
+  color: #14262b;
+}
+
+.btnPrimary:hover {
+  background: #ffd797;
+}
+
+/* The other ways on are quiet links, so there is one clear thing to press */
+.btnLink {
+  color: #ffffff;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 7px;
+}
+
+.btnLink svg {
+  color: var(--mint);
+}
+
+.btnLink:hover {
+  color: var(--mint);
+  text-decoration-color: currentColor;
+}
+
+.btn:focus-visible,
+.skip:focus-visible {
+  outline: 3px solid var(--mint);
+  outline-offset: 3px;
+}
+
+/* ── Facts: one quiet line along the bottom ── */
+
+.facts {
+  position: relative;
+  z-index: 2;
+  padding: 0 16px 36px;
+  color: var(--soft);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 32px;
+  padding-top: 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.ribbon {
+  margin: 0;
+}
+
+.trust {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trust li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.trust svg {
+  flex: none;
+  color: var(--mint);
+}
+
+@media (min-width: 640px) {
+  .stage {
+    height: 430px;
+    background-image: var(--first-wide);
+  }
+
+  .inner {
+    padding: 36px 24px 52px;
+  }
+
+  .btnPrimary {
+    flex: 0 0 auto;
+  }
+
+  .facts {
+    padding: 0 24px 40px;
+  }
+}
+
+/* ── Desktop: the film fills the hero and settles beside the copy ── */
+
+@media (min-width: 1024px) {
+  .side {
+    display: grid;
+    grid-template-rows: 1fr auto;
+    align-items: center;
+    min-height: clamp(560px, calc(100svh - var(--above)), 800px);
+  }
+
+  .side .stage {
+    position: absolute;
+    inset: 0;
+    height: auto;
+  }
+
+  /* Solid behind the text, clear beside it */
+  .side .scrim {
+    inset: 0;
+    height: auto;
+    background: linear-gradient(
+      90deg,
+      var(--night) calc(50% - 170px),
+      rgba(6, 22, 28, 0.86) calc(50% - 90px),
+      rgba(6, 22, 28, 0) calc(50% + 90px)
+    );
+    opacity: 0;
+    transition: opacity 0.9s ease;
+  }
+
+  .side[data-copy] .scrim {
+    opacity: 1;
+  }
+
+  .side .inner {
+    width: 100%;
+    max-width: 1344px;
+    margin: 0 auto;
+    padding: 36px 32px;
+    pointer-events: none;
+  }
+
+  .side .copy {
+    width: calc(50% - 90px);
+    max-width: 580px;
+  }
+
+  .side[data-copy] .copy {
+    pointer-events: auto;
+  }
+
+  .side .copy > * {
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(18px);
+    transition: opacity 0.7s ease, transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1), visibility 0s;
+    /* If scripts never arrive, the copy still does */
+    animation: appear 0.6s ease 12s forwards;
+  }
+
+  .side[data-copy] .copy > * {
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+    animation: none;
+  }
+
+  .copy > :nth-child(2) {
+    transition-delay: 0.1s;
+  }
+
+  .copy > :nth-child(3) {
+    transition-delay: 0.22s;
+  }
+
+  .copy > :nth-child(4) {
+    transition-delay: 0.32s;
+  }
+
+  .copy > :nth-child(5),
+  .copy > :nth-child(6) {
+    transition-delay: 0.42s;
+  }
+
+  .title {
+    font-size: clamp(36px, 3.75vw, 56px);
+  }
+
+  .title > span {
+    white-space: nowrap;
+  }
+
+  .titleLong {
+    font-size: clamp(32px, 3.05vw, 47px);
+  }
+
+  .actions {
+    gap: 8px 24px;
+  }
+
+  .btn {
+    font-size: 15px;
+  }
+
+  .btnPrimary {
+    padding: 0 24px;
+  }
+
+  /* Solid, so the line never lies on the picture; it comes in with the copy */
+  .side .facts {
+    padding: 0;
+    background: var(--night);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.9s ease 0.3s, visibility 0s;
+    animation: appear 0.6s ease 12s forwards;
+  }
+
+  /* The picture sinks into the strip instead of being cut by it */
+  .side .facts::before {
+    content: "";
+    position: absolute;
+    inset: auto 0 100%;
+    height: 90px;
+    background: linear-gradient(0deg, var(--night), rgba(6, 22, 28, 0));
+    pointer-events: none;
+  }
+
+  .side[data-copy] .facts {
+    opacity: 1;
+    visibility: visible;
+    animation: none;
+  }
+
+  .facts > div {
+    max-width: 1280px;
+    min-height: 68px;
+    margin: 0 auto;
+    padding: 0;
+    border-top: 0;
+  }
+
+  .skip {
+    right: 24px;
+    top: auto;
+    bottom: 20px;
+  }
+}
+
+/* ── Centred over a running background (Operate) ── */
+
+.centre {
+  display: grid;
+  overflow: clip;
+}
+
+.centre > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+/* The city fills the first screen and dissolves into the dark behind the cards */
+.centre .stage {
+  align-self: start;
+  height: calc(100svh - var(--above) + 160px);
+  min-height: 720px;
+}
+
+.centre .stage::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 34%;
+  background: linear-gradient(0deg, var(--night) 6%, rgba(6, 22, 28, 0.8) 36%, rgba(6, 22, 28, 0) 100%);
+  opacity: 0;
+  transition: opacity 1s ease;
+}
+
+.centre[data-copy] .stage::after {
+  opacity: 1;
+}
+
+.centre .scrim {
+  inset: 0;
+  height: auto;
+  background: radial-gradient(ellipse 62% 78% at 50% 42%, rgba(6, 22, 28, 0.97), rgba(6, 22, 28, 0.95) 52%, rgba(6, 22, 28, 0.66) 78%, rgba(6, 22, 28, 0.38) 100%);
+  opacity: 0;
+  transition: opacity 1s ease;
+}
+
+.centre[data-copy] .scrim {
+  opacity: 1;
+}
+
+.centre .inner {
+  padding: 0;
+}
+
+.centre .copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 48px 16px 56px;
+  text-align: center;
+}
+
+/* Here the words lie on the picture at every width, so they always wait for it to dim */
+.centre .copy > * {
+  /* Drawn ahead of time, so showing it does not hold up the film */
+  will-change: opacity, transform;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(18px);
+  transition: opacity 0.7s ease, transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1);
+  /* If scripts never arrive, the copy still does */
+  animation: appear 0.6s ease 12s forwards;
+}
+
+.centre[data-copy] .copy > * {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+  animation: none;
+}
+
+.centre .skip {
+  position: absolute;
+  justify-self: end;
+  top: calc(100svh - var(--above) - 62px);
+  bottom: auto;
+}
+
+@keyframes appear {
+  to {
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+  }
+}
+
+@media (min-width: 1240px) {
+  .actions {
+    gap: 12px 30px;
+  }
+
+  .btn {
+    font-size: 16px;
+  }
+
+  .btnPrimary {
+    padding: 0 30px;
+  }
+
+  .lede {
+    font-size: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero * {
+    transition: none !important;
+  }
+}

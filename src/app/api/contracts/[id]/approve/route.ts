@@ -9,7 +9,7 @@ import {
 } from "@/db/validation";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
-import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
+import { resolveWorkspaceDelegationScope, isSoloOwnerOrg } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, inArray } from "drizzle-orm";
 
 /**
@@ -86,10 +86,15 @@ export async function POST(
       );
     }
 
-    // 1. Strict Maker-Checker (RR-73): maker can NEVER approve their own submission
+    // 1. Strict Maker-Checker (RR-73) when 2+ approvers exist in org.
+    // Solo Property Owner (only 1 active approver in org) can approve immediately with audit note.
+    const SOLO_OWNER_ROLES = new Set(["owner", "org_admin", "owner_principal", "client_principal"]);
     const makerCheck = validateMakerCannotApprove(existing.created_by, auth.userId);
-    const soloOwnerSelfApproved = false;
-    if (!makerCheck.isValid) {
+    const soloOwnerSelfApproved =
+      !makerCheck.isValid &&
+      SOLO_OWNER_ROLES.has(auth.role) &&
+      (await isSoloOwnerOrg(existing.org_id || auth.orgId));
+    if (!makerCheck.isValid && !soloOwnerSelfApproved) {
       return NextResponse.json(
         {
           error: "Maker-checker violation: The user who created or imported this lease cannot approve it. A second authorized approver must sign off.",
