@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { billingRuns } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { generateInvoicesBatch } from "@/lib/rent-roll/jobs/invoice-generation";
 import { eq, and } from "drizzle-orm";
 
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
@@ -58,7 +59,10 @@ async function handleAutoBilling(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_AUTO_BILL_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_AUTO_BILL_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions for automated billing" }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);

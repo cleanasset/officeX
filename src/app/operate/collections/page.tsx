@@ -263,8 +263,8 @@ export default function AgeingCollectionsPage() {
     return true;
   });
 
-  const totalOutstanding = summary?.total_outstanding ?? rows.reduce((s, r) => s + (Number(r.total_outstanding) || 0), 0);
-  const total90Plus = summary?.bucket_90_plus ?? rows.reduce((s, r) => s + (Number(r.bucket_90_plus) || 0), 0);
+  const totalOutstanding = summary?.total_outstanding ?? summary?.total_receivables ?? rows.reduce((s, r) => s + (Number(r.total_outstanding) || 0), 0);
+  const total90Plus = summary?.bucket_90_plus ?? summary?.total_90_plus ?? rows.reduce((s, r) => s + (Number(r.bucket_90_plus) || 0), 0);
   const totalDisputed = rows.reduce((s, r) => s + (Number(r.disputed_amount) || 0), 0);
 
   return (
@@ -320,13 +320,15 @@ export default function AgeingCollectionsPage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
           <span className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">
-            Total Receivables Overdue
+            Total Receivables Outstanding
           </span>
           <div className="text-xl sm:text-2xl font-black text-slate-900">
             ₹{totalOutstanding.toLocaleString("en-IN")}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
-            Across {rows.length} active tenant accounts
+            {Number(summary?.not_yet_due || 0) > 0
+              ? `Incl. ₹${Number(summary.not_yet_due).toLocaleString("en-IN")} not yet due`
+              : `Across ${rows.length} active tenant accounts`}
           </div>
         </div>
 
@@ -382,7 +384,7 @@ export default function AgeingCollectionsPage() {
 
         <div className="flex items-center gap-2 overflow-x-auto w-full sm:w-auto">
           {[
-            { key: "all", label: "All Overdue" },
+            { key: "all", label: "All Outstanding" },
             { key: "31_60", label: "31–60d" },
             { key: "61_90", label: "61–90d" },
             { key: "90_plus", label: "90+ Days Risk" },
@@ -405,7 +407,7 @@ export default function AgeingCollectionsPage() {
         {filteredRows.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-400">
             <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-80" />
-            <div className="font-bold text-slate-700">Zero Receivables Overdue</div>
+            <div className="font-bold text-slate-700">Zero Receivables Pending</div>
             <p className="text-xs text-slate-500 mt-1">All tenant billing collections are cleared and current.</p>
           </div>
         ) : (
@@ -419,9 +421,14 @@ export default function AgeingCollectionsPage() {
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                   (r.oldest_due_days || 0) > 90 ? "bg-rose-100 text-rose-800" :
                   (r.oldest_due_days || 0) > 30 ? "bg-amber-100 text-amber-800" :
+                  (r.oldest_due_days || 0) < 0 ? "bg-emerald-100 text-emerald-800" :
                   "bg-blue-100 text-blue-800"
                 }`}>
-                  {r.oldest_due_days || 0}d Overdue
+                  {(r.oldest_due_days || 0) < 0
+                    ? `Not Due (${Math.abs(r.oldest_due_days || 0)}d left)`
+                    : (r.oldest_due_days || 0) === 0
+                    ? "Due Today"
+                    : `${r.oldest_due_days}d Overdue`}
                 </span>
               </div>
 
@@ -446,7 +453,7 @@ export default function AgeingCollectionsPage() {
 
               <div className="flex items-center justify-between pt-1 border-t border-slate-100">
                 <div>
-                  <div className="text-[10px] uppercase font-bold text-slate-400">Total Arrears</div>
+                  <div className="text-[10px] uppercase font-bold text-slate-400">Total Outstanding</div>
                   <div className="text-base font-black text-rose-700 font-mono">₹{Number(r.total_outstanding || 0).toLocaleString("en-IN")}</div>
                 </div>
 
@@ -503,7 +510,7 @@ export default function AgeingCollectionsPage() {
                 <th className="py-3 px-4 text-right">31–60 Days (₹)</th>
                 <th className="py-3 px-4 text-right">61–90 Days (₹)</th>
                 <th className="py-3 px-4 text-right">90+ Days (₹)</th>
-                <th className="py-3 px-4 text-right font-bold">Total Overdue</th>
+                <th className="py-3 px-4 text-right font-bold">Total Outstanding</th>
                 <th className="py-3 px-4 text-center">Oldest Age</th>
                 <th className="py-3 px-4 text-center">Dunning Actions</th>
               </tr>
@@ -512,7 +519,7 @@ export default function AgeingCollectionsPage() {
               {filteredRows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-slate-400">
-                    No overdue receivables matching filter. Collections are in prime standing.
+                    No open receivables matching filter. Collections are in prime standing.
                   </td>
                 </tr>
               ) : (
@@ -541,9 +548,14 @@ export default function AgeingCollectionsPage() {
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                         (r.oldest_due_days || 0) > 90 ? "bg-rose-100 text-rose-800" :
                         (r.oldest_due_days || 0) > 30 ? "bg-amber-100 text-amber-800" :
+                        (r.oldest_due_days || 0) < 0 ? "bg-emerald-100 text-emerald-800" :
                         "bg-blue-100 text-blue-800"
                       }`}>
-                        {r.oldest_due_days || 0} days
+                        {(r.oldest_due_days || 0) < 0
+                          ? `Not Due (${Math.abs(r.oldest_due_days || 0)}d)`
+                          : (r.oldest_due_days || 0) === 0
+                          ? "Due Today"
+                          : `${r.oldest_due_days} days`}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-center">

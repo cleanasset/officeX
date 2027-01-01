@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { invoice, dispute, occupant, contract, space, building } from "@/db/rent-roll-schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES, RR_FINANCIAL_MAKER_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { isTenantAuthorizedForOccupant } from "@/lib/rent-roll/portal-occupant";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import { notifyPartiesOnDisputeRaised, notifyOnDisputeUpdated } from "@/lib/rent-roll/dispute-notifications";
@@ -144,7 +145,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && ["occupant", "tenant"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Tenants cannot view organization disputes" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -227,7 +228,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_MAKER_WRITE_ROLES)) {
       return NextResponse.json(
         { error: "Forbidden: Only Landlord / Finance / Authorized Manager can resolve or close billing disputes" },
         { status: 403 }

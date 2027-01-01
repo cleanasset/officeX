@@ -51,6 +51,14 @@ export async function POST(
       );
     }
 
+    // RR-73: Strict maker-checker on import batch approval
+    if (batch.created_by && auth.userId && batch.created_by === auth.userId) {
+      return NextResponse.json(
+        { error: "Maker-checker violation: The user who uploaded this import batch cannot approve it." },
+        { status: 403 }
+      );
+    }
+
     const [updated] = await db
       .update(import_batch)
       .set({

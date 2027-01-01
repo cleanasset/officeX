@@ -57,16 +57,30 @@ export interface OccupantAgingSummary {
 
 export interface AgingReportResponse {
   as_of_date: string;
+  total_outstanding?: number;
+  buckets?: {
+    not_yet_due: { count: number; amount: number };
+    current_0_30: { count: number; amount: number };
+    overdue_31_60: { count: number; amount: number };
+    overdue_61_90: { count: number; amount: number };
+    critical_90_plus: { count: number; amount: number };
+  };
   summary: {
     total_receivables: number;
     total_receivables_inr: number;
+    total_outstanding?: number;
+    not_yet_due?: number;
     total_current: number;
+    bucket_0_30?: number;
     current_0_30_inr: number;
     total_31_60: number;
+    bucket_31_60?: number;
     overdue_31_60_inr: number;
     total_61_90: number;
+    bucket_61_90?: number;
     overdue_61_90_inr: number;
     total_90_plus: number;
+    bucket_90_plus?: number;
     overdue_90_plus_inr: number;
     total_occupants_in_arrears: number;
     occupants_in_arrears_count: number;
@@ -157,11 +171,13 @@ export async function calculateAgingReport(
   const occupantBucketsMap = new Map<string, OccupantAgingSummary>();
 
   let totalReceivables = 0;
+  let totalNotDue = 0;
   let totalCurrent = 0;
   let total31to60 = 0;
   let total61to90 = 0;
   let total90Plus = 0;
 
+  let countNotDue = 0;
   let count0_30 = 0;
   let count31_60 = 0;
   let count61_90 = 0;
@@ -194,7 +210,8 @@ export async function calculateAgingReport(
     const asOfYmd = asOfDateStr && /^\d{4}-\d{2}-\d{2}$/.test(asOfDateStr)
       ? asOfDateStr
       : getTodayYmdIst();
-    const daysOverdue = inv.due_date ? Math.max(0, signedDiffDaysYmd(inv.due_date, asOfYmd) ?? 0) : 0;
+    // RR-77: Preserve signed diff days (negative = not yet due, 0..30 = 0-30 overdue, >30 = arrears)
+    const daysOverdue = inv.due_date ? (signedDiffDaysYmd(inv.due_date, asOfYmd) ?? 0) : 0;
 
     const balance = parseFloat(inv.balance_due || "0") || 0;
     const gross = parseFloat(inv.gross_total || "0") || 0;
@@ -269,7 +286,12 @@ export async function calculateAgingReport(
     occSummary.invoice_count = occSummary.invoices.length;
     occSummary.invoices_count = occSummary.invoices.length;
 
-    if (daysOverdue <= 30) {
+    if (daysOverdue < 0) {
+      // Not yet due — keep separate from overdue buckets so receivables reconcile without inflating 0-30 overdue
+      (occSummary as any).not_yet_due = ((occSummary as any).not_yet_due || 0) + balance;
+      totalNotDue += balance;
+      countNotDue++;
+    } else if (daysOverdue <= 30) {
       occSummary.current_0_30 += balance;
       occSummary.bucket_0_30 += balance;
       totalCurrent += balance;
@@ -304,22 +326,45 @@ export async function calculateAgingReport(
 
   const totalArrearsCount = occupantsResult.filter((o) => o.is_in_arrears).length;
 
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const totalOutR = r2(totalReceivables);
+  const notDueR = r2(totalNotDue);
+  const curR = r2(totalCurrent);
+  const b31R = r2(total31to60);
+  const b61R = r2(total61to90);
+  const b90R = r2(total90Plus);
+
   return {
     as_of_date: asOfDateStr && /^\d{4}-\d{2}-\d{2}$/.test(asOfDateStr) ? asOfDateStr : getTodayYmdIst(),
+    total_outstanding: totalOutR,
+    buckets: {
+      not_yet_due: { count: countNotDue, amount: notDueR },
+      current_0_30: { count: count0_30, amount: curR },
+      overdue_31_60: { count: count31_60, amount: b31R },
+      overdue_61_90: { count: count61_90, amount: b61R },
+      critical_90_plus: { count: count90Plus, amount: b90R },
+    },
     summary: {
-      total_receivables: Math.round(totalReceivables * 100) / 100,
-      total_receivables_inr: Math.round(totalReceivables * 100) / 100,
-      total_current: Math.round(totalCurrent * 100) / 100,
-      current_0_30_inr: Math.round(totalCurrent * 100) / 100,
-      total_31_60: Math.round(total31to60 * 100) / 100,
-      overdue_31_60_inr: Math.round(total31to60 * 100) / 100,
-      total_61_90: Math.round(total61to90 * 100) / 100,
-      overdue_61_90_inr: Math.round(total61to90 * 100) / 100,
-      total_90_plus: Math.round(total90Plus * 100) / 100,
-      overdue_90_plus_inr: Math.round(total90Plus * 100) / 100,
+      total_receivables: totalOutR,
+      total_receivables_inr: totalOutR,
+      total_outstanding: totalOutR,
+      not_yet_due: notDueR,
+      total_current: curR,
+      bucket_0_30: curR,
+      current_0_30_inr: curR,
+      total_31_60: b31R,
+      bucket_31_60: b31R,
+      overdue_31_60_inr: b31R,
+      total_61_90: b61R,
+      bucket_61_90: b61R,
+      overdue_61_90_inr: b61R,
+      total_90_plus: b90R,
+      bucket_90_plus: b90R,
+      overdue_90_plus_inr: b90R,
       total_occupants_in_arrears: totalArrearsCount,
       occupants_in_arrears_count: totalArrearsCount,
       bucket_counts: {
+        "not_due": countNotDue,
         "0-30": count0_30,
         "31-60": count31_60,
         "61-90": count61_90,

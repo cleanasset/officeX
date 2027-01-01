@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# OfficeX
 
-## Getting Started
+Commercial real estate SaaS & Marketplace platform built with **Next.js 16**, **TypeScript**, **Drizzle ORM**, and **Supabase (PostgreSQL)**.
 
-First, run the development server:
+---
+
+## Project Folder Map
+
+| Folder | What lives here |
+|---|---|
+| `src/` | All application source code (pages, API routes, components, business logic) |
+| `src/app/` | Next.js App Router pages & API routes (`src/app/api/**`) |
+| `src/lib/rent-roll/` | Core Rent Roll logic: billing, aging, RBAC allowlists (`permissions.ts`), auth (`auth-context.ts`), delegation (`delegation-access.ts`) |
+| `src/components/` | Shared UI components, modals, sidebars |
+| `src/db/` | Drizzle schemas (`schema.ts`, `rent-roll-schema.ts`) and DB client |
+| `public/` | Active static assets: logos, favicon, mockup PNGs, and `public/templates/` Excel templates |
+| `drizzle/` | PostgreSQL SQL migrations (`0000`–`0013`) |
+| `data/` | Runtime/seed data files *(keep at root)* |
+| `office marketplace data/` | Master Excel data read by `src/lib/marketplace-master.ts` *(keep at root)* |
+| `docs/client-response/` | All client feedback PDFs, defect logs, retest reports, sample bills, rent agreements & certificates |
+| `docs/specs/` | Project specifications (`OfficeX BUD.pdf`, Business Spec v3.1, Proposal, Gap Flow Logic, DayWise Plan, extracted media) |
+| `scripts/` | Utility scripts (old one-off scripts archived in `scripts/archive-scratch/`) |
+
+---
+
+## Quick Commands
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm run dev      # Start local dev server at http://localhost:3000
+npm run build    # Production build
+npx tsc --noEmit # TypeScript type check
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Key Rent Roll RBAC Reference
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Canonical role allowlists live in `src/lib/rent-roll/permissions.ts`:
+- `RR_OWNER_ADMIN_ROLES` — Owner, Org Admin, Owner Principal, Client Principal, Super Admin
+- `RR_FINANCE_APPROVER_ROLES` — Owner/Admin + Finance Manager / Checker / Controller / Approver
+- `RR_FINANCIAL_READ_ROLES` — Owner/Admin + Finance + Property Manager + Auditor (read-only)
+- `RR_FINANCIAL_MAKER_WRITE_ROLES` — Drafts & ops prep (no final approvals)
+- `RR_CONTRACT_WRITE_ROLES` — Lease drafts, edits, renewals, submit (includes Leasing Manager)
+- `RR_OPS_READ_ROLES` / `RR_OPS_WRITE_ROLES` — Includes Facility Manager for meters & CAM
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+> **Deployment Note:** Always commit and push manually. After pushing, confirm the Vercel build passes green before sharing with the client.

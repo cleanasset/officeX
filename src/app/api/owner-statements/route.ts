@@ -12,14 +12,17 @@ import {
   contract,
   space,
   building,
+  property,
   property_ownership,
 } from "@/db/schema";
 import { computeCoOwnerSplit } from "@/lib/rent-roll/billing/advanced-calculations";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCE_ONLY_READ_ROLES, RR_FINANCE_APPROVER_ROLES } from "@/lib/rent-roll/permissions";
+import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { ensureTenantOrgRecord } from "@/lib/rent-roll/ensure-org";
-import { eq, and, sql, desc, or } from "drizzle-orm";
+import { eq, and, sql, desc, or, inArray } from "drizzle-orm";
 
 export const revalidate = 0;
 
@@ -30,13 +33,16 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager"].includes(auth.role)) {
-      return NextResponse.json({ error: "Forbidden: Owner/Finance role required for owner statements" }, { status: 403 });
+    if (!hasAllowedRole(auth, RR_FINANCE_ONLY_READ_ROLES)) {
+      return NextResponse.json({ error: "Forbidden: Owner/Finance/Auditor role required for owner statements" }, { status: 403 });
     }
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const scopedOrgIds = scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId];
 
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || getCurrentBillingPeriodLabelIst();
     const clientAccountId = searchParams.get("client_account_id");
+    const billingEntityId = searchParams.get("billing_entity_id");
     const propertyId = searchParams.get("property_id");
     const hasPropFilter = Boolean(propertyId && propertyId !== "all");
     const resolvePeriodYm = (p: string): string => {
@@ -65,7 +71,7 @@ export async function GET(req: Request) {
       .from(clientAccounts)
       .where(
         and(
-          eq(clientAccounts.orgId, auth.orgId),
+          inArray(clientAccounts.orgId, scopedOrgIds),
           sql`${clientAccounts.status} = 'active'`
         )
       );
@@ -76,12 +82,91 @@ export async function GET(req: Request) {
       ? clients[0]
       : null;
 
-    // Fetch real billing entity if configured for this org/client
-    const [realBillingEntity] = await db
-      .select()
-      .from(billingEntities)
-      .where(eq(billingEntities.orgId, auth.orgId))
-      .limit(1);
+    // RR-80: Load configured billingEntities AND derive imported SPVs from property.source_row_id.spv_name
+    // so multi-SPV portfolios always show every SPV even when billing_entities has 0 rows yet.
+    const [orgBillingEntities, orgProperties] = await Promise.all([
+      db.select().from(billingEntities).where(inArray(billingEntities.orgId, scopedOrgIds)),
+      db
+        .select({ id: property.id, state: property.state, source_row_id: property.source_row_id })
+        .from(property)
+        .where(and(inArray(property.org_id, scopedOrgIds), sql`${property.deleted_at} IS NULL`)),
+    ]);
+
+    const derivedSpvMap = new Map<
+      string,
+      {
+        id: string;
+        legalName: string;
+        pan: string;
+        gstin: string;
+        stateCode: string;
+        clientAccountId: string | null;
+        isDefault: boolean;
+        bankName?: string | null;
+        bankAccountNumber?: string | null;
+        bankIfsc?: string | null;
+        bankBranch?: string | null;
+        propertyIds: string[];
+      }
+    >();
+    const existingLegalNames = new Set(
+      orgBillingEntities.map((b) => String(b.legalName || "").trim().toLowerCase())
+    );
+    for (const p of orgProperties) {
+      if (!p.source_row_id || !String(p.source_row_id).trim().startsWith("{")) continue;
+      try {
+        const meta = JSON.parse(p.source_row_id);
+        const spvName = String(meta.spv_name || "").trim();
+        if (!spvName) continue;
+        const key = spvName.toLowerCase();
+        if (existingLegalNames.has(key)) continue;
+        if (!derivedSpvMap.has(key)) {
+          derivedSpvMap.set(key, {
+            id: `spv:${spvName}`,
+            legalName: spvName,
+            pan: String(meta.pan || "").trim() || "—",
+            gstin: String(meta.gstin || "").trim() || "—",
+            stateCode: String(p.state || meta.state || "—").trim() || "—",
+            clientAccountId: null,
+            isDefault: false,
+            propertyIds: [],
+          });
+        }
+        derivedSpvMap.get(key)!.propertyIds.push(p.id);
+      } catch {}
+    }
+
+    const combinedEntities = [
+      ...orgBillingEntities.map((b) => ({
+        id: b.id,
+        legalName: b.legalName,
+        pan: b.pan,
+        gstin: b.gstin,
+        stateCode: b.stateCode,
+        clientAccountId: b.clientAccountId,
+        isDefault: b.isDefault,
+        bankName: b.bankName,
+        bankAccountNumber: b.bankAccountNumber,
+        bankIfsc: b.bankIfsc,
+        bankBranch: b.bankBranch,
+        propertyIds: [] as string[],
+      })),
+      ...Array.from(derivedSpvMap.values()),
+    ];
+
+    const requestedEntity = billingEntityId
+      ? combinedEntities.find((b) => b.id === billingEntityId)
+      : undefined;
+    const realBillingEntity =
+      requestedEntity ||
+      (activeClient ? combinedEntities.find((b) => b.clientAccountId === activeClient.id) : undefined) ||
+      combinedEntities.find((b) => b.isDefault) ||
+      combinedEntities[0] ||
+      null;
+    const spvPropertyIds =
+      requestedEntity && requestedEntity.propertyIds.length > 0 ? requestedEntity.propertyIds : null;
+    const effectiveClientId =
+      requestedEntity?.clientAccountId || activeClient?.id || null;
 
     // 2. Check if a statement already exists for this client & period (matches both YYYY-MM and MMM-YYYY)
     let existingStatement: any = null;
@@ -108,13 +193,16 @@ export async function GET(req: Request) {
     let realInvoices: any[] = [];
     try {
       const invWhere = [
-        eq(invoice.org_id, auth.orgId),
+        inArray(invoice.org_id, scopedOrgIds),
         sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
         sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${periodYm}`,
         sql`(${contract.id} IS NULL OR COALESCE(${contract.direction}::text, 'receivable') != 'payable')`,
       ];
-      if (activeClient?.id) {
-        invWhere.push(eq(invoice.client_account_id, activeClient.id));
+      if (effectiveClientId && !spvPropertyIds) {
+        invWhere.push(eq(invoice.client_account_id, effectiveClientId));
+      }
+      if (spvPropertyIds) {
+        invWhere.push(or(inArray(invoice.property_id, spvPropertyIds), inArray(building.property_id, spvPropertyIds))!);
       }
       if (hasPropFilter) {
         invWhere.push(or(eq(invoice.property_id, propertyId!), eq(building.property_id, propertyId!))!);
@@ -202,7 +290,8 @@ export async function GET(req: Request) {
         .from(expenses)
         .where(
           and(
-            eq(expenses.orgId, auth.orgId),
+            inArray(expenses.orgId, scopedOrgIds),
+            spvPropertyIds ? inArray(expenses.propertyId, spvPropertyIds) : undefined,
             hasPropFilter ? eq(expenses.propertyId, propertyId!) : undefined
           )
         )
@@ -230,7 +319,7 @@ export async function GET(req: Request) {
       status: existingStatement?.remittanceStatus ? "issued" : "draft",
       is_locked: !!existingStatement,
       billing_entity: {
-        legal_name: realBillingEntity?.legalName || (activeClient ? `${activeClient.name} SPV` : "Commercial Property SPV"),
+        legal_name: realBillingEntity?.legalName || (activeClient ? `${activeClient.name} SPV` : "Unconfigured Billing Entity"),
         pan: realBillingEntity?.pan || "—",
         gstin: realBillingEntity?.gstin || "—",
         state: realBillingEntity?.stateCode || "—",
@@ -264,6 +353,16 @@ export async function GET(req: Request) {
       invoices: invoicesList,
       expenses_breakdown: expBreakdown,
       all_clients: clients,
+      // RR-80: Expose all configured billing entities AND imported property SPVs for multi-SPV selection
+      all_billing_entities: combinedEntities.map((b) => ({
+        id: b.id,
+        legal_name: b.legalName,
+        pan: b.pan,
+        gstin: b.gstin,
+        state_code: b.stateCode,
+        client_account_id: b.clientAccountId,
+        is_default: b.isDefault,
+      })),
       co_owner_splits: hasPropFilter
         ? await (async () => {
             try {
@@ -324,9 +423,14 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+    const ALLOWED_STMT_POST = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_STMT_POST.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can generate owner statements" }, { status: 403 });
     }
+    const scope = await resolveWorkspaceDelegationScope(auth);
+    const scopedOrgIds = scope.authorizedOrgIds.length > 0 ? scope.authorizedOrgIds : [auth.orgId];
 
     const body = await req.json();
     const { client_account_id, period_month } = body;
@@ -355,7 +459,7 @@ export async function POST(req: Request) {
     let liveArrears = 0;
     try {
       const invWhere = [
-        eq(invoice.org_id, auth.orgId),
+        inArray(invoice.org_id, scopedOrgIds),
         sql`${invoice.status} IN ('issued', 'partially_paid', 'paid', 'overdue')`,
         sql`to_char(COALESCE(${invoice.period_start}, ${invoice.invoice_date}), 'YYYY-MM') = ${postPeriodYm}`,
       ];
@@ -488,7 +592,7 @@ export async function PATCH(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCE_APPROVER_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can update owner statements" }, { status: 403 });
     }
 

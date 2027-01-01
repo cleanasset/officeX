@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { import_batch, import_row_staging } from "@/db/rent-roll-schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_MAKER_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { profileFile } from "@/lib/rent-roll/import/profiler";
 import * as XLSX from "xlsx";
 
@@ -15,7 +16,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_MAKER_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     let fileName = "rent_roll_upload.xlsx";

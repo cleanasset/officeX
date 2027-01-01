@@ -31,6 +31,7 @@ export async function GET(req: Request) {
       "client_principal",
       "asset_manager",
       "property_manager",
+      "facility_manager",
       "finance_manager",
       "finance_checker",
       "finance_controller",

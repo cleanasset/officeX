@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 
 export const revalidate = 0;
 
@@ -13,7 +14,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const auth = getAuthContext(req);
-  if (["occupant", "tenant", "vendor"].includes(auth.role)) {
+  if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { space, building, property, occupant, contract } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_OPS_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
@@ -111,7 +112,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_OPS_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -132,13 +133,19 @@ export async function POST(req: Request) {
       tariffPerUnit = 11.5,
     } = body;
 
-    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && scope.ownOrgId === auth.orgId)) {
-      const matchedProp = propertyName
-        ? scope.delegatedProperties.find(
-            (d) => d.propertyName.trim().toLowerCase() === String(propertyName).trim().toLowerCase()
-          )
-        : scope.delegatedProperties[0];
-      const rights = matchedProp?.rightsConfig;
+    const matchedProp = propertyName
+      ? scope.delegatedProperties.find(
+          (d) => d.propertyName.trim().toLowerCase() === String(propertyName).trim().toLowerCase()
+        )
+      : scope.delegatedProperties[0];
+    if (!auth.isSuperAdmin && scope.hasDelegatedAccess && matchedProp) {
+      const rights = matchedProp.rightsConfig;
+      if (rights?.utilitySubmetering === "restricted") {
+        return NextResponse.json(
+          { error: "Restricted: Utility sub-metering is disabled by the Property Owner." },
+          { status: 403 }
+        );
+      }
       if (rights?.utilitySubmetering === "state_tariff_only" && Number(tariffPerUnit) > 12) {
         return NextResponse.json(
           { error: "Delegation Policy Violation: Third-party PM utility billing is restricted to standard state utility tariff rates without commercial markup." },
@@ -148,15 +155,8 @@ export async function POST(req: Request) {
     }
 
     const isDelegatedOnly =
-      !auth.isSuperAdmin && scope.hasDelegatedAccess && !(scope.ownOrgId && scope.ownOrgId === auth.orgId);
-    const matchedProp = propertyName
-      ? scope.delegatedProperties.find(
-          (d) => d.propertyName.trim().toLowerCase() === String(propertyName).trim().toLowerCase()
-        )
-      : isDelegatedOnly
-      ? scope.delegatedProperties[0]
-      : undefined;
-    if (isDelegatedOnly && !matchedProp) {
+      !auth.isSuperAdmin && scope.hasDelegatedAccess && scope.delegatedProperties.length > 0 && !matchedProp;
+    if (isDelegatedOnly) {
       return NextResponse.json(
         { error: "Forbidden: Property not delegated to your workspace." },
         { status: 403 }

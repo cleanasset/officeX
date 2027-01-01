@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { payment, payment_allocation, invoice, occupant, contract, space, building } from "@/db/rent-roll-schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES, RR_FINANCE_APPROVER_ROLES } from "@/lib/rent-roll/permissions";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import {
   getSiblingOccupantIds,
   resolvePortalOccupant,
 } from "@/lib/rent-roll/portal-occupant";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { eq, and, desc, isNull, inArray, sql } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
@@ -18,21 +20,7 @@ export async function GET(req: NextRequest) {
 
     const auth = getAuthContext(req);
     const isTenant = auth.role === "occupant" || auth.role === "tenant";
-    const ALLOWED_PAYMENTS_READ_ROLES = new Set([
-      "owner",
-      "org_admin",
-      "owner_principal",
-      "client_principal",
-      "asset_manager",
-      "property_manager",
-      "finance_manager",
-      "finance_checker",
-      "finance_controller",
-      "finance",
-      "auditor",
-      "super_admin",
-    ]);
-    if (!isTenant && !auth.isSuperAdmin && !ALLOWED_PAYMENTS_READ_ROLES.has(auth.role)) {
+    if (!isTenant && !hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
       return NextResponse.json(
         { error: "Forbidden: Role is not authorized to view payment records" },
         { status: 403 }
@@ -239,7 +227,7 @@ export async function POST(req: NextRequest) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCE_APPROVER_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Role cannot record payments" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -283,15 +271,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Duplicate check (UX Spec §S-43 #4 / Table 173): duplicate reference + amount
+    // RR-78: Enforce normalized UTR / reference uniqueness per org (regardless of amount)
+    const normalizedRef = paymentRef.trim().toUpperCase().replace(/\s+/g, "");
     const duplicate = await db
-      .select({ id: payment.id })
+      .select({ id: payment.id, amount_inr: payment.amount_inr, payment_ref: payment.payment_ref })
       .from(payment)
       .where(
         and(
           eq(payment.org_id, targetOrgId),
-          eq(payment.payment_ref, paymentRef),
-          sql`ABS(CAST(${payment.amount_inr} AS numeric) - ${amountNum}) < 0.01`,
+          sql`UPPER(REGEXP_REPLACE(TRIM(${payment.payment_ref}), '\\s+', '', 'g')) = ${normalizedRef}`,
           isNull(payment.deleted_at)
         )
       )
@@ -300,11 +288,9 @@ export async function POST(req: NextRequest) {
     if (duplicate.length > 0) {
       return NextResponse.json(
         {
-          error: `Payment reference '${paymentRef}' with amount ₹${amountNum.toLocaleString(
-            "en-IN"
-          )} already exists in the system. Duplicate blocked.`,
+          error: `Duplicate UTR / reference '${paymentRef.trim()}' already exists (recorded for ₹${Number(duplicate[0].amount_inr || 0).toLocaleString("en-IN")}). Each bank transaction reference can only be recorded once.`,
         },
-        { status: 400 }
+        { status: 409 }
       );
     }
 
@@ -348,7 +334,14 @@ export async function POST(req: NextRequest) {
         cheque_bank_name: body.cheque_bank_name || null,
         payment_status: "received",
         is_matched: false,
-        notes: body.notes || (body.tds_amount ? `TDS Deducted: ₹${body.tds_amount}` : null),
+        notes:
+          [
+            body.notes || null,
+            !body.bank_account_id && body.bank_account ? `Deposit Bank: ${String(body.bank_account).trim()}` : null,
+            body.tds_amount ? `TDS Deducted: ₹${body.tds_amount}` : null,
+          ]
+            .filter(Boolean)
+            .join(" | ") || null,
         created_by: auth.userId,
         updated_by: auth.userId,
       })
@@ -477,18 +470,44 @@ export async function POST(req: NextRequest) {
 
     const autoMatchSuggestion = matchingInvoices.length > 0 ? matchingInvoices[0] : null;
 
+    const allocatedAmt = Math.round((amountNum - remainingAmount) * 100) / 100;
+    const unallocatedAmt = Math.round(remainingAmount * 100) / 100;
+
+    // RR-50: Write immutable payment audit trail entry to rent_roll_audit_logs
+    try {
+      await writeRentRollAuditLog({
+        orgId: targetOrgId,
+        actorEmail: auth.userEmail,
+        actorRole: auth.role,
+        leaseId: body.contract_id || null,
+        entityName: `Payment ${newPayment.payment_code || newPayment.id}`,
+        action: "PAYMENT_RECORDED",
+        newValues: {
+          paymentId: newPayment.id,
+          paymentRef: paymentRef.trim(),
+          amountInr: amountNum,
+          allocatedAmount: allocatedAmt,
+          unallocatedAdvance: unallocatedAmt,
+          mode: paymentMode,
+          allocationsCount: createdAllocations.length,
+        },
+      });
+    } catch {}
+
+    const msg =
+      createdAllocations.length > 0 && unallocatedAmt > 0.01
+        ? `Payment recorded: ₹${allocatedAmt.toLocaleString("en-IN")} allocated across ${createdAllocations.length} invoice(s) (FIFO); ₹${unallocatedAmt.toLocaleString("en-IN")} held as unallocated advance.`
+        : createdAllocations.length > 0
+          ? `Payment recorded and ₹${allocatedAmt.toLocaleString("en-IN")} auto-allocated across ${createdAllocations.length} invoice(s) (FIFO Rule 18).`
+          : `Payment of ₹${amountNum.toLocaleString("en-IN")} recorded as unallocated advance (no eligible open invoices found).`;
+
     return NextResponse.json({
       success: true,
-      message:
-        createdAllocations.length > 0
-          ? `Payment recorded and ₹${(amountNum - remainingAmount).toLocaleString(
-              "en-IN"
-            )} auto-allocated across ${createdAllocations.length} invoice(s) (FIFO Rule 18).`
-          : "Payment recorded successfully.",
+      message: msg,
       payment: newPayment,
       allocations: createdAllocations,
-      allocated_amount: Math.round((amountNum - remainingAmount) * 100) / 100,
-      unallocated_amount: Math.round(remainingAmount * 100) / 100,
+      allocated_amount: allocatedAmt,
+      unallocated_amount: unallocatedAmt,
       auto_match_suggestion: autoMatchSuggestion,
     });
   } catch (err: any) {

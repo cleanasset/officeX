@@ -57,8 +57,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(request);
-    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const ALLOWED_COMMISSIONS_WRITE = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_COMMISSIONS_WRITE.has(auth.role)) {
+      return NextResponse.json(
+        { error: "Forbidden: Insufficient permissions to record commissions" },
+        { status: 403 }
+      );
     }
 
     const data = await request.json();

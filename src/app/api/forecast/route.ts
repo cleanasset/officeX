@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, contract_charge, space, building, deals, rent_step } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import {
   addMonthsYmd,
@@ -29,8 +30,9 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "property_manager", "facility_manager", "auditor"].includes(auth.role)) {
-      return NextResponse.json({ error: "Forbidden: Portfolio forecast restricted to owner/finance/leasing" }, { status: 403 });
+    // RBAC: Allow auditor (read-only) & property_manager; block occupant/tenant/facility_manager/leasing_manager
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
+      return NextResponse.json({ error: "Forbidden: Portfolio forecast restricted to owner/PM/finance/auditor" }, { status: 403 });
     }
 
     const { searchParams } = new URL(req.url);
@@ -52,7 +54,9 @@ export async function GET(req: Request) {
       sql`${contract.deleted_at} IS NULL`,
       sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
       sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
-      sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`,
+      // RR-53 + RR-72: Include future approved contracts; exclude unapproved submitted/rejected leases
+      sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
+      sql`${contract.contract_status} IN ('active', 'future', 'notice_served', 'holding_over')`,
       ...(hasPropFilter ? [eq(building.property_id, propertyId!)] : []),
     ];
 
@@ -121,6 +125,10 @@ export async function GET(req: Request) {
 
       cCharges.forEach((ch) => {
         if (ch.is_included) return;
+        const comp = String(ch.component || "").toLowerCase();
+        const basis = String(ch.calc_basis || "").toLowerCase();
+        // RR-69: Skip turnover_rent / pct_of_turnover from forecast base rent
+        if (comp === "turnover_rent" || basis === "pct_of_turnover") return;
         const rawRate = parseFloat(ch.rate || "0") || 0;
         const rate = ch.rate_period === "year" ? rawRate / 12 : rawRate;
         let computedMonthly = 0;

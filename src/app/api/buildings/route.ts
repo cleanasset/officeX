@@ -4,6 +4,7 @@ import { building, property } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_PROPERTY_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
@@ -57,7 +58,7 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_PROPERTY_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to create buildings" }, { status: 403 });
     }
 

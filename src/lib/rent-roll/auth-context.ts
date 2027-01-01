@@ -130,9 +130,9 @@ export function getAuthContext(req: Request | NextRequest): RentRollAuthContext 
   );
 
   if (authenticated && userEmail) {
-    // Role is locked to the server-signed session token (RR-23)
-    const signedRoleKey = normalizeRoleKey(verified.roleKey || "owner");
-    role = isMasterAdmin ? signedRoleKey : signedRoleKey;
+    // Role is locked to the server-signed session token (RR-23); missing role fails closed to occupant
+    const signedRoleKey = verified.roleKey ? normalizeRoleKey(verified.roleKey) : "occupant";
+    role = signedRoleKey;
   }
 
   // Client Account filter (only used to scope sub-accounts inside the caller's own authorized org)
@@ -163,9 +163,9 @@ export function getAuthContext(req: Request | NextRequest): RentRollAuthContext 
     // ignore URL parse errors
   }
 
-  // Prevent non-master-admins from ever assuming super_admin
+  // Prevent non-master-admins from ever assuming super_admin (fail closed to occupant, never owner!)
   if (!isMasterAdmin && role === "super_admin") {
-    role = "owner";
+    role = "occupant";
   }
 
   // 4. Deterministic Organization Isolation (never trust unauthenticated or cross-org x-org-id)

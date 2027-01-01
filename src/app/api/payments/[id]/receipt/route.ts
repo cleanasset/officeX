@@ -17,6 +17,9 @@ export async function GET(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (["facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role lacks payment receipt access" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });

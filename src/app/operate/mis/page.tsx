@@ -28,7 +28,7 @@ export default function MonthlyMisPage() {
   >("summary");
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [period, setPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
+  const [period, setPeriod] = useState(() => new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 7));
 
   const fetchMisData = async () => {
     setLoading(true);
@@ -319,12 +319,12 @@ export default function MonthlyMisPage() {
                     <td className="py-3.5 px-4 font-bold text-slate-900">{a.tenant_name}</td>
                     <td className="py-3.5 px-4 text-right font-bold text-slate-900 font-mono">₹{a.total_outstanding?.toLocaleString("en-IN")}</td>
                     <td className="py-3.5 px-4 text-right text-emerald-700 font-mono">₹{a.current_0_30_days?.toLocaleString("en-IN")}</td>
-                    <td className="py-3.5 px-4 text-right text-amber-700 font-mono">₹{a.overdue_31_60_days?.toLocaleString("en-IN")}</td>
-                    <td className="py-3.5 px-4 text-right text-orange-700 font-mono">₹{a.overdue_61_90_days?.toLocaleString("en-IN")}</td>
-                    <td className="py-3.5 px-4 text-right text-rose-700 font-mono">₹{a.overdue_90_plus_days?.toLocaleString("en-IN")}</td>
+                    <td className="py-3.5 px-4 text-right text-amber-700 font-mono">₹{Number(a.overdue_31_60_days ?? a.bucket_31_60_days ?? 0).toLocaleString("en-IN")}</td>
+                    <td className="py-3.5 px-4 text-right text-orange-700 font-mono">₹{Number(a.overdue_61_90_days ?? a.bucket_61_90_days ?? 0).toLocaleString("en-IN")}</td>
+                    <td className="py-3.5 px-4 text-right text-rose-700 font-mono">₹{Number(a.overdue_90_plus_days ?? a.bucket_90_plus_days ?? 0).toLocaleString("en-IN")}</td>
                     <td className="py-3.5 px-4">
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">
-                        {a.status}
+                        {a.status || "Open"}
                       </span>
                     </td>
                   </tr>
@@ -359,11 +359,11 @@ export default function MonthlyMisPage() {
                 {rollover.map((r: any, idx: number) => (
                   <tr key={idx} className="hover:bg-slate-50">
                     <td className="py-3.5 px-4 font-bold text-slate-900">{r.financial_year}</td>
-                    <td className="py-3.5 px-4 text-right font-mono">{r.contracts_expiring}</td>
+                    <td className="py-3.5 px-4 text-right font-mono">{r.contracts_expiring ?? r.leases_expiring ?? 0}</td>
                     <td className="py-3.5 px-4 text-right font-mono">{r.area_expiring_sqft?.toLocaleString("en-IN")} sqft</td>
-                    <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-700">{r.pct_of_portfolio}</td>
+                    <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-700">{r.pct_of_portfolio ?? r.pct_of_portfolio_area ?? "0.0%"}</td>
                     <td className="py-3.5 px-4 text-right font-mono font-bold text-rose-700">₹{r.annual_rent_at_risk_inr?.toLocaleString("en-IN")}</td>
-                    <td className="py-3.5 px-4 text-slate-600">{r.status}</td>
+                    <td className="py-3.5 px-4 text-slate-600">{r.status || "Monitoring"}</td>
                   </tr>
                 ))}
               </tbody>

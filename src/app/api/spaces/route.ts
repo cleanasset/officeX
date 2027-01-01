@@ -4,6 +4,7 @@ import { space, building, property } from "@/db/schema";
 import { validateRequiredFields } from "@/db/validation";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_PROPERTY_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
@@ -95,7 +96,7 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_PROPERTY_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to create spaces" }, { status: 403 });
     }
 
@@ -117,6 +118,9 @@ export async function POST(req: Request) {
       "atm",
       "ad_space",
       "anchor",
+      "meeting_room",
+      "open_land",
+      "food_court",
     ];
 
     // Check if batch/array insertion was requested
@@ -211,6 +215,12 @@ export async function POST(req: Request) {
           normalizedSpaceType = "kiosk";
         } else if (st.includes("atm")) {
           normalizedSpaceType = "atm";
+        } else if (st.includes("meeting") || st.includes("conference") || st.includes("boardroom")) {
+          normalizedSpaceType = "meeting_room";
+        } else if (st.includes("open land") || st.includes("open_land") || st.includes("plot") || st.includes("yard")) {
+          normalizedSpaceType = "open_land";
+        } else if (st.includes("food court") || st.includes("food_court") || st.includes("foodcourt")) {
+          normalizedSpaceType = "food_court";
         } else if (st.includes("anchor")) {
           normalizedSpaceType = "anchor";
         } else if (st.includes("parking")) {

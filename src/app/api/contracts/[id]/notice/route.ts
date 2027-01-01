@@ -28,7 +28,10 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && ["auditor", "facility_manager"].includes(auth.role)) {
+    const ALLOWED_NOTICE_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "property_manager", "tenant", "occupant", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_NOTICE_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to serve contract notice" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -78,6 +81,14 @@ export async function POST(
     }
 
     const existing = existingRow.contract;
+    // RBAC: If caller is tenant/occupant, strictly verify they own this contract's occupant_id
+    if (auth.role === "tenant" || auth.role === "occupant") {
+      const { resolvePortalOccupant } = await import("@/lib/rent-roll/portal-occupant");
+      const portalOcc = await resolvePortalOccupant(req as any, auth);
+      if (!portalOcc?.occupant || portalOcc.occupant.id !== existing.occupant_id) {
+        return NextResponse.json({ error: "Forbidden: You can only serve notice on your own lease." }, { status: 403 });
+      }
+    }
     if (
       !auth.isSuperAdmin &&
       !scope.canAccessPropertyRecord({

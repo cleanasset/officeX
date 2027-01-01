@@ -20,6 +20,8 @@ import {
   billingEntities,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import {
   resolveWorkspaceDelegationScope,
@@ -162,6 +164,12 @@ async function computeContractPeriodCharges(params: {
 
     const comp = (ch.component || "").toLowerCase();
     const grp = (ch.invoice_group || "").toLowerCase();
+    const basis = (ch.calc_basis || "").toLowerCase();
+    // RR-69: Never treat turnover_rent / pct_of_turnover as a fixed/area base-rent charge or invent sales
+    // (When no approved tenant sales declaration exists, MG is billed via the base_rent row only.)
+    if (comp === "turnover_rent" || basis === "pct_of_turnover") {
+      continue;
+    }
     const isRent = comp === "base_rent" || grp === "rent";
     const isCam = comp === "cam" || grp === "cam";
     const isParking = comp === "parking" || comp === "parking_slot" || grp === "parking";
@@ -193,7 +201,6 @@ async function computeContractPeriodCharges(params: {
       }
     }
 
-    const basis = (ch.calc_basis || "").toLowerCase();
     const rawQty = parseFloat(ch.quantity_basis || "0") || 0;
     let qty = rawQty > 0 ? rawQty : 1;
     if (basis === "per_area" || basis === "per_sqft") {
@@ -252,8 +259,8 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot access billing run operations" }, { status: 403 });
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot access billing run operations" }, { status: 403 });
     }
 
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -378,6 +385,10 @@ export async function GET(req: Request) {
           orgFilter(rentStep.org_id),
           sql`${rentStep.deleted_at} IS NULL`,
           sql`${contractCharge.deleted_at} IS NULL`,
+          // RR-75: Exclude deleted, terminated/expired, and unapproved leases from AL-04 pre-check
+          sql`${contract.deleted_at} IS NULL`,
+          sql`${contract.contract_status} NOT IN ('terminated', 'expired')`,
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
           ne(rentStep.status, "applied"),
           sql`${rentStep.escalation_value}::numeric > 0`,
           sql`${rentStep.effective_date} <= ${pEnd}`
@@ -639,6 +650,7 @@ export async function GET(req: Request) {
       });
     }
 
+    const r2 = (n: number) => Math.round(n * 100) / 100;
     const totalTaxable =
       billableLeases.length > 0
         ? Math.round(calculatedTaxable * 100) / 100
@@ -712,27 +724,27 @@ export async function GET(req: Request) {
           code: "RENT",
           series_prefix: "INV-RENT",
           count: rentInvoicesCount,
-          taxable: rentTaxable,
-          gst: rentGst,
-          gross: rentTaxable + rentGst,
+          taxable: r2(rentTaxable),
+          gst: r2(rentGst),
+          gross: r2(rentTaxable + rentGst),
         },
         {
           group: "CAM",
           code: "CAM",
           series_prefix: "INV-CAM",
           count: camInvoicesCount,
-          taxable: camTaxable,
-          gst: camGst,
-          gross: camTaxable + camGst,
+          taxable: r2(camTaxable),
+          gst: r2(camGst),
+          gross: r2(camTaxable + camGst),
         },
         {
           group: "Metered Utilities",
           code: "UTIL",
           series_prefix: "INV-UTIL",
           count: utilInvoicesCount,
-          taxable: utilTaxable,
-          gst: utilGst,
-          gross: utilTaxable + utilGst,
+          taxable: r2(utilTaxable),
+          gst: r2(utilGst),
+          gross: r2(utilTaxable + utilGst),
         },
       ],
       tenant_billings: tenantBillings,
@@ -760,7 +772,10 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_BILLING_RUN_POST_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "approver", "property_manager", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_BILLING_RUN_POST_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to trigger billing runs" }, { status: 403 });
     }
 
@@ -842,7 +857,8 @@ export async function POST(req: Request) {
         : null;
 
     if (action === "approve") {
-      const scopedDrafts = await fetchScopedDraftInvoices(undefined, reqPropertyId);
+      // RR-73: Never bulk-flip all drafts across all periods to 'issued' bypassing maker-checker & >₹10L dual approval!
+      const scopedDrafts = await fetchScopedDraftInvoices(yyyyMm, reqPropertyId);
       for (const d of scopedDrafts) {
         const pmRights = resolvePropertyRightsForScope(scope, {
           propertyId: d.property_id,
@@ -862,16 +878,58 @@ export async function POST(req: Request) {
           );
         }
       }
-      const draftIds = scopedDrafts.map((d) => d.id);
-      if (draftIds.length > 0) {
-        await db
-          .update(invoice)
-          .set({ status: "issued" })
-          .where(inArray(invoice.id, draftIds));
+      if (scopedDrafts.length === 0) {
+        return NextResponse.json({
+          success: true,
+          message: `No draft invoices pending for ${period}.`,
+          approved_count: 0,
+          held_count: 0,
+        });
       }
+      const draftIds = scopedDrafts.map((d) => d.id);
+      const makerLines = await db
+        .select({ invoice_id: invoice_line.invoice_id, created_by: invoice_line.created_by })
+        .from(invoice_line)
+        .where(inArray(invoice_line.invoice_id, draftIds));
+      const makerByInv = new Map<string, Set<string>>();
+      for (const ml of makerLines) {
+        if (!ml.created_by) continue;
+        if (!makerByInv.has(ml.invoice_id)) makerByInv.set(ml.invoice_id, new Set());
+        makerByInv.get(ml.invoice_id)!.add(ml.created_by);
+      }
+      const eligibleIds: string[] = [];
+      let heldCount = 0;
+      for (const d of scopedDrafts) {
+        const isMaker = auth.userId ? makerByInv.get(d.id)?.has(auth.userId) : false;
+        const isHighValue = Number(d.gross_total || 0) > 1_000_000;
+        if (isMaker || isHighValue) {
+          heldCount++;
+          continue;
+        }
+        eligibleIds.push(d.id);
+      }
+      if (eligibleIds.length === 0) {
+        return NextResponse.json(
+          {
+            error: `${heldCount} draft invoice(s) cannot be self-approved or exceed ₹10,00,000 dual-approval threshold. Approve them in Approvals Inbox.`,
+            requires_approval: true,
+            held_count: heldCount,
+          },
+          { status: 403 }
+        );
+      }
+      await db
+        .update(invoice)
+        .set({ status: "issued", updated_at: new Date() })
+        .where(inArray(invoice.id, eligibleIds));
       return NextResponse.json({
         success: true,
-        message: `Billing run for ${period} approved and ready for dispatch.`,
+        message:
+          heldCount > 0
+            ? `Approved ${eligibleIds.length} invoice(s). ${heldCount} held in Approvals Inbox for maker-checker / dual approval.`
+            : `Approved ${eligibleIds.length} invoice(s) for ${period}.`,
+        approved_count: eligibleIds.length,
+        held_count: heldCount,
       });
     }
 
@@ -917,42 +975,67 @@ export async function POST(req: Request) {
 
       if (existingDrafts.length > 0) {
         if (isBuffer) {
-          const bufRes = await queueInvoicesIntoOwnerBuffer({
-            orgId: existingDrafts[0]?.org_id || bankOrgId,
-            periodMonth: yyyyMm,
-            invoices: existingDrafts.map((d) => ({
-              id: d.id,
-              invoice_number: d.invoice_number,
-              contract_id: d.contract_id,
-              occupant_id: d.occupant_id,
-              gross_total: d.gross_total,
-              subtotal: d.subtotal || 0,
-              gst_amount: d.gst_amount || 0,
-            })),
-            actorUserId: auth.userId,
-          });
+          // RR-73: Do NOT queue unapproved draft invoices into the 2-hour auto-send buffer.
+          // Human maker-checker approval in Approvals Inbox is required before dispatch.
           return NextResponse.json({
             success: true,
-            message: `✓ ${existingDrafts.length} draft invoice(s) queued in 2-Hour Owner Review Buffer. Auto-dispatch scheduled at ${formatIstDateTimeLabel(new Date(bufRes.releaseAtIso))} unless paused or edited.`,
-            buffer_active: true,
-            buffer_hours: 2,
-            release_at: bufRes.releaseAtIso,
-            owner_notified: true,
+            message: `${existingDrafts.length} draft invoice(s) require maker-checker approval in Approvals Inbox before dispatch. Auto-send buffer is paused for unapproved drafts.`,
+            buffer_active: false,
+            requires_approval: true,
+            buffer_hours: 0,
+            owner_notified: false,
             count: existingDrafts.length,
           });
         }
 
+        // RR-73: Issue only drafts that pass maker-checker & <= ₹10L threshold; hold the rest in Approvals Inbox
+        const draftIds = existingDrafts.map((d) => d.id);
+        const makerLines = await db
+          .select({ invoice_id: invoice_line.invoice_id, created_by: invoice_line.created_by })
+          .from(invoice_line)
+          .where(inArray(invoice_line.invoice_id, draftIds));
+        const makerByInvoice = new Map<string, Set<string>>();
+        for (const ml of makerLines) {
+          if (!ml.created_by) continue;
+          if (!makerByInvoice.has(ml.invoice_id)) makerByInvoice.set(ml.invoice_id, new Set());
+          makerByInvoice.get(ml.invoice_id)!.add(ml.created_by);
+        }
+
+        let issuedCount = 0;
+        let heldForApprovalCount = 0;
         for (const d of existingDrafts) {
+          const isMaker = auth.userId ? makerByInvoice.get(d.id)?.has(auth.userId) : false;
+          const isHighValue = Number(d.gross_total || 0) > 1_000_000;
+          if (isMaker || isHighValue) {
+            heldForApprovalCount++;
+            continue;
+          }
           await issueAndNotifyInvoice({ invoiceId: d.id });
+          issuedCount++;
+        }
+
+        if (issuedCount === 0 && heldForApprovalCount > 0) {
+          return NextResponse.json(
+            {
+              error: `${heldForApprovalCount} draft invoice(s) cannot be self-issued or exceed ₹10,00,000 dual-approval threshold. Please approve them in Approvals Inbox.`,
+              requires_approval: true,
+              held_count: heldForApprovalCount,
+            },
+            { status: 403 }
+          );
         }
 
         return NextResponse.json({
           success: true,
-          message: `✓ Invoices issued and immediately dispatched to Tenant Dashboard & Email!`,
+          message:
+            heldForApprovalCount > 0
+              ? `✓ Issued ${issuedCount} invoice(s). ${heldForApprovalCount} invoice(s) held in Approvals Inbox for maker-checker / dual approval.`
+              : `✓ Invoices issued and immediately dispatched to Tenant Dashboard & Email!`,
           buffer_active: false,
           buffer_hours: 0,
           owner_notified: true,
-          count: existingDrafts.length,
+          count: issuedCount,
+          held_count: heldForApprovalCount,
         });
       }
       // If no drafts exist yet, proceed below to generate and either queue into 2h buffer or issue immediately!
@@ -980,7 +1063,9 @@ export async function POST(req: Request) {
     }
 
     const isBufferDispatch = action === "issue" && dispatch_mode === "buffer";
-    const targetStatus = action === "issue" && !isBufferDispatch ? "issued" : "draft";
+    // RR-73: ALL newly generated billing-run invoices MUST start as 'draft' so maker-checker
+    // and > ₹10,00,000 dual approval can NEVER be bypassed on initial generation.
+    const targetStatus = "draft" as "draft" | "issued";
 
     // Clean up any stale draft runs ONLY for authorized/delegated properties for this period
     const existingDrafts = await fetchScopedDraftInvoices(yyyyMm, reqPropertyId);
@@ -1115,13 +1200,17 @@ export async function POST(req: Request) {
       }
     }
     
-    // Dynamically derive next strictly monotonic sequence above any existing invoice number to prevent unique collisions
+    // RR-74: Strictly monotonic sequential invoice numbering (no random jumps, ignores timestamp-poisoned suffixes)
+    // Note: invoices_invoice_number_idx is globally unique across orgs, so we scan strictly formatted numbers for this FY.
+    const fyPrefixEsc = fy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const strictSeqRe = new RegExp(`^INV-(?:RENT-|CAM-|UTIL-)?${fyPrefixEsc}-(\\d{1,6})$`);
     const existingNumsRows = await db
       .select({ invoice_number: invoice.invoice_number })
-      .from(invoice);
-    let maxExistingSeq = 1000;
+      .from(invoice)
+      .where(sql`${invoice.invoice_number} LIKE ${`INV-%${fy}-%`}`);
+    let maxExistingSeq = 0;
     for (const r of existingNumsRows) {
-      const m = String(r.invoice_number || "").match(/(\d+)$/);
+      const m = strictSeqRe.exec(String(r.invoice_number || "").trim());
       if (m) {
         const n = parseInt(m[1], 10);
         if (Number.isFinite(n) && n > maxExistingSeq) {
@@ -1129,7 +1218,7 @@ export async function POST(req: Request) {
         }
       }
     }
-    let invoiceSeq = maxExistingSeq + 1 + crypto.randomInt(1, 20);
+    let invoiceSeq = maxExistingSeq + 1;
 
     // Helper: Map state name/code to 2-digit Indian GST State Code
     function resolveStateCode(input?: string | null): string {
@@ -1671,33 +1760,40 @@ export async function POST(req: Request) {
       );
     }
 
+    // RR-50: Write immutable billing run audit log into rent_roll_audit_logs
+    if (generatedInvoices.length > 0) {
+      try {
+        await writeRentRollAuditLog({
+          orgId: (generatedInvoices[0] as any)?.org_id || bankOrgId,
+          actorEmail: auth.userEmail,
+          actorRole: auth.role,
+          entityName: `Billing Run ${yyyyMm}`,
+          action: "BILLING_RUN_EXECUTED",
+          newValues: {
+            period: yyyyMm,
+            mode: consolidate ? "consolidated" : "split",
+            invoicesCreated: generatedInvoices.length,
+            skippedAlreadyBilled: skippedAlreadyBilled.length,
+            targetStatus,
+          },
+        });
+      } catch {}
+    }
+
     const skippedSuffix =
       skippedAlreadyBilled.length > 0
         ? ` (${skippedAlreadyBilled.length} already-billed contract(s) skipped)`
         : "";
 
     if (isBufferDispatch && generatedInvoices.length > 0) {
-      const bufRes = await queueInvoicesIntoOwnerBuffer({
-        orgId: (generatedInvoices[0] as any)?.org_id || bankOrgId,
-        periodMonth: yyyyMm,
-        invoices: generatedInvoices.map((inv: any) => ({
-          id: inv.id,
-          invoice_number: inv.invoice_number,
-          contract_id: inv.contract_id,
-          occupant_id: inv.occupant_id,
-          gross_total: inv.gross_total,
-          subtotal: inv.subtotal || 0,
-          gst_amount: inv.gst_amount || 0,
-        })),
-        actorUserId: auth.userId,
-      });
-
+      // RR-73: Do NOT queue unapproved draft invoices into the 2-hour auto-send buffer.
+      // Human maker-checker approval in Approvals Inbox is required before any invoice is dispatched.
       return NextResponse.json({
         success: true,
-        message: `✓ Generated ${generatedInvoices.length} draft invoice(s) and queued in 2-Hour Owner Review Buffer. Auto-dispatch scheduled at ${formatIstDateTimeLabel(new Date(bufRes.releaseAtIso))} unless paused.${skippedSuffix}`,
-        buffer_active: true,
-        buffer_hours: 2,
-        release_at: bufRes.releaseAtIso,
+        message: `Generated ${generatedInvoices.length} draft invoice(s). Maker-checker approval in Approvals Inbox is required before invoices can be sent or auto-dispatched.${skippedSuffix}`,
+        buffer_active: false,
+        requires_approval: true,
+        buffer_hours: 0,
         count: generatedInvoices.length,
         invoices_created: generatedInvoices.length,
         skipped_count: skippedAlreadyBilled.length,

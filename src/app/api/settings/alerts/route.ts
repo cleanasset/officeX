@@ -196,7 +196,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+    const ALLOWED_ALERTS_WRITE = new Set(["owner", "org_admin", "owner_principal", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_ALERTS_WRITE.has(auth.role)) {
       return NextResponse.json(
         { error: "Forbidden: Only owners or administrators can update alert rules." },
         { status: 403 }

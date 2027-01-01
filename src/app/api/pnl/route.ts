@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, expenses, property, camPools, camPoolCosts, contract, space, building } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCE_ONLY_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { addMonthsYmd, getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { sql, eq, and, or } from "drizzle-orm";
 
@@ -11,7 +12,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "property_manager", "facility_manager", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCE_ONLY_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Owner/Finance role required for Portfolio P&L" }, { status: 403 });
     }
 

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { getClientAuthHeaders } from "@/lib/auth-storage";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import {
   Settings,
   Building,
@@ -35,7 +36,9 @@ import {
 } from "lucide-react";
 
 export default function SettingsSuitePage() {
-  const [activeTab, setActiveTab] = useState<string>("s60");
+  const pathname = usePathname();
+  const isAuditRoute = pathname === "/settings/audit";
+  const [activeTab, setActiveTab] = useState<string>(isAuditRoute ? "s67" : "s60");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -47,7 +50,17 @@ export default function SettingsSuitePage() {
   const [billingEntities, setBillingEntities] = useState<any[]>([]);
 
   useEffect(() => {
+    if (isAuditRoute) {
+      setActiveTab("s67");
+    }
+  }, [isAuditRoute]);
+
+  useEffect(() => {
     if (typeof window !== "undefined") {
+      if (isAuditRoute) {
+        setShowSetupReminder(false);
+        return;
+      }
       const lastDismissed = localStorage.getItem("officex_setup_reminder_dismissed_at");
       const fiveHoursMs = 5 * 60 * 60 * 1000;
       const shouldCheck = !lastDismissed || Date.now() - Number(lastDismissed) > fiveHoursMs;
@@ -60,7 +73,7 @@ export default function SettingsSuitePage() {
         setShowSetupReminder(false);
       }
     }
-  }, [orgData, billingEntities]);
+  }, [orgData, billingEntities, isAuditRoute]);
 
   const handleDismissReminder = () => {
     setShowSetupReminder(false);
@@ -252,7 +265,7 @@ export default function SettingsSuitePage() {
       const data = await res.json();
       if (data.success) {
         // Refresh billing entities
-        const refetch = await fetch("/api/settings/billing-entities");
+        const refetch = await fetch("/api/settings/billing-entities", { headers: getClientAuthHeaders() });
         const json = await refetch.json();
         if (json.success) setBillingEntities(json.data);
 

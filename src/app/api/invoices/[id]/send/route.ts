@@ -6,6 +6,7 @@ import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { resolvePropertyRightsForScope, resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { validateCsrf } from "@/lib/csrf";
 import { sendInvoiceNotificationEmail } from "@/lib/email-service";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { getOrgHostBooksConfig, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
 import { eq, and, inArray, sql } from "drizzle-orm";
 
@@ -26,8 +27,22 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant" || auth.role === "auditor") {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const ALLOWED_SEND_ROLES = new Set([
+      "owner",
+      "owner_principal",
+      "org_admin",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "approver",
+      "super_admin",
+    ]);
+    if (!ALLOWED_SEND_ROLES.has(auth.role)) {
+      return NextResponse.json(
+        { error: `Forbidden: Role '${auth.role}' cannot send invoices.` },
+        { status: 403 }
+      );
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const allowedOrgIds = scope.authorizedOrgIds.length ? scope.authorizedOrgIds : [auth.orgId];
@@ -68,10 +83,11 @@ export async function POST(
         { status: 403 }
       );
     }
-    if (pmRights?.monthlyInvoicing === "draft_only" && inv.status === "draft") {
+    // RR-73: Draft invoices must go through maker-checker approval before sending
+    if (inv.status === "draft") {
       return NextResponse.json(
-        { error: "Draft Only: Owner approval is required before sending draft invoices." },
-        { status: 403 }
+        { error: "Approve invoice before sending. Draft invoices cannot be dispatched or auto-issued via /send." },
+        { status: 409 }
       );
     }
 
@@ -122,26 +138,41 @@ export async function POST(
       portalUrl: `${process.env.NEXT_PUBLIC_APP_URL || "https://www.officex.pro"}/portal/invoices`,
     });
 
-    // 4. Update sent_at timestamp
+    // 4. Update sent_at timestamp (never auto-issue drafts here)
     const now = new Date();
     await db
       .update(invoice)
       .set({
         sent_at: now,
-        status: inv.status === "draft" ? "issued" : inv.status,
         updated_at: now,
       })
       .where(eq(invoice.id, id));
 
-    // Audit log
+    // Audit log (RR-50: write to both audit_logs and rent_roll_audit_logs)
     try {
-      await db.insert(auditLogs).values({
-        traceId: `INV-SEND-${id.slice(0, 8)}-${Date.now()}`,
-        module: "Rent Roll Invoices",
-        action: `Invoice ${inv.invoice_number} dispatched via email to ${recipientEmail} by User ${auth.userId}`,
-        ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
-        severity: "info",
-      });
+      await Promise.all([
+        db.insert(auditLogs).values({
+          traceId: `INV-SEND-${id.slice(0, 8)}-${Date.now()}`,
+          module: "Rent Roll Invoices",
+          action: `Invoice ${inv.invoice_number} dispatched via email to ${recipientEmail} by User ${auth.userId}`,
+          ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
+          severity: "info",
+        }),
+        writeRentRollAuditLog({
+          orgId: inv.org_id || auth.orgId,
+          actorEmail: auth.userEmail,
+          actorRole: auth.role,
+          leaseId: inv.contract_id || null,
+          entityName: `invoice:${inv.id}`,
+          action: "INVOICE_SENT",
+          newValues: {
+            invoiceId: inv.id,
+            invoiceNumber: inv.invoice_number,
+            recipientEmail,
+            status: inv.status,
+          },
+        }),
+      ]);
     } catch (e) {
       // safe fallback
     }
@@ -164,7 +195,7 @@ export async function POST(
               subtotal: Number(inv.subtotal || 0),
               gst_amount: Number(inv.gst_amount || 0),
               gross_total: Number(inv.gross_total || 0),
-              status: inv.status === "draft" ? "issued" : inv.status,
+              status: inv.status,
             },
           });
         }

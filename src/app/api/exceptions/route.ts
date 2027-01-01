@@ -90,6 +90,9 @@ export async function GET(req: Request) {
         and(
           eq(contract.org_id, orgId),
           sql`${contract.deleted_at} IS NULL`,
+          sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+          sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
           hasPropFilter ? eq(building.property_id, propertyId!) : undefined,
           or(
             eq(contract.contract_status, "holding_over"),
@@ -142,6 +145,10 @@ export async function GET(req: Request) {
         and(
           eq(rentStep.org_id, orgId),
           sql`${rentStep.deleted_at} IS NULL`,
+          sql`${contractCharge.deleted_at} IS NULL`,
+          sql`${contract.deleted_at} IS NULL`,
+          sql`${contract.contract_status} NOT IN ('terminated', 'expired')`,
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
           ne(rentStep.status, "applied"),
           sql`${rentStep.effective_date} <= CURRENT_DATE`,
           hasPropFilter ? eq(building.property_id, propertyId!) : undefined
@@ -186,6 +193,10 @@ export async function GET(req: Request) {
         and(
           eq(rentStep.org_id, orgId),
           sql`${rentStep.deleted_at} IS NULL`,
+          sql`${contractCharge.deleted_at} IS NULL`,
+          sql`${contract.deleted_at} IS NULL`,
+          sql`${contract.contract_status} NOT IN ('terminated', 'expired')`,
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
           ne(rentStep.status, "applied"),
           sql`${rentStep.effective_date} > CURRENT_DATE`,
           sql`${rentStep.effective_date} <= CURRENT_DATE + INTERVAL '30 days'`,
@@ -226,6 +237,7 @@ export async function GET(req: Request) {
         and(
           eq(contract.org_id, orgId),
           sql`${contract.deleted_at} IS NULL`,
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
           eq(contract.contract_status, "active"),
           eq(contract.approval_status, "draft"),
           hasPropFilter ? eq(building.property_id, propertyId!) : undefined
@@ -266,6 +278,7 @@ export async function GET(req: Request) {
         and(
           eq(contract.org_id, orgId),
           sql`${contract.deleted_at} IS NULL`,
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
           eq(contract.contract_status, "active"),
           sql`${contract.end_date} > CURRENT_DATE`,
           sql`${contract.end_date} <= CURRENT_DATE + INTERVAL '90 days'`,
@@ -548,6 +561,10 @@ export async function GET(req: Request) {
           and(
             eq(contract.org_id, orgId),
             sql`${contract.deleted_at} IS NULL`,
+            // RR-70 + RR-72: Exclude payable head_lease (intentionally shared with subleases) & unapproved leases
+            sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+            sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
+            sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
             sql`${contract.contract_status} IN ('active', 'holding_over', 'notice_served')`,
             hasPropFilter ? eq(building.property_id, propertyId!) : undefined
           )

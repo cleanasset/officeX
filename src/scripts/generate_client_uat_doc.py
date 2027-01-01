@@ -558,7 +558,7 @@ r_foot.font.italic = True
 r_foot.font.color.rgb = RGBColor(100, 116, 139)
 
 # Save Word document
-docx_path = os.path.abspath("client response/OfficeX_End_To_End_Client_Testing_Guide.docx")
+docx_path = os.path.abspath("docs/client-response/OfficeX_End_To_End_Client_Testing_Guide.docx")
 doc.save(docx_path)
 print(f"✅ Successfully generated Word Document: {docx_path}")
 
@@ -766,7 +766,7 @@ For the client's IT and technical operations team, the following environment var
 *OfficeX Platform Ecosystem · Workspaces, Simplified · Confidential Document for Client UAT*
 """
 
-md_path = os.path.abspath("client response/OfficeX_End_To_End_Client_Testing_Guide.md")
+md_path = os.path.abspath("docs/client-response/OfficeX_End_To_End_Client_Testing_Guide.md")
 with open(md_path, "w", encoding="utf-8") as f:
     f.write(md_content)
 

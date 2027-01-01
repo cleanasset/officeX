@@ -183,11 +183,14 @@ function InviteContent() {
     if (mgrParam) setManagerName(mgrParam);
     if (emailParam) setManagerEmail(emailParam);
 
-    // Strictly check if property owner has an active subscription
+    // Strictly check if property owner has an active subscription.
+    // RR-51: Signed delegation/team invite tokens (inv_v1.*) issued by an org owner must work in fresh/incognito browsers
+    // where localStorage is empty (the server verifies the signed HMAC token on activation).
+    const isSignedDelegationInvite = tokenParam.startsWith("inv_v1.");
     const ownerSubParam = searchParams.get("owner_sub");
     if (ownerSubParam === "0" || ownerSubParam === "false") {
       setOwnerSubscribed(false);
-    } else if (ownerSubParam === "1" || ownerSubParam === "true") {
+    } else if (ownerSubParam === "1" || ownerSubParam === "true" || isSignedDelegationInvite) {
       setOwnerSubscribed(true);
     } else if (typeof window !== "undefined") {
       const sub = localStorage.getItem("officex_subscription");
@@ -379,6 +382,15 @@ function InviteContent() {
     if (r === "org_admin") return "Another User (Role: Org Admin)";
     if (r === "property_manager") return "Another User (Role: Property Manager)";
     if (r === "user_pm_or_admin") return "Another User (Role: Property Manager or Org Admin)";
+    if (r === "auditor") return "Auditor (Read-Only Access)";
+    if (r === "finance_maker") return "Finance Maker";
+    if (r === "finance_checker") return "Finance Checker";
+    if (r === "finance_controller") return "Finance Controller";
+    if (r === "finance_manager" || r === "finance") return "Finance Manager";
+    if (r === "approver") return "Approver";
+    if (r === "leasing_manager") return "Leasing Manager";
+    if (r === "facility_manager") return "Facility Manager";
+    if (r === "asset_manager") return "Asset Manager";
     return "Property Manager / Operations Lead";
   };
 

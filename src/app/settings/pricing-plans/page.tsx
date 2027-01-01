@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import {
   Layers,
   Plus,
@@ -85,7 +86,7 @@ export default function PricingPlansPage() {
   const fetchPlans = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/flex/pricing-plans");
+      const res = await fetch("/api/flex/pricing-plans", { headers: getClientAuthHeaders() });
       if (res.ok) {
         const json = await res.json();
         setPlans(json.plans || []);

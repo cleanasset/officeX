@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { rentStep, contract, contractCharge, space, occupant, building, property } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import {
   getTodayYmdIst,
@@ -24,6 +25,9 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot view escalation financials" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
     const windowFilter = searchParams.get("window") || "all"; // "90d" | "180d" | "365d" | "all"

@@ -130,6 +130,8 @@ export default function OwnerDashboardPage() {
     b90_plus: { count: 0, amount: 0 },
     totalOutstanding: 0,
   });
+  const [currentInvoicedTotal, setCurrentInvoicedTotal] = useState(0);
+  const [currentInvoicedCount, setCurrentInvoicedCount] = useState(0);
 
   const [monthlyRevenueData, setMonthlyRevenueData] = useState<Array<{ month: string; collected: number; pending: number; projected: number }>>([]);
   const [delegatedCount, setDelegatedCount] = useState(0);
@@ -393,7 +395,7 @@ export default function OwnerDashboardPage() {
       const [propRes, tenantsRes, contractsRes, registerRes, invRes] = await Promise.all([
         fetch("/api/rent-roll/properties", { headers: authHeaders }).catch(() => null),
         fetch("/api/rent-roll/tenants", { headers: authHeaders }).catch(() => null),
-        fetch("/api/contracts", { headers: authHeaders }).catch(() => null),
+        fetch("/api/contracts?approval_status=approved", { headers: authHeaders }).catch(() => null),
         fetch("/api/rent-roll/register", { headers: authHeaders }).catch(() => null),
         fetch("/api/invoices", { headers: authHeaders }).catch(() => null),
       ]);
@@ -576,35 +578,51 @@ export default function OwnerDashboardPage() {
         setExpirations([]);
       }
 
-      // 3. Process live invoices & real aging from collections API
+      // 3. Process live invoices (total issued even if paid -> RR-52) & real aging from collections API
+      let issuedGrossTotal = 0;
+      let issuedCount = 0;
+      if (invRes && invRes.ok) {
+        try {
+          const invJson = await invRes.json();
+          const invList = invJson.data || invJson.invoices || [];
+          if (Array.isArray(invList)) {
+            const liveIssued = invList.filter(
+              (i: any) => !["draft", "cancelled", "written_off"].includes(String(i.status || "").toLowerCase())
+            );
+            issuedCount = liveIssued.length;
+            issuedGrossTotal = Math.round(
+              liveIssued.reduce(
+                (sum: number, i: any) => sum + (Number(i.gross_total) || Number(i.grossTotal) || 0),
+                0
+              ) * 100
+            ) / 100;
+          }
+        } catch {}
+      }
+      setCurrentInvoicedTotal(issuedGrossTotal);
+      setCurrentInvoicedCount(issuedCount);
+
       const agingRes = await fetch("/api/collections/aging", { headers: authHeaders }).catch(() => null);
       if (agingRes && agingRes.ok) {
         const agingJson = await agingRes.json();
         const b = agingJson.buckets || {};
         setAgingBuckets({
-          b0_30: { count: b.current_0_30?.count || 0, amount: b.current_0_30?.amount || 0 },
+          b0_30: {
+            count: (b.not_yet_due?.count || 0) + (b.current_0_30?.count || 0),
+            amount: Math.round(((b.not_yet_due?.amount || 0) + (b.current_0_30?.amount || 0)) * 100) / 100,
+          },
           b31_60: { count: b.overdue_31_60?.count || 0, amount: b.overdue_31_60?.amount || 0 },
           b61_90: { count: b.overdue_61_90?.count || 0, amount: b.overdue_61_90?.amount || 0 },
           b90_plus: { count: b.critical_90_plus?.count || 0, amount: b.critical_90_plus?.amount || 0 },
           totalOutstanding: Number(agingJson.total_outstanding || 0),
         });
       } else {
-        let invoiceGrossTotal = 0;
-        let invoiceCount = 0;
-        if (invRes && invRes.ok) {
-          const invJson = await invRes.json();
-          const invList = invJson.data || invJson.invoices || [];
-          if (Array.isArray(invList) && invList.length > 0) {
-            invoiceGrossTotal = invList.reduce((sum: number, i: any) => sum + (Number(i.gross_total) || Number(i.grossTotal) || 0), 0);
-            invoiceCount = invList.length;
-          }
-        }
         setAgingBuckets({
-          b0_30: { count: invoiceCount, amount: invoiceGrossTotal },
+          b0_30: { count: issuedCount, amount: issuedGrossTotal },
           b31_60: { count: 0, amount: 0 },
           b61_90: { count: 0, amount: 0 },
           b90_plus: { count: 0, amount: 0 },
-          totalOutstanding: invoiceGrossTotal,
+          totalOutstanding: issuedGrossTotal,
         });
       }
 
@@ -1178,10 +1196,14 @@ export default function OwnerDashboardPage() {
             <Receipt className="w-4 h-4 text-blue-600" />
           </div>
           <p className="text-2xl font-black text-slate-900 mt-1.5">
-            {formatINR(agingBuckets.totalOutstanding)}
+            {formatINR(currentInvoicedTotal > 0 ? currentInvoicedTotal : agingBuckets.totalOutstanding)}
           </p>
           <div className="text-[11px] text-slate-500 font-medium mt-1">
-            {agingBuckets.totalOutstanding > 0 ? `${period} Billing` : "No pending receivables"}
+            {currentInvoicedCount > 0
+              ? `${currentInvoicedCount} issued invoice${currentInvoicedCount === 1 ? "" : "s"} • Open ₹${Math.round(agingBuckets.totalOutstanding).toLocaleString("en-IN")}`
+              : agingBuckets.totalOutstanding > 0
+                ? `${period} Billing`
+                : "No invoices issued"}
           </div>
         </div>
       </div>

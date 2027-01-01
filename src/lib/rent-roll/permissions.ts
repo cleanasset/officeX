@@ -2,10 +2,14 @@ export type SpecRoleKey =
   | "super_admin"
   | "org_admin"
   | "owner"
+  | "owner_principal"
   | "client_principal"
   | "property_manager"
   | "finance"
   | "finance_manager"
+  | "finance_maker"
+  | "finance_checker"
+  | "finance_controller"
   | "approver"
   | "facility_manager"
   | "security_manager"
@@ -206,6 +210,15 @@ export function normalizeRoleKey(rawRole?: string | null): SpecRoleKey {
   ) {
     return "facility_manager";
   }
+  // RBAC: Match specific finance sub-roles BEFORE broad .includes("finance") so finance_maker NEVER escalates to finance_manager!
+  if (norm === "finance_maker") return "finance_maker";
+  if (norm === "finance_checker") return "finance_checker";
+  if (norm === "finance_controller") return "finance_controller";
+  if (norm === "approver") return "approver";
+  if (norm === "legal_counsel") return "legal_counsel";
+  if (norm === "admin_ops") return "admin_ops";
+  if (norm === "platform_support") return "platform_support";
+  if (norm === "owner_principal") return "owner_principal";
   if (norm === "finance_manager" || norm === "finance" || norm.includes("finance")) {
     return "finance_manager";
   }
@@ -289,9 +302,18 @@ export function isRestrictedDelegatedRole(rawRole?: string | null): boolean {
     "security_manager",
     "receptionist",
     "finance_manager",
+    "finance_maker",
+    "finance_checker",
+    "finance_controller",
     "finance",
+    "approver",
     "leasing_manager",
     "auditor",
+    "legal_counsel",
+    "admin_ops",
+    "platform_support",
+    "client_principal",
+    "asset_manager",
     "tenant",
     "occupant",
     "vendor",
@@ -348,7 +370,13 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
     return false;
   }
 
-  if (key === "owner" || key === "org_admin" || key === "client_principal" || key === "asset_manager") {
+  if (
+    key === "owner" ||
+    key === "owner_principal" ||
+    key === "org_admin" ||
+    key === "client_principal" ||
+    key === "asset_manager"
+  ) {
     // Owner & Asset roles control portfolio, rent roll, approvals, settings, reporting
     return !clean.startsWith("/portal") && !clean.startsWith("/vendor");
   }
@@ -362,6 +390,7 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
       "/contracts/*",
       "/operate/renewals",
       "/operate/escalations",
+      "/operate/forecast",
       "/operate/invoices",
       "/operate/collections",
       "/operate/meters",
@@ -372,6 +401,7 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
       "/operate/deposits",
       "/operate/disputes",
       "/operate/payments",
+      "/operate/sync/bank-reconcile",
       "/operate/lease-crm",
       "/operate/seat-counts",
       "/operate/seats",
@@ -424,7 +454,14 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
     ]);
   }
 
-  if (key === "finance_manager" || key === "finance") {
+  if (
+    key === "finance_manager" ||
+    key === "finance_maker" ||
+    key === "finance_checker" ||
+    key === "finance_controller" ||
+    key === "approver" ||
+    key === "finance"
+  ) {
     return matchesPrefix(clean, [
       "/dashboard/finance",
       "/dashboard/finance/*",
@@ -506,10 +543,13 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
       "/reporting/*",
       "/reports",
       "/reports/*",
+      "/operate/rent-roll/register",
+      "/operate/forecast",
       "/operate/invoices",
       "/operate/payments",
       "/operate/snapshots",
       "/operate/compliance",
+      "/settings/audit",
       "/vc/dashboard",
       "/vc/compliance",
       "/vc/compliance/audit",
@@ -555,4 +595,163 @@ export function canRoleAccessPath(rawRole: string | null | undefined, pathname: 
   }
 
   return false;
+}
+
+/**
+ * Canonical strict allowlists for Rent Roll API routes.
+ * Every check MUST fail closed for unlisted roles (broker, vendor, receptionist, security_manager, etc.).
+ */
+export const RR_OWNER_ADMIN_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "super_admin",
+]);
+
+export const RR_FINANCE_APPROVER_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "finance_manager",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "approver",
+  "super_admin",
+]);
+
+export const RR_FINANCE_ONLY_READ_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "finance_manager",
+  "finance_maker",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "approver",
+  "auditor",
+  "super_admin",
+]);
+
+export const RR_FINANCIAL_READ_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "finance_manager",
+  "finance_maker",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "approver",
+  "auditor",
+  "super_admin",
+]);
+
+export const RR_FINANCIAL_MAKER_WRITE_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "finance_manager",
+  "finance_maker",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "approver",
+  "super_admin",
+]);
+
+export const RR_OPS_READ_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "facility_manager",
+  "finance_manager",
+  "finance_maker",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "approver",
+  "auditor",
+  "super_admin",
+]);
+
+export const RR_OPS_WRITE_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "facility_manager",
+  "finance_manager",
+  "finance_controller",
+  "finance",
+  "super_admin",
+]);
+
+export const RR_PROPERTY_WRITE_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "super_admin",
+]);
+
+export const RR_CONTRACT_WRITE_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "leasing_manager",
+  "finance_manager",
+  "finance_maker",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "super_admin",
+]);
+
+export const RR_REGISTER_READ_ROLES = new Set<string>([
+  "owner",
+  "org_admin",
+  "owner_principal",
+  "client_principal",
+  "asset_manager",
+  "property_manager",
+  "leasing_manager",
+  "finance_manager",
+  "finance_maker",
+  "finance_checker",
+  "finance_controller",
+  "finance",
+  "approver",
+  "auditor",
+  "super_admin",
+]);
+
+export function hasAllowedRole(
+  auth: { role?: string | null; isSuperAdmin?: boolean },
+  allowed: ReadonlySet<string>
+): boolean {
+  if (auth.isSuperAdmin) return true;
+  return Boolean(auth.role && allowed.has(auth.role));
 }

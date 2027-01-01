@@ -109,6 +109,8 @@ export default function ApprovalsInboxPage() {
   const [isSubmittingContract, setIsSubmittingContract] = useState(false);
 
   const [contracts, setContracts] = useState<SubmittedContract[]>([]);
+  const [selectedContractIds, setSelectedContractIds] = useState<string[]>([]);
+  const [isBulkApprovingContracts, setIsBulkApprovingContracts] = useState(false);
   const [historyItems, setHistoryItems] = useState<any[]>([]);
 
   // -------------------------------------------------------------------------
@@ -166,7 +168,10 @@ export default function ApprovalsInboxPage() {
               propertyName: row.property_name || "Portfolio Asset",
               monthlyRent: `₹${Math.round(rentAmt).toLocaleString("en-IN")}`,
               financialImpact: `₹${Math.round(rentAmt).toLocaleString("en-IN")} / month`,
-              submittedBy: row.contract.created_by ? `User ${row.contract.created_by.slice(0, 6)}` : "Operations Team",
+              submittedBy:
+                row.created_by_name ||
+                row.created_by_email ||
+                (row.contract.created_by ? `User ${row.contract.created_by.slice(0, 6)}` : "Operations Team"),
               makerRole: row.contract?.source_row_id?.includes('"imported_via":"bulk_import"') ? "Bulk Import Maker" : "Property Manager",
               submittedDate: new Date(row.contract.created_at || Date.now()).toLocaleDateString("en-GB"),
               dueDate: "Pending Review",
@@ -194,7 +199,9 @@ export default function ApprovalsInboxPage() {
   const fetchDraftInvoices = async () => {
     try {
       setInvoiceLoading(true);
-      const res = await fetch("/api/invoices?status=draft");
+      const res = await fetch("/api/invoices?status=draft&limit=200", {
+        headers: getClientAuthHeaders(),
+      });
       if (res.ok) {
         const json = await res.json();
         if (json.invoices && json.invoices.length > 0) {
@@ -229,7 +236,9 @@ export default function ApprovalsInboxPage() {
   const fetchDisputes = async () => {
     try {
       setDisputeLoading(true);
-      const res = await fetch("/api/collections/dispute");
+      const res = await fetch("/api/collections/dispute", {
+        headers: getClientAuthHeaders(),
+      });
       if (res.ok) {
         const json = await res.json();
         if (json.data && json.data.length > 0) {
@@ -257,7 +266,7 @@ export default function ApprovalsInboxPage() {
     try {
       const res = await fetch(`/api/contracts/${selectedContract.id}/approve`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ comment: approvalComment || "Approved by Checker" }),
       });
 
@@ -317,7 +326,7 @@ export default function ApprovalsInboxPage() {
     try {
       const res = await fetch(`/api/contracts/${selectedContract.id}/reject`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
         body: JSON.stringify({ reason: rejectionReason }),
       });
 
@@ -414,6 +423,19 @@ export default function ApprovalsInboxPage() {
         return;
       }
 
+      if (res.status === 202 || data.awaiting_second_approver) {
+        setAlertMessage({
+          type: "success",
+          text:
+            data.message ||
+            `First approval (1/2) recorded for ${selectedInvoice.invoice_number}. A second distinct approver is required before issuing.`,
+        });
+        setIsInvoiceApproveOpen(false);
+        setSelectedInvoice(null);
+        setInvoiceApprovalComment("");
+        return;
+      }
+
       setAlertMessage({
         type: "success",
         text: `Invoice ${selectedInvoice.invoice_number} approved and issued! Tax invoice dispatched to occupant.`,
@@ -487,7 +509,8 @@ export default function ApprovalsInboxPage() {
 
     setIsSubmittingInvoice(true);
     let successCount = 0;
-    const failedIds: string[] = [];
+    let awaitingSecondCount = 0;
+    const removedIds = new Set<string>();
 
     for (const inv of invoices) {
       try {
@@ -497,25 +520,87 @@ export default function ApprovalsInboxPage() {
           body: JSON.stringify({ approval_comment: "Batch approved via Approvals Inbox" }),
         });
         if (res.ok) {
-          successCount++;
-        } else {
-          failedIds.push(inv.id);
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 202 || data.awaiting_second_approver) {
+            awaitingSecondCount++;
+          } else {
+            successCount++;
+            removedIds.add(inv.id);
+          }
         }
       } catch {
-        failedIds.push(inv.id);
+        // leave in queue
       }
     }
 
-    const failedSet = new Set(failedIds);
-    setInvoices((prev) => prev.filter((i) => failedSet.has(i.id)));
+    const failedCount = invoices.length - successCount - awaitingSecondCount;
+    setInvoices((prev) => prev.filter((i) => !removedIds.has(i.id)));
     setAlertMessage({
-      type: failedIds.length === 0 ? "success" : "error",
-      text:
-        failedIds.length === 0
-          ? `Batch action complete: Approved ${successCount} invoice(s).`
-          : `Approved ${successCount} invoice(s); ${failedIds.length} failed and remain in your queue.`,
+      type: failedCount === 0 ? "success" : "error",
+      text: `Batch action complete: ${successCount} issued, ${awaitingSecondCount} awaiting second approver (> ₹10L), ${failedCount} failed/blocked.`,
     });
     setIsSubmittingInvoice(false);
+  };
+
+  const handleBulkApproveContracts = async () => {
+    if (selectedContractIds.length === 0) return;
+    if (!confirm(`Approve ${selectedContractIds.length} selected contract(s)? Maker-checker rules will be enforced per contract.`)) return;
+
+    setIsBulkApprovingContracts(true);
+    setAlertMessage(null);
+    try {
+      const res = await fetch("/api/contracts/bulk-approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        body: JSON.stringify({
+          contract_ids: selectedContractIds,
+          comment: "Bulk approved via Approvals Inbox",
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAlertMessage({
+          type: "error",
+          text: data.error || data.message || "Bulk approval failed.",
+        });
+        return;
+      }
+
+      const approvedIds: string[] = Array.isArray(data.approvedIds) ? data.approvedIds : [];
+      const approvedSet = new Set(approvedIds);
+      const failedCount = Array.isArray(data.failed) ? data.failed.length : 0;
+
+      if (approvedIds.length > 0) {
+        const newlyApproved = contracts.filter((c) => approvedSet.has(c.id));
+        setContracts((prev) => prev.filter((c) => !approvedSet.has(c.id)));
+        setSelectedContractIds((prev) => prev.filter((id) => !approvedSet.has(id)));
+        setHistoryItems((prev) => [
+          ...newlyApproved.map((c) => ({
+            id: `HIST-${Date.now()}-${c.id.slice(0, 6)}`,
+            code: c.contractCode,
+            occupant: c.occupantName,
+            action: "Approved",
+            date: "Today",
+            approver: "You (Bulk Approval)",
+            impact: c.financialImpact,
+          })),
+          ...prev,
+        ]);
+      }
+
+      const firstErr = Array.isArray(data.failed) && data.failed[0]?.error ? ` (${data.failed[0].error})` : "";
+      setAlertMessage({
+        type: failedCount === 0 ? "success" : approvedIds.length > 0 ? "success" : "error",
+        text: `Bulk approve complete: ${data.approvedCount || approvedIds.length} approved${failedCount > 0 ? `, ${failedCount} skipped/blocked${firstErr}` : ""}.`,
+      });
+    } catch (err: any) {
+      setAlertMessage({
+        type: "error",
+        text: err?.message || "Network error during bulk approval.",
+      });
+    } finally {
+      setIsBulkApprovingContracts(false);
+    }
   };
 
   // -------------------------------------------------------------------------
@@ -787,6 +872,21 @@ export default function ApprovalsInboxPage() {
                   <option value="escalation">Escalation Apply</option>
                   <option value="billing run">Billing Run</option>
                 </select>
+
+                {contractSubTab === "pending" && selectedContractIds.length > 0 && (
+                  <button
+                    onClick={handleBulkApproveContracts}
+                    disabled={isBulkApprovingContracts}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCheck size={14} />
+                    <span>
+                      {isBulkApprovingContracts
+                        ? "Approving..."
+                        : `Approve Selected (${selectedContractIds.length})`}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -797,6 +897,25 @@ export default function ApprovalsInboxPage() {
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                        <th className="py-3 px-3 font-semibold w-9">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all filtered contracts"
+                            checked={
+                              filteredContracts.length > 0 &&
+                              filteredContracts.every((c) => selectedContractIds.includes(c.id))
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedContractIds(filteredContracts.map((c) => c.id));
+                              } else {
+                                const visibleSet = new Set(filteredContracts.map((c) => c.id));
+                                setSelectedContractIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+                              }
+                            }}
+                            className="rounded border-slate-300 text-[#0F8B7D] focus:ring-[#0F8B7D]"
+                          />
+                        </th>
                         <th className="py-3 px-3.5 font-semibold">Priority</th>
                         <th className="py-3 px-3.5 font-semibold">Approval Type</th>
                         <th className="py-3 px-3.5 font-semibold">Record Code</th>
@@ -810,6 +929,23 @@ export default function ApprovalsInboxPage() {
                     <tbody className="divide-y divide-slate-100">
                       {filteredContracts.map((item) => (
                         <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="py-3.5 px-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select contract ${item.contractCode}`}
+                              checked={selectedContractIds.includes(item.id)}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedContractIds((prev) =>
+                                    prev.includes(item.id) ? prev : [...prev, item.id]
+                                  );
+                                } else {
+                                  setSelectedContractIds((prev) => prev.filter((id) => id !== item.id));
+                                }
+                              }}
+                              className="rounded border-slate-300 text-[#0F8B7D] focus:ring-[#0F8B7D]"
+                            />
+                          </td>
                           <td className="py-3.5 px-3.5">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold ${

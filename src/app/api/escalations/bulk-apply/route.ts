@@ -21,8 +21,20 @@ export async function POST(req: Request) {
     const body = await req.json();
     const { step_ids = [] } = body;
 
-    const allowedRoles = ["finance", "finance_manager", "asset_manager", "owner", "org_admin", "super_admin"];
-    if (!allowedRoles.includes(auth.role)) {
+    const allowedRoles = [
+      "finance",
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "approver",
+      "asset_manager",
+      "owner",
+      "owner_principal",
+      "client_principal",
+      "org_admin",
+      "super_admin",
+    ];
+    if (!auth.isSuperAdmin && !allowedRoles.includes(auth.role)) {
       return NextResponse.json(
         { error: "Access denied: Only Finance users or Asset Managers can bulk approve escalations." },
         { status: 403 }
@@ -63,7 +75,12 @@ export async function POST(req: Request) {
         const [charge] = await db
           .select()
           .from(contractCharge)
-          .where(eq(contractCharge.id, step.contract_charge_id));
+          .where(
+            and(
+              eq(contractCharge.id, step.contract_charge_id),
+              auth.isSuperAdmin ? sql`1=1` : eq(contractCharge.org_id, auth.orgId)
+            )
+          );
 
         if (charge) {
           if (Number.isFinite(precomputedRate) && precomputedRate > 0) {
@@ -87,7 +104,12 @@ export async function POST(req: Request) {
               updated_by: auth.userId,
               updated_at: new Date(),
             })
-            .where(eq(contractCharge.id, step.contract_charge_id));
+            .where(
+              and(
+                eq(contractCharge.id, step.contract_charge_id),
+                auth.isSuperAdmin ? sql`1=1` : eq(contractCharge.org_id, auth.orgId)
+              )
+            );
         }
       }
 

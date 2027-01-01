@@ -11,6 +11,11 @@ const OPERATOR_READ_ROLES = new Set([
   "owner", "org_admin", "owner_principal", "client_principal", "asset_manager",
   "property_manager", "finance_manager", "finance_checker", "finance_controller", "finance", "auditor", "super_admin",
 ]);
+// RBAC: Auditor MUST stay strictly read-only — never allow POST writes via OPERATOR_READ_ROLES
+const OPERATOR_WRITE_ROLES = new Set([
+  "owner", "org_admin", "owner_principal",
+  "property_manager", "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
+]);
 const OPERATOR_APPROVE_ROLES = new Set([
   "owner", "org_admin", "owner_principal", "client_principal", "asset_manager",
   "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
@@ -94,7 +99,8 @@ export async function GET(req: NextRequest) {
         ? computeTurnoverRent({
             turnover_mode: ch.turnover_mode || "higher_of_mg_or_pct",
             net_sales: parseFloat(String(r.decl.net_sales || 0)) || 0,
-            mg_amount: parseFloat(String(ch.mg_amount || ch.rate || 0)) || 0,
+            // RR-69: Never treat ch.rate (%) as ₹ MG amount on legacy rows
+            mg_amount: parseFloat(String(ch.mg_amount || 0)) || 0,
             turnover_pct: parseFloat(String(ch.turnover_pct || 0)) || 0,
             sales_breakpoint: parseFloat(String(ch.sales_breakpoint || 0)) || 0,
             sales_approved: r.decl.status === "approved",
@@ -107,7 +113,8 @@ export async function GET(req: NextRequest) {
         turnover_terms: ch
           ? {
               turnover_mode: ch.turnover_mode || "higher_of_mg_or_pct",
-              mg_amount: parseFloat(String(ch.mg_amount || ch.rate || 0)) || 0,
+              // RR-69: Never treat ch.rate (%) as ₹ MG amount on legacy rows
+            mg_amount: parseFloat(String(ch.mg_amount || 0)) || 0,
               turnover_pct: parseFloat(String(ch.turnover_pct || 0)) || 0,
               sales_breakpoint: parseFloat(String(ch.sales_breakpoint || 0)) || 0,
             }
@@ -134,8 +141,8 @@ export async function POST(req: NextRequest) {
     }
     const auth = getAuthContext(req);
     const isTenant = auth.role === "occupant" || auth.role === "tenant";
-    if (!isTenant && !auth.isSuperAdmin && !OPERATOR_READ_ROLES.has(auth.role)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!isTenant && !auth.isSuperAdmin && !OPERATOR_WRITE_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Read-only or unauthorized role cannot submit retail sales" }, { status: 403 });
     }
 
     const body = await req.json();
@@ -273,7 +280,8 @@ export async function PATCH(req: NextRequest) {
       ? computeTurnoverRent({
           turnover_mode: ch.turnover_mode || "higher_of_mg_or_pct",
           net_sales: parseFloat(String(updated.net_sales || 0)) || 0,
-          mg_amount: parseFloat(String(ch.mg_amount || ch.rate || 0)) || 0,
+          // RR-69: Never treat ch.rate (%) as ₹ MG amount on legacy rows
+            mg_amount: parseFloat(String(ch.mg_amount || 0)) || 0,
           turnover_pct: parseFloat(String(ch.turnover_pct || 0)) || 0,
           sales_breakpoint: parseFloat(String(ch.sales_breakpoint || 0)) || 0,
           sales_approved: newStatus === "approved",

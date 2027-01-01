@@ -28,7 +28,8 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_TERMINATE_ROLES = new Set(["owner", "org_admin", "owner_principal", "property_manager", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_TERMINATE_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to terminate contract" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);

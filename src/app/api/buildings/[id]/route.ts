@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { building } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_PROPERTY_WRITE_ROLES, RR_OWNER_ADMIN_ROLES } from "@/lib/rent-roll/permissions";
 import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { eq, and, sql } from "drizzle-orm";
@@ -50,7 +51,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_PROPERTY_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to update building" }, { status: 403 });
     }
     const { id } = await params;
@@ -108,7 +109,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_OWNER_ADMIN_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete building" }, { status: 403 });
     }
     const { id } = await params;

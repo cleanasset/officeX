@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { camPools, camPoolCosts, property, contract, space } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_OPS_READ_ROLES, RR_OPS_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, desc, and, sql, inArray } from "drizzle-orm";
 
@@ -12,7 +13,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_OPS_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -93,7 +94,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager", "auditor"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_OPS_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);

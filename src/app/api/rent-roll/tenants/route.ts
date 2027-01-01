@@ -401,7 +401,7 @@ export async function GET(req: Request) {
         state: occ.state || occMeta.state || "",
         postal_code: occ.postal_code || occMeta.postal_code || occMeta.pincode || "",
         pincode: occ.postal_code || occMeta.postal_code || occMeta.pincode || "",
-        industry_sector: occ.industry_sector || occMeta.industry_type || "IT & Software",
+        industry_sector: occ.industry_sector || occMeta.industry_type || "",
         status: occ.occupant_status || "active",
         portal_status:
           item.contract && (item.contract.contract_status === "active" || (item.contract as any).contract_status === "pending_acceptance")
@@ -890,8 +890,13 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Use portal profile endpoint to update contact info" }, { status: 403 });
+    const ALLOWED_TENANT_PATCH_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "asset_manager",
+      "property_manager", "leasing_manager", "finance_manager",
+      "finance_checker", "finance_controller", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_TENANT_PATCH_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: `Forbidden: Role '${auth.role}' cannot update tenant records` }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
@@ -1036,9 +1041,9 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    const { isRestrictedDelegatedRole } = await import("@/lib/rent-roll/permissions");
-    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
-      return NextResponse.json({ error: "Forbidden: Delegated roles cannot delete tenant records" }, { status: 403 });
+    const ALLOWED_TENANT_DELETE_ROLES = new Set(["owner", "org_admin", "owner_principal", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_TENANT_DELETE_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Only owners and org admins can delete tenant records" }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");

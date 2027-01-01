@@ -116,35 +116,30 @@ export async function generateInvoiceNumber(orgId?: string): Promise<string> {
   const now = new Date();
   const fy = getFiscalYear(now);
   const prefix = `INV-${fy}`;
+  const fyEsc = fy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // RR-74: Match only clean 1–6 digit sequential suffixes (ignore legacy timestamp-poisoned numbers)
+  const seqRe = new RegExp(`^INV-(?:RENT-|CAM-|UTIL-)?${fyEsc}-(\\d{1,6})$`);
 
   try {
-    const conds = [sql`${invoice.invoice_number} LIKE ${prefix + "-%"}`];
-    if (orgId) conds.push(eq(invoice.org_id, orgId));
+    // Scan globally for this FY because invoices_invoice_number_idx is globally unique across orgs
     const existing = await db
       .select({ invoice_number: invoice.invoice_number })
       .from(invoice)
-      .where(and(...conds))
-      .orderBy(desc(invoice.created_at))
-      .limit(100);
+      .where(sql`${invoice.invoice_number} LIKE ${`INV-%${fy}-%`}`);
 
     let maxSeq = 0;
-    const seqRe = new RegExp(`^INV-${fy}-(\\d{1,8})$`);
     for (const row of existing) {
-      const m = seqRe.exec(row.invoice_number || "");
+      const m = seqRe.exec(String(row.invoice_number || "").trim());
       if (m) {
         const val = parseInt(m[1], 10);
         if (Number.isFinite(val) && val > maxSeq) maxSeq = val;
       }
     }
-    if (maxSeq > 0) {
-      return `${prefix}-${String(maxSeq + 1).padStart(4, "0")}`;
-    }
+    return `${prefix}-${String(maxSeq + 1).padStart(4, "0")}`;
   } catch (e) {
-    // Fall back to unique suffix if query fails
+    // Deterministic fallback only on transient DB error
+    return `${prefix}-0001`;
   }
-
-  const uniqueSuffix = `${Date.now().toString().slice(-5)}${Math.floor(10 + Math.random() * 90)}`;
-  return `${prefix}-${uniqueSuffix}`;
 }
 
 /**

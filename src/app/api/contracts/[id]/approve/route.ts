@@ -86,44 +86,17 @@ export async function POST(
       );
     }
 
-    // 1. Maker-Checker (RR-CON-09): enforce strict 4-eyes approval for multi-user teams
-    // or when maker_checker_enabled=true. Allow single-user solo owners to approve their own
-    // submission (with audit marker) so 1-person landlord accounts never deadlock.
+    // 1. Strict Maker-Checker (RR-73): maker can NEVER approve their own submission
     const makerCheck = validateMakerCannotApprove(existing.created_by, auth.userId);
-    let soloOwnerSelfApproved = false;
+    const soloOwnerSelfApproved = false;
     if (!makerCheck.isValid) {
-      const { readOrgKv } = await import("@/lib/org-kv-store");
-      const { organizationMemberships, users } = await import("@/db/schema");
-      const orgSettings = await readOrgKv<{ financial_controls?: { maker_checker_enabled?: boolean } } | null>(
-        "org_settings",
-        existing.org_id,
-        null
+      return NextResponse.json(
+        {
+          error: "Maker-checker violation: The user who created or imported this lease cannot approve it. A second authorized approver must sign off.",
+          details: makerCheck.errors,
+        },
+        { status: 403 }
       );
-      const makerCheckerRequired = orgSettings?.financial_controls?.maker_checker_enabled === true;
-      const isOwnerRole =
-        auth.isSuperAdmin || ["owner", "owner_principal", "org_admin", "super_admin"].includes(auth.role);
-      const otherMembers = await db
-        .select({ userId: organizationMemberships.userId, email: users.email })
-        .from(organizationMemberships)
-        .leftJoin(users, eq(organizationMemberships.userId, users.id))
-        .where(
-          and(
-            eq(organizationMemberships.organizationId, existing.org_id),
-            eq(organizationMemberships.status, "active")
-          )
-        );
-      const callerEmail = (auth.userEmail || "").toLowerCase().trim();
-      const distinctOtherApprovers = otherMembers.filter(
-        (m) => m.userId !== auth.userId && (!callerEmail || (m.email || "").toLowerCase().trim() !== callerEmail)
-      ).length;
-      if (!makerCheckerRequired && isOwnerRole && distinctOtherApprovers === 0) {
-        soloOwnerSelfApproved = true;
-      } else {
-        return NextResponse.json(
-          { error: "Approval failed", details: makerCheck.errors },
-          { status: 403 }
-        );
-      }
     }
 
     // 2. Determine target status based on dates
@@ -177,47 +150,52 @@ export async function POST(
       .where(eq(contract.id, id))
       .returning();
 
-    // 5. Update task to completed
-    await db
-      .update(task)
-      .set({
-        status: "completed",
-        resolution_comment: comment,
-        completed_at: new Date(),
-        completed_by: auth.userId,
-        updated_by: auth.userId,
-        updated_at: new Date(),
-      })
-      .where(
-        and(
-          eq(task.contract_id, id),
-          eq(task.task_type, "contract_approval")
-        )
-      );
-
-    // 6. If activated, auto-set occupant status to active (RR-CONT-10) and space to occupied
+    // 5 & 6. RR-81: Parallelize task, occupant & space updates to cut approval latency
+    const followUpWrites: Array<Promise<any>> = [
+      db
+        .update(task)
+        .set({
+          status: "completed",
+          resolution_comment: comment,
+          completed_at: new Date(),
+          completed_by: auth.userId,
+          updated_by: auth.userId,
+          updated_at: new Date(),
+        })
+        .where(
+          and(
+            eq(task.contract_id, id),
+            eq(task.task_type, "contract_approval")
+          )
+        ),
+    ];
     if (targetStatus === "active") {
       if (existing.occupant_id) {
-        await db
-          .update(occupant)
-          .set({
-            occupant_status: "active",
-            updated_by: auth.userId,
-            updated_at: new Date(),
-          })
-          .where(eq(occupant.id, existing.occupant_id));
+        followUpWrites.push(
+          db
+            .update(occupant)
+            .set({
+              occupant_status: "active",
+              updated_by: auth.userId,
+              updated_at: new Date(),
+            })
+            .where(eq(occupant.id, existing.occupant_id))
+        );
       }
       if (existing.space_id) {
-        await db
-          .update(space)
-          .set({
-            occupancy_status: "occupied",
-            updated_by: auth.userId,
-            updated_at: new Date(),
-          })
-          .where(eq(space.id, existing.space_id));
+        followUpWrites.push(
+          db
+            .update(space)
+            .set({
+              occupancy_status: "occupied",
+              updated_by: auth.userId,
+              updated_at: new Date(),
+            })
+            .where(eq(space.id, existing.space_id))
+        );
       }
     }
+    await Promise.all(followUpWrites);
 
     // 7. Audit log action with user_id and role
     try {

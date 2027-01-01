@@ -13,6 +13,7 @@ import {
 } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_CONTRACT_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import {
   resolveWorkspaceDelegationScope,
   resolvePropertyRightsForScope,
@@ -38,7 +39,7 @@ export async function POST(
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "facility_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_CONTRACT_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to initiate renewal" }, { status: 403 });
     }
 

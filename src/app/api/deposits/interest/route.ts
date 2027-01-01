@@ -38,6 +38,10 @@ export async function GET(req: Request) {
         and(
           auth.isSuperAdmin ? sql`1=1` : eq(contract.org_id, auth.orgId),
           sql`${contract.deleted_at} IS NULL`,
+          // RR-72 + RR-70: Exclude unapproved ('submitted'/'rejected') leases & payable head leases
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
+          sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+          sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
           contractId ? eq(contract.id, contractId) : sql`${contract.contract_status} IN ('active','notice_served','holding_over')`
         )
       );
@@ -53,6 +57,9 @@ export async function GET(req: Request) {
       for (const ch of charges) {
         const comp = String(ch.component || "").toLowerCase();
         const grp = String(ch.invoice_group || "").toLowerCase();
+        const basis = String(ch.calc_basis || "").toLowerCase();
+        // RR-69: Skip turnover_rent / pct_of_turnover from monthly base rent summing
+        if (comp === "turnover_rent" || basis === "pct_of_turnover") continue;
         if (comp === "base_rent" || grp === "rent") {
           const r = parseFloat(String(ch.rate || 0)) || 0;
           const q = ch.calc_basis === "fixed" ? 1 : (parseFloat(String(ch.quantity_basis || 1)) || 1);

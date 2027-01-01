@@ -14,6 +14,7 @@ import {
 } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_OPS_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { getCurrentBillingPeriodLabelIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
@@ -27,7 +28,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_OPS_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);

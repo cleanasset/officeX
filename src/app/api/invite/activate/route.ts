@@ -163,6 +163,7 @@ export async function POST(req: NextRequest) {
     }
 
     let verifiedRoleInput = roleInput;
+    let invitedOrgId: string | null = null;
     if (isTenant) {
       if (!occRecord) {
         return NextResponse.json(
@@ -180,18 +181,13 @@ export async function POST(req: NextRequest) {
           );
         }
         verifiedRoleInput = parsedDelegToken.role;
+        invitedOrgId = parsedDelegToken.orgId || null;
       } else {
-        const preScope = await resolveWorkspaceDelegationScopeByEmail({
-          email: targetEmail,
-          isSuperAdmin: false,
-          role: roleInput,
-        });
-        if (!preScope.hasDelegatedAccess) {
-          return NextResponse.json(
-            { error: "A valid property invitation token or assigned delegation is required to activate." },
-            { status: 403 }
-          );
-        }
+        // RBAC CRITICAL: Never trust attacker-supplied body.role without a valid signed inv_v1.* token
+        return NextResponse.json(
+          { error: "A valid signed invitation token is required to activate team access." },
+          { status: 403 }
+        );
       }
     }
 
@@ -416,9 +412,9 @@ export async function POST(req: NextRequest) {
         .catch(() => {});
     }
 
-    // Mark delegated property manager status as active upon manager activation
+    // Mark delegated property manager / invited team member membership as active upon activation
     if (!isTenant && targetEmail) {
-      await markDelegatedManagerActiveByEmail(targetEmail);
+      await markDelegatedManagerActiveByEmail(targetEmail, invitedOrgId);
     }
 
     const userRoleLabel = isTenant ? "Tenant Occupant" : formatRoleLabel(targetPgRole);

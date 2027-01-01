@@ -69,7 +69,23 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_SNAPSHOT_READ = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_maker",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "approver",
+      "auditor",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_SNAPSHOT_READ.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -104,7 +120,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && !["owner", "org_admin", "admin", "client_admin", "finance", "finance_manager", "finance_controller"].includes(auth.role)) {
+    if (!auth.isSuperAdmin && !["owner", "owner_principal", "client_principal", "org_admin", "admin", "client_admin", "finance", "finance_manager", "finance_controller"].includes(auth.role)) {
       return NextResponse.json(
         { error: "Forbidden: Only Owner, Org Admin, or Finance Controller can modify snapshot locks." },
         { status: 403 }

@@ -22,9 +22,9 @@ export function deriveAssetClass(spaceType?: string | null, explicit?: string | 
     return e;
   }
   const s = String(spaceType || "").trim().toLowerCase();
-  if (["shop", "kiosk", "atm", "ad_space", "anchor"].includes(s)) return "retail";
-  if (["shed", "warehouse"].includes(s)) return "industrial";
-  if (["cabin", "desk"].includes(s)) return "flex";
+  if (["shop", "kiosk", "atm", "ad_space", "anchor", "food_court"].includes(s)) return "retail";
+  if (["shed", "warehouse", "open_land"].includes(s)) return "industrial";
+  if (["cabin", "desk", "meeting_room"].includes(s)) return "flex";
   if (s === "parking") return "parking";
   return "office";
 }

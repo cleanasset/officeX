@@ -77,7 +77,7 @@ export default function PaymentCentrePage() {
   const [paymentMethod, setPaymentMethod] = useState("neft_rtgs");
   const [referenceNumber, setReferenceNumber] = useState("");
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split("T")[0]);
-  const [bankAccount, setBankAccount] = useState("HDFC Bank Escrow (SPV-01)");
+  const [bankAccount, setBankAccount] = useState("");
   const [notes, setNotes] = useState("");
   const [autoAllocate, setAutoAllocate] = useState(true);
 
@@ -164,6 +164,9 @@ export default function PaymentCentrePage() {
     setSelectedOccupantId("");
     setPaymentAmount("");
     setReferenceNumber("");
+    setBankAccount("");
+    setPaymentMethod("neft_rtgs");
+    setPaymentDate(new Date().toISOString().split("T")[0]);
     setNotes("");
   };
 
@@ -452,6 +455,12 @@ export default function PaymentCentrePage() {
                   <span className="text-slate-500">Mode & UTR:</span>
                   <span className="font-mono text-slate-700">{p.payment_method.toUpperCase()} &bull; {p.reference_number || "—"}</span>
                 </div>
+                {Number(p.unallocated_amount_inr || 0) > 0.01 && (
+                  <div className="flex justify-between pt-1 border-t border-slate-200/70">
+                    <span className="text-amber-700 font-semibold">Unallocated Advance:</span>
+                    <span className="font-mono font-bold text-amber-800">₹{Number(p.unallocated_amount_inr).toLocaleString("en-IN")}</span>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between pt-1 border-t border-slate-100">
@@ -683,6 +692,7 @@ export default function PaymentCentrePage() {
                     type="text"
                     value={bankAccount}
                     onChange={(e) => setBankAccount(e.target.value)}
+                    placeholder="e.g. HDFC Bank Current A/C — SPV Name"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>

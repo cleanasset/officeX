@@ -78,6 +78,9 @@ export async function GET(req: Request) {
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} = 'active'`,
     ];
+    if (propertyId && propertyId !== "all") {
+      contractWhere.push(eq(building.property_id, propertyId));
+    }
 
     const activeContracts = await db
       .select({
@@ -91,6 +94,7 @@ export async function GET(req: Request) {
       .from(contract)
       .leftJoin(occupant, eq(contract.occupant_id, occupant.id))
       .leftJoin(space, eq(contract.space_id, space.id))
+      .leftJoin(building, eq(space.building_id, building.id))
       .leftJoin(
         contractCharge,
         and(
@@ -165,7 +169,20 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_CAM_WRITE = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "facility_manager",
+      "finance_manager",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_CAM_WRITE.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const body = await req.json();

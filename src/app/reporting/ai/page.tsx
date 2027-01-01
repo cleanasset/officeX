@@ -1,6 +1,7 @@
 "use client";
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { getClientAuthHeaders } from "@/lib/auth-storage";
 import { AlertTriangle, RefreshCw, Send, CheckCircle, Bold, Italic, Underline, List, ListOrdered, Building, Loader2 } from "lucide-react";
 
 export default function AIExecutiveSummaryDashboard() {
@@ -16,7 +17,7 @@ export default function AIExecutiveSummaryDashboard() {
   useEffect(() => {
     async function loadProperties() {
       try {
-        const res = await fetch("/api/properties");
+        const res = await fetch("/api/properties", { headers: getClientAuthHeaders() });
         if (res.ok) {
           const data = await res.json();
           const list = Array.isArray(data) ? data : (data.data || []);

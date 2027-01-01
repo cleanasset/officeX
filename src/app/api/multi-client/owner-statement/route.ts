@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCE_ONLY_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { generateOwnerStatement } from "@/lib/rent-roll/multi-client/owner-statement";
 import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 import { db } from "@/db";
@@ -14,8 +15,8 @@ export async function GET(req: NextRequest) {
   }
 
   const auth = getAuthContext(req);
-  if (auth.role === "occupant" || auth.role === "tenant") {
-    return NextResponse.json({ error: "Forbidden: Tenants cannot access owner statements" }, { status: 403 });
+  if (!hasAllowedRole(auth, RR_FINANCE_ONLY_READ_ROLES)) {
+    return NextResponse.json({ error: "Forbidden: Owner/Finance/Auditor role required for owner statements" }, { status: 403 });
   }
 
   const { searchParams } = new URL(req.url);

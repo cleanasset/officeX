@@ -49,7 +49,10 @@ export async function GET(
     }
     const { id } = await params;
     if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
-    const { pmt } = await findAuthorizedPayment(req, id);
+    const { auth, pmt } = await findAuthorizedPayment(req, id);
+    if (["facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role lacks payments access" }, { status: 403 });
+    }
 
     if (!pmt) {
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });
@@ -111,7 +114,10 @@ export async function PATCH(
     if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const body = await req.json();
     const { auth, pmt } = await findAuthorizedPayment(req, id);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_PAYMENT_WRITE = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_PAYMENT_WRITE.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to update payment" }, { status: 403 });
     }
 
@@ -388,7 +394,10 @@ export async function DELETE(
     const { id } = await params;
     if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const { auth, pmt } = await findAuthorizedPayment(req, id);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_PAYMENT_DEL = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_PAYMENT_DEL.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete payment" }, { status: 403 });
     }
 

@@ -168,22 +168,27 @@ function cleanSpaceType(
   unitNumber?: string,
   propType?: string,
   billingModel?: string
-): "entire_building" | "floor" | "wing" | "suite" | "cabin" | "desk" | "parking" | "shed" | "shop" | "warehouse" | "kiosk" | "atm" | "ad_space" | "anchor" {
+): "entire_building" | "floor" | "wing" | "suite" | "cabin" | "desk" | "parking" | "shed" | "shop" | "warehouse" | "kiosk" | "atm" | "ad_space" | "anchor" | "meeting_room" | "open_land" | "food_court" {
   const s = String(rawSpaceType || "").trim().toLowerCase();
   const u = String(unitNumber || "").trim().toLowerCase();
+  // RR-60: Specific space types MUST match before broad propType fallbacks
+  if (s.includes("meeting") || s.includes("conference") || s.includes("boardroom") || u.includes("meeting")) return "meeting_room";
+  if (s.includes("open land") || s.includes("open_land") || s.includes("plot") || s.includes("yard") || u.includes("open land")) return "open_land";
+  if (s.includes("food court") || s.includes("food_court") || s.includes("foodcourt") || u.includes("food court")) return "food_court";
   if (s.includes("kiosk") || u.includes("kiosk")) return "kiosk";
   if (s.includes("atm") || u.includes("atm")) return "atm";
   if (s.includes("ad_space") || s.includes("ad space") || s.includes("signage") || s.includes("billboard")) return "ad_space";
   if (s.includes("anchor") || u.includes("anchor")) return "anchor";
   if (s.includes("shed") || u.includes("shed")) return "shed";
   if (s.includes("warehouse") || u.includes("warehouse")) return "warehouse";
-  if (s.includes("shop") || u.includes("shop") || propType === "retail") return "shop";
-  if (s.includes("desk") || billingModel === "seats") return "desk";
-  if (s.includes("cabin")) return "cabin";
   if (s.includes("parking")) return "parking";
+  if (s.includes("cabin")) return "cabin";
+  if (s.includes("desk")) return "desk";
   if (s.includes("entire")) return "entire_building";
   if (s.includes("wing")) return "wing";
   if (s.includes("floor")) return "floor";
+  if (s.includes("shop") || u.includes("shop") || propType === "retail") return "shop";
+  if (billingModel === "seats") return "desk";
   if (propType === "industrial") return "warehouse";
   if (propType === "flex_workspace") return "desk";
   return "suite";
@@ -201,9 +206,9 @@ function deriveAssetClass(
   if (raw.includes("park")) return "parking";
   if (raw.includes("common")) return "common";
   if (raw.includes("office")) return "office";
-  if (["shop", "kiosk", "atm", "ad_space", "anchor"].includes(spaceType)) return "retail";
-  if (["shed", "warehouse"].includes(spaceType)) return "industrial";
-  if (["cabin", "desk"].includes(spaceType)) return "flex";
+  if (["shop", "kiosk", "atm", "ad_space", "anchor", "food_court"].includes(spaceType)) return "retail";
+  if (["shed", "warehouse", "open_land"].includes(spaceType)) return "industrial";
+  if (["cabin", "desk", "meeting_room"].includes(spaceType)) return "flex";
   if (spaceType === "parking") return "parking";
   if (propType === "retail") return "retail";
   if (propType === "industrial") return "industrial";
@@ -304,7 +309,10 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_IMPORT_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "admin_ops", "finance_manager", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_IMPORT_ROLES.has(auth.role)) {
       return NextResponse.json(
         { error: "Forbidden: Insufficient permissions to bulk import rent roll records" },
         { status: 403 }
@@ -540,7 +548,9 @@ export async function POST(req: Request) {
     const validRows: ValidatedRow[] = [];
     const batchRangesBySpace = new Map<string, Array<{ start: string; end: string; tenantName: string; unitNum: string }>>();
     const batchDeclaredPropCap = new Map<string, number>();
+    const batchDeclaredBldgCap = new Map<string, number>();
     const batchCumulativeAreaByProp = new Map<string, number>();
+    const batchCumulativeAreaByBldg = new Map<string, number>();
     const seenSpaceKeysForAreaCap = new Set<string>();
 
     for (let idx = 0; idx < rows.length; idx++) {
@@ -603,29 +613,46 @@ export async function POST(req: Request) {
 
       const bldgCapParsed = parseOptionalNumber(row.buildingAreaSqft);
       const propCapParsed = parseOptionalNumber(row.propertyAreaSqft);
-      const explicitCap = Math.max(
-        bldgCapParsed.provided && bldgCapParsed.valid ? bldgCapParsed.value : 0,
-        propCapParsed.provided && propCapParsed.valid ? propCapParsed.value : 0
-      );
+      const bldgCapVal = bldgCapParsed.provided && bldgCapParsed.valid && bldgCapParsed.value > 0 ? bldgCapParsed.value : 0;
+      const propCapVal = propCapParsed.provided && propCapParsed.valid && propCapParsed.value > 0 ? propCapParsed.value : 0;
 
-      // Check existing DB property declared area cap if property pre-exists (RR-57)
-      const preExistingProp = existingPropByName.get(propKey);
-      const preExistingPropArea = preExistingProp ? parseFloat(preExistingProp.area || "0") || 0 : 0;
-      if (explicitCap > 0) {
-        batchDeclaredPropCap.set(propKey, Math.max(batchDeclaredPropCap.get(propKey) || 0, explicitCap));
+      const isHeadLeaseRow = cleanContractType(row.leaseType) === "head_lease";
+      const isSubleaseRow = Boolean(String(row.parentHeadLeaseCode || "").trim());
+
+      // RR-76: Key building area cap by bldgKey (Tower A ≠ Tower B), property area cap by propKey
+      if (bldgCapVal > 0) {
+        batchDeclaredBldgCap.set(bldgKey, Math.max(batchDeclaredBldgCap.get(bldgKey) || 0, bldgCapVal));
+      }
+      if (propCapVal > 0) {
+        batchDeclaredPropCap.set(propKey, Math.max(batchDeclaredPropCap.get(propKey) || 0, propCapVal));
       }
 
-      const activeCap =
+      const preExistingProp = existingPropByName.get(propKey);
+      const preExistingPropArea = preExistingProp ? parseFloat(preExistingProp.area || "0") || 0 : 0;
+      const activeBldgCap = batchDeclaredBldgCap.get(bldgKey) || 0;
+      const activePropCap =
         batchDeclaredPropCap.get(propKey) ||
         (preExistingProp && preExistingPropArea > 0 && !seenSpaceKeysForAreaCap.has(`_from_batch_${propKey}`) ? preExistingPropArea : 0);
 
-      if (activeCap > 0) {
-        const projected = (batchCumulativeAreaByProp.get(propKey) || 0) + (seenSpaceKeysForAreaCap.has(spaceKey) ? 0 : areaNum);
-        if (areaNum > activeCap || projected > activeCap * 1.001) {
-          rowErrors.push(
-            `${rowLabel} rejected: Unit area (${areaNum.toLocaleString("en-IN")} sq ft) exceeds declared property/building area (${activeCap.toLocaleString("en-IN")} sq ft).`
-          );
-          continue;
+      // RR-70: Do not double-count subleases inside a head lease or full-building head lease against physical area cap
+      if (!isSubleaseRow) {
+        if (activeBldgCap > 0) {
+          const projectedBldg = (batchCumulativeAreaByBldg.get(bldgKey) || 0) + (seenSpaceKeysForAreaCap.has(spaceKey) ? 0 : areaNum);
+          if (areaNum > activeBldgCap || projectedBldg > activeBldgCap * 1.001) {
+            rowErrors.push(
+              `${rowLabel} rejected: Unit area (${areaNum.toLocaleString("en-IN")} sq ft) exceeds declared building area (${activeBldgCap.toLocaleString("en-IN")} sq ft) for ${bldgName}.`
+            );
+            continue;
+          }
+        }
+        if (activePropCap > 0) {
+          const projectedProp = (batchCumulativeAreaByProp.get(propKey) || 0) + (seenSpaceKeysForAreaCap.has(spaceKey) ? 0 : areaNum);
+          if (areaNum > activePropCap || projectedProp > activePropCap * 1.001) {
+            rowErrors.push(
+              `${rowLabel} rejected: Unit area (${areaNum.toLocaleString("en-IN")} sq ft) exceeds declared property area (${activePropCap.toLocaleString("en-IN")} sq ft).`
+            );
+            continue;
+          }
         }
       }
 
@@ -847,6 +874,8 @@ export async function POST(req: Request) {
               existingOccByName.get(tenantName.toLowerCase());
             const dbOverlaps = (dbContractsBySpace.get(exSpace.id) || []).filter((c) => {
               if (!(c.start <= endDate && c.end >= startDate)) return false;
+              // RR-70: Head-lease / sublease pairs intentionally share a demised space
+              if (isHeadLeaseRow || isSubleaseRow) return false;
               // Co-working / seat-based spaces allow DIFFERENT tenants concurrently,
               // but NEVER duplicate overlapping leases for the SAME tenant.
               if (billingModel === "seats") {
@@ -868,6 +897,8 @@ export async function POST(req: Request) {
           const sameUnitRanges = batchRangesBySpace.get(spaceKey) || [];
           const batchDup = sameUnitRanges.find((r) => {
             if (!(r.start <= endDate && r.end >= startDate)) return false;
+            // RR-70: Head-lease / sublease pairs intentionally share a demised space
+            if (isHeadLeaseRow || isSubleaseRow) return false;
             if (billingModel === "seats") {
               return r.tenantName.trim().toLowerCase() === tenantName.toLowerCase();
             }
@@ -884,9 +915,10 @@ export async function POST(req: Request) {
         }
       }
 
-      if (!seenSpaceKeysForAreaCap.has(spaceKey)) {
+      if (!seenSpaceKeysForAreaCap.has(spaceKey) && !isHeadLeaseRow && !isSubleaseRow) {
         seenSpaceKeysForAreaCap.add(spaceKey);
         batchCumulativeAreaByProp.set(propKey, (batchCumulativeAreaByProp.get(propKey) || 0) + areaNum);
+        batchCumulativeAreaByBldg.set(bldgKey, (batchCumulativeAreaByBldg.get(bldgKey) || 0) + areaNum);
       }
 
       const pType = cleanPropertyType(row.propertyType);
@@ -894,6 +926,10 @@ export async function POST(req: Request) {
       const assetClass = deriveAssetClass(row.assetClass, sType, pType);
       const depMonthsParsed = parseOptionalNumber(row.depositMonths);
       const depositMonthsNum = depMonthsParsed.provided && depMonthsParsed.valid && depMonthsParsed.value >= 0 ? depMonthsParsed.value : null;
+      // RR-71: When Security Deposit amount is blank but Security Deposit (Months) is provided, compute deposit = months × monthly rent
+      if (hasTenant && depositAmt <= 0 && depositMonthsNum !== null && depositMonthsNum > 0 && rentAmt > 0) {
+        depositAmt = Math.round(depositMonthsNum * rentAmt * 100) / 100;
+      }
       const topUpRaw = row.topUpOnEscalation;
       const topUpOnEscalation = topUpRaw === true || /^(true|yes|1|y)$/i.test(String(topUpRaw || "").trim());
       const leaseGroupKey = String(row.leaseGroupKey || "").trim() || null;
@@ -1221,19 +1257,46 @@ export async function POST(req: Request) {
           .where(inArray(space.id, Array.from(new Set(preExistingSpaceIdsToOccupy))));
       }
 
-      // Update building & property total areas cleanly when appending to existing structures (RR-47)
+      // RR-79: Persist workstations_count onto pre-existing vacant spaces if re-imported with seat count > 0
+      for (const r of validRows) {
+        if (r.hasTenant || r.seatsCount <= 0) continue;
+        const bldgId = bldgIdByKey.get(r.bldgKey);
+        if (!bldgId) continue;
+        const exS = existingSpaceByKey.get(`${bldgId}:${r.unitNum.toLowerCase()}`);
+        if (exS) {
+          let meta: Record<string, any> = {};
+          if (typeof (exS as any).source_row_id === "string" && (exS as any).source_row_id.trim().startsWith("{")) {
+            try { meta = JSON.parse((exS as any).source_row_id); } catch {}
+          }
+          meta.workstations_count = r.seatsCount;
+          await tx
+            .update(space)
+            .set({ source_row_id: JSON.stringify(meta), updated_by: auth.userId, updated_at: new Date() })
+            .where(eq(space.id, exS.id));
+        }
+      }
+
+      // Update building & property total areas cleanly when appending to existing structures (RR-47, RR-76)
+      // NEVER overwrite a larger declared building/property area with the smaller sum of imported units.
       const affectedBuildingIds = Array.from(new Set(Array.from(bldgIdByKey.values()).filter(Boolean)));
       for (const bId of affectedBuildingIds) {
         try {
+          const [bRow] = await tx
+            .select({ total_area_sqft: building.total_area_sqft })
+            .from(building)
+            .where(eq(building.id, bId))
+            .limit(1);
+          const prevBldgArea = parseFloat(bRow?.total_area_sqft || "0") || 0;
           const [bAreaRow] = await tx
             .select({ total: sql<string>`COALESCE(SUM(${space.chargeable_area_sqft}::numeric), 0)::text` })
             .from(space)
             .where(and(eq(space.building_id, bId), sql`${space.deleted_at} IS NULL`));
           const bSum = parseFloat(bAreaRow?.total || "0") || 0;
-          if (bSum > 0) {
+          const nextBldgArea = Math.max(prevBldgArea, bSum);
+          if (nextBldgArea > prevBldgArea) {
             await tx
               .update(building)
-              .set({ total_area_sqft: String(bSum), updated_at: new Date() })
+              .set({ total_area_sqft: String(nextBldgArea), updated_at: new Date() })
               .where(eq(building.id, bId));
           }
         } catch {}
@@ -1254,10 +1317,15 @@ export async function POST(req: Request) {
             );
           const actualSum = parseFloat(areaRow?.total || "0") || 0;
           const prevArea = parseFloat(exProp.area || "0") || 0;
-          if (actualSum > prevArea) {
+          // RR-47: Always honor declared property area cap — never overwrite a larger declared area with the sum of imported units
+          const declaredForProp = validRows
+            .filter((r) => r.propKey === propKey)
+            .reduce((max, r) => Math.max(max, r.declaredPropCap || 0), 0);
+          const nextArea = Math.max(prevArea, declaredForProp, actualSum);
+          if (nextArea > prevArea) {
             await tx
               .update(property)
-              .set({ total_leasable_area_sqft: String(actualSum), updated_at: new Date() })
+              .set({ total_leasable_area_sqft: String(nextArea), updated_at: new Date() })
               .where(eq(property.id, propId));
           }
         }
@@ -1295,6 +1363,9 @@ export async function POST(req: Request) {
               pan_number: r.tenantPan,
               gst_number: r.tenantGstin,
               address: r.tenantAddress,
+              city: r.city,
+              state: r.state,
+              postal_code: r.pincode,
               occupant_status: "active",
               occupant_type: "company",
               source_row_id: JSON.stringify({
@@ -1330,11 +1401,11 @@ export async function POST(req: Request) {
       // 4E. Contracts (all bulk-imported leases land in Maker-Checker 'submitted' status -> RR-49!)
       // Support multi-unit single lease grouping via leaseGroupKey + tenantKey -> contract_space links
       const existingHeadLeases = await tx
-        .select({ id: contract.id, code: contract.contract_code })
+        .select({ id: contract.id, code: contract.contract_code, end_date: contract.end_date })
         .from(contract)
         .where(and(eq(contract.org_id, auth.orgId), sql`${contract.deleted_at} IS NULL`, eq(contract.contract_type, "head_lease")));
-      const headLeaseIdByCode = new Map<string, string>(
-        existingHeadLeases.map((h) => [h.code.toLowerCase().trim(), h.id])
+      const headLeaseMetaByCode = new Map<string, { id: string; endDate: string | null }>(
+        existingHeadLeases.map((h) => [h.code.toLowerCase().trim(), { id: h.id, endDate: h.end_date || null }])
       );
 
       const leasedRows = validRows.filter((r) => r.hasTenant);
@@ -1355,7 +1426,22 @@ export async function POST(req: Request) {
         }
       }
 
-      const contractInserts: Array<{ r: ValidatedRow; group: ValidatedRow[]; row: typeof contract.$inferInsert }> = [];
+      // RR-70: Insert head leases FIRST so same-batch subleases can link & validate end_date against parent head lease
+      groupedLeases.sort((a, b) => {
+        const aHl = a[0].leaseType === "head_lease" ? 0 : 1;
+        const bHl = b[0].leaseType === "head_lease" ? 0 : 1;
+        return aHl - bHl;
+      });
+
+      const contractInserts: Array<{ r: ValidatedRow; group: ValidatedRow[]; row: typeof contract.$inferInsert; isSublease: boolean; parentCode: string | null }> = [];
+      const pendingBatchHeadEndDates = new Map<string, string>();
+      for (const group of groupedLeases) {
+        const r = group[0];
+        if (r.leaseType === "head_lease") {
+          if (r.leaseGroupKey) pendingBatchHeadEndDates.set(r.leaseGroupKey.toLowerCase().trim(), r.endDate);
+          if (r.unitNum) pendingBatchHeadEndDates.set(r.unitNum.toLowerCase().trim(), r.endDate);
+        }
+      }
 
       let conSeq = 0;
       for (const group of groupedLeases) {
@@ -1369,7 +1455,16 @@ export async function POST(req: Request) {
         const noticeDays = r.noticeMonths >= 0 ? Math.round(r.noticeMonths * 30) : 90;
         const commencementDate =
           r.rcdDate || (r.fitoutDays > 0 ? addDaysYmd(r.startDate, r.fitoutDays) : r.startDate);
-        const parentHlId = r.parentHeadLeaseCode ? headLeaseIdByCode.get(r.parentHeadLeaseCode.toLowerCase()) || null : null;
+        const parentKey = r.parentHeadLeaseCode ? r.parentHeadLeaseCode.toLowerCase().trim() : null;
+        const parentHlMeta = parentKey ? headLeaseMetaByCode.get(parentKey) || null : null;
+        const parentHlId = parentHlMeta?.id || null;
+        const parentEndDate = parentHlMeta?.endDate || (parentKey ? pendingBatchHeadEndDates.get(parentKey) || null : null);
+        if (parentEndDate && r.endDate > parentEndDate) {
+          rowErrors.push(
+            `Row ${r.rowIndex} (${r.tenantName || r.unitNum}) rejected: Sublease end date (${r.endDate}) exceeds parent head lease end date (${parentEndDate}).`
+          );
+          continue;
+        }
         const totalDepositAmt = group.reduce((s, g) => s + g.depositAmt, 0);
         const totalRentAmt = group.reduce((s, g) => s + g.rentAmt, 0);
         const totalSeatsCount = group.reduce((s, g) => s + g.seatsCount, 0);
@@ -1393,6 +1488,8 @@ export async function POST(req: Request) {
         contractInserts.push({
           r: { ...r, areaNum: totalAreaSum, rentAmt: totalRentAmt, depositAmt: totalDepositAmt, seatsCount: totalSeatsCount },
           group,
+          isSublease: Boolean(parentKey),
+          parentCode: parentKey,
           row: {
             org_id: auth.orgId,
             client_account_id: clientAccountId,
@@ -1400,7 +1497,7 @@ export async function POST(req: Request) {
             occupant_id: occId,
             contract_code: contractCode,
             contract_type: r.leaseType,
-            direction: "receivable",
+            direction: r.leaseType === "head_lease" ? "payable" : "receivable",
             billing_model: r.billingModel,
             contract_status: isCurrentlyActive ? "active" : "future",
             approval_status: "submitted", // RR-49: Lands in Maker-Checker Approvals Inbox
@@ -1411,7 +1508,7 @@ export async function POST(req: Request) {
             deposit_months: r.depositMonthsNum !== null ? String(r.depositMonthsNum) : null,
             top_up_on_escalation: r.topUpOnEscalation,
             parent_contract_id: parentHlId,
-            contract_relation_type: parentHlId ? "sublease_of" : null,
+            contract_relation_type: parentKey ? "sublease_of" : null,
             deposit_status: "pending",
             lock_in_period_days: lockInDays,
             notice_period_days: noticeDays,
@@ -1456,6 +1553,30 @@ export async function POST(req: Request) {
             .insert(contract)
             .values(batch.map((b) => b.row))
             .returning({ id: contract.id, contract_code: contract.contract_code });
+
+          // RR-70: Index newly inserted head leases & link any same-batch subleases
+          for (let i = 0; i < batch.length; i++) {
+            const { r } = batch[i];
+            const newId = insertedContracts[i].id;
+            const newCode = insertedContracts[i].contract_code;
+            if (r.leaseType === "head_lease") {
+              headLeaseMetaByCode.set(newCode.toLowerCase().trim(), { id: newId, endDate: r.endDate });
+              if (r.leaseGroupKey) headLeaseMetaByCode.set(r.leaseGroupKey.toLowerCase().trim(), { id: newId, endDate: r.endDate });
+              if (r.unitNum) headLeaseMetaByCode.set(r.unitNum.toLowerCase().trim(), { id: newId, endDate: r.endDate });
+            }
+          }
+          for (let i = 0; i < batch.length; i++) {
+            const b = batch[i];
+            if (b.isSublease && b.parentCode && !b.row.parent_contract_id) {
+              const parentMeta = headLeaseMetaByCode.get(b.parentCode);
+              if (parentMeta?.id) {
+                await tx
+                  .update(contract)
+                  .set({ parent_contract_id: parentMeta.id, contract_relation_type: "sublease_of" })
+                  .where(eq(contract.id, insertedContracts[i].id));
+              }
+            }
+          }
 
           const csRows: Array<typeof contractSpace.$inferInsert> = [];
           const rentChargeRows: Array<{ batchIdx: number; row: typeof contractCharge.$inferInsert }> = [];
@@ -1542,7 +1663,10 @@ export async function POST(req: Request) {
                 component: "turnover_rent",
                 calc_basis: "pct_of_turnover",
                 quantity_basis: null,
-                rate: String(r.turnoverPctNum),
+                rate: "0", // RR-69: Never store % in rate (was multiplying % × area as invented sales!)
+                turnover_mode: "higher_of_mg_or_pct",
+                mg_amount: String(r.mgRentNum ?? r.rentAmt),
+                turnover_pct: String(r.turnoverPctNum),
                 rate_period: "month",
                 billing_mode: "arrears",
                 invoice_group: "rent",
@@ -1598,8 +1722,11 @@ export async function POST(req: Request) {
                 effective_date: effDate,
                 escalation_type: "percentage",
                 escalation_value: String(r.escPct),
+                cycle_months: r.escFreqMonths, // RR-79: Persist escalation cycle frequency
                 rate: runningRate.toFixed(2),
-                status: effDate <= todayStr ? "due" : "scheduled",
+                // RR-75: Historical escalation steps already elapsed before import date are marked 'applied'
+                status: effDate <= todayStr ? "applied" : "scheduled",
+                applied_at: effDate <= todayStr ? new Date() : null,
                 created_by: auth.userId,
                 updated_by: auth.userId,
               });

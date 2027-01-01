@@ -72,7 +72,8 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+    const ALLOWED_USER_ADMIN_GET = new Set(["owner", "org_admin", "owner_principal", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_USER_ADMIN_GET.has(auth.role)) {
       return NextResponse.json(
         { error: "Forbidden: Only owners or administrators can view user & role settings." },
         { status: 403 }
@@ -141,6 +142,7 @@ export async function GET(req: Request) {
             : "Active",
         status: isPending ? "pending" : m.status || "active",
         has_pending_invite: isPending,
+        invite_url: inviteUrl,
       };
     });
 
@@ -389,7 +391,8 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin) {
+    const ALLOWED_USER_ADMIN_DEL = new Set(["owner", "org_admin", "owner_principal", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_USER_ADMIN_DEL.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);

@@ -43,7 +43,6 @@ export async function GET(
     "owner_principal",
     "client_principal",
     "asset_manager",
-    "property_manager",
     "finance_manager",
     "finance_checker",
     "finance_controller",

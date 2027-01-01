@@ -1,0 +1,634 @@
+OfficeX
+Workspaces, Simplified
+Product Functional Specification & Business Map9 Portals | 59 PagesScalezix Ventures LLP
+Executive Summary
+OfficeX is a commercial real estate and facility management platform built to centralize office discovery, leasing transactions, statutory compliance, vendor procurement, and facility maintenance for Indian properties.This document details the business functionalities of all 9 portals and 59 pages designed for the platform, linking each requirement back to verified corporate compliance processes, payment distributions, and operational workflows.
+Portals Overview
+Portal Name
+Business Scope
+P01: Public Portal (5 pages)
+Public-facing website enabling property search and FM vendor directory discovery.
+P02: Leasing Portal (8 pages)
+A leasing CRM to manage property inventory, customer leads, site visits, and commission settlements.
+P03: FM Marketplace (8 pages)
+A structured vendor bidding and escrow payment platform for facility operations.
+P04: Property Management (6 pages)
+A landlord/manager SaaS panel to track rent rolls, collection ledger, and tenant profiles.
+P05: Vendor Portal (7 pages)
+A dashboard for FM contractors to view matched RFQs, submit quotes, and upload activity logs.
+P06: Tenant Portal (6 pages)
+An occupant portal to pay rent online, register company visitors, and submit maintenance tickets.
+P07: Admin Portal (7 pages)
+A super-administrator desk to configure global parameters, manage users, and audit platform trail logs.
+P08: Ops Portal (7 pages)
+A facility manager desk to coordinate managed contracts, rosters, PPM schedules, and assets.
+P09: Reporting Portal (5 pages)
+A metrics console compiling operational summaries, ESG indicators, and utility consumption rolls.
+P01: Public Portal
+Primary public-facing channel for marketing property listings, services directory, and capturing new customer requirements.
+Page Reference
+S01-01: Landing Page (Homepage)
+Business Objective
+Drives visitor conversion by displaying platform capabilities, transaction stats, trust mechanisms, and standard pricing options.
+Functional Components
+Corporate Nav Menu, Product Value Bento, Client Brand Loop, Parallax Stats Counter, Stepper Flow, Service Verticals, Testimonials, Pricing Comparison Matrix, FAQ, Footer.
+Information Displayed
+Platform GTV (₹18Cr+), active sqft under management (15M+), verified vendor counts, pricing plans (Starter vs Professional), FAQ listings.
+Business Rules & Logic
+Search fields redirect to the property search engine. Standard monthly vs annual subscription pricing rules apply. Verification badges link to statutory checks.
+Page Reference
+S01-02: Property Search & Discovery
+Business Objective
+Enables public users to browse, filter, and identify available commercial office spaces and coworking units in real-time.
+Functional Components
+Filter Toolbar, Results Listing Cards, Map View showing plotted pin locations.
+Information Displayed
+Property specifications (sqft area, seating capacity, furnishing grade), rental pricing values (₹/month), deposit terms, location parameters.
+Business Rules & Logic
+Search results filter on property status=Available and match selected location/budget ranges. Badges denote verified spaces based on admin-approved statutory documents.
+Page Reference
+S01-03: Property Details Deep-Dive
+Business Objective
+Provides a single-page overview of all specifications, amenities, and current statutory compliance certifications of a chosen property.
+Functional Components
+Image Gallery, Specifications Matrix, Amenities Checklist, Building Compliance Table, Active Service Providers list, Sticky Pricing Card.
+Information Displayed
+Base rent, maintenance CAM fees, parking charges, lock-in terms, annual escalation percentage, statutory certifications status, metro proximity landmarks.
+Business Rules & Logic
+Pricing card calculates net total monthly costs and security deposit (default 3 months). Compliance table displays real-time expiry dates.
+Page Reference
+S01-04: Requirement Submission Wizard
+Business Objective
+Captures detailed space requirements and contact data from prospect corporate tenants.
+Functional Components
+Progress Step Indicator, Company Details form, Space Requirements panel, Budget & Timeline inputs, Lead Summary checklist.
+Information Displayed
+Company legal name, industry type, company size, GSTIN, contact name, email, phone, location micro-market, desired sqft area range, budget threshold, target move-in date.
+Business Rules & Logic
+GSTIN input triggers validation checks against official databases to auto-verify the corporate legal entity. Completed submissions generate an active lead record in P02.
+Page Reference
+S01-05: FM Services Marketplace Landing
+Business Objective
+Enables building teams to browse verified service categories and post procurement requests.
+Functional Components
+Procurement Search, Category Selection Tab, Stepper workflow panel, Top-rated verified vendors list, Payment Escrow visual flow.
+Information Displayed
+Verified vendor profiles, ratings, categories of Hard FM (MEP, HVAC) and Soft FM (cleaning, security), escrow transaction split stats.
+Business Rules & Logic
+Bidding and payment flow rules outline the 90/10 escrow split model where client payments are held in escrow and released only after milestone approval.
+P02: Leasing Portal
+Leasing CRM dashboard to manage space listings, assignments, and transaction pipeline closures.
+Page Reference
+S02-01: Leasing Dashboard
+Business Objective
+Provides leasing agents with a high-level view of lead conversion metrics, daily site visits, and critical lease expiries.
+Functional Components
+Bento KPI Cards, Conversion Funnel, Property Distribution chart, Critical Alerts table, visits timeline, recent leads table.
+Information Displayed
+Active listings count, open lead volume, today's visit schedule, pipeline value (TCV), conversion funnel stages.
+Business Rules & Logic
+Deals table flags stale leads with no follow-up for 7+ days. Expiry alerts identify leases expiring within 30 days.
+Page Reference
+S02-02: Property Listing Builder
+Business Objective
+Enables administrators to create and publish detailed property listings with commercial terms.
+Functional Components
+Listing Form, Specs Grid, Media drop-zone, Ownership Registry.
+Information Displayed
+Property name, unit location, floor counts, total sqft, power KVA, parking slots, expected rent, maintenance charges, deposit months, lock-in period.
+Business Rules & Logic
+Requires mandatory specs (area, rent, deposit) before publishing. Listings update property status in master registry to Available.
+Page Reference
+S02-03: Leads & Enquiries Manager
+Business Objective
+Master-detail dashboard to assign customer leads, view requirements, track activity, and note logs.
+Functional Components
+Leads column list, Lead Detail tabs (Details, Activity Timeline, Match Engine, Notes).
+Information Displayed
+Prospect contacts, space requirements, budget limits, status history, matching property listings.
+Business Rules & Logic
+Match engine maps prospect requirements to active listing inventory to recommend matching properties.
+Page Reference
+S02-04: Pipeline Kanban Board
+Business Objective
+Displays active deals across stages of the leasing pipeline as drag-and-drop cards.
+Functional Components
+Kanban columns grid, pipeline GTV summaries, draggable cards.
+Information Displayed
+Client company name, required area, budget, days-in-stage, assigned agent.
+Business Rules & Logic
+Cards show warning dots and days-in-stage count if deal exceeds stage SLA limit (e.g. negotiation > 14 days).
+Page Reference
+S02-05: Site Visit Planner
+Business Objective
+Coordinates property visits between leasing agents and prospective tenant representatives.
+Functional Components
+Monthly calendar grid, schedule form, daily visits list, feedback logger.
+Information Displayed
+Client, property, date & time, host agent, feedback impression, follow-up notes.
+Business Rules & Logic
+Feedback log updates the lead pipeline stage to 'Site Visit Completed' and triggers automated follow-up calendar alerts.
+Page Reference
+S02-06: LOI & Lease Workflow
+Business Objective
+Tracks the drafting, review, and signing of LOIs and Lease Agreements.
+Functional Components
+Deals table, expanded workflow progress bar, document details card, files table with action links.
+Information Displayed
+Document name, file type, uploaded date, status badge, transaction logs.
+Business Rules & Logic
+Enforces compliance checkpoint rules: Lease execution requires a verified OC and valid insurance document in the registry.
+Page Reference
+S02-07: Lease Registry
+Business Objective
+Centralized vault of all active, executed lease contracts across the property portfolio.
+Functional Components
+Registry metrics cards, lease details table, expiring alerts sidebar.
+Information Displayed
+Lease ID, Tenant, Property/Unit, Floor, Area, Start, Expiry, Rent/mo, Deposit, Status.
+Business Rules & Logic
+Rent rolls are linked to active registry leases. Expired status triggers automatic warning email to tenant.
+Page Reference
+S02-08: Commission & Brokerage Tracker
+Business Objective
+Tracks deal transaction values and commissions earned from leasing closures.
+Functional Components
+Total TCV metrics, commission collected vs outstanding, earnings trend chart, brokerage ledger table.
+Information Displayed
+Deal Ref, Client, Property, Total TCV, Rate (%), Commission Fee, Invoice No, Date Issued, Payment Status.
+Business Rules & Logic
+Commission rates are defined as a percentage of Total Contract Value (TCV). Invoices are tracked via Razorpay settlement webhooks.
+P03: FM Marketplace
+A structured bidding and escrow payment platform for facility operations procurement.
+Page Reference
+S03-01: Marketplace Home
+Business Objective
+Dashboard overview of procurement activities for facility managers.
+Functional Components
+Quick actions panel, marketplace metrics, 2x4 category grid, active RFQs table.
+Information Displayed
+Active RFQs count, quotes received, active WOs, GTV, service categories.
+Business Rules & Logic
+Quick action links redirect to corresponding workflow screens. Metric cards count up from zero on load.
+Page Reference
+S03-02: RFQ Creation Console
+Business Objective
+Enables facility managers to define and post facility service scopes for vendor bidding.
+Functional Components
+Form sections: basic details, scope text, frequency, manpower rules, consumables/equipment toggles, coverage area, contract timeline, target matching parameters.
+Information Displayed
+RFQ Title, Property, Category, Scope description, Frequency, Manpower count, Materials rule, Duration, Quote deadline, invite vendors search tags, minimum rating.
+Business Rules & Logic
+System auto-matches target vendors based on category and city parameters, sending WhatsApp/Email alerts.
+Page Reference
+S03-03: RFQ Directory
+Business Objective
+Listing of all posted RFQs with bidding progress status.
+Functional Components
+Filter dropdowns, status filter tabs, directory table.
+Information Displayed
+RFQ ID, Title, Property, Category, Posted Date, Deadline, Quotes, Status.
+Business Rules & Logic
+Directory rows list count of quotations received. Open RFQs show countdown timers to the bidding deadline.
+Page Reference
+S03-04: Vendor Quotations Viewer
+Business Objective
+Enables managers to review submitted bids side-by-side for a specific RFQ.
+Functional Components
+RFQ metadata panel, quote cards layout, select checkboxes, floating comparison bar.
+Information Displayed
+Vendor profile info, ratings, pricing box (Net + 18% GST = Gross), manpower details, SLA commitments.
+Business Rules & Logic
+Quote cards parse net cost, GST (18%), and calculate gross monthly value. Selection triggers floating comparison bar.
+Page Reference
+S03-05: Quote Comparison Board
+Business Objective
+Grid comparing multiple vendor quotes across pricing, SLA, and credentials.
+Functional Components
+Comparison matrix table, award details card, comment notes textarea.
+Information Displayed
+Vendor details, Rating, Base quote, GST, Gross quote, Manpower, Materials, Response SLA, Resolution SLA, Payout Terms, past rating.
+Business Rules & Logic
+The system highlights the cheapest bid in green and the best SLA parameters in blue. Awarding initiates the work order workflow.
+Page Reference
+S03-06: Work Order Tracker
+Business Objective
+Tracks the execution of issued FM contracts and milestone completion logs.
+Functional Components
+Active work orders table, milestone progress stepper, daily site logs panel.
+Information Displayed
+WO ID, Vendor, Property, Category, Start, Progress bar, Status, daily logs checklist.
+Business Rules & Logic
+Submitting shift log checks SLA breach status. Overdue milestones trigger alerts in the property dashboard.
+Page Reference
+S03-07: Payments & Escrow Ledger
+Business Objective
+Central ledger tracking all transactions, platform fees, and escrow releases.
+Functional Components
+Escrow metrics cards, payment webhook flow diagram, payments table, verify release links.
+Information Displayed
+Escrow Held, Released, Commission Earned, Pending Verification, payment rows.
+Business Rules & Logic
+Enforces G-02 payment split model: releases 90% of milestone funds to vendor and auto-payouts 10% commission to OfficeX via Razorpay Route webhooks.
+Page Reference
+S03-08: Vendor Rating System
+Business Objective
+Enables property teams to rate and review vendors on SLA and execution quality.
+Functional Components
+Work order summary header, 5 criteria rating rows, circular overall score gauge, text review box, SLA report upload.
+Information Displayed
+Quality, Timeliness, Professionalism, SLA Compliance, Communication scores, overall rating gauge, text reviews.
+Business Rules & Logic
+Submit updates the vendor's profile rating in the public directory. Ratings are transparent and verified against work order records.
+P04: Property Management
+Centralized panel to manage portfolio inventory, collections, rent rolls, and statutory compliances.
+Page Reference
+S04-01: Property Dashboard
+Business Objective
+Provides property managers an operational view of tenant tickets, rent collections, and compliance.
+Functional Components
+KPI bento cards, revenue area chart, occupancy horizontal bar chart, critical alerts card, activity logs timeline.
+Information Displayed
+Properties count, Occupancy Rate, Rent Collections (billed vs collected), Open Tickets, Compliance Certificates due, alert rows.
+Business Rules & Logic
+Alerts list expired compliances. Escaped ticket SLA counts populate warning badges. Occupancy gauges match current master registry counts.
+Page Reference
+S04-02: Property Master Registry
+Business Objective
+Inventory of all properties, floors, and lease units.
+Functional Components
+Property registry table, occupancy progress bars, right slide-out unit details drawer.
+Information Displayed
+Property ID, Name, Type, Location, Total Area, Occupied Units, Vacant Units, Occupancy %, Floor plan matrix.
+Business Rules & Logic
+Floor grid represents occupied units (leased) in green, vacant in grey, and units under negotiation (LOI) in amber.
+Page Reference
+S04-03: Rent Roll Registry
+Business Objective
+Lists monthly lease values, deposits, and escalations for all properties.
+Functional Components
+Rent roll metrics, rent roll table, totals row, upcoming escalation alerts.
+Information Displayed
+Total Rent Roll, Total Deposits Held, Avg Rent/Sq.Ft, Upcoming Escalations, Tenant details, rent parameters.
+Business Rules & Logic
+Total monthly rent rolls include base rent + maintenance + parking fees. Escalation triggers update the lease details.
+Page Reference
+S04-04: Rent Collection Tracker
+Business Objective
+Tracks billing, collections, and overdue tenant rental invoices.
+Functional Components
+Collections metrics cards, invoice registry table, payment split chart, overdue reminders card.
+Information Displayed
+Total Invoiced, Total Collected, Outstanding, Overdue (>15d), Invoice list, payment mode percentages.
+Business Rules & Logic
+Integrates with Razorpay Orders API for online payments. Outstanding invoices trigger automated notifications to tenant admins.
+Page Reference
+S04-05: Tenant Directory
+Business Objective
+Enterprise tenant profiles, lease durations, and compliance metrics.
+Functional Components
+Tenant grid of cards, specs row, lease progress bar, status metrics.
+Information Displayed
+Company Name, Contact Person Name, Email, Phone, Lease unit location, Lease start/end, tickets, rent status, KYC status.
+Business Rules & Logic
+Cards detail open tickets, rent status, and lease timelines. Drawer lists authorized contacts (Facility Head, Finance).
+Page Reference
+S04-06: Compliance Tracker
+Business Objective
+Audits the validity of property-related statutory certificates.
+Functional Components
+Total licenses cards, compliance status donut chart, registry table, alert settings config card.
+Information Displayed
+Certificate Name, Property, Authority, Expiry Date, Days Remaining, Status.
+Business Rules & Logic
+Monitors statutory requirements (Fire NOC, PESO, PCB, Insurance, Lift Fitness). Auto-escalates expiring entries based on settings.
+P05: Vendor Portal
+Vendor-specific workspace to configure capabilities, submit RFQ bids, and submit daily log check sheets.
+Page Reference
+S05-01: Vendor Dashboard
+Business Objective
+Main portal dashboard for service vendors to manage bids, work orders, and earnings.
+Functional Components
+Verified status banner, dashboard metrics, matched RFQs grid, earnings chart, active work orders table.
+Information Displayed
+Active WOs, Matched RFQs, Monthly Earnings, Performance Scores.
+Business Rules & Logic
+Matches RFQs to vendor profile service categories. Uptime and quality gauges dynamically calculated from reviews.
+Page Reference
+S05-02: Vendor Registration Wizard
+Business Objective
+Onboarding form collecting vendor legal, financial, and capability credentials.
+Functional Components
+Stepper wizard (4 steps), company details card, KYC file drop zone, category grid checklists.
+Information Displayed
+GSTIN, PAN, Labor License, Trade License, Insurance, operating cities, service radius.
+Business Rules & Logic
+GSTIN input triggers validation checks against official databases to auto-verify the corporate legal entity.
+Page Reference
+S05-03: Matched RFQs Browser
+Business Objective
+Lists matched RFQ opportunities from properties matching vendor capabilities.
+Functional Components
+Match filters, matched RFQ cards grid, match % pill, view scope drawer.
+Information Displayed
+RFQ Category, title, property, location, scope summary, deadline countdown.
+Business Rules & Logic
+RFQ match score calculates geographical distance and category coverage. Bidding countdowns are shown.
+Page Reference
+S05-04: Quote Submission Form
+Business Objective
+Enables vendors to input cost breakdowns and SLAs for active bids.
+Functional Components
+Cost breakdown table, proposal details textareas, document upload slot.
+Information Displayed
+Manpower, materials, equipment, overheads costs (input fields), proposal details, gross total quote.
+Business Rules & Logic
+Calculates GST (18%) and gross monthly quote. Bids must remain locked until RFQ closing date.
+Page Reference
+S05-05: Work Orders Tracker
+Business Objective
+Tracks vendor-assigned contracts, checklists, and daily shift logs.
+Functional Components
+Active work orders table, milestone stepper, daily site logger cards, checklists.
+Information Displayed
+WO ID, Client, Property, Start Date, Progress bar, Status, daily logs checklist.
+Business Rules & Logic
+Submitting daily log verifies technician attendance and logs incident history to client dashboard.
+Page Reference
+S05-06: Invoices & Payouts
+Business Objective
+Tracks monthly billing invoices, platform fees, and payouts received.
+Functional Components
+Revenue metrics, payout model information card, invoice ledger table.
+Information Displayed
+Gross billed, platform fee (10%), and net payout (90%), payout dates, transaction details.
+Business Rules & Logic
+Invoice table displays gross billed, platform fee (10%), and net payout (90%). Integrates with RazorpayX payouts ledger.
+Page Reference
+S05-07: Reviews & Ratings History
+Business Objective
+Detailed registry of client reviews, feedback ratings, and performance.
+Functional Components
+Reputation scorecard, rating progress bars, reviews chronological cards.
+Information Displayed
+Overall score (1-5), sub-ratings, client comments, linked work order refs.
+Business Rules & Logic
+Disputes route to Super Admin console for moderation review. Ratings are public.
+P06: Tenant Portal
+Tenant representative portal to coordinate rental payments, pre-register visitors, and raise support helpdesk tickets.
+Page Reference
+S06-01: Tenant Homepage
+Business Objective
+Main dashboard for tenant representatives to monitor rent, tickets, and notices.
+Functional Components
+Property info banner, 2x2 bento action grid, active tickets list, notices board.
+Information Displayed
+Active property units, rent due details, open ticket count, registered visitors list, notice board posts.
+Business Rules & Logic
+Bento action cards show rent due notifications with quick pay actions. Helpdesk tickets panel lists SLA countdowns.
+Page Reference
+S06-02: Rent Payment Gateway
+Business Objective
+Rent billing invoice presentation and online payment desk.
+Functional Components
+Invoice summary, cost breakdown list, Pay Now button, Razorpay payment popup, historical invoices table.
+Information Displayed
+Invoice details, base rent, CAM, parking, GST, total due, payment modes, historical logs.
+Business Rules & Logic
+Integrates with Razorpay Orders API for secure online payments. Payout split splits rent to owner and commission to OfficeX.
+Page Reference
+S06-03: Helpdesk Ticket Creator
+Business Objective
+Enables tenants to raise operational maintenance tickets to properties.
+Functional Components
+Ticketing form, category selectors, sub-category dropdown, area selector, priority selector pills, description text, upload files slot.
+Information Displayed
+Category, area, priority (Low/Medium/High/Critical), description, photos.
+Business Rules & Logic
+Priority selection displays target SLA response/resolution metrics (Critical 1h/4h, High 4h/24h).
+Page Reference
+S06-04: My Tickets Tracker
+Business Objective
+Tracks progress of submitted maintenance issues.
+Functional Components
+Status metrics cards, ticket cards list, double progress bars (SLA), conversation log, resolution actions.
+Information Displayed
+Ticket ID, Category, Priority, Status, SLA progress timelines (Response / Resolution).
+Business Rules & Logic
+Double progress bars show response SLA (green) and resolution SLA (blue). Reopening requires descriptive reasons.
+Page Reference
+S06-05: Visitor Pre-Registration
+Business Objective
+Coordinates visitor passes and security verification.
+Functional Components
+Visitor metrics, registration form, QR pass card, action buttons, visitor log table.
+Information Displayed
+Expected visitors, check-ins, visitor name, phone, email, purpose, vehicle, arrival time.
+Business Rules & Logic
+Pre-registering generates a unique QR visitor pass. Sending via SMS routes via Twilio/MSG91.
+Page Reference
+S06-06: Document Locker
+Business Objective
+Secure cloud file storage for tenant lease documentation and KYC files.
+Functional Components
+Folder grid, document registry table, secure file upload modal.
+Information Displayed
+Folder list, file name, category, file type, size, upload date, verification status.
+Business Rules & Logic
+Supports secure doc uploads (restricted by file type, max size). Admin approval required for uploaded KYC files.
+P07: Admin Portal
+Global platform configuration portal, database analytics monitor, user directory manager, and system audit trails logger.
+Page Reference
+S07-01: Super Admin Dashboard
+Business Objective
+System monitoring console for platform administrators.
+Functional Components
+KPI cards, metrics area chart, integration health check grid, approvals table.
+Information Displayed
+Platform MRR, GTV, active user count, API statuses (Razorpay, Twilio, DB, OpenAI), pending approvals list.
+Business Rules & Logic
+Monitors third-party APIs. Alerts trigger on database backup failure.
+Page Reference
+S07-02: User Management
+Business Objective
+Administrator panel to provision, suspend, or configure platform users.
+Functional Components
+Stats cards, users directory table, add user slide-out drawer.
+Information Displayed
+User ID, Name, Email, Role, Properties assigned, status, active/inactive logs.
+Business Rules & Logic
+Assigning properties enforces user scope restrictions. Deactivating suspends portal logins.
+Page Reference
+S07-03: RBAC Configurator
+Business Objective
+Enables administrators to define granular permission matrices per user role.
+Functional Components
+Role selection pills, permissions matrix checkbox table, data boundary rules card.
+Information Displayed
+VIEW/CREATE/EDIT/DELETE permissions grid per module, role details.
+Business Rules & Logic
+Configures row-level database filters restricting managers to assigned property data.
+Page Reference
+S07-04: Vendor KYC Verification
+Business Objective
+Verification dashboard to approve, reject, or request information from onboarding vendors.
+Functional Components
+Left pending list, right detailed verification panels, API check boxes, document checkboxes, decision buttons.
+Information Displayed
+Company Name, Category, Date submitted, GSTIN verification status, PAN verification status, document checklist.
+Business Rules & Logic
+Validates GST and PAN against official APIs. Renders checklist showing trade license, labor license, and insurance verification.
+Page Reference
+S07-05: Platform Configuration
+Business Objective
+System preferences settings manager.
+Functional Components
+Settings tabs, commission settings, SLA target thresholds input grid, APIs credentials, backups schedules.
+Information Displayed
+Commission rates, exceptions, SLA timings per priority, API keys, database backup schedules.
+Business Rules & Logic
+Applies default 10% commission on marketplace payouts. Backups config governs database daily off-site replication schedules.
+Page Reference
+S07-06: AI Configuration
+Business Objective
+Administrator panel to toggle LLM models, routing rules, and observation parameters.
+Functional Components
+AI status card, LLM model selectors, capability switches, human-in-the-loop governance alert card.
+Information Displayed
+Active capabilities (toggles), model variables, AI decision logging entries.
+Business Rules & Logic
+Enforces G-08 compliance: AI cannot commit financial spend or auto-release payments. Enables a 4-6 week shadow observation mode.
+Page Reference
+S07-07: Audit Trail Logs
+Business Objective
+Registry tracking all security, transaction, and system modifications.
+Functional Components
+Activity heatmap, audit logs filters, audit trail ledger table.
+Information Displayed
+Timestamp, Trace ID, User, Module, Action, IP address, severity level.
+Business Rules & Logic
+Database log registry tracks user modifications, security breaches, and AI recommendations vs human overrides.
+P08: Ops Portal
+Facility operations workspace to audit daily activity logs, staff shifts rosters, PPM schedules, and asset lifecycle maintenance registers.
+Page Reference
+S08-01: Operations Dashboard
+Business Objective
+Daily dashboard for facility managers to audit attendance, tickets, and PPM schedule progress.
+Functional Components
+KPI cards, ticket volume bar chart, SLA compliance gauge, urgent dispatches list, PPM checklist, health status table.
+Information Displayed
+Open Tickets, PPM scheduled, utility alerts, staff deployed, active SLA breaches, properties health statuses.
+Business Rules & Logic
+SLA speedometer gauge monitors daily resolution ratios. Alerts trigger on critical ticket breaches.
+Page Reference
+S08-02: Managed Services Contracts
+Business Objective
+Registry of contracts where OfficeX acts as direct IFM provider assuming direct operational accountabilities.
+Functional Components
+Contract metrics, active contracts table, contract details drawer.
+Information Displayed
+Contract ID, Client, Property, Services, Staff deployed, SLA threshold, Contract value, billing stats.
+Business Rules & Logic
+Managed contracts list assigned staff rosters, daily log histories, and active billing stats.
+Page Reference
+S08-03: Daily Activity Logger
+Business Objective
+Daily operational shift logging console for onsite technical teams.
+Functional Components
+Shift tabs (Morning/Afternoon/Night), staff attendance checklists, daily PPM checklists, issue incident logs, handover notes text.
+Information Displayed
+Technician attendance checkboxes, completed tasks checklist, logged incident detail text, handover notes.
+Business Rules & Logic
+Submitting shift logs records incident histories and attendance registers to client dashboards.
+Page Reference
+S08-04: Staff Attendance
+Business Objective
+Roster tracker monitoring shift schedules and attendance check-ins.
+Functional Components
+Roster metrics, staff roster table, monthly attendance heatmap calendar.
+Information Displayed
+Roster metrics (present/leave/absent), check-in/out timestamps, daily worked hours, roster heatmap calendar.
+Business Rules & Logic
+Table maps check-in/out timestamps and calculates daily worked hours.
+Page Reference
+S08-05: SLA Monitoring
+Business Objective
+Monitors operational ticket SLA parameters and penalty calculations.
+Functional Components
+SLA metrics gauge, breach table, SLA category compliance bar chart.
+Information Displayed
+Overall SLA rating, category percentages, breach tickets, calculated penalties.
+Business Rules & Logic
+Monitors critical 1h response and 4h resolution limits. Calculates penalty deductions for logged breaches.
+Page Reference
+S08-06: 52-Week PPM Calendar
+Business Objective
+Calendar matrix scheduling preventive maintenance across 52 weeks.
+Functional Components
+Calendar matrix table, grid cells color-coded squares, hover checkmarks, detail popup.
+Information Displayed
+PPM progress counters, asset rows, week columns (colored squares), popup details.
+Business Rules & Logic
+Matrix plots asset rows against week columns. Cells represent Done (green), Scheduled (amber), Overdue (red), or In Progress (blue).
+Page Reference
+S08-07: Asset Registry
+Business Objective
+Registry of physical building equipment, warranties, and service histories.
+Functional Components
+Asset summary cards, asset registry table, details drawer, QR code visual.
+Information Displayed
+Asset ID, Asset Name, Category, Location, Install Date, Warranty Expiry, AMC Vendor, Next Service, Status.
+Business Rules & Logic
+Database registry maps asset IDs to active AMCs and warranties. Details drawer contains printable QR identification codes.
+P09: Reporting Portal
+Analytic generation workspace compiling utility consumption, ESG ratings, commissions ledger, and executive summaries.
+Page Reference
+S09-01: MIS Report Generator
+Business Objective
+Report generator compiling monthly operational data into A4 PDF files.
+Functional Components
+Configurator panel, report sections checklist (switches), A4-sized report preview canvas, distribution panel.
+Information Displayed
+Property selection, Month, checklist switches, email recipients, PDF generated preview document.
+Business Rules & Logic
+Compiles SLA logs, PPM execution, and utility metrics into a formatted PDF. Supports automated scheduled distributions.
+Page Reference
+S09-02: Energy & Utility Dashboard
+Business Objective
+Monitors building power, water, fuel, and utility costs.
+Functional Components
+Utility metrics, EPI benchmark card, cost trend charts, cost allocation split table, active meters table.
+Information Displayed
+EPI index details, utility totals, 12-month consumption trend bars, cost allocation split percentage.
+Business Rules & Logic
+Calculates Building Energy Performance Index (EPI) against industry average benchmarks. Maps tenant utility cost shares.
+Page Reference
+S09-03: ESG Sustainability Board
+Business Objective
+ESG score monitoring board detailing environmental indicators and compliance.
+Functional Components
+ESG score progress circle, carbon offset metrics, initiatives checklists, compliance certificates table.
+Information Displayed
+ESG score progress circle (72/100), Environmental / Social / Governance rating subscores, green initiatives details.
+Business Rules & Logic
+Calculates overall ESG scoring (Environmental 75, Social 68, Governance 73). Tracks green initiative completions (Solar/Rainwater/LED).
+Page Reference
+S09-04: Financial Analytics
+Business Objective
+Financial reporting dashboard detailing GTV, commissions, and MRR subscriptions.
+Functional Components
+TCV metrics, revenue trend stacked area chart, commission registry table.
+Information Displayed
+Total TCV, platform fee totals, MRR stats, GTV trend, commission ledger database.
+Business Rules & Logic
+Maps GTV transaction flows and platform fee collections (10% standard). Invoices are cross-referenced to client accounts.
+Page Reference
+S09-05: AI Executive Summary
+Business Objective
+AI narrative summarizer generating board-ready executive reports.
+Functional Components
+Config details, focus area checkboxes, AI generation progress stepper, AI governance alert, summary narrative rich editor.
+Information Displayed
+Focus areas selection, AI summary generated logs, narrative editor text panel.
+Business Rules & Logic
+Enforces G-08 compliance: generated summary is flagged 'Pending Review' and cannot be shared until manually approved by an administrator.

@@ -66,6 +66,9 @@ export const spaceTypeEnum = pgEnum("space_type", [
   "atm",
   "ad_space",
   "anchor",
+  "meeting_room",
+  "open_land",
+  "food_court",
 ]);
 
 // §4.5: area measurement unit

@@ -14,6 +14,7 @@ import {
 } from "@/db/schema";
 import { invoice, rent_step } from "@/db/rent-roll-schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_REGISTER_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import {
   addDaysYmd,
@@ -74,8 +75,8 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot access the master Rent Roll register" }, { status: 403 });
+    if (!hasAllowedRole(auth, RR_REGISTER_READ_ROLES)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot access the master Rent Roll register" }, { status: 403 });
     }
 
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -172,8 +173,9 @@ export async function GET(req: Request) {
       contractOrgFilter,
       sql`${contract.deleted_at} IS NULL`,
       sql`${contract.contract_status} != 'terminated'`,
-      sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
-      sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
+      // RR-70: Keep approved head_lease/payable rows visible in register (excluded from receivable totals below via type='head_lease')
+      // RR-72: Exclude unapproved ('submitted'/'rejected') leases from live rent roll, occupancy & MIS totals
+      sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
     ];
     if (clientAccountId) contractConditions.push(eq(contract.client_account_id, clientAccountId));
     if (occupantId) contractConditions.push(eq(contract.occupant_id, occupantId));
@@ -249,17 +251,39 @@ export async function GET(req: Request) {
         areaSum > 0 ? areaSum : c.space?.chargeable_area_sqft ? parseFloat(c.space.chargeable_area_sqft) : 0;
     }
 
-    // 3. Fetch steps to apply active escalations as-of date AND upcoming escalations
+    // 3 & 4. RR-81: Fetch steps & charges in parallel, strictly scoped to active contract IDs (faster register API)
+    const scopedContractIds = allContracts.map((c) => c.contract.id).filter(Boolean);
     const stepOrgFilter = includeAllOrgs
       ? sql`1=1`
       : scope.authorizedOrgIds.length > 0
         ? inArray(rent_step.org_id, scope.authorizedOrgIds)
         : eq(rent_step.org_id, auth.orgId);
-    const stepsList = await db
-      .select()
-      .from(rent_step)
-      .where(and(stepOrgFilter, sql`${rent_step.deleted_at} IS NULL`))
-      .orderBy(desc(rent_step.step_no), desc(rent_step.effective_date));
+    const chargeOrgFilter = includeAllOrgs
+      ? sql`1=1`
+      : scope.authorizedOrgIds.length > 0
+        ? inArray(contractCharge.org_id, scope.authorizedOrgIds)
+        : eq(contractCharge.org_id, auth.orgId);
+
+    const [allCharges, stepsList] =
+      scopedContractIds.length === 0
+        ? [[], []]
+        : await Promise.all([
+            db
+              .select()
+              .from(contractCharge)
+              .where(
+                and(
+                  chargeOrgFilter,
+                  inArray(contractCharge.contract_id, scopedContractIds),
+                  sql`${contractCharge.deleted_at} IS NULL`
+                )
+              ),
+            db
+              .select()
+              .from(rent_step)
+              .where(and(stepOrgFilter, sql`${rent_step.deleted_at} IS NULL`))
+              .orderBy(desc(rent_step.step_no), desc(rent_step.effective_date)),
+          ]);
 
     // Map active stepped rates effective on or before asOfDateStr
     const activeStepRateMap: Record<string, number> = {};
@@ -274,17 +298,6 @@ export async function GET(req: Request) {
       }
     }
 
-    // 4. Fetch active charges for contracts (Base Rent vs CAM vs Utilities)
-    const chargeOrgFilter = includeAllOrgs
-      ? sql`1=1`
-      : scope.authorizedOrgIds.length > 0
-        ? inArray(contractCharge.org_id, scope.authorizedOrgIds)
-        : eq(contractCharge.org_id, auth.orgId);
-    const allCharges = await db
-      .select()
-      .from(contractCharge)
-      .where(and(chargeOrgFilter, sql`${contractCharge.deleted_at} IS NULL`));
-
     const contractBaseRentMap: Record<string, number> = {};
     const contractCamMap: Record<string, number> = {};
     const contractCamRateMap: Record<string, number> = {};
@@ -296,8 +309,10 @@ export async function GET(req: Request) {
 
     for (const ch of allCharges) {
       if (ch.is_included) continue;
-      const rate = activeStepRateMap[ch.id] !== undefined ? activeStepRateMap[ch.id] : parseFloat(ch.rate || "0");
       const basis = (ch.calc_basis || "").toLowerCase();
+      // RR-69: Skip turnover_rent / pct_of_turnover from base-rent summing (no invented sales multiplier!)
+      if (ch.component === "turnover_rent" || basis === "pct_of_turnover") continue;
+      const rate = activeStepRateMap[ch.id] !== undefined ? activeStepRateMap[ch.id] : parseFloat(ch.rate || "0");
       const rawQty = parseFloat(ch.quantity_basis || "0") || 0;
       const cArea = contractAreaLookup[ch.contract_id] || 0;
       const isRentComp = ch.component === "base_rent" || ch.invoice_group === "rent";
@@ -390,6 +405,20 @@ export async function GET(req: Request) {
       chargeContractMap[ch.id] = ch.contract_id;
     }
 
+    // RR-79: Fallback escalation cycle from contract.source_row_id when legacy rent_step.cycle_months is NULL
+    const contractEscCycleMap = new Map<string, number>();
+    for (const c of allContracts) {
+      if (c.contract.source_row_id && typeof c.contract.source_row_id === "string" && c.contract.source_row_id.trim().startsWith("{")) {
+        try {
+          const meta = JSON.parse(c.contract.source_row_id);
+          const freq = Number(meta.escalation_frequency_months || meta.esc_freq_months || 0);
+          if (Number.isFinite(freq) && freq > 0) {
+            contractEscCycleMap.set(c.contract.id, Math.round(freq));
+          }
+        } catch {}
+      }
+    }
+
     const contractNextEscalationMap: Record<string, { date: string; summary: string; uplift: number }> = {};
     for (const step of stepsList) {
       const escValue = parseFloat(step.escalation_value || "0") || 0;
@@ -419,7 +448,8 @@ export async function GET(req: Request) {
       if (stepDate && stepDate >= asOfDateStr) {
         if (!contractNextEscalationMap[contractId] || stepDate < contractNextEscalationMap[contractId].date) {
           const typeLabel = isPctType ? `${escValue}%` : `₹${escValue}`;
-          const cycle = step.cycle_months ? `${step.cycle_months}m` : "12m";
+          const resolvedCycle = step.cycle_months || contractEscCycleMap.get(contractId) || 12;
+          const cycle = `${resolvedCycle}m`;
           contractNextEscalationMap[contractId] = {
             date: stepDate,
             summary: `${typeLabel} / ${cycle}`,
@@ -573,8 +603,10 @@ export async function GET(req: Request) {
         // Escalation
         const escData = contractNextEscalationMap[c.contract.id];
 
-        // Deposits (Oct-RR-19: Deposit held comes from real deposit_transactions receipts when present; 0 while pending)
-        const depRequired = parseFloat(c.contract.deposit_amount_inr || "0") || monthlyBase * 3;
+        // Deposits (RR-71: use explicit deposit_amount_inr, else deposit_months × monthlyBase — never hardcode * 3!)
+        const explicitDep = parseFloat(c.contract.deposit_amount_inr || "0") || 0;
+        const depMonthsVal = parseFloat(String((c.contract as any).deposit_months || "0")) || 0;
+        const depRequired = explicitDep > 0 ? explicitDep : depMonthsVal > 0 ? Math.round(depMonthsVal * monthlyBase * 100) / 100 : 0;
         const ledgerHeld = Math.max(0, Math.round((depositHeldByContract.get(c.contract.id) || 0) * 100) / 100);
         const flagIsHeld = (c.contract.deposit_status as string) === "held" || (c.contract.deposit_status as string) === "received";
         const depHeld = depositHeldByContract.has(c.contract.id)
@@ -663,10 +695,16 @@ export async function GET(req: Request) {
               ? "review_required"
               : "verified";
 
+          const isHeadLeaseRow =
+            String((c.contract as any)?.contract_type || "").toLowerCase() === "head_lease" ||
+            String((c.contract as any)?.direction || "").toLowerCase() === "payable";
+
           rows.push({
-            type: "contract",
-            row_class:
-              effectiveStatus === "holding_over"
+            type: isHeadLeaseRow ? "head_lease" : "contract",
+            direction: isHeadLeaseRow ? "payable" : "receivable",
+            row_class: isHeadLeaseRow
+              ? "row_head_lease_payable"
+              : effectiveStatus === "holding_over"
                 ? "row_holding_over_red"
                 : effectiveStatus === "notice_served"
                 ? "row_notice_amber"
@@ -712,7 +750,7 @@ export async function GET(req: Request) {
             approval_status: c.contract.approval_status || "approved",
             escalation_summary: escData?.summary || "—",
             next_escalation_date: escData?.date || null,
-            next_escalation_uplift_inr: escData?.uplift || 0,
+            next_escalation_uplift_inr: isLeasing ? null : (escData?.uplift || 0),
             data_quality_status: rowStatusQuality,
             renewal_stage: (c.contract as any)?.renewal_stage || (daysToExpiry < 90 ? "Discussion" : "—"),
 
@@ -744,6 +782,15 @@ export async function GET(req: Request) {
         // RR-33: Only use actual asking rate if saved, never invent ₹85/sqft
         const askingRate = (sp.space as any)?.asking_rate_sqft ? parseFloat((sp.space as any).asking_rate_sqft) : null;
         const askingRent = askingRate ? area * askingRate : null;
+        // RR-79: Use per-unit workstations_count from space.source_row_id, never copy whole building.total_seats
+        let vacantSeats = 0;
+        if (sp.space.source_row_id && typeof sp.space.source_row_id === "string" && sp.space.source_row_id.trim().startsWith("{")) {
+          try {
+            const spMeta = JSON.parse(sp.space.source_row_id);
+            const ws = Number(spMeta.workstations_count ?? spMeta.seats ?? spMeta.seats_count ?? 0);
+            if (Number.isFinite(ws) && ws > 0) vacantSeats = Math.round(ws);
+          } catch {}
+        }
 
         rows.push({
           type: "vacant_space",
@@ -765,7 +812,7 @@ export async function GET(req: Request) {
           is_critical: false,
           area_sqft: area,
           carpet_area_sqft: (sp.space as any)?.carpet_area_sqft ? parseFloat((sp.space as any).carpet_area_sqft) : 0,
-          seats: sp.building?.total_seats || 0,
+          seats: vacantSeats,
           billing_model: "area",
           contract_type: "—",
           monthly_base_rent: 0,
@@ -893,10 +940,19 @@ export async function GET(req: Request) {
     }
 
     // Strictly contracts & occupied spaces for base rent (§S-10), rounded cleanly against float noise (RR-68)
+    // RR-70: Include head-lease-only spaces (no sublease yet) in totalLeasableArea so area never vanishes
+    const headLeaseRows = rows.filter((r) => r.type === "head_lease");
+    let headLeaseOnlyArea = 0;
+    for (const hl of headLeaseRows) {
+      if (hl.space_id && !seenOccupiedSpaceIds.has(hl.space_id)) {
+        seenOccupiedSpaceIds.add(hl.space_id);
+        headLeaseOnlyArea += hl.area_sqft || 0;
+      }
+    }
     const totalMonthlyBaseRent = Math.round(contractRows.reduce((sum, r) => sum + (r.monthly_base_rent || 0), 0) * 100) / 100;
     const totalOccupiedArea = Math.round(rawOccupiedArea * 100) / 100;
     const totalVacantArea = Math.round(vacantRows.reduce((sum, r) => sum + (r.area_sqft || 0), 0) * 100) / 100;
-    const totalLeasableArea = Math.round((totalOccupiedArea + totalVacantArea) * 100) / 100;
+    const totalLeasableArea = Math.round((totalOccupiedArea + totalVacantArea + headLeaseOnlyArea) * 100) / 100;
     const vacancyRatePercent = totalLeasableArea > 0 ? (totalVacantArea / totalLeasableArea) * 100 : 0;
     const totalArrears = Math.round(contractRows.reduce((sum, r) => sum + (r.outstanding_amount_inr || 0), 0) * 100) / 100;
 
@@ -911,12 +967,16 @@ export async function GET(req: Request) {
       const weight = (r.monthly_base_rent || 0) > 0 ? r.monthly_base_rent : (r.area_sqft || 0);
       waleNumerator += remainingYears * weight;
       waleDenominator += weight;
-
-      // Exception rules: Expiring < 90 days, has arrears, or holding over
-      if ((r.days_to_expiry !== null && r.days_to_expiry <= 90) || r.has_arrears || r.status === "holding_over") {
-        exceptionsCount++;
-      }
     });
+
+    // RR-75: Count exceptions across ALL active/holding-over contracts (including expired/days_to_expiry <= 0)
+    contractRows
+      .filter((r) => r.type === "contract")
+      .forEach((r) => {
+        if ((r.days_to_expiry !== null && r.days_to_expiry <= 90) || r.has_arrears || r.status === "holding_over") {
+          exceptionsCount++;
+        }
+      });
 
     const waleYears = waleDenominator > 0 ? Math.round((waleNumerator / waleDenominator) * 100) / 100 : 0;
 

@@ -1373,10 +1373,17 @@ export default function RentRollRegisterPage() {
                       </tr>
                     ) : (
                       Object.entries(groupedRows).map(([propName, propRows]) => {
-                        const propArea = propRows.reduce((sum: number, r: any) => sum + (r.area_sqft || 0), 0);
-                        const propRent = propRows.reduce((sum: number, r: any) => sum + (r.monthly_base_rent || 0), 0);
-                        const propArrears = propRows.reduce((sum: number, r: any) => sum + (r.outstanding_amount_inr || 0), 0);
-                        const propHasArrears = propRows.some((r: any) => r.has_arrears);
+                        // RR-70: Exclude payable head_lease and forecast_deal rows from receivable property subtotals
+                        const receivableRows = propRows.filter(
+                          (r: any) =>
+                            r.type !== "head_lease" &&
+                            r.direction !== "payable" &&
+                            r.type !== "forecast_deal"
+                        );
+                        const propArea = receivableRows.reduce((sum: number, r: any) => sum + (r.area_sqft || 0), 0);
+                        const propRent = receivableRows.reduce((sum: number, r: any) => sum + (r.monthly_base_rent || 0), 0);
+                        const propArrears = receivableRows.reduce((sum: number, r: any) => sum + (r.outstanding_amount_inr || 0), 0);
+                        const propHasArrears = receivableRows.some((r: any) => r.has_arrears);
 
                         return (
                           <React.Fragment key={`group-${propName}`}>

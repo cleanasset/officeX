@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { invoice, occupant } from "@/db/rent-roll-schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope, resolveScopedAccessTargets } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql, desc, inArray } from "drizzle-orm";
 
@@ -11,8 +12,8 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && ["occupant", "tenant"].includes(auth.role)) {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot view organization overdue collections" }, { status: 403 });
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot view overdue collections" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const accessible = !auth.isSuperAdmin && scope.hasDelegatedAccess ? await resolveScopedAccessTargets(scope, false) : null;

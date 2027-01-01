@@ -579,6 +579,27 @@ export async function issueAndNotifyInvoice(params: {
       action: `Auto-released invoice ${updated.invoice_number} to Tenant Portal & Email after 2-hour Owner buffer.`,
       severity: "info",
     });
+    // RR-50: Mirror invoice issue/release into immutable rent_roll_audit_logs
+    if (updated.org_id) {
+      try {
+        const { writeRentRollAuditLog } = await import("@/lib/rent-roll/audit-helper");
+        await writeRentRollAuditLog({
+          orgId: updated.org_id,
+          actorEmail: "system@officex.pro",
+          actorRole: "system",
+          leaseId: updated.contract_id || null,
+          entityName: `invoice:${updated.id}`,
+          action: "INVOICE_ISSUED",
+          oldValues: { status: "draft" },
+          newValues: {
+            invoiceId: updated.id,
+            invoiceNumber: updated.invoice_number,
+            status: "issued",
+            grossTotal: Number(updated.gross_total || 0),
+          },
+        });
+      } catch {}
+    }
     if (updated.org_id) {
       await ensureTenantOrgRecord(updated.org_id);
       await db.insert(alertNotifications).values({

@@ -465,7 +465,16 @@ export default function StackingPlanPage() {
                       <div className="flex items-center justify-between text-xs mb-2">
                         <div className="flex items-center gap-2 font-bold text-slate-800">
                           <span className="w-6 h-6 rounded-md bg-white border border-slate-200 flex items-center justify-center text-[11px] text-slate-600">
-                            {data.floors.length - fIdx}
+                            {(() => {
+                              const fl = String(floor.floor_name || "").trim().toLowerCase();
+                              if (fl.includes("ground") || fl === "g" || fl === "gf") return "G";
+                              if (fl.includes("basement") || /^b\d+/.test(fl)) {
+                                const bm = fl.match(/\d+/);
+                                return bm ? `B${bm[0]}` : "B";
+                              }
+                              const nm = fl.match(/-?\d+/);
+                              return nm ? nm[0] : data.floors.length - fIdx;
+                            })()}
                           </span>
                           <span>{floor.floor_name}</span>
                         </div>
@@ -592,7 +601,7 @@ export default function StackingPlanPage() {
                       <p className="text-sm font-semibold text-slate-700">Space is currently vacant</p>
                       <p className="text-xs text-slate-500">Available for leasing — enter contract rent terms when creating a new lease.</p>
                       <Link
-                        href="/operate/contracts/new"
+                        href="/contracts/new"
                         className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0D7B6C] text-white rounded-lg hover:bg-[#09574C]"
                       >
                         <PlusCircle size={14} /> Generate LOI / New Lease

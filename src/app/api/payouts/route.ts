@@ -5,6 +5,7 @@ import { vendorEscrowInvoices } from "@/db/marketplace-schema";
 import { workOrders, rfqs, properties, auditLogs, users } from "@/db/schema";
 import { desc, eq, ilike, or } from "drizzle-orm";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_OPS_READ_ROLES, RR_FINANCE_APPROVER_ROLES } from "@/lib/rent-roll/permissions";
 import {
   resolvePropertyRightsForScope,
   resolveWorkspaceDelegationScope,
@@ -24,11 +25,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(request);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const isVendorRole = ["vendor", "vendor_admin", "contractor"].includes(auth.role);
+    if (!isVendorRole && !hasAllowedRole(auth, RR_OPS_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
-
-    const isVendorRole = ["vendor", "vendor_admin", "contractor"].includes(auth.role);
     let invoices: any[] = [];
 
     if (auth.isSuperAdmin) {
@@ -93,7 +93,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const auth = getAuthContext(request);
-    if (["occupant", "tenant", "auditor", "leasing_manager", "vendor", "vendor_admin", "contractor"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCE_APPROVER_ROLES)) {
       return NextResponse.json(
         { error: "Forbidden: Role not permitted to release escrow payouts." },
         { status: 403 }

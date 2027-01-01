@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_OPS_READ_ROLES, RR_FINANCE_APPROVER_ROLES } from "@/lib/rent-roll/permissions";
 import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 
 export const revalidate = 0;
@@ -11,7 +12,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_OPS_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const numberingSeries = [
@@ -117,10 +118,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (
-      !auth.isSuperAdmin &&
-      !["owner", "org_admin", "owner_principal", "client_principal", "finance_manager", "finance_controller", "finance"].includes(auth.role)
-    ) {
+    if (!hasAllowedRole(auth, RR_FINANCE_APPROVER_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Only Owner or Finance Principal can update numbering settings" }, { status: 403 });
     }
     if (!auth.orgId) {

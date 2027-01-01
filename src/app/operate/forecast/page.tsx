@@ -25,9 +25,11 @@ export default function RevenueForecastPage() {
   const [renewalPct, setRenewalPct] = useState(70);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const fetchForecast = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const params = new URLSearchParams({ renewal_pct: String(renewalPct) });
       if (!isAll && propertyId) params.set("property_id", propertyId);
@@ -35,11 +37,15 @@ export default function RevenueForecastPage() {
         headers: getClientAuthHeaders(),
       });
       const json = await res.json().catch(() => ({}));
-      if (json.success) {
+      if (res.ok && json.success) {
         setData(json);
+      } else {
+        setData(null);
+        setErrorMsg(json.error || `Failed to load forecast (HTTP ${res.status}).`);
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error("Failed to fetch forecast:", e);
+      setErrorMsg(e?.message || "Network error while loading revenue forecast.");
     } finally {
       setLoading(false);
     }
@@ -269,7 +275,11 @@ export default function RevenueForecastPage() {
               {timeline.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-400">
-                    No forecast data available. Add contracts or pipeline deals to project revenue.
+                    {errorMsg ? (
+                      <span className="text-rose-600 font-semibold">{errorMsg}</span>
+                    ) : (
+                      "No forecast data available. Add approved contracts or pipeline deals to project revenue."
+                    )}
                   </td>
                 </tr>
               ) : (

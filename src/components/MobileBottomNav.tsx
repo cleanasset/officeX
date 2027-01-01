@@ -45,9 +45,9 @@ const roleBottomTabs: Record<string, NavItem[]> = {
   ],
   auditor: [
     { label: "MIS", href: "/reporting/mis", icon: BarChart3 },
+    { label: "Register", href: "/operate/rent-roll/register", icon: Layers },
     { label: "Invoices", href: "/operate/invoices", icon: DollarSign },
-    { label: "Collections", href: "/operate/collections", icon: AlertTriangle },
-    { label: "Exceptions", href: "/operate/exceptions", icon: ShieldCheck }
+    { label: "Audit Log", href: "/settings/audit", icon: ShieldCheck }
   ],
   dashboard: [
     { label: "Portfolio", href: "/dashboard/owner", icon: Layers },

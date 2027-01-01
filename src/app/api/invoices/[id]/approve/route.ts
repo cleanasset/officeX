@@ -1,7 +1,8 @@
 import { isValidUuid } from "@/lib/rent-roll/uuid";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { invoice, auditLogs, occupant, contract, space, building, property } from "@/db/schema";
+import { invoice, invoice_line, auditLogs, rentRollAuditLogs, occupant, contract, space, building, property } from "@/db/schema";
+import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import {
@@ -10,7 +11,7 @@ import {
 } from "@/lib/rent-roll/delegation-access";
 import { issueAndNotifyInvoice } from "@/lib/rent-roll/billing/auto-billing-engine";
 import { getOrgHostBooksConfig, markHostBooksSynced, pushHostBooksEvent } from "@/lib/rent-roll/hostbooks-sync";
-import { eq, and, inArray, sql } from "drizzle-orm";
+import { eq, and, inArray, desc, sql } from "drizzle-orm";
 
 /**
  * POST /api/invoices/[id]/approve — Approve Draft Invoice (§RR-FIN-02, §S-05, §S-13)
@@ -35,17 +36,18 @@ export async function POST(
 
     const allowedRoles = [
       "finance_manager",
+      "finance_checker",
+      "finance_controller",
       "finance",
       "approver",
       "owner",
-      "client_principal",
+      "owner_principal",
       "org_admin",
       "super_admin",
-      "property_manager",
     ];
-    const userRoleKey = ((auth as any).roleKey || auth.role || "").toLowerCase();
+    const userRoleKey = (auth.role || "").toLowerCase();
 
-    if (!allowedRoles.includes(userRoleKey) && !auth.isPortfolioRole) {
+    if (!allowedRoles.includes(userRoleKey)) {
       return NextResponse.json(
         {
           error: `Role '${auth.role}' is unauthorized to approve invoices.`,
@@ -131,6 +133,115 @@ export async function POST(
       );
     }
 
+    // RR-73: Strict maker-checker — creator of the draft invoice lines cannot approve it
+    const lineMakers = await db
+      .select({ created_by: invoice_line.created_by })
+      .from(invoice_line)
+      .where(and(eq(invoice_line.invoice_id, id), sql`${invoice_line.deleted_at} IS NULL`));
+    const createdByCurrentUser = lineMakers.some(
+      (ln) => ln.created_by && auth.userId && ln.created_by === auth.userId
+    );
+    if (createdByCurrentUser) {
+      return NextResponse.json(
+        {
+          error:
+            "Maker-checker violation: The user who generated this draft invoice cannot approve it. A second authorized approver must sign off.",
+        },
+        { status: 403 }
+      );
+    }
+
+    // RR-73: Persistent 2-approver gate for high-value invoices (> ₹10,00,000)
+    const DUAL_APPROVAL_THRESHOLD = 1_000_000;
+    const grossTotalNum = Number(existing.gross_total || 0);
+    const dualEntityKey = `invoice:${existing.id}`;
+    let stage1Approver: { userId?: string | null; email?: string | null } | null = null;
+
+    if (grossTotalNum > DUAL_APPROVAL_THRESHOLD) {
+      const [stage1Log] = await db
+        .select({ newValues: rentRollAuditLogs.newValues })
+        .from(rentRollAuditLogs)
+        .where(
+          and(
+            eq(rentRollAuditLogs.entityName, dualEntityKey),
+            eq(rentRollAuditLogs.action, "INVOICE_DUAL_APPROVAL_STAGE_1")
+          )
+        )
+        .orderBy(desc(rentRollAuditLogs.createdAt))
+        .limit(1);
+
+      if (!stage1Log) {
+        try {
+          await Promise.all([
+            writeRentRollAuditLog({
+              orgId: existing.org_id || auth.orgId,
+              actorEmail: auth.userEmail,
+              actorRole: auth.role,
+              leaseId: existing.contract_id || null,
+              entityName: dualEntityKey,
+              action: "INVOICE_DUAL_APPROVAL_STAGE_1",
+              oldValues: { status: existing.status },
+              newValues: {
+                invoiceId: existing.id,
+                invoiceNumber: existing.invoice_number,
+                grossTotal: grossTotalNum,
+                firstApproverUserId: auth.userId,
+                firstApproverEmail: auth.userEmail || null,
+                comment: body.approval_comment || "Stage 1 approval recorded",
+              },
+            }),
+            db.insert(auditLogs).values({
+              traceId: `INV-APPR1-${id.slice(0, 8)}-${Date.now()}`,
+              module: "Rent Roll Invoices",
+              action: `Invoice ${existing.invoice_number} dual-approval stage 1/2 by User ${auth.userId} (${auth.role}). Gross: ₹${existing.gross_total}. Awaiting second distinct approver.`,
+              ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
+              severity: "info",
+            }),
+          ]);
+        } catch (auditErr) {
+          console.error("Failed to persist dual-approval stage 1:", auditErr);
+          return NextResponse.json(
+            { error: "Unable to record stage-1 approval audit trail. Please retry." },
+            { status: 500 }
+          );
+        }
+
+        return NextResponse.json(
+          {
+            success: true,
+            status: "draft",
+            awaiting_second_approver: true,
+            approval_stage: "1/2",
+            invoice_id: existing.id,
+            invoice_number: existing.invoice_number,
+            first_approver_id: auth.userId,
+            message: `First approval recorded (1/2) for ${existing.invoice_number}. Because gross total (₹${Math.round(grossTotalNum).toLocaleString("en-IN")}) exceeds ₹10,00,000, a second distinct authorized approver must approve before it can be issued.`,
+          },
+          { status: 202 }
+        );
+      }
+
+      const nv = (stage1Log.newValues || {}) as Record<string, any>;
+      stage1Approver = {
+        userId: nv.firstApproverUserId || null,
+        email: nv.firstApproverEmail || null,
+      };
+      const sameUser =
+        (stage1Approver.userId && auth.userId && stage1Approver.userId === auth.userId) ||
+        (stage1Approver.email &&
+          auth.userEmail &&
+          String(stage1Approver.email).toLowerCase() === String(auth.userEmail).toLowerCase());
+      if (sameUser) {
+        return NextResponse.json(
+          {
+            error:
+              "Dual-approval violation: Invoices above ₹10,00,000 require a second distinct approver. You already provided the first approval.",
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     const released = await issueAndNotifyInvoice({ invoiceId: id });
     if (!released.released) {
       return NextResponse.json(
@@ -146,13 +257,33 @@ export async function POST(
 
     // Audit log
     try {
-      await db.insert(auditLogs).values({
-        traceId: `INV-APPR-${id.slice(0, 8)}-${Date.now()}`,
-        module: "Rent Roll Invoices",
-        action: `Invoice ${existing.invoice_number} approved by User ${auth.userId} (${auth.role}). Gross: ₹${existing.gross_total}. Comment: ${body.approval_comment || "Approved by Finance"}`,
-        ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
-        severity: "info",
-      });
+      await Promise.all([
+        db.insert(auditLogs).values({
+          traceId: `INV-APPR-${id.slice(0, 8)}-${Date.now()}`,
+          module: "Rent Roll Invoices",
+          action: `Invoice ${existing.invoice_number} approved by User ${auth.userId} (${auth.role})${stage1Approver ? ` [Stage 2/2; Stage 1: ${stage1Approver.userId}]` : ""}. Gross: ₹${existing.gross_total}. Comment: ${body.approval_comment || "Approved by Finance"}`,
+          ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
+          severity: "info",
+        }),
+        writeRentRollAuditLog({
+          orgId: existing.org_id || auth.orgId,
+          actorEmail: auth.userEmail,
+          actorRole: auth.role,
+          leaseId: existing.contract_id || null,
+          entityName: dualEntityKey,
+          action: stage1Approver ? "INVOICE_DUAL_APPROVAL_STAGE_2" : "INVOICE_APPROVED",
+          oldValues: { status: existing.status },
+          newValues: {
+            invoiceId: existing.id,
+            invoiceNumber: existing.invoice_number,
+            status: "issued",
+            grossTotal: grossTotalNum,
+            firstApproverUserId: stage1Approver?.userId || null,
+            secondApproverUserId: stage1Approver ? auth.userId : null,
+            comment: body.approval_comment || "Approved by Finance",
+          },
+        }),
+      ]);
     } catch (e) {
       // safe fallback
     }

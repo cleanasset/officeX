@@ -57,11 +57,11 @@ export async function GET(req: NextRequest) {
       "owner_principal",
       "client_principal",
       "asset_manager",
-      "property_manager",
       "finance_manager",
       "finance_checker",
       "finance_controller",
       "finance",
+      "auditor",
       "super_admin",
     ]);
     if (!auth.isSuperAdmin && !ALLOWED_ERP_READ_ROLES.has(auth.role)) {

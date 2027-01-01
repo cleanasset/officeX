@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES, RR_FINANCE_APPROVER_ROLES } from "@/lib/rent-roll/permissions";
 import { readOrgKv, writeOrgKv } from "@/lib/org-kv-store";
 import { validateCsrf } from "@/lib/csrf";
 import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
@@ -9,7 +10,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const auth = getAuthContext(req);
-  if (!auth.isSuperAdmin && ["occupant", "tenant", "facility_manager", "leasing_manager"].includes(auth.role)) {
+  if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   try {
@@ -42,7 +43,7 @@ export async function POST(req: Request) {
   if (!csrf.valid) return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
   if (!isAuthenticated(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const auth = getAuthContext(req);
-  if (!auth.isSuperAdmin && !["owner", "owner_principal", "org_admin", "finance_manager", "finance_controller"].includes(auth.role)) {
+  if (!hasAllowedRole(auth, RR_FINANCE_APPROVER_ROLES)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   try {

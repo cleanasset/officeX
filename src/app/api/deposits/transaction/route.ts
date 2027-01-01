@@ -32,8 +32,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const ALLOWED_DEPOSIT_TX_WRITE_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_DEPOSIT_TX_WRITE_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: `Forbidden: Role '${auth.role}' cannot record deposit transactions.` }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();
@@ -274,8 +277,11 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const ALLOWED_DEPOSIT_TX_APPROVE_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "approver", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_DEPOSIT_TX_APPROVE_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: `Forbidden: Role '${auth.role}' cannot approve/reject deposit refunds or forfeitures.` }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const body = await req.json();

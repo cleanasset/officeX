@@ -83,7 +83,29 @@ interface StatementData {
     vendor: string;
     amount: number;
   }>;
+  co_owner_splits?: Array<{
+    id: string;
+    owner_name: string;
+    owner_email?: string | null;
+    owner_pan?: string | null;
+    ownership_pct: number;
+    gross_billed: number;
+    total_collected: number;
+    operator_management_fee: number;
+    gst_on_management_fee: number;
+    reimbursable_expenses: number;
+    net_remittance: number;
+  }>;
   all_clients: Array<{ id: string; name: string; code: string }>;
+  all_billing_entities?: Array<{
+    id: string;
+    legal_name: string;
+    pan: string;
+    gstin: string;
+    state_code: string;
+    client_account_id?: string | null;
+    is_default?: boolean;
+  }>;
 }
 
 export default function OwnerStatementsPage() {
@@ -93,6 +115,7 @@ export default function OwnerStatementsPage() {
   const periodOptions = getBillingPeriodOptionsIst(4, 2);
   const [selectedPeriod, setSelectedPeriod] = useState(() => getCurrentBillingPeriodLabelIst());
   const [selectedClientId, setSelectedClientId] = useState("");
+  const [selectedBillingEntityId, setSelectedBillingEntityId] = useState("");
   const [isIssuing, setIsIssuing] = useState(false);
   const [showUtrModal, setShowUtrModal] = useState(false);
   const [utrNumber, setUtrNumber] = useState("");
@@ -102,7 +125,7 @@ export default function OwnerStatementsPage() {
   useEffect(() => {
     if (!scopeReady) return;
     fetchStatement();
-  }, [selectedPeriod, selectedClientId, propertyId, scopeReady]);
+  }, [selectedPeriod, selectedClientId, selectedBillingEntityId, propertyId, scopeReady]);
 
   const fetchStatement = async () => {
     setLoading(true);
@@ -110,6 +133,7 @@ export default function OwnerStatementsPage() {
     try {
       const params = new URLSearchParams({ period: selectedPeriod });
       if (selectedClientId) params.set("client_account_id", selectedClientId);
+      if (selectedBillingEntityId) params.set("billing_entity_id", selectedBillingEntityId);
       if (!isAll && propertyId) params.set("property_id", propertyId);
       const url = `/api/owner-statements?${params.toString()}`;
       const res = await fetch(url, { headers: getClientAuthHeaders() });
@@ -211,6 +235,21 @@ export default function OwnerStatementsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {Array.isArray(data?.all_billing_entities) && data.all_billing_entities.length > 0 && (
+              <select
+                value={selectedBillingEntityId}
+                onChange={(e) => setSelectedBillingEntityId(e.target.value)}
+                aria-label="Select Owner SPV / Billing Entity"
+                className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white shadow-sm font-medium text-slate-700"
+              >
+                <option value="">All / Default SPV</option>
+                {data.all_billing_entities.map((be) => (
+                  <option key={be.id} value={be.id}>
+                    {be.legal_name}{be.gstin && be.gstin !== "—" ? ` (${be.gstin})` : ""}
+                  </option>
+                ))}
+              </select>
+            )}
             {data?.all_clients && (
               <select
                 value={selectedClientId}
@@ -458,6 +497,44 @@ export default function OwnerStatementsPage() {
                 </div>
               </div>
             </div>
+
+            {/* Co-Owner Distribution Splits (RR-80) */}
+            {Array.isArray(data.co_owner_splits) && data.co_owner_splits.length > 0 && (
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+                <h3 className="text-sm font-bold text-slate-900">Co-Owner Distribution Splits</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 uppercase border-y border-slate-200 font-semibold">
+                      <tr>
+                        <th className="py-2.5 px-3">Owner</th>
+                        <th className="py-2.5 px-3 text-right">Share %</th>
+                        <th className="py-2.5 px-3 text-right">Collected</th>
+                        <th className="py-2.5 px-3 text-right">Mgmt Fee</th>
+                        <th className="py-2.5 px-3 text-right">Expenses</th>
+                        <th className="py-2.5 px-3 text-right">Net Remittance</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {data.co_owner_splits.map((sp) => (
+                        <tr key={sp.id} className="hover:bg-slate-50/60">
+                          <td className="py-2.5 px-3 font-medium text-slate-900">
+                            {sp.owner_name}
+                            {sp.owner_email && (
+                              <span className="block text-[11px] text-slate-400">{sp.owner_email}</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono">{Number(sp.ownership_pct || 0).toFixed(2)}%</td>
+                          <td className="py-2.5 px-3 text-right font-mono">₹{Math.round(Number(sp.total_collected || 0)).toLocaleString("en-IN")}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-rose-700">₹{Math.round(Number(sp.operator_management_fee || 0)).toLocaleString("en-IN")}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-rose-700">₹{Math.round(Number(sp.reimbursable_expenses || 0)).toLocaleString("en-IN")}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-[#0D7B6C]">₹{Math.round(Number(sp.net_remittance || 0)).toLocaleString("en-IN")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {/* Invoices Breakdown Table */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">

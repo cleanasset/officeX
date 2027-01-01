@@ -48,6 +48,7 @@ interface ColumnMapping {
   // Tower, Floor & Space Hierarchy
   buildingName: string;
   buildingAreaSqft: string;
+  propertyAreaSqft: string;
   floor: string;
   unitNumber: string;
   spaceType: string;
@@ -175,7 +176,14 @@ const TARGET_FIELDS: Array<{
     label: "Declared Building Area (Sq.Ft)",
     required: false,
     category: "Tower, Floor & Unit",
-    hints: ["building area", "declared area", "total building area", "property area"],
+    hints: ["building area", "tower area", "total building area", "declared building area"],
+  },
+  {
+    key: "propertyAreaSqft",
+    label: "Declared Property Area (Sq.Ft)",
+    required: false,
+    category: "Property & Landlord",
+    hints: ["property area", "total property area", "declared property area", "campus area"],
   },
   {
     key: "floor",
@@ -461,6 +469,7 @@ const EMPTY_MAPPING: ColumnMapping = {
   landlordGstin: "",
   buildingName: "",
   buildingAreaSqft: "",
+  propertyAreaSqft: "",
   floor: "",
   unitNumber: "",
   spaceType: "",
@@ -1023,6 +1032,7 @@ export default function RentRollExcelImporterModal({
         landlordGstin: getVal("landlordGstin"),
         buildingName: getVal("buildingName") || "Tower A",
         buildingAreaSqft: getNum("buildingAreaSqft"),
+        propertyAreaSqft: getNum("propertyAreaSqft"),
         floor: getVal("floor"),
         unitNumber: getVal("unitNumber") || "",
         spaceType: getVal("spaceType") || "",

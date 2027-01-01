@@ -187,9 +187,9 @@ export async function POST(req: Request) {
     if (!csrf.valid) {
       return NextResponse.json({ error: csrf.error || "CSRF validation failed" }, { status: 403 });
     }
-    const { isRestrictedDelegatedRole } = await import("@/lib/rent-roll/permissions");
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant" || (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin)) {
+    const ALLOWED_PROP_CREATE = new Set(["owner", "org_admin", "owner_principal", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_PROP_CREATE.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Only property owners can register new assets" }, { status: 403 });
     }
 
@@ -670,9 +670,9 @@ export async function DELETE(req: Request) {
     if (!isAuthenticated(req)) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
-    const { isRestrictedDelegatedRole } = await import("@/lib/rent-roll/permissions");
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant" || (isRestrictedDelegatedRole(auth.role) && !auth.isSuperAdmin)) {
+    const ALLOWED_PROP_DELETE = new Set(["owner", "org_admin", "owner_principal", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_PROP_DELETE.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Only property owners or Super Admin can request or perform property deletion" }, { status: 403 });
     }
     const body = await req.json().catch(() => ({}));

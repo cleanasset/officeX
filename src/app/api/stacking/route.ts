@@ -103,7 +103,7 @@ export async function GET(req: Request) {
       targetPropId = propertiesList[0].id;
     }
 
-    const buildingsList = targetPropId
+    const rawBuildingsList = targetPropId
       ? await db
           .select({
             id: building.id,
@@ -129,6 +129,15 @@ export async function GET(req: Request) {
             asc(building.building_name)
           )
       : [];
+
+    // RR-67: Deduplicate duplicate building names (keep entry with highest spaceCount)
+    const seenBldgNames = new Set<string>();
+    const buildingsList = rawBuildingsList.filter((b) => {
+      const k = String(b.name || "").trim().toLowerCase();
+      if (!k || seenBldgNames.has(k)) return false;
+      seenBldgNames.add(k);
+      return true;
+    });
 
     const targetBldgId =
       buildingId && buildingId !== "all" && buildingsList.some((b) => b.id === buildingId)
@@ -189,6 +198,8 @@ export async function GET(req: Request) {
           sql`${contract.deleted_at} IS NULL`,
           sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
           sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
+          // RR-72: Exclude unapproved ('submitted'/'rejected') leases from stacking plan occupancy & rent roll
+          sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
           sql`${contract.contract_status} IN ('active', 'notice_served', 'holding_over')`
         )
       )
@@ -259,7 +270,27 @@ export async function GET(req: Request) {
     let waleRentBase = 0;
     const nowMs = Date.now();
 
-    const floors = Array.from(floorGroupsMap.entries()).map(([floorName, units]) => {
+    // RR-67: Sort floors numerically descending (e.g. 10th -> 9th -> ... -> 1st -> Ground (0) -> Basement (-1))
+    const parseFloorRank = (label: string): number => {
+      const s = String(label || "").trim().toLowerCase();
+      if (!s) return 0;
+      if (s.includes("basement") || /^b\s*\d+/.test(s)) {
+        const m = s.match(/\d+/);
+        return m ? -parseInt(m[0], 10) : -1;
+      }
+      if (s === "g" || s.includes("ground") || s === "gf" || s.includes("lobby")) return 0;
+      if (s.includes("mezz")) return 0.5;
+      const m = s.match(/-?\d+/);
+      if (m) return parseInt(m[0], 10);
+      return 0;
+    };
+
+    const floors = Array.from(floorGroupsMap.entries())
+      .sort(([a], [b]) => {
+        const diff = parseFloorRank(b) - parseFloorRank(a);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      })
+      .map(([floorName, units]) => {
       let floorTotalArea = 0;
       let floorOccupiedArea = 0;
 

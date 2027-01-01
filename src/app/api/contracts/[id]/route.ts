@@ -16,6 +16,7 @@ import {
 } from "@/db/schema";
 import { validateDepositBounds } from "@/db/validation";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_CONTRACT_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import { sanitizeApiError } from "@/lib/rent-roll/sanitize-error";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
@@ -204,8 +205,8 @@ export async function GET(
       state: existing.occupant.state || occMeta.state || null,
       postal_code: existing.occupant.postal_code || occMeta.postal_code || occMeta.pincode || null,
       pincode: existing.occupant.postal_code || occMeta.postal_code || occMeta.pincode || null,
-      industry_sector: existing.occupant.industry_sector || occMeta.industry_type || "IT & Software",
-      industry: existing.occupant.industry_sector || occMeta.industry_type || "IT & Software",
+      industry_sector: existing.occupant.industry_sector || occMeta.industry_type || null,
+      industry: existing.occupant.industry_sector || occMeta.industry_type || null,
     } : null;
 
     const structuredProperty = existing.property ? {
@@ -368,7 +369,7 @@ export async function PATCH(
     const canEdit =
       isSuperAdminCaller ||
       isMaker ||
-      ["super_admin", "owner", "property_manager", "approver"].includes(auth.role);
+      hasAllowedRole(auth, RR_CONTRACT_WRITE_ROLES);
     if (!canEdit) {
       return NextResponse.json(
         { error: "Permission denied: Only maker or authorized approver can edit this contract" },
@@ -481,7 +482,7 @@ export async function DELETE(
     }
 
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && ["occupant", "tenant", "auditor", "facility_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_CONTRACT_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete draft contracts" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
@@ -515,6 +516,7 @@ export async function DELETE(
 
     const { resolvePropertyRightsForScope } = await import("@/lib/rent-roll/delegation-access");
     const pmRights = resolvePropertyRightsForScope(scope, {
+      propertyId: propIdForScope,
       recordOrgId: existing.org_id,
       isSuperAdmin: auth.isSuperAdmin,
     });

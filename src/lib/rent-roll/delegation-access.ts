@@ -448,7 +448,10 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
           )
         );
 
-      const WHOLE_ORG_MEMBER_ROLES = new Set([
+      // RBAC: Decouple visibility (WHOLE_ORG_SCOPE_ROLES) from authority (FULL_AUTHORITY_ROLES).
+      // Invited property_manager gets RESTRICTED_RIGHTS_CONFIG (draft_only invoicing, 0% concession).
+      // Invited auditor gets strictly read-only AUDITOR_RIGHTS_CONFIG.
+      const WHOLE_ORG_SCOPE_ROLES = new Set([
         "owner",
         "org_admin",
         "owner_principal",
@@ -456,14 +459,39 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
         "asset_manager",
         "finance_manager",
         "finance",
+        "auditor",
+        "property_manager",
+        "finance_maker",
+        "finance_checker",
+        "finance_controller",
+        "approver",
+        "leasing_manager",
       ]);
+      const FULL_AUTHORITY_ROLES = new Set([
+        "owner",
+        "org_admin",
+        "owner_principal",
+        "client_principal",
+      ]);
+      const AUDITOR_RIGHTS_CONFIG: DelegationRightsConfig = {
+        ...DEFAULT_DELEGATION_RIGHTS,
+        leaseIssuance: "restricted",
+        monthlyInvoicing: "restricted",
+        concessionLimit: 0,
+        depositRefunds: "requires_approval",
+        spendingThreshold: 0,
+        utilitySubmetering: "restricted",
+        evictionNotice: "owner_only",
+      };
       const RESTRICTED_RIGHTS_CONFIG: DelegationRightsConfig = {
         ...DEFAULT_DELEGATION_RIGHTS,
         leaseIssuance: "requires_approval",
         monthlyInvoicing: "draft_only",
         concessionLimit: 0,
         depositRefunds: "requires_approval",
+        spendingThreshold: 0,
         utilitySubmetering: "state_tariff_only",
+        evictionNotice: "owner_only",
       };
 
       for (const mem of memberships) {
@@ -472,7 +500,7 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
           try { mMeta = JSON.parse(mem.designation); } catch {}
         }
         const normMemRole = String(mem.role || "").toLowerCase().trim();
-        const isWholeOrgMember = WHOLE_ORG_MEMBER_ROLES.has(normMemRole);
+        const isWholeOrgMember = WHOLE_ORG_SCOPE_ROLES.has(normMemRole);
         const propIds: string[] = Array.isArray(mMeta.assigned_property_ids) ? mMeta.assigned_property_ids : [];
         if (propIds.length === 0 && !isWholeOrgMember) {
           continue; // Fail closed: un-assigned restricted members do not get whole-org access
@@ -496,7 +524,12 @@ export async function resolveWorkspaceDelegationScopeByEmail(params: {
               propIds.length > 0 ? inArray(property.id, propIds) : sql`1=1`
             )
           );
-        const memberRights = isWholeOrgMember ? DEFAULT_DELEGATION_RIGHTS : RESTRICTED_RIGHTS_CONFIG;
+        const memberRights =
+          normMemRole === "auditor"
+            ? AUDITOR_RIGHTS_CONFIG
+            : FULL_AUTHORITY_ROLES.has(normMemRole)
+            ? DEFAULT_DELEGATION_RIGHTS
+            : RESTRICTED_RIGHTS_CONFIG;
         for (const p of scopeProps) {
           if (delegatedProperties.some((d) => d.propertyId === p.id)) continue;
           delegatedProperties.push({
@@ -681,7 +714,10 @@ export async function resolveScopedAccessTargets(
  * Automatically flips `manager_status` to `"active"` on all delegated properties
  * matching `email` whenever that partner logs in or activates their invite.
  */
-export async function markDelegatedManagerActiveByEmail(email?: string | null): Promise<number> {
+export async function markDelegatedManagerActiveByEmail(
+  email?: string | null,
+  targetOrgId?: string | null
+): Promise<number> {
   const cleanEmail = (email || "").trim().toLowerCase();
   if (!cleanEmail || !cleanEmail.includes("@") || cleanEmail.endsWith("@officex.pro")) {
     return 0;
@@ -724,12 +760,32 @@ export async function markDelegatedManagerActiveByEmail(email?: string | null): 
       updatedCount++;
     }
 
+    // RBAC: Flip membership to "active" when explicitly scoped to an invited orgId
+    // (covers Settings-invited Auditors & PMs with no property.source_row_id delegation),
+    // or when property delegation rows were matched for this email.
     const [uRow] = await db.select({ id: users.id }).from(users).where(eq(users.email, cleanEmail)).limit(1);
-    if (uRow) {
+    const cleanTargetOrgId = (targetOrgId || "").trim();
+    if (uRow && cleanTargetOrgId) {
       await db
         .update(organizationMemberships)
         .set({ status: "active", updatedAt: new Date() })
-        .where(eq(organizationMemberships.userId, uRow.id));
+        .where(
+          and(
+            eq(organizationMemberships.userId, uRow.id),
+            eq(organizationMemberships.organizationId, cleanTargetOrgId),
+            eq(organizationMemberships.status, "pending")
+          )
+        );
+    } else if (uRow && updatedCount > 0) {
+      await db
+        .update(organizationMemberships)
+        .set({ status: "active", updatedAt: new Date() })
+        .where(
+          and(
+            eq(organizationMemberships.userId, uRow.id),
+            eq(organizationMemberships.status, "pending")
+          )
+        );
     }
 
     return updatedCount;

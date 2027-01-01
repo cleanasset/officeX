@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { contract, occupant, space, building, invoice, property, contract_charge, expenses, camPools, camPoolCosts } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { sql, eq, and, or, inArray } from "drizzle-orm";
 
 export async function GET(req: Request) {
@@ -10,20 +11,37 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
     const format = searchParams.get("format") || "json";
-    const period = searchParams.get("period") || new Date().toISOString().slice(0, 7);
+    const rawPeriod = (searchParams.get("period") || "").trim();
+    // RR-54: Normalize 'Dec-2026' / 'December 2026' / '2026-12' into canonical 'YYYY-MM'
+    const MONTH_MAP: Record<string, string> = {
+      jan: "01", january: "01", feb: "02", february: "02", mar: "03", march: "03",
+      apr: "04", april: "04", may: "05", jun: "06", june: "06", jul: "07", july: "07",
+      aug: "08", august: "08", sep: "09", sept: "09", september: "09",
+      oct: "10", october: "10", nov: "11", november: "11", dec: "12", december: "12",
+    };
+    let period = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(rawPeriod)) {
+      period = rawPeriod;
+    } else {
+      const mNamed = rawPeriod.match(/^([A-Za-z]{3,9})[\s\-/]+(\d{4})$/);
+      if (mNamed && MONTH_MAP[mNamed[1].toLowerCase()]) {
+        period = `${mNamed[2]}-${MONTH_MAP[mNamed[1].toLowerCase()]}`;
+      }
+    }
     const propertyId = searchParams.get("property_id");
     const hasPropFilter = Boolean(propertyId && propertyId !== "all");
 
     // 1. Resolve real portfolio / property info scoped by org (and selected property)
     let portfolioName = hasPropFilter ? "Selected Property" : "No Properties Registered";
+    let totalDeclaredPropArea = 0;
     try {
       const props = await db
-        .select({ name: property.property_name })
+        .select({ name: property.property_name, area: property.total_leasable_area_sqft })
         .from(property)
         .where(
           and(
@@ -32,6 +50,7 @@ export async function GET(req: Request) {
             hasPropFilter ? eq(property.id, propertyId!) : undefined
           )
         );
+      totalDeclaredPropArea = props.reduce((s, p) => s + (parseFloat(String(p.area || "0")) || 0), 0);
       if (hasPropFilter) {
         if (props.length > 0 && props[0].name) portfolioName = props[0].name;
       } else if (props.length === 1 && props[0].name) {
@@ -73,6 +92,8 @@ export async function GET(req: Request) {
       sql`(${property.id} IS NULL OR ${property.deleted_at} IS NULL)`,
       sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
       sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
+      // RR-72: Exclude unapproved leases from MIS verified rent roll & occupancy
+      sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
       sql`${contract.contract_status} IN ('active', 'holding_over', 'notice_served')`,
     ];
     if (auth.orgId) contractConditions.push(eq(contract.org_id, auth.orgId));
@@ -109,11 +130,13 @@ export async function GET(req: Request) {
       seenSpaceIds.add(s.id);
       const a = parseFloat(String(s.area || "0"));
       totalAreaSqft += a;
-      if (activeSpaceIds.has(s.id) || s.status === "occupied") {
+      if (activeSpaceIds.has(s.id)) {
         occupiedAreaSqft += a;
       }
     });
 
+    // RR-54: Align denominator with Owner Dashboard (use declared property area when larger than imported space sum)
+    totalAreaSqft = Math.max(totalAreaSqft, totalDeclaredPropArea);
     const physicalOccupancyPct = totalAreaSqft > 0
       ? ((occupiedAreaSqft / totalAreaSqft) * 100).toFixed(1) + "%"
       : "0.0%";
@@ -142,11 +165,14 @@ export async function GET(req: Request) {
       let camCharges = 0;
 
       cCharges.forEach((ch) => {
+        const comp = String(ch.component || "").toLowerCase();
+        const basis = String(ch.calc_basis || "").toLowerCase();
+        // RR-69: Skip turnover_rent / pct_of_turnover from base rent summing
+        if (comp === "turnover_rent" || basis === "pct_of_turnover") return;
         const rawRate = parseFloat(String(ch.rate || "0"));
         const rate = ch.rate_period === "year" ? rawRate / 12 : rawRate;
         const qty = parseFloat(String(ch.quantity_basis || area || 1));
         const grp = String(ch.invoice_group || ch.component || "").toLowerCase();
-        const basis = String(ch.calc_basis || "").toLowerCase();
 
         let lineAmt = 0;
         if (basis === "per_sqft" || basis === "per_area") {
@@ -258,15 +284,31 @@ export async function GET(req: Request) {
     const noi = Math.round(grossMonthly - totalRealOpex);
     const noiMargin = grossMonthly > 0 ? ((noi / grossMonthly) * 100).toFixed(1) + "%" : "0.0%";
 
-    // Compute empirical K-23 Data Quality Score from real contract & space anomalies
+    // Compute empirical K-23 Data Quality Score across contract, statutory, expiry & arrears anomalies (RR-45)
     const dupSpaceCheck = new Map<string, number>();
+    const ninetyDaysOutMs = now.getTime() + 90 * 86400000;
+    let missingGstinAnomalies = 0;
+    let expiringSoonAnomalies = 0;
     activeContracts.forEach((c) => {
       if (c.spaceId && String(c.billingModel || "").toLowerCase() !== "seats") {
         dupSpaceCheck.set(c.spaceId, (dupSpaceCheck.get(c.spaceId) || 0) + 1);
       }
+      if (!c.gstin || !String(c.gstin).trim()) missingGstinAnomalies++;
+      if (c.endDate && new Date(c.endDate).getTime() <= ninetyDaysOutMs) expiringSoonAnomalies++;
     });
     const dupSpaceAnomalies = Array.from(dupSpaceCheck.values()).filter((n) => n > 1).length;
     const zeroRentAnomalies = rentRollRows.filter((r) => r.monthly_base_rent <= 0).length;
+    const overdueArrearsAnomalies = allInvoices.filter((inv) => {
+      const bal = parseFloat(String(inv.balanceDue || "0"));
+      if (bal <= 0 || !inv.dueDate) return false;
+      return new Date(inv.dueDate).getTime() < now.getTime();
+    }).length;
+    const weightedAnomalies =
+      dupSpaceAnomalies * 1.5 +
+      zeroRentAnomalies +
+      missingGstinAnomalies * 0.5 +
+      expiringSoonAnomalies * 0.25 +
+      overdueArrearsAnomalies * 0.5;
     const totalCheckedRecords = activeContracts.length + allSpaces.length;
     const misK23Pct =
       totalCheckedRecords > 0
@@ -274,7 +316,7 @@ export async function GET(req: Request) {
             0,
             Math.min(
               100,
-              Math.round(((totalCheckedRecords - dupSpaceAnomalies * 1.5 - zeroRentAnomalies) / totalCheckedRecords) * 1000) / 10
+              Math.round(((totalCheckedRecords - weightedAnomalies) / totalCheckedRecords) * 1000) / 10
             )
           ).toFixed(1) + "%"
         : "0.0%";
@@ -289,16 +331,19 @@ export async function GET(req: Request) {
       physical_occupancy_pct: physicalOccupancyPct,
       weighted_average_lease_expiry_years: parseFloat(waleYears),
       gross_monthly_billed_inr: grossMonthly,
+      operating_expenses_period_inr: Math.round(totalRealOpex),
       net_operating_income_monthly_inr: noi,
       noi_margin_pct: noiMargin,
+      noi_note: totalRealOpex <= 0 ? "No operating expenses logged for period" : undefined,
       collections_efficiency_pct: totalBilledInr > 0 ? collectionEfficiencyPct : "0.0%",
       active_leases_count: activeContracts.length,
+      open_anomalies_count: dupSpaceAnomalies + zeroRentAnomalies + missingGstinAnomalies + expiringSoonAnomalies + overdueArrearsAnomalies,
       k23_data_quality_score: misK23Pct,
     };
 
     // 7. Sheet 3: 4-Bucket Aging Schedule (0-30, 31-60, 61-90, 90+ days)
     const agingSchedule: any[] = [];
-    const occupantAgingMap = new Map<string, { current: number; b30: number; b60: number; b90: number; total: number }>();
+    const occupantAgingMap = new Map<string, { notDue: number; current: number; b30: number; b60: number; b90: number; total: number }>();
 
     allInvoices.forEach((inv) => {
       const balance = parseFloat(String(inv.balanceDue || "0"));
@@ -306,7 +351,7 @@ export async function GET(req: Request) {
 
       const tenantName = inv.occupantName || "Tenant";
       if (!occupantAgingMap.has(tenantName)) {
-        occupantAgingMap.set(tenantName, { current: 0, b30: 0, b60: 0, b90: 0, total: 0 });
+        occupantAgingMap.set(tenantName, { notDue: 0, current: 0, b30: 0, b60: 0, b90: 0, total: 0 });
       }
 
       const rec = occupantAgingMap.get(tenantName)!;
@@ -315,7 +360,8 @@ export async function GET(req: Request) {
       if (inv.dueDate) {
         const due = new Date(inv.dueDate);
         const diffDays = Math.round((now.getTime() - due.getTime()) / (1000 * 60 * 60 * 24));
-        if (diffDays <= 30) rec.current += balance;
+        if (diffDays < 0) rec.notDue += balance;
+        else if (diffDays <= 30) rec.current += balance;
         else if (diffDays <= 60) rec.b30 += balance;
         else if (diffDays <= 90) rec.b60 += balance;
         else rec.b90 += balance;
@@ -325,13 +371,29 @@ export async function GET(req: Request) {
     });
 
     occupantAgingMap.forEach((vals, name) => {
+      const status =
+        vals.b90 > 0
+          ? "90+ Critical"
+          : vals.b60 > 0
+          ? "61–90 High"
+          : vals.b30 > 0
+          ? "31–60 Overdue"
+          : vals.current > 0
+          ? "0–30 Grace"
+          : "Not Yet Due";
       agingSchedule.push({
         tenant_name: name,
+        not_yet_due_days: Math.round(vals.notDue),
+        current_0_30_days: Math.round(vals.current),
         bucket_0_30_days: Math.round(vals.current),
         bucket_31_60_days: Math.round(vals.b30),
+        overdue_31_60_days: Math.round(vals.b30),
         bucket_61_90_days: Math.round(vals.b60),
+        overdue_61_90_days: Math.round(vals.b60),
         bucket_90_plus_days: Math.round(vals.b90),
+        overdue_90_plus_days: Math.round(vals.b90),
         total_outstanding: Math.round(vals.total),
+        status,
       });
     });
 
@@ -350,13 +412,29 @@ export async function GET(req: Request) {
 
     const rolloverSchedule = Array.from(rolloverYearMap.entries())
       .sort(([y1], [y2]) => y1.localeCompare(y2))
-      .map(([year, val]) => ({
-        calendar_year: year,
-        leases_expiring: val.count,
-        area_expiring_sqft: Math.round(val.area),
-        annual_rent_roll_at_risk_inr: Math.round(val.rent * 12),
-        pct_of_portfolio_area: totalAreaSqft > 0 ? ((val.area / totalAreaSqft) * 100).toFixed(1) + "%" : "0.0%",
-      }));
+      .map(([year, val]) => {
+        const pctStr = totalAreaSqft > 0 ? ((val.area / totalAreaSqft) * 100).toFixed(1) + "%" : "0.0%";
+        const yrNum = parseInt(year, 10);
+        const curYr = new Date(Date.now() + 330 * 60 * 1000).getUTCFullYear();
+        const status = Number.isFinite(yrNum)
+          ? yrNum <= curYr
+            ? "Immediate Renewal"
+            : yrNum === curYr + 1
+            ? "Upcoming (<12m)"
+            : "Long Tenure"
+          : "Monitoring";
+        return {
+          calendar_year: year,
+          financial_year: /^\d{4}$/.test(year) ? `FY ${year}-${String((parseInt(year, 10) + 1) % 100).padStart(2, "0")}` : year,
+          leases_expiring: val.count,
+          contracts_expiring: val.count,
+          area_expiring_sqft: Math.round(val.area),
+          annual_rent_roll_at_risk_inr: Math.round(val.rent * 12),
+          pct_of_portfolio_area: pctStr,
+          pct_of_portfolio: pctStr,
+          status,
+        };
+      });
 
     // 9. Sheet 5: Top-10 Tenant Concentration
     const totalOccupied = rentRollRows.reduce((s, r) => s + r.chargeable_area_sqft, 0);

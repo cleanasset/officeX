@@ -1,0 +1,1017 @@
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 1 
+ 
+VISITOR MANAGEMENT & COMPLIANCE 
+MANAGEMENT 
+SaaS Functional Specification & UAT Document 
+Developer Handover Document for Scalezix 
+Document Control Value 
+Version 1.0 
+Date 27-Aug-2026 
+Prepared for OFFICEX / Clean Asset Services 
+Development Partner Scalezix 
+Document Type Functional Specification + UAT Blueprint 
+Architecture directive Visitor & Compliance are modules of ONE OFFICEX SaaS Platform 
+Core; not separate applications. 
+Shared Core: Organization → Users → Roles → Properties → Spaces → Tenants → Assets → Vendors → Contracts 
+→ Documents → Tasks → Notifications → Workflow → Audit → APIs → Reporting. 
+Document Contents 
+• Executive Summary & Objectives 
+• Scope & Product Architecture 
+• Visitor Management Functional Scope 
+• Compliance Management Functional Scope 
+• Screen-by-Screen UI Specification 
+• Common Database / Data Fields 
+• Business Rules & Calculations 
+• End-to-End Workflows 
+• Roles, Permissions & Approval Matrix 
+• Alerts, Notifications & Escalations 
+• Dashboards & MIS 
+• APIs & Integrations 
+• Security, Privacy & Audit 
+• Non-Functional Requirements 
+• UAT Strategy & Acceptance Criteria 
+• UAT Test Cases – Visitor Management (35) 
+• UAT Test Cases – Compliance Management (35) 
+• Developer Deliverables & Definition of Done 
+• Appendix A – Core Integration Map 
+• Appendix B – Open Decisions & Sign-off 
+  
+ 
+
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 2 
+1. Executive Summary & Objectives 
+OFFICEX Visitor Management and Compliance Management shall provide a common, configurable SaaS capability 
+for commercial buildings, offices, campuses and managed workplaces. Visitor Management controls the full visitor 
+lifecycle from pre-registration to check-in, access authorization, host notification, badge/QR issuance, check-out 
+and visitor history. Compliance Management controls statutory, contractual, safety, inspection, permit, certificate 
+and corrective-action obligations. 
+Both modules must use the existing OFFICEX Platform Core and canonical entities. They must not create separate 
+users, properties, tenants, vendors, assets, documents, tasks or notification engines. 
+Objectives 
+• Secure and frictionless visitor entry with configurable approval and access rules. 
+• Provide real-time visitor visibility and emergency roll-call capability. 
+• Manage employees, tenants, contractors, vendors and recurring visitors using one identity model.  
+• Maintain a compliance register with due dates, evidence, ownership, status and audit trail.  
+• Automatically generate alerts, tasks and escalations for upcoming/overdue compliance.  
+• Connect compliance obligations to property, asset, vendor, contract and work-order data. 
+• Provide management dashboards, audit-ready reports and site-wise compliance scoring. 
+• Integrate with access control, QR/visitor kiosks, HR/identity, email/SMS/WhatsApp and document storage.  
+2. Scope & Product Architecture 
+Module Domain Primary users 
+Visitor 
+Management 
+Pre-registration, approvals, reception, access, 
+badges, visitor history, contractor/vendor 
+visits, emergency visibility 
+Security, Reception, Tenant Admin, Host, 
+Property Manager 
+Compliance 
+Management 
+Compliance register, obligations, certificates, 
+inspections, permits, incidents, CAPA, 
+evidence, expiry and audit 
+Compliance/EHS, Property Manager, FM 
+Manager, Vendor Manager, Management 
+Shared Core dependencies 
+• Organization / tenant isolation 
+• Users & Roles 
+• Properties / Spaces 
+• Tenants / Occupiers 
+• Assets 
+• Vendors 
+• Contracts 
+• Documents 
+• Tasks 
+• Notifications 
+• Workflow / Approvals 
+• Audit 
+• APIs / Webhooks 
+• Reporting / Analytics 
+Architecture directive 
+NON-NEGOTIABLE: Visitor and Compliance Management shall be modules inside the existing OFFICEX platform 
+shell. No separate login, database universe, property master, tenant master, document store, notification service 
+or reporting application.  
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 3 
+3. Visitor Management Functional Scope 
+Capability Functional requirement 
+Visitor types Guest, client, interview candidate, contractor, vendor, delivery, service provider, 
+recurring visitor, VIP, emergency/official visitor. 
+Pre-registration Host/tenant/security can create visitor invitation with date/time, purpose, host, 
+location, visitor type, vehicle and access zone. 
+Approval Configurable approval based on property, tenant, visitor type, time, access zone or risk 
+category. 
+Invitation Generate QR/pass link; send email/SMS/WhatsApp where configured. 
+Reception check-in Search/scan invitation, verify identity, capture required fields, photo where 
+legally/operationally permitted, consent, vehicle details and badge. 
+Walk-in Create visitor at reception with host selection and approval flow. 
+Access control Issue visitor access entitlement for configured zone/time; integrate with access-control 
+system where available. 
+Badge Print/display badge with visitor name, host, company, date, access zone, QR/barcode 
+and validity. 
+Host notification Notify host when visitor arrives; support accept/deny/wait status. 
+Check-out Manual, kiosk or access-event check-out; record time and badge return where 
+applicable. 
+Overstay Alert security/host if visitor remains beyond configured validity. 
+Recurring visits Create reusable visitor profile/invitation series with configurable date/time rules. 
+Contractor/vendor 
+visits Link visit to vendor, work order, contract, permit and responsible supervisor. 
+Deliveries Capture delivery company, recipient, vehicle, package/reference and movement status.  
+Emergency view Real-time list of visitors currently inside the property, filterable by building/zone. 
+Reports Visitor log, peak hours, tenant-wise visitors, contractor visits, denied entries, overstays, 
+emergency roll-call. 
+Blacklist/watchlist Restricted access list with role-controlled administration, reason, effective period and 
+audit. 
+ 
+4. Compliance Management Functional Scope 
+Capability Functional requirement 
+Compliance register Central register of statutory, contractual, internal and client-mandated obligations. 
+Obligation master Compliance type, jurisdiction, authority, property, asset/vendor/contract linkage, 
+frequency, owner and evidence requirement. 
+Due schedule Generate recurring due dates by monthly/quarterly/half-yearly/annual/custom 
+frequency. 
+Evidence Upload certificate, inspection report, licence, test report, photograph or other 
+supporting document. 
+Expiry Track issue date, expiry date, renewal date and validity status. 
+Inspection Schedule inspection/audit, assign inspector, checklist, observations and evidence. 
+Incident Record safety/security/environmental incident, severity, location, persons involved 
+and immediate action. 
+CAPA Create corrective/preventive action, owner, due date, evidence and verification. 
+Permit Track work permits/access permits where applicable, validity, approver and linked 
+task/vendor. 
+Vendor compliance Track vendor licences, insurance, labour/statutory certificates and required site 
+documents. 
+Asset compliance Track fire/lift/electrical/DG/HVAC/other asset certificates and inspections. 
+Contract compliance Track contractual SLA/compliance obligations and evidence. 
+Risk Risk register, likelihood/impact, rating, mitigation and residual risk. 
+Audit Internal/client/statutory audit schedule, findings, action plans and closure. 
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 4 
+Escalation Auto-reminders and escalation for due/overdue items. 
+Scoring Compliance percentage by property/category/vendor and weighted criticality. 
+Management reports Compliance calendar, expiring certificates, overdue obligations, open CAPA, incidents 
+and audit findings. 
+ 
+5. Screen-by-Screen UI Specification 
+ID Screen Required UI / Functionality 
+VC-01 Visitor Dashboard Today’s expected visitors, checked-in, inside, checked-out, denied, 
+overstays, VIPs, contractor visits, emergency count; property/date filters. 
+VC-02 Visitor Pre-Registration Visitor details, visit date/time, host, tenant, purpose, visitor type, access 
+zone, vehicle, documents, special instructions and consent. 
+VC-03 Visitor Approval Queue Pending approvals with risk/type/time; approve, reject, modify, delegate; 
+audit reason. 
+VC-04 Reception Check-In Search/scan QR, verify invitation, capture mandatory fields, photo/ID 
+where configured, consent, badge issuance. 
+VC-05 Walk-In Registration Fast registration for unscheduled visitors with host selection and approval. 
+VC-06 Host Arrival Notification Host sees visitor arrival and can accept/decline/request waiting/security 
+assistance. 
+VC-07 Badge / Pass Printable/digital pass preview, QR/barcode, validity and access zones. 
+VC-08 Live Visitors Inside Real-time list of people currently inside, location/zone, host, check-in time, 
+expected checkout. 
+VC-09 Visitor Checkout Checkout, badge return, reason for manual override and timestamp. 
+VC-10 Visitor History & Reports Search/filter/export historical visitor records. 
+VC-11 Contractor / Vendor Visit Link visitor to vendor, contract, work order, permit and supervisor. 
+VC-12 Delivery Register Delivery/parcel/vehicle/recipient movement tracking. 
+VC-13 Emergency Roll Call Current occupants/visitors inside by property/building/floor/zone with 
+export/print. 
+VC-14 Blacklist / Watchlist Restricted identity list, reason, effective period, approval and audit. 
+VC-15 Visitor Configuration Visitor types, fields, access zones, approval rules, badge templates, 
+notification templates, retention settings. 
+CM-01 Compliance Dashboard Compliance score, due/overdue, critical expiries, open CAPA, incidents, 
+audit findings. 
+CM-02 Compliance Register Grid of all obligations with 
+property/category/owner/due/expiry/status/severity. 
+CM-03 Compliance Obligation 
+Detail 
+Requirement, authority, frequency, dates, owner, evidence, linked 
+asset/vendor/contract, history. 
+CM-04 Compliance Calendar Monthly/quarterly view of upcoming due dates, inspections, renewals and 
+audits. 
+CM-05 Evidence & Documents Upload/version/approve evidence; expiry and document status. 
+CM-06 Inspection / Audit Schedule, checklist, inspector, observations, findings, photos/evidence and 
+score. 
+CM-07 Incident Register Incident capture, classification, severity, immediate action, investigation 
+and linked CAPA. 
+CM-08 CAPA Management Corrective/preventive actions, owner, due date, evidence, verification and 
+closure. 
+CM-09 Permit Management Permit request, risk controls, validity, approvers, linked contractor/task. 
+CM-10 Vendor Compliance Vendor-specific statutory, insurance, training and site-document 
+compliance. 
+CM-11 Asset Compliance Asset certificate/inspection/maintenance compliance and expiry. 
+CM-12 Contract Compliance Contractual obligation, SLA, evidence and breach tracking. 
+CM-13 Risk Register Risk statement, category, likelihood, impact, score, mitigation and residual 
+risk. 
+CM-14 Audit Findings Finding, severity, owner, due date, CAPA link and closure evidence. 
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 5 
+CM-15 Compliance Reports / 
+MIS 
+Compliance score, overdue list, expiry pipeline, CAPA, incidents, audits and 
+export. 
+CM-16 Compliance 
+Configuration 
+Obligation types, frequencies, severity, scoring weights, alert windows, 
+workflows and templates. 
+ 
+6. Common Database / Data Fields 
+Entity Core fields 
+Visitor visitor_id, organization_id, visitor_type, name, company, mobile, email, photo_ref, 
+identity_type, identity_ref_token, consent_flag, status, created_at 
+Visit visit_id, visitor_id, property_id, building_id, zone_id, host_user_id, tenant_id, purpose, 
+visit_start, visit_end, approval_status, checkin_at, checkout_at, status, risk_level 
+Vehicle vehicle_id, visit_id, registration_no, type, parking_slot, in_at, out_at 
+VisitorApproval approval_id, visit_id, approver_id, decision, reason, timestamp 
+AccessPass pass_id, visit_id, pass_type, qr_token, valid_from, valid_to, access_zones, issued_at, 
+returned_at, status 
+AccessEvent event_id, pass_id/visitor_id, access_point, direction, timestamp, source_system, result  
+Watchlist watchlist_id, organization_id, identity_reference, reason, active_from, active_to, 
+approval_status 
+ComplianceObligation obligation_id, organization_id, property_id, category, subcategory, authority, 
+requirement, frequency, owner_id, criticality, evidence_required, status 
+ComplianceSchedule schedule_id, obligation_id, due_date, reminder_days, recurrence_rule, status 
+ComplianceEvidence evidence_id, obligation_id, document_id, issue_date, expiry_date, verification_status, 
+verified_by 
+Inspection inspection_id, property_id, asset_id/vendor_id, type, scheduled_date, inspector_id, 
+status, score 
+InspectionFinding finding_id, inspection_id, category, severity, observation, evidence_id, capa_id 
+Incident incident_id, property_id, location, incident_type, severity, occurred_at, reported_at, 
+persons_involved, description, immediate_action, status 
+CAPA capa_id, source_type, source_id, action_type, action, owner_id, due_date, priority, 
+evidence_id, verification_status, closed_at 
+Permit permit_id, property_id, vendor_id, contractor, permit_type, risk_controls, valid_from, 
+valid_to, approver_id, status 
+Risk risk_id, property_id, category, statement, likelihood, impact, inherent_score, mitigation, 
+residual_score, owner_id, status 
+AuditFinding audit_finding_id, audit_id, severity, finding, owner_id, due_date, capa_id, closure_status  
+Notification notification_id, entity_type, entity_id, type, severity, recipient, channel, sent_at, 
+acknowledgement_status 
+AuditLog audit_id, organization_id, user_id, entity_type, entity_id, action, old_value, new_value, 
+reason, timestamp 
+ 
+7. Business Rules & Calculations 
+Rule Area Business rule 
+BR-V01 Visitor validity Visitor pass is valid only between configured valid_from/valid_to and for 
+approved access zones. 
+BR-V02 Host approval Visitor types configured as approval-required cannot check in until an approval 
+is recorded. 
+BR-V03 Walk-in Walk-ins follow configured risk/type approval rules; high-risk types may require 
+security/manager approval. 
+BR-V04 Check-in Only approved, valid, non-blacklisted visitors can check in. 
+BR-V05 Check-out Check-out closes active visit; manual override requires reason and audit. 
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 6 
+BR-V06 Overstay If current time exceeds visit_end plus grace period, status becomes Overstay 
+and alert is generated. 
+BR-V07 Emergency roll call Current-inside count = valid check-ins without completed checkout, reconciled 
+with access events where integrated. 
+BR-V08 Duplicate visit Same visitor/host/date/time overlap triggers warning or block based on 
+configuration. 
+BR-V09 Vehicle Vehicle registration must be unique for simultaneous active visits within 
+configured property scope. 
+BR-V10 Watchlist Active watchlist match blocks or routes to enhanced approval based on policy. 
+BR-C01 Due status Compliance item is Upcoming until reminder threshold, Due on due date, 
+Overdue after due date until completed/approved extension. 
+BR-C02 Expiry Evidence is Valid while current date is within issue/expiry validity; Expiring 
+Soon and Expired based on configurable thresholds. 
+BR-C03 Compliance score Weighted score = sum(weight × compliant status) / sum(weights), with critical 
+obligations optionally treated as gating exceptions. 
+BR-C04 Overdue severity Critical obligations overdue create critical alerts and escalation. 
+BR-C05 Recurring schedule Completed recurring obligation generates next due date according to 
+configured recurrence. 
+BR-C06 Evidence Mandatory evidence prevents completion unless an authorized 
+exception/waiver is recorded. 
+BR-C07 Extension Due-date extension requires authorized approval, reason and audit; original 
+due date remains in history. 
+BR-C08 CAPA closure CAPA cannot close until required evidence and verification are complete. 
+BR-C09 Inspection score Checklist score calculated from configured weights; critical fail can override 
+overall score. 
+BR-C10 Risk score Inherent risk = likelihood × impact; residual risk recalculated after mitigation. 
+BR-C11 Permit validity Work permit cannot be active beyond approved validity or after linked 
+compliance prerequisite expires. 
+BR-C12 Period/audit history Completed compliance records and visitor logs are retained according to 
+configured policy and are not hard-deleted. 
+ 
+8. End-to-End Workflows 
+ID Workflow Sequence 
+WF-V01 Pre-registered visitor 
+Host/Tenant Admin → visitor details → approval if required → 
+invitation/QR → reception scan → verification → badge/access → host 
+notification → check-in → check-out. 
+WF-V02 Walk-in visitor Reception → capture details → host selection → approval → 
+verification/watchlist → badge → check-in. 
+WF-V03 Contractor visit 
+Vendor/contract → work order/permit → visitor registration → 
+compliance validation → approval → access → task execution → 
+checkout. 
+WF-V04 Emergency Emergency declared → live visitors-inside view → roll call by 
+property/building/zone → mark safe/missing → incident record. 
+WF-V05 Visitor overstay Visit exceeds end + grace → alert host/security → extend/checkout → 
+audit. 
+WF-C01 Compliance onboarding Create obligation → assign property/category/owner → configure 
+recurrence/evidence → generate schedule. 
+WF-C02 Compliance completion Reminder → task → evidence upload → review/verification → mark 
+compliant → next schedule generated. 
+WF-C03 Overdue escalation Due date passes → overdue → owner alert → manager escalation → 
+critical escalation if threshold exceeded. 
+WF-C04 Inspection Schedule → checklist → inspection → findings → CAPA → evidence → 
+verification → closure. 
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 7 
+WF-C05 Incident Incident reported → classify severity → immediate action → 
+investigation → CAPA/risk update → management review → closure. 
+WF-C06 Permit Request → risk controls/prerequisites → approval → active permit → 
+expiry → closure/cancellation. 
+WF-C07 Vendor compliance Vendor onboarding → mandatory documents → verification → approval 
+→ periodic renewal → expiry alert → suspension if configured. 
+ 
+9. Roles, Permissions & Approval Matrix 
+Role Primary responsibility 
+Platform Super Admin Full platform/configuration 
+Organization Admin Users, roles, organization settings 
+Property Manager Property/site configuration, approvals, dashboards 
+Security Manager Visitor operations, watchlist, emergency, access 
+Receptionist Check-in/out, visitor registration, badge 
+Tenant Admin / Host Pre-register, approve/host visitors, tenant reports 
+Compliance Manager Compliance master, approvals, audits, CAPA 
+FM Manager Site compliance, inspections, tasks, vendor compliance 
+Facility Supervisor Execute inspections/tasks, evidence and closure 
+requests 
+Vendor Manager Vendor compliance and contract obligations 
+Vendor/Contractor User Assigned compliance/evidence/tasks only 
+Management Read Only Dashboards/MIS 
+Permission matrix 
+Function Admin Property 
+Mgr Security Receptio
+n 
+Tenan
+t Compliance FM Vendo
+r 
+Mgm
+t 
+Visitor 
+create/edit CRUD CRUD CRUD Create/Edit Own 
+tenant View View Assigne
+d View 
+Visitor 
+approve 
+Approv
+e Approve Approve — Approv
+e own — Approv
+e — View 
+Check-
+in/out CRUD View CRUD CRUD View — View Assigne
+d View 
+Watchlist CRUD Approve Manage View — View View — — 
+Compliance 
+register CRUD View/Mana
+ge View — 
+View 
+assign
+ed 
+CRUD/ 
+Approve 
+Manag
+e 
+Assigne
+d View 
+Evidence CRUD Manage — — 
+Upload 
+assign
+ed 
+Approve Manag
+e 
+Upload 
+assigne
+d 
+View 
+CAPA CRUD Manage — — — CRUD/Appro
+ve 
+Manag
+e 
+Assigne
+d View 
+Audit/MIS CRUD View View Limited Own View View Assigne
+d View 
+Configuratio
+n CRUD Manage 
+site Limited — — Manage 
+compliance Limited — — 
+  
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 8 
+10. Alerts, Notifications & Escalations 
+Alert Trigger Severity Recipients 
+Visitor arriving Approved visitor checks in Medium Host / Tenant Admin 
+Visitor approval pending Approval not actioned within 
+configured SLA High Approver / Manager 
+Visitor overstay Visit exceeds validity + grace High Security / Host 
+Watchlist match Potential restricted visitor match Critical Security Manager / 
+Property Manager 
+Visitor emergency Emergency mode activated Critical Security / Management 
+Compliance due Due within configured reminder 
+window Medium Compliance Owner 
+Compliance overdue Due date passed High Owner / Manager 
+Critical compliance 
+overdue Critical obligation overdue Critical Compliance Manager / 
+Management 
+Certificate expiry Evidence expires in configured days High Owner / Vendor Manager 
+CAPA due CAPA due soon High CAPA Owner 
+CAPA overdue CAPA overdue Critical/High Owner / Compliance 
+Manager 
+Permit expiry Permit near expiry High Supervisor / Vendor 
+Audit finding overdue Finding action overdue High Finding Owner / 
+Management 
+ 
+Notifications must use the shared OFFICEX notification engine. Templates, recipients, escalation timing, channels, 
+acknowledgement, snooze and quiet-hour behavior must be configurable. 
+11. Dashboards & MIS 
+Dashboard Mandatory KPIs / views 
+Visitor Executive Dashboard Expected visitors, checked-in, inside, checked-out, denied, overstays, visitor 
+volume trend, tenant/property split. 
+Security Dashboard Live visitors inside, access events, watchlist alerts, overstays, emergency 
+roll call, contractor visits. 
+Tenant Visitor Dashboard Upcoming visits, visitor history, pending approvals, visitor volume. 
+Visitor Analytics Peak hours, visit duration, type, tenant, host, property, denial and no-show 
+rates. 
+Compliance Executive Dashboard Overall score, compliant, due, overdue, critical overdue, expiring evidence, 
+CAPA, incidents, audits. 
+Compliance Calendar Due/expiry/inspection/permit/audit calendar. 
+Vendor Compliance Dashboard Compliant vendors, missing documents, expiring certificates, suspended 
+vendors. 
+Asset Compliance Dashboard Asset-wise certificate/inspection status, critical assets overdue. 
+Risk & Incident Dashboard Open incidents, severity, risk heatmap, CAPA status and trends. 
+Monthly MIS Property-wise visitor activity, compliance score, overdue obligations, expiry 
+pipeline, incidents, CAPA and management commentary. 
+Required drill-down 
+Every KPI should drill down to the underlying visitor/compliance record and then to related property, space, tenant, asset, 
+vendor, contract, document and task records where applicable. 
+  
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 9 
+12. APIs & Integrations 
+Domain Example endpoints / events Purpose 
+Visitors POST /api/v1/visitors; GET /api/v1/visits Visitor registration/search 
+Approvals POST /api/v1/visits/{id}/approve Approval workflow 
+Check-in/out POST /api/v1/visits/{id}/checkin; /checkout Visit lifecycle 
+Access POST /api/v1/access-events Access control event ingestion 
+Badges POST /api/v1/passes QR/badge creation 
+Compliance POST /api/v1/compliance/obligations; GET 
+/compliance/calendar Compliance register/schedules 
+Evidence POST /api/v1/compliance/{id}/evidence Evidence metadata/storage 
+Inspections POST /api/v1/inspections Inspection execution 
+Incidents POST /api/v1/incidents Incident reporting 
+CAPA POST /api/v1/capa Corrective actions 
+Permits POST /api/v1/permits Permit lifecycle 
+Notifications POST /api/v1/notifications Shared alert service 
+Tasks POST /api/v1/tasks Shared task service 
+Reports GET /api/v1/reports/{id} MIS/export 
+Webhooks Visitor checked-in; visitor checked-out; compliance 
+overdue; certificate expiring Event-driven integrations 
+External integration targets 
+• Access control / turnstile / RFID systems 
+• Visitor kiosk / QR scanner / badge printer 
+• SSO / Microsoft Entra ID / Google Workspace where approved 
+• HR/employee directory 
+• Email/ SMS/ WhatsApp providers 
+• CCTV/event systems were permitted 
+• Accounting/ERP for vendor/compliance commercial data where required 
+• BMS/IoT systems for asset/compliance evidence where available 
+• Cloud document/object storage 
+• E-signature provider where required 
+API controls 
+• OAuth2/ OIDC or equivalent 
+• Organization/ property authorization 
+• API versioning 
+• Idempotency for writes 
+• Signed webhooks 
+• Rate limiting 
+• Correlation IDs 
+• Field-level validation 
+• Integration logs and retries  
+13. Security, Privacy & Audit 
+• Strict organization-level tenant isolation. 
+• Role- and property-scoped access enforced server-side. 
+• Visitor personal information must be collected only where required by policy/law and configured data fields.  
+• Identity document references should preferably be tokenized/hashed or minimized; avoid unnecessary 
+storage of full identity documents. 
+• Consent/notice capture where personal data is collected, with configurable retention.  
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 10 
+• Photos and visitor documents must have controlled access and retention. 
+• Watchlist access must be restricted and every view/change audited. 
+• Visitor data export requires explicit permission and must be logged. 
+• Compliance evidence must be versioned and access-controlled. 
+• Material changes to compliance status, evidence, extensions, waivers, approvals and watchlists must be 
+audited. 
+• All APIs require authentication/authorization; sensitive operations require elevated permission.  
+• Backup, disaster recovery and restore testing are mandatory. 
+14. Non-Functional Requirements 
+Area Requirement 
+Performance Visitor check-in screen target ≤2 seconds for normal operation; dashboards ≤3 
+seconds under agreed load; large reports asynchronous. 
+Availability Target 99.9% monthly application availability excluding agreed maintenance. 
+Offline resilience 
+Reception/security workflow should support a defined degraded-mode process if 
+network/access-control integration is temporarily unavailable; exact offline design to 
+be agreed. 
+Scalability Support multiple organizations, properties and high visitor volumes without redesign.  
+Security TLS, encryption at rest, RBAC, secure secrets, audit logs. 
+Observability Central logs, metrics, tracing and alerting. 
+Data retention Configurable by organization and record type, subject to legal/policy requirements. 
+Localization India-first formats; configurable timezone and date/time. 
+Export CSV/XLSX/PDF for authorized reports. 
+Testing Unit, integration, API, security, performance, regression and UAT. 
+Deployment Separate development/UAT/production environments with CI/CD and rollback. 
+Accessibility Clear labels, keyboard support and accessible validation for admin/reception screens.  
+ 
+15. UAT Strategy & Acceptance Criteria 
+• Use representative multi-property test data with employees, tenants, visitors, vendors, contractors, assets 
+and compliance obligations. 
+• Validate visitor transactions against real operational scenarios including pre-registration, walk-ins, 
+approvals, access, checkout, overstay and emergency roll call. 
+• Validate compliance scenarios including recurring obligations, evidence, expiry, overdue, inspection, 
+incidents, CAPA, permits and vendor compliance. 
+• All P0 cases must pass before production. 
+• No data leakage across organizations or unauthorized property scopes. 
+• Every dashboard KPI must reconcile to operational records. 
+• All material workflow decisions and status changes must be auditable. 
+• Integration failures must not silently lose visitor/access/compliance events. 
+Severity Definition 
+P0 Security, privacy, access-control, data-loss, wrong compliance status, wrong visitor authorization 
+or major operational blocker. 
+P1 Major workflow/report/integration defect with material operational impact. 
+P2 Minor UI/reporting issue with no material safety, security or compliance impact. 
+  
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 11 
+16. UAT Test Cases – Visitor Management (35) 
+ID Area Scenario Precondition Action Expected Sev 
+V-001 Pre-
+registration 
+Create 
+scheduled 
+visitor 
+Host has 
+access 
+Create visitor 
+with mandatory 
+fields 
+Invitation created with 
+unique visit ID P0 
+V-002 Pre-
+registration 
+Mandatory 
+field 
+validation 
+Registration 
+open 
+Omit 
+host/date/time 
+System blocks save and 
+identifies missing fields P1 
+V-003 Pre-
+registration 
+Date/time 
+validation 
+Registration 
+open 
+Enter end 
+before start 
+System blocks invalid time 
+range P1 
+V-004 Approval 
+Approval-
+required 
+visitor 
+Rule 
+configured 
+Submit 
+registration 
+Status becomes Pending 
+Approval P0 
+V-005 Approval Approve 
+visitor 
+Pending 
+approval 
+Approver 
+approves 
+Status becomes Approved; 
+invitation generated P0 
+V-006 Approval Reject visitor Pending 
+approval 
+Approver 
+rejects with 
+reason 
+Status Rejected and reason 
+audited P0 
+V-007 Invitation QR 
+generation Approved visit Open invitation Unique QR/pass generated 
+with validity P1 
+V-008 Check-in Scan valid 
+QR 
+Approved and 
+within time 
+Scan at 
+reception 
+Visitor record retrieved and 
+eligible for check-in P0 
+V-009 Check-in Early arrival Visit not yet 
+valid 
+Attempt check-
+in 
+Blocked or routed to 
+configured early-arrival rule P1 
+V-010 Check-in Late arrival Past start but 
+within grace Check in Allowed according to 
+configured grace P1 
+V-011 Check-in Expired pass Visit validity 
+ended Scan QR Check-in blocked P0 
+V-012 Check-in Watchlist 
+match 
+Visitor on 
+active 
+watchlist 
+Scan/register 
+Blocked or enhanced 
+approval per policy; alert 
+generated 
+P0 
+V-013 Check-in Photo 
+capture 
+Photo 
+required Capture photo Photo stored with access 
+control and audit P1 
+V-014 Check-in Consent 
+capture 
+Consent 
+enabled 
+Complete 
+registration 
+Consent timestamp/status 
+stored P0 
+V-015 Badge Issue badge Visitor 
+checked in 
+Generate/print 
+badge 
+Badge contains configured 
+fields and validity P1 
+V-016 Host Host 
+notification 
+Visitor 
+checked in 
+Complete 
+check-in Host receives notification P1 
+V-017 Host Host declines Visitor waiting Host declines Visitor status updated; 
+security receives instruction P1 
+V-018 Walk-in Walk-in 
+registration No invitation Register at 
+reception 
+Walk-in follows configured 
+approval rule P0 
+V-019 Walk-in Walk-in high-
+risk High-risk type Register Additional approval is 
+required P0 
+V-020 Checkout Normal 
+checkout Visitor inside Check out 
+Checkout timestamp 
+recorded; visitor no longer 
+inside 
+P0 
+V-021 Checkout Manual 
+checkout 
+Visitor forgot 
+checkout 
+Authorized user 
+manually 
+checks out 
+Checkout completed only 
+with reason; audit recorded P1 
+V-022 Overstay Overstay 
+alert 
+Visitor validity 
+ended 
+Wait beyond 
+grace 
+Overstay status and alert 
+generated P0 
+V-023 Extension Extend visit Visitor inside Authorized host 
+extends 
+Validity updated and audit 
+recorded P1 
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 12 
+V-024 Recurring Recurring 
+visitor Rule enabled Create 
+recurring visit 
+Future visits generated 
+according to rule P1 
+V-025 Contractor 
+Link 
+vendor/work 
+order 
+Vendor and 
+WO exist 
+Create 
+contractor visit 
+Visit linked to vendor/work 
+order P1 
+V-026 Contractor Compliance 
+prerequisite 
+Contractor 
+document 
+expired 
+Attempt access Access blocked/alerted per 
+configuration P0 
+V-027 Delivery Create 
+delivery 
+Reception 
+user 
+Register 
+package/vehicle 
+Delivery record created and 
+recipient notified P1 
+V-028 Vehicle Vehicle 
+capture 
+Visitor has 
+vehicle 
+Enter 
+registration Vehicle linked to visit P2 
+V-029 Duplicate Duplicate 
+active visit 
+Existing visit 
+active 
+Create 
+overlapping 
+visit 
+System warns/blocks per 
+configuration P1 
+V-030 Emergency Emergency 
+roll call Visitors inside 
+Open 
+emergency 
+screen 
+All active visitors shown by 
+property/building/zone P0 
+V-031 Emergency Mark safe Emergency 
+active 
+Mark visitor 
+safe 
+Status recorded with 
+user/time P0 
+V-032 Reports Visitor 
+history 
+Historical 
+records exist Filter/export Export matches filtered 
+records P1 
+V-033 Security Role 
+restriction 
+Receptionist 
+login Edit watchlist Access denied P0 
+V-034 Audit Visitor 
+change audit 
+Visitor data 
+exists Edit host/time Before/after, 
+actor/time/reason logged P0 
+V-035 Integration Access event Access system 
+connected 
+Receive entry 
+event 
+OFFICEX updates 
+visitor/access status 
+idempotently 
+P0 
+ 
+17. UAT Test Cases – Compliance Management (35) 
+ID Area Scenario Precondition Action Expected Sev 
+C-001 Register Create 
+obligation Admin rights 
+Create 
+mandatory 
+compliance 
+Obligation saved with 
+owner/property/category P0 
+C-002 Register Mandatory 
+fields Create screen Omit due 
+frequency/owner System blocks save P1 
+C-003 Schedule Annual 
+recurrence Annual frequency Complete 
+current item 
+Next annual due date 
+generated P0 
+C-004 Schedule Monthly 
+recurrence Monthly frequency Complete 
+current item 
+Next month generated 
+correctly P0 
+C-005 Status Upcoming Due date > 
+reminder window View dashboard Status Upcoming P1 
+C-006 Status Due Due date reached Run status 
+update Status Due P0 
+C-007 Status Overdue Due date passed Run status 
+update Status Overdue and alert P0 
+C-008 Evidence Upload 
+evidence Evidence required Upload 
+certificate 
+Document linked to 
+obligation P0 
+C-009 Evidence Missing 
+evidence Evidence required Try mark 
+compliant 
+System blocks completion 
+or requires authorized 
+waiver 
+P0 
+C-010 Evidence Expiry Certificate expiry set Advance date Status Expiring Soon P0 
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 13 
+beyond 
+threshold 
+C-011 Evidence Expired Certificate expired View register Status Expired; alert 
+generated P0 
+C-012 Verification Verify 
+evidence Evidence uploaded Compliance 
+Manager verifies Evidence status Verified P0 
+C-013 Extension Extend due 
+date Overdue item 
+Authorized user 
+requests 
+extension 
+Approval workflow initiated P1 
+C-014 Extension Approve 
+extension Pending extension Approver 
+approves 
+New due date applied; 
+original retained in audit P0 
+C-015 Inspection Schedule 
+inspection Obligation active Create 
+inspection Inspection task created P1 
+C-016 Inspection Checklist 
+completion 
+Inspection 
+scheduled 
+Complete 
+checklist 
+Score and findings 
+calculated P0 
+C-017 Inspection Critical fail Checklist has critical 
+item Fail critical item Overall result reflects 
+critical failure P0 
+C-018 Finding Create 
+finding 
+Inspection 
+completed Record finding Finding created with 
+severity/owner/due date P1 
+C-019 CAPA Create 
+CAPA Finding exists Create 
+corrective action CAPA linked to finding P0 
+C-020 CAPA Due alert CAPA nearing due Run alerts Owner notified P1 
+C-021 CAPA Overdue CAPA due date 
+passed Run alerts Overdue escalation 
+generated P0 
+C-022 CAPA Close CAPA Evidence/verification 
+missing Attempt close System blocks closure P0 
+C-023 CAPA Verified 
+closure 
+Evidence and 
+verification 
+complete 
+Close CAPA CAPA closed with audit P0 
+C-024 Incident Create 
+incident FM user Record incident Incident ID and severity 
+created P0 
+C-025 Incident Critical 
+incident Critical severity Save incident 
+Critical 
+notification/escalation 
+triggered 
+P0 
+C-026 Risk Calculate 
+risk 
+Likelihood/ impact 
+configured Enter 4×5 Inherent score = 20 per 
+configured model P0 
+C-027 Risk Residual 
+risk Mitigation entered Update residual 
+factors Residual score recalculated P1 
+C-028 Permit Create 
+permit 
+Vendor and 
+property exist 
+Create permit 
+with validity 
+Permit saved and routed for 
+approval P0 
+C-029 Permit Expired 
+prerequisite 
+Required certificate 
+expired 
+Attempt approve 
+permit 
+Approval blocked or 
+escalated P0 
+C-030 Vendor Vendor 
+compliance Vendor exists Open vendor 
+compliance 
+Required documents 
+displayed P1 
+C-031 Asset Asset 
+compliance Asset exists Link certificate Certificate visible in asset 
+360° P1 
+C-032 Dashboard Compliance 
+score Multiple obligations Open dashboard 
+Score reconciles to 
+weighted obligation 
+statuses 
+P0 
+C-033 Dashboard Critical 
+overdue Critical item overdue Open dashboard Critical alert and count 
+displayed P0 
+C-034 Audit 
+Status 
+change 
+audit 
+Obligation exists Change 
+status/owner 
+Before/after, 
+actor/time/reason logged P0 
+C-035 Security Tenant 
+isolation 
+Two organizations 
+exist 
+Org A requests 
+Org B record Access denied P0 
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 14 
+18. Developer Deliverables & Definition of Done 
+• Approved architecture/component diagram showing Visitor + Compliance as modules of OFFICEX Core.  
+• Canonical ERD and data dictionary. 
+• Detailed UI designs/wireframes for all screens in Section 5. 
+• API/OpenAPI specification and integration mapping. 
+• Role/permission matrix implemented server-side. 
+• Visitor workflows, approval rules and access-control integration. 
+• Compliance recurrence, scoring, evidence, inspections, incidents, CAPA and permits. 
+• Shared Tasks, Notifications, Workflow, Documents and Audit services reused. 
+• Dashboards and MIS with drill-down and export. 
+• Data retention/privacy controls and security audit evidence. 
+• Unit, integration, API, security, performance and UAT test evidence. 
+• Deployment, monitoring, backup and rollback runbooks. 
+• Admin/user guides and configuration guide. 
+Definition of Done 
+• No duplicate master data for users/properties/spaces/tenants/vendors/assets. 
+• No separate login or notification/reporting engine. 
+• All P0 UAT cases pass. 
+• All financial/safety/access/compliance status calculations reconcile to source records. 
+• All material changes are auditable. 
+• Unauthorized users cannot view or modify restricted visitor/compliance data. 
+• External integration failures are observable and retryable. 
+• Production deployment has rollback and backup validation. 
+Appendix A – Core Integration Map 
+Visitor/Compliance feature OFFICEX Core / module dependency 
+Visitor identity Users + Tenants + Organization 
+Visitor location Properties + Spaces 
+Visitor access APIs + Access Control integration 
+Visitor approval Workflow + Roles 
+Visitor notifications Notifications 
+Visitor history Audit + Reporting 
+Contractor visit Vendors + Contracts + Tasks 
+Contractor compliance Vendor + Contracts + Compliance 
+Asset compliance Assets + Documents + Compliance 
+Compliance evidence Documents + Audit 
+Compliance task Tasks + Workflow + Notifications 
+Incident/CAPA Tasks + Workflow + Audit + Reporting 
+Compliance MIS Reporting + Analytics 
+Emergency roll call Visitors + Access Events + Properties/Spaces + Reporting 
+ 
+Appendix B – Open Decisions & Sign-off 
+• Confirm visitor identity verification requirements and acceptable ID types. 
+• Confirm privacy/retention period for visitor personal data, photos and identity references.  
+• Confirm whether full ID documents will be stored or only masked/tokenized references. 
+• Confirm access-control/turnstile/RFID vendors and integration protocol. 
+OFFICEX | Visitor Management & Compliance Management SaaS Specification  
+OFFICEX / Scalezix | 15 
+• Confirm kiosk, QR scanner and badge-printer hardware requirements. 
+• Confirm visitor approval rules by visitor type/property/tenant. 
+• Confirm watchlist governance, approval and legal review requirements. 
+• Confirm compliance categories and property-specific statutory registers. 
+• Confirm exact Indian statutory compliance catalogue to be configured at launch. 
+• Confirm compliance scoring weights and critical-gate logic. 
+• Confirm WhatsApp/SMS/email providers. 
+• Confirm offline/degraded reception mode. 
+• Confirm emergency roll-call and incident escalation protocol. 
+• Confirm retention and archival rules by record type. 
+Approver Name Date Signature / Approval 
+OFFICEX Product 
+Owner    
+OFFICEX Property 
+Management    
+OFFICEX FM / EHS    
+OFFICEX Security    
+Scalezix Product Lead    
+Scalezix Technical Lead    
+ 
+FINAL DIRECTIVE TO SCALEZIX: Implement Visitor Management and Compliance Management as integrated 
+modules of the OFFICEX Common Platform Core. Reuse canonical Organization, Users, Roles, Properties, Spaces, 
+Tenants, Assets, Vendors, Contracts, Documents, Tasks, Notifications, Workflow, Audit, APIs and Reporting. Do 
+not create standalone applications or duplicate masters. 

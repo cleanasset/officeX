@@ -1,0 +1,823 @@
+--- PAGE 1 ---
+OfficeX Rent Roll – UAT Defect Log
+Oct 31, 2026  ·  @OFFICEX
+Summary
+Verdict: the Rent Roll module is not ready for the 5 Nov 2026 go-live. Property, tenant
+and contract setup work end to end. But billing, the Operations tools, bulk import and
+delegation produce wrong or invented financial data. Two defects also show one
+customer's data inside another customer's account.
+Fix first: RR-01 and RR-02 (another organisation's tenants and invoices visible and billable
+from this account). Next, RR-08 to RR-10 (Operations screens that make up meter, CAM
+and seat billing data). Then RR-03 to RR-06 (billing before lease start, rent-free and
+escalation ignored, CAM wrong).
+Scope and method. Hands-on test of https://www.officex.pro/properties/rent-roll on 31
+Oct 2026, 16:50–18:15 IST. It was run by OfficeX in the live (production) environment,
+logged in as the owner account. The flow followed the Rent Roll Final Implementation
+Document V2.1: property setup, spaces, tenant (agreement upload and manual), lease
+contract, register, billing preview, overlap and duplicate checks, bulk import, Operations
+menu, Assign Management, export and reports. All records created were labelled "TEST"
+(see clean-up list at the end). No billing run, CAM true-up, seat submission or period lock
+was committed. Evidence comes from the screens and from the app's own API responses
+captured in the browser.
+Severity Count What it means
+Critical 13 Wrong money, invented data or cross-account
+data. Blocks go-live.
+High 16 Wrong results a user will hit in normal use. Fix
+before go-live.
+Medium 11 Data not saved or incomplete; workaround exists.
+Low 14 Cosmetic or usability.
+Total 54
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 1 of 11
+--- PAGE 2 ---
+Critical defects (13) — block go-live
+These return wrong money, invented data, or another customer's data.
+ID Area Defect Steps / evidence Expected Status
+RR-
+01
+Billing · data
+isolation
+Billing run
+includes
+another
+organisation's
+tenants
+Rent Roll → Run Monthly Billing
+(Oct 2026). Properties, contracts
+and register APIs return only
+TEST - Cyber Greens Tower, yet
+the run lists google @ divi towers,
+Cognitive Cloud and Global
+Infotech @ Apex Tech Park, and
+Premier Financial @ Horizon
+Heights (GET /api/billing-runs?
+period=Oct-2026). Pressing
+Generate would invoice them.
+Billing scoped to
+the logged-in org
+(org_id / RLS)
+ Open
+RR-
+02
+Invoices ·
+data isolation
+Another
+organisation's
+invoices are
+visible
+GET /api/invoices returns 24
+invoices (issued, paid, draft) for
+the same four outside tenants,
+created 31 Oct ~13:28 IST. They
+also appear in Owner
+Statements.
+Only this org's
+invoices
+ Open
+RR-
+03
+Billing Bills a lease
+before it starts
+LEAS-67172 starts 01 Nov 2026.
+The Oct-2026 run bills TEST
+Acme ₹ 14,30,160 (taxable
+₹ 12,12,000 + 18% GST).
+No invoice for
+periods before
+start / rent
+commencement
+ Open
+RR-
+04
+Contract ·
+billing
+Rent-free fit-
+out period
+ignored
+Agreement: 60 days rent-free,
+rent from 31 Dec 2026. No rent-
+commencement field;
+commencement_date saved null.
+Register as of 15 Nov 2026 shows
+full ₹ 10,80,000 rent.
+Rent starts on the
+rent-
+commencement
+date, prorated
+ Open
+RR-
+05
+Contract ·
+escalation
+Escalation
+never applied;
+rent terms
+saved only as
+free text
+Register as of 15 Dec 2027 still
+shows ₹ 10,80,000 (expected
+₹ 11,34,000 after 5% on 01 Nov
+2027). Escalation summary flips
+between "5% / 36m" and "15% /
+36m"; next escalation = start
+date with uplift ₹ 5. The contract
+record has no rate, CAM or
+escalation fields; they live in
+Remarks text, which still says
+"5% Biannual" after correction to
+Annual.
+Structured rent
+schedule;
+escalation applied
+on its date
+ Open
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 2 of 11
+--- PAGE 3 ---
+ID Area Defect Steps / evidence Expected Status
+RR-
+06
+CAM · billing CAM amount
+different and
+wrong on every
+screen
+Agreement: ₹ 15/sq ft × 12,000 =
+₹ 1,80,000. Register ₹ 3,00,000;
+billing ₹ 1,08,000; imported
+contracts ₹ 15 total. Issued
+invoices INV-CAM-2026-27-1009
+/ 1012 / 1015 are for ₹ 10, ₹ 10, ₹ 8
+(rate used as amount).
+CAM = rate ×
+chargeable area,
+same everywhere
+ Open
+RR-
+07
+Agreement
+auto-fill
+Tenant and
+property names
+extracted as
+sentence
+fragments
+Upload dummy rent agreement
+(TEST Acme). Tenant, brand and
+signatory filled as "agrees to take
+on lease the entire 3rd Floor
+admeasuring 12"; property as "in
+Warm Shell condition". Parser
+reports confidence 100%.
+Party names from
+the "between …
+AND …" clause;
+honest
+confidence;
+uncertain fields
+flagged
+ Open
+RR-
+08
+Operations ·
+Utility Meters
+Opening the
+screen invents
+meter readings
+Operations → Utility Meters. 11
+readings created with made-up
+previous/current values, status
+"submitted", ₹ 62,675 for Oct-
+2026, recorded under the
+logged-in user. Nobody entered
+them.
+Empty until
+readings are
+entered or
+uploaded
+ Open
+RR-
+09
+Operations ·
+CAM Pools
+True-up uses
+invented
+audited figures
+and wrong logic
+Operations → CAM Pools. FY
+2025-26 budget ₹ 80,00,000 /
+actual ₹ 84,00,000 for a property
+created today. Shows under-
+recovery yet proposes credit
+notes of ₹ 7.6–11.9 lakh to every
+tenant. Shares computed over
+72,000 sq ft leased (3rd floor
+counted twice) instead of
+120,000 sq ft.
+Real expense
+pools; debit notes
+on under-
+recovery; landlord
+bears vacant
+share
+ Open
+RR-
+10
+Operations ·
+Seat & Flex
+Seat plans
+invented for
+area-based
+leases
+Operations → Seat & Flex. 225
+seats, plans at ₹ 9,500–12,500 per
+seat, ₹ 24,04,500/month. Billable
+seats exceed contracted (21 vs
+20). Submitting would double-
+bill.
+Only seat-billed
+contracts listed
+ Open
+RR-11 Bulk import Import
+bypasses the
+overlap check
+Import CSV row: 3rd Floor, 01 Jan
+2027–31 Dec 2028. Created LC-
+898807-97 over LEAS-67172; the
+form rejects the same lease (RR-
+CONT-24). Occupancy now 60%
+(72,000 sq ft) instead of 50%.
+Same server
+validation for form
+and import
+ Open
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 3 of 11
+--- PAGE 4 ---
+High defects (16) — fix before go-live
+ID Area Defect Steps / evidence Expected Status
+RR-12 Assign
+Management
+Delegation not
+saved to the
+server
+Step 5 → Assign Management &
+Generate Link. Shows
+"Management Delegated" but no
+API call; stored only in browser
+localStorage
+(officex_property_assignments,
+including rights).
+Server-side
+assignment with
+enforced
+permissions
+ Open
+RR-13 Owner
+Statements
+Double-counts
+drafts;
+placeholder
+bank and GSTIN
+Owner Statements Oct 2026:
+gross ₹ 83.60 L includes issued
+and draft invoices for the same
+tenants and period. Shows
+"HDFC Bank A/c
+50200088991234" and SPV
+GSTIN 27AABCS1429B1Z1
+"Default Entity".
+Issued invoices
+only; the
+property's real
+SPV, GSTIN and
+bank
+ Open
+ID Area Defect Steps / evidence Expected Status
+RR-
+14
+Property ·
+Tenant
+PAN, CIN and
+GSTIN not
+validated
+Property saved with PAN
+"ABC123", CIN "U7010", GSTIN
+29… (Karnataka) for a
+Haryana property and not
+matching the PAN. No pattern
+or checksum check on
+property or tenant forms.
+Format +
+checksum check;
+GSTIN state code
+and embedded
+PAN must match
+ Open
+RR-15 Property Owner legal
+details not
+stored
+Ownership type, entity name,
+PAN, CIN, GSTIN, owner
+contact and default fit-out
+period are entered in Step 1
+but absent from the saved
+property (POST/GET /api/rent-
+roll/properties).
+Saved to the
+property / legal
+entity; used on
+invoices
+ Open
+RR-16 Agreement
+auto-fill
+Invents terms
+not in the
+agreement
+Parsed 20 kVA load, "100% DG
+Power Backup" at ₹ 25/kWh
+and "Water included in CAM";
+billing then adds a ₹ 24,000
+utility line. Agreement says
+electricity at actuals via sub-
+meter.
+Leave fields blank
+when not found
+ Open
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 4 of 11
+--- PAGE 5 ---
+ID Area Defect Steps / evidence Expected Status
+RR-17 Agreement
+auto-fill ·
+contract
+Annual
+escalation read
+as every 24
+months
+"5% every 12 months, first on
+01 Nov 2027" parsed as
+Biannual (24 months) from 01
+Nov 2028. The option label
+"Biannual (Every 24 Months)"
+is also wrong: biannual = twice
+a year; every 2 years =
+biennial.
+Annual from 01
+Nov 2027; correct
+labels
+ Open
+RR-18 Register Future lease
+counted as
+occupied and
+earning
+As of 31 Oct 2026 (lease starts
+01 Nov), Current View shows
+10% occupancy, ₹ 10,80,000
+monthly base and active
+contracts = 1.
+Future leases only
+in Contracted (+
+Future) view
+ Open
+RR-19 Contract ·
+deposit
+Deposit shown
+as held while
+pending
+Register:
+deposit_held_amount
+₹ 64,80,000 and
+deposit_status "pending";
+nothing received.
+Held = 0 until
+receipt recorded
+ Open
+RR-
+20
+Contract form Server errors
+not shown
+Blank deposit returns 422
+"Rule 5 violated"; overlapping
+lease returns 409 "RR-CONT-
+24". Neither appears on
+screen; Save looks like it did
+nothing.
+Clear inline error
+message
+ Open
+RR-21 Tenant Duplicate
+tenant
+accepted
+Add New Tenant with the
+same PAN, CIN and GSTIN as
+OCC-TESTA-549 → created
+OCC-TESTA-825.
+Block or warn on
+duplicate PAN /
+GSTIN
+ Open
+RR-
+22
+Tenant · spaces Saving a tenant
+marks the floor
+occupied with
+no lease
+Save tenant with 5th Floor
+selected, no contract → space
+occupancy_status = occupied.
+Export later shows "
+(Occupied)" with status
+"vacant". Same happened on
+the 3rd floor before its
+contract existed.
+Occupancy
+changes only from
+an active contract
+ Open
+RR-
+23
+Bulk import End date before
+start date
+accepted
+Row 8th Floor, 01 Dec 2027 →
+01 Dec 2026 imported as LC-
+895287-12, status "future".
+Row rejected with
+reason
+ Open
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 5 of 11
+--- PAGE 6 ---
+ID Area Defect Steps / evidence Expected Status
+RR-
+24
+Bulk import Negative rent
+silently
+replaced
+Row 9th Floor, rent − ₹ 50,000,
+deposit 0 → LC-897047-21
+saved with rent ₹ 7,80,000 and
+deposit ₹ 46,80,000.
+Row rejected;
+never substitute
+values
+ Open
+RR-
+25
+Bulk import Dates mis-
+parsed
+"2026-02-30" became 02 Mar
+2026 (lease active in the past).
+Indian "01/12/2026" became 11
+Jan 2026; "30/11/2029" left raw
+in preview.
+Reject invalid
+dates; support
+DD/MM/YYYY
+ Open
+RR-
+26
+Operations ·
+Tally export
+Export is
+sample data,
+not real
+invoices
+Export Tally XML (Oct 2026)
+contains vouchers for "Zomato
+Media Pvt Ltd" and "Signzy
+Technologies", which exist
+nowhere in the system;
+company fixed as "OfficeX
+Commercial Portfolio"; CGST
+₹ 34,322.00 vs SGST
+₹ 34,322.07.
+Export issued
+invoices of the
+selected SPV;
+equal CGST/SGST
+ Open
+RR-
+27
+Assign
+Management ·
+security
+Invite link
+carries role and
+email in the URL
+Link: /invite?
+role=pm_company&mgr=…
+&email=…&prop=…. Not
+tested further on production.
+Signed, single-use
+token; role
+resolved on the
+server. Scalezix to
+confirm.
+ Open
+RR-
+28
+Reports Reports
+disagree
+Collections & Aging shows ₹ 0
+overdue; Owner Statements
+shows ₹ 72,09,957 arrears
+carried forward. Statement
+cut-off 07 Oct and remittance
+10 Oct are before the 31 Oct
+invoices it lists.
+One source of
+truth for
+receivables;
+correct period
+dates
+ Open
+RR-
+29
+Register
+export
+CSV export has
+wrong CAM and
+floor numbers
+Export
+Rent_Roll_Register_2026-10-
+31_current.csv: CAM ₹ 15 and
+gross ₹ 10,00,015 for imported
+leases; Ground Floor
+numbered 1 (same as 1st). No
+PAN/GSTIN, deposit, lock-in or
+escalation columns.
+Correct amounts;
+Ground = 0 / G;
+finance columns
+included
+ Open
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 6 of 11
+--- PAGE 7 ---
+Medium and low defects (25)
+ID Severity Area Defect and evidence Expected Status
+RR-
+30
+Medium Property ·
+spaces
+Fit-out "Warm Shell"
+selected; all 10 spaces saved
+as "Fully Furnished"; default
+fit-out period not passed to
+spaces.
+Selection saved  Open
+RR-31 Medium Audit trail Property, spaces and
+contract stamped
+created_by 00000000-0000-
+0000-0000-000000000003;
+tower created_by null.
+Logged-in user recorded  Open
+RR-
+32
+Medium Property ·
+spaces
+Tower floor count saved null
+(dropdown shows "1 Floors");
+carpet and super area blank;
+register then shows an
+invented carpet area of 9,000
+sq ft (agreement: 8,400).
+Floors and areas saved;
+nothing invented
+ Open
+RR-
+33
+Medium Register Each vacant floor shows
+monthly base "( ₹ 10,20,000)"
+= ₹ 85/sq ft, a rate never
+entered.
+Blank, or an asking rent the
+user set
+ Open
+RR-
+34
+Medium Agreement
+auto-fill
+Variance review offers only
+"accept all" or "keep all";
+good and wrong fields can't
+be split.
+Accept / reject per field  Open
+RR-
+35
+Medium Tenant Brand "Acme Cloud" saved as
+the legal name; industry, CIN,
+signatory, designation and
+alternate contact not stored.
+All entered fields saved  Open
+RR-
+36
+Medium Contract form No fields for rent-
+commencement date,
+GST/TDS settings, utilities,
+CAM escalation, renewal
+option, holding-over penalty
+or extra parking rate.
+Per Implementation Doc
+V2.1
+ Open
+RR-
+37
+Medium Contract Lock-in end date not
+calculated (null); 24 months
+stored as 720 days.
+Lock-in end date shown;
+months kept as months
+ Open
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 7 of 11
+--- PAGE 8 ---
+ID Severity Area Defect and evidence Expected Status
+RR-
+38
+Medium Agreement
+auto-fill
+Due day read as 5th
+(agreement: 7th); 24 free
+parking slots parsed but not
+carried into the form; phone
+not extracted.
+Values match agreement  Open
+RR-
+39
+Medium Bulk import Preview accepts 999,999 sq
+ft on a 12,000 sq ft floor,
+500% escalation, invalid
+email and phone; the row
+with no tenant name is
+dropped with no message.
+Row-level errors in preview  Open
+RR-
+40
+Medium Assign
+Management
+Lowest role (Property
+Operations Lead) has
+"Generate Monthly Invoices
+& Billing Runs" ticked by
+default.
+Least privilege by default  Open
+RR-41 Low Property form Defaults to Karnataka /
+Bengaluru with Whitefield
+and 560066 examples; launch
+market is Delhi NCR.
+Delhi NCR defaults  Open
+RR-
+42
+Low Setup wizard Header says "Step 1 of 5" with
+4 tabs; tab count switches
+between 4 and 5 after reload.
+Consistent steps  Open
+RR-
+43
+Low Property form Address label shows a double
+asterisk.
+Single marker  Open
+RR-
+44
+Low Property form Property Code marked
+required in HTML although
+auto-generated.
+Not required  Open
+RR-
+45
+Low Layout Wizard tabs ("3. Lease Co…")
+and the Operations menu are
+cut off on narrow windows.
+Fully visible  Open
+RR-
+46
+Low Property form Address box says "Search on
+Google Maps" but uses
+OpenStreetMap (Photon /
+Nominatim); results include a
+beauty salon and entries
+without city or pincode.
+Google Places per agreed
+stack
+ Open
+RR-
+47
+Low Forms Required-field errors appear
+one field at a time as browser
+pop-ups.
+All errors inline at once  Open
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 8 of 11
+--- PAGE 9 ---
+What passed
+The core setup path works and should be kept as is.
+Rent Roll register loads with no console errors; empty state and summary cards
+(Spaces, Occupied Area, Monthly Base, WALE, Exceptions) correct.
+Property code auto-generates; leasable area auto-splits into a floor schedule with a
+total check.
+State → city cascade; CIN becomes optional for individual landlords; address pick fills
+pincode and micro-market.
+One save creates property, tower and 10 spaces with sensible codes (SP-TCGT-4489-G
+… F9).
+Agreement upload (.txt) correctly read dates, term, area, rate, rent, deposit, lock-in,
+notice, late interest, tenant PAN / CIN / GSTIN, email, address and floor.
+ID Severity Area Defect and evidence Expected Status
+RR-
+48
+Low Setup wizard Clicks and typing inside the
+modal often land on the
+wrong element (seen during
+automated testing; to
+confirm manually).
+Reliable focus and scroll  Open
+RR-
+49
+Low Register Rows sorted 9th Floor down
+to Ground.
+Ascending by floor  Open
+RR-
+50
+Low Formatting Invoice amounts carry paise
+( ₹ 11,85,910.50); mixed
+₹ 1,080,000 and ₹ 10,80,000
+formats.
+Round to rupee; Indian
+grouping everywhere
+ Open
+RR-51 Low Contract form Floor marked "Occupied" still
+selectable with no warning.
+Warning or disabled  Open
+RR-
+52
+Low Bulk import ₹  in CSV headers shown as
+"â¹" (UTF-8 read as Latin-1);
+template lacks PAN, GSTIN,
+floor, lock-in, notice and rent-
+free columns.
+UTF-8; complete template  Open
+RR-
+53
+Low Setup wizard After reload shows "Tenants
+(0)" while 7 tenants exist.
+Live count  Open
+RR-
+54
+Low Tenant form Industry dropdown default
+"IT & Software" is not one of
+its options.
+Valid default  Open
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 9 of 11
+--- PAGE 10 ---
+Contract form: end date can't precede start date; live invoice preview shows GST 18%
+and TDS 194-I 10% correctly (net ₹ 12,96,000 on ₹ 12,00,000).
+Server blocks an overlapping lease and a zero deposit from the form (messages need
+surfacing, RR-20).
+Billing pre-checks flag missing GSTIN and unapplied escalations.
+Sample import template generates; column auto-mapping works.
+Register CSV export downloads; Collections & Aging and Owner Statements pages
+load.
+Open questions for Scalezix
+1. Whose data are "google @ divi towers", Apex Tech Park and Horizon Heights, and why
+are they visible in this account (RR-01, RR-02)? Which other accounts can see them,
+and who ran the 13:28 IST billing that issued their invoices?
+2. Is row-level security enforced in the database, or only in the UI filters? Please share the
+policy for invoices, billing runs and contracts.
+3. Are the meter readings, CAM pools, seat counts and Tally vouchers (RR-08 to RR-10,
+RR-26) demo stubs? If so, why are they live on production with "submitted" status?
+4. Where are rent rate, CAM, escalation and payment terms meant to be stored for a
+contract (RR-05)? Is there a rent-schedule or charges table?
+5. Where does the ₹ 85/sq ft vacant-space figure come from (RR-33)?
+6. How does /invite validate the role and email in the link (RR-27)?
+7. Is there a staging environment for further testing, so test data stops landing in
+production?
+8. How should test records be deleted? There is no delete option in the UI (see clean-up
+list).
+Test data on production — clean-up list
+All created 31 Oct 2026 in org 12d672b3-d18b-487e-a1d9-8b75d918489b and labelled TEST.
+Please delete after the fixes are verified; nothing here is real.
+Type Records
+Property TEST - Cyber Greens Tower (TCGT-4489), id
+42a8615f-e570-4af4-9e12-17685b96ad17
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 10 of 11
+--- PAGE 11 ---
+Not committed: no billing run, invoices, CAM true-up, seat submission or period lock were
+created by this test.
+Type Records
+Tower TEST - Cyber Greens Tower Tower 1 (BLD-TCGT-
+4489-01)
+Spaces SP-TCGT-4489-G and F1 to F9 (10 spaces). 5th Floor
+left marked occupied with no lease (RR-22).
+Tenants OCC-TESTA-549, OCC-TESTA-825 (duplicate), and
+5 "TEST Import … Pvt Ltd" tenants
+Contracts LEAS-67172, LC-893520-56, LC-895287-12, LC-
+897047-21, LC-898807-97, LC-900568-15
+Meter readings 11 auto-generated Oct-2026 readings, EM-T1-…-101
+to -111 (RR-08)
+Delegation "TEST PM Services" / test.pm@example.com —
+browser storage only (RR-12)
+OﬃceX Rent Roll – UAT Defect Log (31 Oct 2026)
+Page 11 of 11

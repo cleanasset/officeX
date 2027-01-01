@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { sql } from "drizzle-orm";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { getTodayYmdIst } from "@/lib/rent-roll/billing/lease-financial-engine";
 
@@ -12,6 +13,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot access rent reminders" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
 
     const orgList = auth.isSuperAdmin
@@ -64,7 +68,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor"].includes(auth.role)) {
+    const ALLOWED_REMINDER_POST = new Set([
+      "owner", "org_admin", "owner_principal", "property_manager", "finance_manager", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_REMINDER_POST.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);

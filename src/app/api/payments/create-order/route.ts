@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import Razorpay from "razorpay";
-import { isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { validateCsrf } from "@/lib/csrf";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +13,13 @@ export async function POST(request: Request) {
     }
     if (!isAuthenticated(request)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(request);
+    const ALLOWED_ORDER_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance", "tenant", "occupant", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_ORDER_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot initiate payment orders" }, { status: 403 });
     }
     const key_id = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
     const key_secret = process.env.RAZORPAY_KEY_SECRET;

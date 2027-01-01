@@ -26,8 +26,9 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const ALLOWED_VOID_ROLES = new Set(["owner", "org_admin", "owner_principal", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_VOID_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Only owners or admins can void import batches" }, { status: 403 });
     }
     const { batch_id } = await params;
 

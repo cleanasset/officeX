@@ -10,6 +10,7 @@ import {
   depositTransactions,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { getTodayYmdIst, signedDiffDaysYmd } from "@/lib/rent-roll/billing/lease-financial-engine";
@@ -25,8 +26,8 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (auth.role === "occupant" || auth.role === "tenant") {
-      return NextResponse.json({ error: "Forbidden: Tenants cannot access security deposit register" }, { status: 403 });
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot access security deposit register" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { searchParams } = new URL(req.url);
@@ -36,6 +37,10 @@ export async function GET(req: Request) {
 
     const whereClauses = [
       sql`${contract.deleted_at} IS NULL`,
+      // RR-72 + RR-70: Exclude unapproved ('submitted'/'rejected') leases and head-lease payables from deposit ledger
+      sql`COALESCE(${contract.approval_status}::text, 'approved') NOT IN ('submitted', 'rejected')`,
+      sql`COALESCE(${contract.direction}::text, 'receivable') != 'payable'`,
+      sql`COALESCE(${contract.contract_type}::text, 'lease') != 'head_lease'`,
       sql`COALESCE(${contract.contract_status}::text, 'active') IN ('active', 'notice_served', 'holding_over')`,
     ];
     if (!(auth.isSuperAdmin && allOrgs)) {
@@ -67,6 +72,7 @@ export async function GET(req: Request) {
         occupant_id: contract.occupant_id,
         occupant_name: occupant.occupant_name,
         deposit_amount_inr: contract.deposit_amount_inr,
+        deposit_months: contract.deposit_months,
         contract_status: contract.contract_status,
         remarks: contract.remarks,
         space_area: space.chargeable_area_sqft,
@@ -105,12 +111,15 @@ export async function GET(req: Request) {
       const area = parseFloat(c.space_area || "0") || 0;
       let rent = 0;
       for (const ch of cCharges) {
-        if ((ch.invoice_group || "rent").toLowerCase() !== "rent" && (ch.component || "").toLowerCase() !== "base_rent") {
+        const comp = (ch.component || "").toLowerCase();
+        const basis = (ch.calc_basis || "").toLowerCase();
+        // RR-69: Skip turnover_rent / pct_of_turnover from monthly base rent summing
+        if (comp === "turnover_rent" || basis === "pct_of_turnover") continue;
+        if ((ch.invoice_group || "rent").toLowerCase() !== "rent" && comp !== "base_rent") {
           continue;
         }
         const rawRate = parseFloat(ch.rate || "0") || 0;
         const rate = String((ch as any).rate_period || "").toLowerCase() === "year" ? rawRate / 12 : rawRate;
-        const basis = (ch.calc_basis || "").toLowerCase();
         if (basis === "per_sqft" || basis === "per_area") {
           const rawQty = ch.quantity_basis !== null && ch.quantity_basis !== undefined && ch.quantity_basis !== "" ? parseFloat(ch.quantity_basis) : area;
           rent += rate * (Number.isFinite(rawQty) ? rawQty : area);
@@ -209,8 +218,9 @@ export async function GET(req: Request) {
       const totalHeldForContract = Math.round((cashHeld + bgHeld) * 100) / 100;
       const contractMonthlyRent = monthlyRentByContract.get(c.id) || 0;
       const contractualRequired = Number(c.deposit_amount_inr) || 0;
-      let parsedMonths = 0;
-      if (c.remarks && typeof c.remarks === "string" && c.remarks.trim().startsWith("{")) {
+      const schemaMonths = Number((c as any).deposit_months || 0);
+      let parsedMonths = Number.isFinite(schemaMonths) && schemaMonths > 0 ? schemaMonths : 0;
+      if (parsedMonths <= 0 && c.remarks && typeof c.remarks === "string" && c.remarks.trim().startsWith("{")) {
         try {
           const meta = JSON.parse(c.remarks);
           const m = Number(meta.deposit_months ?? meta.security_deposit_months ?? 0);
@@ -249,9 +259,9 @@ export async function GET(req: Request) {
         }
       }
 
-      totalRequired += requiredAmount;
-      totalHeld += totalHeldForContract;
-      totalShortfall += shortfallAmount;
+      totalRequired = Math.round((totalRequired + requiredAmount) * 100) / 100;
+      totalHeld = Math.round((totalHeld + totalHeldForContract) * 100) / 100;
+      totalShortfall = Math.round((totalShortfall + shortfallAmount) * 100) / 100;
 
       return {
         contract_id: c.id,
@@ -314,7 +324,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+    const ALLOWED_DEPOSIT_WRITE_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance_checker", "finance_controller", "finance", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_DEPOSIT_WRITE_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Role cannot modify security deposits" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);

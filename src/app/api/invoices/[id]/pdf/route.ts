@@ -190,6 +190,9 @@ export async function GET(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
+    if (["facility_manager", "leasing_manager"].includes(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot view tax invoice PDFs" }, { status: 403 });
+    }
     const { id } = await params;
     const url = new URL(req.url);
     const format = url.searchParams.get("format");

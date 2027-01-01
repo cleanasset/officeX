@@ -73,7 +73,7 @@ export default function BillingRunsPage() {
     fetchPreChecks();
   }, [period, propertyId, scopeReady]);
 
-  const handleExecuteBillingRun = async (action: "approve" | "issue") => {
+  const handleExecuteBillingRun = async (action: "approve" | "draft" | "issue") => {
     setExecuting(true);
     try {
       const res = await fetch("/api/billing-runs", {
@@ -89,6 +89,7 @@ export default function BillingRunsPage() {
       const json = await res.json().catch(() => ({}));
       if (json.success) {
         setIssuedSummary(json);
+        await fetchPreChecks();
         setStep(3);
       } else {
         alert(json.error || "Failed to execute billing run");
@@ -101,12 +102,15 @@ export default function BillingRunsPage() {
   };
 
   const preCheckDetails = data?.pre_checks_details || {};
-  const preCheckArray: Array<{ id?: string; name?: string; passed?: boolean; detail?: string }> =
+  const preCheckArray: Array<{ id?: string; code?: string; name?: string; title?: string; passed?: boolean; detail?: string }> =
     Array.isArray(data?.pre_checks) ? data.pre_checks : [];
   const seatCountWarn = (preCheckDetails?.unapproved_seat_counts?.length || 0) > 0;
   const meterWarn = (preCheckDetails?.unlogged_active_meters?.length || 0) > 0;
   const gstinWarn = (preCheckDetails?.occupants_missing_gstin?.length || 0) > 0;
-  const escCheck = preCheckArray.find((c) => String(c.id || c.name || "").toLowerCase().includes("escalat"));
+  const escCheck = preCheckArray.find((c) => {
+    const k = String(c.code || c.id || c.name || c.title || "").toLowerCase();
+    return k.includes("al-04") || k.includes("escalat");
+  });
 
   const preChecks: PreCheckItem[] = [
     {
@@ -149,7 +153,7 @@ export default function BillingRunsPage() {
       status: !data ? "warn" : escCheck && escCheck.passed === false ? "warn" : "pass",
       detail: !data
         ? `Checking escalation schedules...`
-        : escCheck?.detail || "Escalation status checked for this billing cycle",
+        : escCheck?.title || escCheck?.detail || "Escalation status checked for this billing cycle",
     },
   ];
 
@@ -477,10 +481,10 @@ export default function BillingRunsPage() {
               <ShieldCheck className="w-5 h-5 text-indigo-600" />
               <div>
                 <div className="text-sm font-bold text-slate-800">
-                  Ready for Generation & Issuance
+                  Ready for Draft Generation
                 </div>
                 <div className="text-xs text-slate-500">
-                  Invoices will be created in status &apos;issued&apos; and immediately accessible for PDF generation.
+                  Invoices will be created as &apos;draft&apos; and routed to Approvals Inbox for maker-checker approval before issuance.
                 </div>
               </div>
             </div>
@@ -494,7 +498,7 @@ export default function BillingRunsPage() {
               </button>
 
               <button
-                onClick={() => handleExecuteBillingRun("issue")}
+                onClick={() => handleExecuteBillingRun("draft")}
                 disabled={executing}
                 className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold transition flex items-center gap-2 shadow-sm"
               >
@@ -503,7 +507,7 @@ export default function BillingRunsPage() {
                 ) : (
                   <Send className="w-4 h-4" />
                 )}
-                {splitMode ? "Generate & Issue Split Invoices" : "Generate & Issue Consolidated Invoices"}
+                {splitMode ? "Generate Draft Split Invoices" : "Generate Draft Consolidated Invoices"}
               </button>
             </div>
           </div>
@@ -523,15 +527,15 @@ export default function BillingRunsPage() {
 
           <p className="text-sm text-slate-600">
             {issuedSummary?.message ||
-              `Invoices for ${period} generated and issued under ${
+              `Draft invoices for ${period} generated under ${
                 splitMode ? "Split Invoicing Mode" : "Consolidated Mode"
-              }.`}
+              }. Approve them in Approvals Inbox before sending to tenants.`}
           </p>
 
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-left font-mono text-xs text-slate-700 space-y-1">
             <div>&bull; Billing Run Period: {period}</div>
             <div>&bull; Mode: {splitMode ? "Split (INV-RENT-, INV-CAM-, INV-UTIL-)" : "Consolidated"}</div>
-            <div>&bull; Invoices Issued: {issuedSummary?.count ?? issuedSummary?.invoices_created ?? 0}</div>
+            <div>&bull; Draft Invoices Created: {issuedSummary?.count ?? issuedSummary?.invoices_created ?? 0}</div>
             <div>&bull; Statutory Compliance: 100% Indian GST Rule 46</div>
           </div>
 

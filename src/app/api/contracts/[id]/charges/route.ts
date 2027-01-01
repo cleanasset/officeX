@@ -5,6 +5,7 @@ import { contract, contractCharge, rentStep } from "@/db/schema";
 import { validateRequiredFields, validateChargeDates } from "@/db/validation";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_CONTRACT_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { eq, and, sql } from "drizzle-orm";
 
 /**
@@ -51,7 +52,21 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    const ALLOWED_CHARGE_WRITE = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "client_principal",
+      "asset_manager",
+      "property_manager",
+      "finance_manager",
+      "finance_maker",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_CHARGE_WRITE.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to modify contract charges" }, { status: 403 });
     }
     const { id } = await params;
@@ -135,7 +150,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_CONTRACT_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to delete contract charges" }, { status: 403 });
     }
     const { id } = await params;

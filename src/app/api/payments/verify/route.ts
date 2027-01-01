@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
 import { validateCsrf } from "@/lib/csrf";
 import { verifyRazorpayTransaction } from "@/lib/subscription-billing";
 
@@ -13,6 +13,13 @@ export async function POST(request: Request) {
     }
     if (!isAuthenticated(request)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(request);
+    const ALLOWED_VERIFY_ROLES = new Set([
+      "owner", "org_admin", "owner_principal", "finance_manager", "finance", "tenant", "occupant", "super_admin",
+    ]);
+    if (!auth.isSuperAdmin && !ALLOWED_VERIFY_ROLES.has(auth.role)) {
+      return NextResponse.json({ error: "Forbidden: Role cannot verify payment orders" }, { status: 403 });
     }
     const body = await request.json();
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body;

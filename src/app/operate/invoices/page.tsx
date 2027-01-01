@@ -158,11 +158,20 @@ export default function InvoiceListPage() {
         headers: { ...getClientAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ approval_comment: "Approved via Invoices list action" }),
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
+        setBatchMessage(
+          res.status === 202
+            ? json.message || "First approval recorded. Second approver required for > ₹10L invoice."
+            : json.message || "Invoice approved successfully."
+        );
         await fetchInvoices();
+      } else {
+        setBatchMessage(`Error: ${json.error || json.message || `Approval denied (HTTP ${res.status})`}`);
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error("Quick approve failed:", e);
+      setBatchMessage(`Error: ${e?.message || "Quick approve failed"}`);
     }
   };
 

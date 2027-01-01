@@ -24,7 +24,8 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const auth = getAuthContext(req);
-    if (!auth.isSuperAdmin && ["occupant", "tenant", "auditor", "facility_manager"].includes(auth.role)) {
+    const ALLOWED_ASSIGN_ROLES = new Set(["owner", "org_admin", "owner_principal", "approver", "super_admin"]);
+    if (!auth.isSuperAdmin && !ALLOWED_ASSIGN_ROLES.has(auth.role)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to assign lease" }, { status: 403 });
     }
 

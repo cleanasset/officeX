@@ -274,11 +274,11 @@ const roleSpecificMenus: Record<string, MenuItem[]> = {
   // AUDITOR & COMPLIANCE (Read-Only Financial Records §5.14)
   auditor: [
     { name: "Audit Dashboard", href: "/reporting/mis", icon: ShieldCheck, section: "Compliance & Audit" },
-    { name: "Rent Roll Register (Read)", href: "/properties/rent-roll?tab=rentroll", icon: DollarSign },
+    { name: "Rent Roll Register (Read)", href: "/operate/rent-roll/register", icon: DollarSign },
     { name: "Invoices & Lines", href: "/operate/invoices", icon: FileText },
     { name: "Payment Receipts", href: "/operate/payments", icon: CreditCard },
     { name: "Month-End Snapshots", href: "/operate/snapshots", icon: ShieldCheck },
-    { name: "Immutable Audit Log", href: "/admin/audit", icon: ShieldCheck }
+    { name: "Immutable Audit Log", href: "/settings/audit", icon: ShieldCheck }
   ],
 
   // COMMERCIAL PORTFOLIO (ALIASES TO OWNER MENU)
@@ -615,9 +615,10 @@ function SidebarInner() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    // RBAC: Check localStorage FIRST so initial state "owner" never masks a locked delegated role (auditor / PM)!
     const storedRoleRaw =
-      normalizedSelectedRole ||
       localStorage.getItem("officex_active_portal") ||
+      normalizedSelectedRole ||
       "";
     const storedNormalized = normalizeRoleKey(storedRoleRaw);
     const hasLockedDelegatedRole = Boolean(storedRoleRaw) && isRestrictedDelegatedRole(storedNormalized);
@@ -1163,58 +1164,29 @@ function SidebarInner() {
         </div>
       </div>
 
-      {/* Mobile App Bottom Navigation Bar (md:hidden) — Native App Experience */}
+      {/* Mobile App Bottom Navigation Bar (md:hidden) — Strictly Role-Aware */}
       <nav
         aria-label="Mobile Navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200/90 shadow-[0_-4px_24px_rgba(0,0,0,0.08)] px-2 py-1.5 flex items-center justify-around safe-area-bottom"
       >
-        <Link
-          href="/properties/rent-roll"
-          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all ${
-            pathname.startsWith("/properties/rent-roll") || pathname === "/operate/rent-roll"
-              ? "text-[#0F8B7D] font-bold"
-              : "text-slate-500 hover:text-slate-900 font-medium"
-          }`}
-        >
-          <DollarSign size={20} className={pathname.startsWith("/properties/rent-roll") || pathname === "/operate/rent-roll" ? "stroke-[2.5]" : ""} />
-          <span className="text-[10px] mt-0.5 tracking-tight font-semibold">Rent Roll</span>
-        </Link>
-
-        <Link
-          href="/operate/invoices"
-          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all ${
-            pathname.startsWith("/operate/invoices") || pathname.startsWith("/invoices")
-              ? "text-[#0F8B7D] font-bold"
-              : "text-slate-500 hover:text-slate-900 font-medium"
-          }`}
-        >
-          <FileText size={20} className={pathname.startsWith("/operate/invoices") || pathname.startsWith("/invoices") ? "stroke-[2.5]" : ""} />
-          <span className="text-[10px] mt-0.5 tracking-tight font-semibold">Invoices</span>
-        </Link>
-
-        <Link
-          href="/operate/stacking"
-          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all ${
-            pathname.startsWith("/operate/stacking")
-              ? "text-[#0F8B7D] font-bold"
-              : "text-slate-500 hover:text-slate-900 font-medium"
-          }`}
-        >
-          <Layers size={20} className={pathname.startsWith("/operate/stacking") ? "stroke-[2.5]" : ""} />
-          <span className="text-[10px] mt-0.5 tracking-tight font-semibold">Stacking</span>
-        </Link>
-
-        <Link
-          href="/operate/pnl"
-          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all ${
-            pathname.startsWith("/operate/pnl") || pathname.startsWith("/operate/owner-statements")
-              ? "text-[#0F8B7D] font-bold"
-              : "text-slate-500 hover:text-slate-900 font-medium"
-          }`}
-        >
-          <BarChart3 size={20} className={pathname.startsWith("/operate/pnl") || pathname.startsWith("/operate/owner-statements") ? "stroke-[2.5]" : ""} />
-          <span className="text-[10px] mt-0.5 tracking-tight font-semibold">P&amp;L</span>
-        </Link>
+        {(activeMenu || []).slice(0, 4).map((item) => {
+          const IconComp = item.icon;
+          const baseHref = item.href.split("?")[0];
+          const isActive = pathname === baseHref || (baseHref !== "/" && pathname.startsWith(baseHref + "/"));
+          const shortLabel = item.name.split(" ")[0].slice(0, 10);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`flex flex-col items-center justify-center py-1 px-2 rounded-xl transition-all ${
+                isActive ? "text-[#0F8B7D] font-bold" : "text-slate-500 hover:text-slate-900 font-medium"
+              }`}
+            >
+              <IconComp size={20} className={isActive ? "stroke-[2.5]" : ""} />
+              <span className="text-[10px] mt-0.5 tracking-tight font-semibold">{shortLabel}</span>
+            </Link>
+          );
+        })}
 
         <button
           type="button"

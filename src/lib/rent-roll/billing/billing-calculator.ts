@@ -340,6 +340,12 @@ export function calculateBilling(params: BillingCalculationParams): BillingCalcu
       }, 0);
       quantity = 1;
       appliedFormula = "F-15 (% of Rent)";
+    } else if (normalizedBasis === "pct_of_turnover" || (ch.component || "").toLowerCase() === "turnover_rent") {
+      // RR-69: Turnover / MG rent must NEVER fall through to fixed amount or invent sales figures.
+      // When no approved retail sales declaration is supplied, bill 0 here so MG (base_rent) alone is billed.
+      quantity = 1;
+      unproratedAmount = 0;
+      appliedFormula = appliedFormula === "F-01" ? "F-17 (Turnover/MG - Pending Sales)" : appliedFormula;
     } else {
       // Formula F-01: Fixed Amount / Per-Slot
       quantity = ch.quantity_basis ? Number(ch.quantity_basis) : 1;

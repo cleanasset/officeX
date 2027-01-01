@@ -13,6 +13,7 @@ import {
   building,
   property,
   task,
+  users,
 } from "@/db/schema";
 import { writeRentRollAuditLog } from "@/lib/rent-roll/audit-helper";
 import {
@@ -800,6 +801,15 @@ export async function POST(req: Request) {
       if (!parentRow) {
         return NextResponse.json({ error: "Parent head-lease contract not found in your organization." }, { status: 404 });
       }
+      // RR-70: Sublease end date cannot exceed parent head-lease end date
+      if (parentRow.end_date && payload.end_date && String(payload.end_date) > String(parentRow.end_date)) {
+        return NextResponse.json(
+          {
+            error: `Sublease end date (${payload.end_date}) cannot exceed parent head-lease end date (${parentRow.end_date}).`,
+          },
+          { status: 400 }
+        );
+      }
       validatedParentContractId = parentRow.id;
       if (!validatedRelationType && parentRow.contract_type === "head_lease") {
         validatedRelationType = "sublease_of";
@@ -1066,6 +1076,7 @@ export async function POST(req: Request) {
           escalation_type: "percentage",
           rate: String(rentRate),
           escalation_value: "0",
+          cycle_months: cycleMonths,
           status: contractStart <= todayStr ? "applied" : "scheduled",
           created_by: auth.userId,
           updated_by: auth.userId,
@@ -1092,6 +1103,7 @@ export async function POST(req: Request) {
             escalation_type: "percentage",
             rate: String(currentRate),
             escalation_value: String(escPct),
+            cycle_months: cycleMonths,
             status: isDueOrPast ? "due" : "scheduled",
             created_by: auth.userId,
             updated_by: auth.userId,
@@ -1352,6 +1364,8 @@ export async function GET(req: Request) {
 
         const comp = (ch.component || "").toLowerCase();
         const grp = (ch.invoice_group || "").toLowerCase();
+        // RR-69: Skip turnover_rent / pct_of_turnover from base rent summing
+        if (comp === "turnover_rent" || basis === "pct_of_turnover") continue;
         if (comp === "base_rent" || grp === "rent") {
           rentByContract.set(ch.contract_id, (rentByContract.get(ch.contract_id) || 0) + monthly);
           if (basis === "per_area" || basis === "per_sqft") {
@@ -1378,7 +1392,29 @@ export async function GET(req: Request) {
         )
       );
 
+    // RR-81: Resolve real creator name/email from users table instead of raw UUID slices
+    const creatorIds = Array.from(
+      new Set(
+        scopedContractsList
+          .map((item: any) => item.contract?.created_by)
+          .filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
+      )
+    );
+    const creatorMap = new Map<string, { name: string | null; email: string | null }>();
+    if (creatorIds.length > 0) {
+      try {
+        const userRows = await db
+          .select({ id: users.id, fullName: users.fullName, email: users.email })
+          .from(users)
+          .where(inArray(users.id, creatorIds));
+        for (const u of userRows) {
+          creatorMap.set(u.id, { name: u.fullName || null, email: u.email || null });
+        }
+      } catch {}
+    }
+
     const formattedContracts = scopedContractsList.map((item: any) => {
+      const creatorInfo = item.contract?.created_by ? creatorMap.get(item.contract.created_by) : undefined;
       let metaObj: Record<string, unknown> = {};
       if (item.contract?.source_row_id && typeof item.contract.source_row_id === "string" && item.contract.source_row_id.trim().startsWith("{")) {
         try { metaObj = JSON.parse(item.contract.source_row_id); } catch {}
@@ -1403,6 +1439,8 @@ export async function GET(req: Request) {
         monthly_base_rent: resolvedRent,
         monthly_cam: resolvedCam,
         base_rent_rate: resolvedRent,
+        created_by_name: creatorInfo?.name || null,
+        created_by_email: creatorInfo?.email || null,
         monthly_rent: resolvedRent,
         escalation_value: Number(metaObj.escalation_pct || 0) || undefined,
         rcd_date: (typeof metaObj.rcd_date === "string" && metaObj.rcd_date) || item.contract?.commencement_date || item.contract?.start_date,

@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { property, building, space, properties } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_OWNER_ADMIN_ROLES } from "@/lib/rent-roll/permissions";
 import { eq, and, sql, inArray } from "drizzle-orm";
 
 export async function GET(
@@ -72,7 +73,7 @@ export async function DELETE(
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager", "property_manager", "manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_OWNER_ADMIN_ROLES)) {
       return NextResponse.json(
         { error: "Forbidden: Only the property owner or Super Admin can delete a property" },
         { status: 403 }

@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { space, building, property, contract } from "@/db/schema";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_PROPERTY_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { eq, and, sql } from "drizzle-orm";
 
@@ -68,7 +69,7 @@ export async function PATCH(
     const { id } = await params;
     if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const access = await findAuthorizedSpace(req, id);
-    if (access.forbidden || ["occupant", "tenant", "auditor", "leasing_manager"].includes(access.auth.role)) {
+    if (access.forbidden || !hasAllowedRole(access.auth, RR_PROPERTY_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     if (!access.row) return NextResponse.json({ error: "Space not found" }, { status: 404 });
@@ -131,8 +132,17 @@ export async function DELETE(
     const { id } = await params;
     if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const access = await findAuthorizedSpace(req, id);
-    if (access.forbidden || ["occupant", "tenant", "auditor", "leasing_manager"].includes(access.auth.role)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const ALLOWED_SPACE_DELETE_ROLES = new Set([
+      "owner",
+      "org_admin",
+      "owner_principal",
+      "super_admin",
+    ]);
+    if (access.forbidden || (!access.auth.isSuperAdmin && !ALLOWED_SPACE_DELETE_ROLES.has(access.auth.role))) {
+      return NextResponse.json(
+        { error: "Forbidden: Only owners or organization admins can delete spaces" },
+        { status: 403 }
+      );
     }
     if (!access.row) return NextResponse.json({ error: "Space not found" }, { status: 404 });
 

@@ -7,8 +7,11 @@ import { eq, and, sql } from "drizzle-orm";
 
 const ALLOWED_WRITEOFF_APPROVER_ROLES = [
   "owner",
+  "owner_principal",
   "finance",
   "finance_manager",
+  "finance_checker",
+  "finance_controller",
   "approver",
   "client_principal",
   "super_admin",

@@ -36,8 +36,20 @@ export async function POST(
     }
 
     // Role check: Only approver roles can reject submitted contracts (§5.14)
-    const allowedRejectRoles = ["finance_manager", "finance", "approver", "owner", "client_principal", "super_admin", "org_admin"];
-    if (!allowedRejectRoles.includes(auth.role)) {
+    const allowedRejectRoles = [
+      "finance_manager",
+      "finance_checker",
+      "finance_controller",
+      "finance",
+      "approver",
+      "asset_manager",
+      "owner",
+      "owner_principal",
+      "client_principal",
+      "super_admin",
+      "org_admin",
+    ];
+    if (!auth.isSuperAdmin && !allowedRejectRoles.includes(auth.role)) {
       return NextResponse.json(
         {
           error: "Permission denied",

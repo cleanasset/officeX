@@ -1,0 +1,14 @@
+{
+  "files.exclude": {
+    "**/.next": true,
+    "**/node_modules": true,
+    "**/tsconfig.tsbuildinfo": true,
+    "**/.agent": true,
+    "**/.agents": true,
+    "**/.gemini": true,
+    "**/.gsd": true,
+    "**/adapters": true,
+    "**/GSD-STYLE.md": true,
+    "**/model_capabilities.yaml": true
+  }
+}

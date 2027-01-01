@@ -13,6 +13,7 @@ import {
   payment_allocation,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES, RR_FINANCIAL_MAKER_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import {
   resolveWorkspaceDelegationScope,
@@ -34,6 +35,9 @@ export async function GET(
     }
 
     const auth = getAuthContext(req);
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES) && auth.role !== "occupant" && auth.role !== "tenant") {
+      return NextResponse.json({ error: "Forbidden: Role lacks invoicing access" }, { status: 403 });
+    }
     const scope = await resolveWorkspaceDelegationScope(auth);
     const { id } = await params;
     if (!isValidUuid(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -198,7 +202,7 @@ export async function PATCH(
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "auditor", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_MAKER_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Role cannot modify invoices" }, { status: 403 });
     }
     const scope = await resolveWorkspaceDelegationScope(auth);

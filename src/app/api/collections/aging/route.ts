@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES } from "@/lib/rent-roll/permissions";
 import { resolveWorkspaceDelegationScope } from "@/lib/rent-roll/delegation-access";
 import { calculateAgingReport } from "@/lib/rent-roll/payments/aging-service";
 
@@ -10,7 +11,7 @@ export async function GET(req: NextRequest) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "facility_manager", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Role lacks collections aging access" }, { status: 403 });
     }
 

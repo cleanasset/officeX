@@ -10,6 +10,7 @@ import {
   property,
 } from "@/db/schema";
 import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_FINANCIAL_READ_ROLES, RR_FINANCIAL_MAKER_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { validateCsrfOrResponse } from "@/lib/csrf";
 import {
   resolveWorkspaceDelegationScope,
@@ -37,22 +38,14 @@ export async function GET(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["facility_manager", "leasing_manager"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_READ_ROLES) && auth.role !== "occupant" && auth.role !== "tenant") {
       return NextResponse.json({ error: "Forbidden: Role lacks invoicing access" }, { status: 403 });
     }
 
     const scope = await resolveWorkspaceDelegationScope(auth);
 
-    // Opportunistically release any expired 2-hour buffer drafts on dashboard load (no external cron required)
-    if (auth.role !== "occupant" && auth.role !== "tenant") {
-      await releaseExpiredBufferInvoices(
-        auth.isSuperAdmin
-          ? undefined
-          : scope.authorizedOrgIds.length > 0
-            ? { orgIds: scope.authorizedOrgIds }
-            : { orgId: auth.orgId }
-      ).catch(() => {});
-    }
+    // RR-73: Do NOT auto-release unapproved draft invoices on GET /api/invoices.
+    // All draft invoices require explicit human maker-checker approval in Approvals Inbox.
 
     const { searchParams } = new URL(req.url);
 
@@ -383,7 +376,7 @@ export async function POST(req: Request) {
     }
 
     const auth = getAuthContext(req);
-    if (["occupant", "tenant", "facility_manager", "leasing_manager", "auditor"].includes(auth.role)) {
+    if (!hasAllowedRole(auth, RR_FINANCIAL_MAKER_WRITE_ROLES)) {
       return NextResponse.json({ error: "Forbidden: Role cannot generate invoices" }, { status: 403 });
     }
 
@@ -442,7 +435,8 @@ export async function POST(req: Request) {
         periodStart: body.period_start,
         periodEnd: body.period_end,
         overrideCharges: body.override_charges,
-        autoApprove: pmRights?.monthlyInvoicing === "draft_only" ? false : (body.auto_approve ?? false),
+        // RR-73: Never allow single-step auto_approve to bypass maker-checker & > ₹10L dual approval
+        autoApprove: false,
         userId: auth.userId,
       });
 
@@ -575,7 +569,7 @@ export async function POST(req: Request) {
         billingMonth: body.billing_month,
         periodStart: body.period_start,
         periodEnd: body.period_end,
-        autoApprove: forceDraftOnly ? false : (body.auto_approve ?? false),
+        autoApprove: false,
         userId: auth.userId,
       });
     } else {
@@ -585,7 +579,7 @@ export async function POST(req: Request) {
         billingMonth: body.billing_month,
         periodStart: body.period_start,
         periodEnd: body.period_end,
-        autoApprove: body.auto_approve ?? false,
+        autoApprove: false,
         userId: auth.userId,
       });
     }
