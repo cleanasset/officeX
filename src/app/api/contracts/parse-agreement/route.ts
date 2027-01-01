@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { parseCommercialLeaseText } from "@/lib/rent-roll/lease-agreement-parser";
-import { isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { getAuthContext, isAuthenticated } from "@/lib/rent-roll/auth-context";
+import { hasAllowedRole, RR_CONTRACT_WRITE_ROLES } from "@/lib/rent-roll/permissions";
 import { validateCsrf } from "@/lib/csrf";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +14,10 @@ export async function POST(req: Request) {
     }
     if (!isAuthenticated(req)) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    const auth = getAuthContext(req);
+    if (!hasAllowedRole(auth, RR_CONTRACT_WRITE_ROLES)) {
+      return NextResponse.json({ success: false, error: "Forbidden: Role cannot parse lease agreements" }, { status: 403 });
     }
     const contentType = req.headers.get("content-type") || "";
     let extractedText = "";

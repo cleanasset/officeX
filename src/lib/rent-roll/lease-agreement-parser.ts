@@ -844,6 +844,10 @@ export function parseCommercialLeaseText(rawText: string, fileName?: string): Ex
   } else if (securityDeposit > 0 && monthlyRent > 0 && !depositMonths) {
     depositMonths = Math.round(securityDeposit / monthlyRent);
   }
+  // Never let an unrelated "of 2 months" clause override the explicit rupee security deposit ratio
+  if (securityDeposit > 0 && monthlyRent > 0 && (!depositMonths || Math.abs(depositMonths * monthlyRent - securityDeposit) > monthlyRent * 0.1)) {
+    depositMonths = Math.round((securityDeposit / monthlyRent) * 100) / 100;
+  }
 
   if (securityDeposit > 0) {
     fieldCount++;
