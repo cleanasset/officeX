@@ -259,24 +259,6 @@ export default function OperatePage() {
         <div className="w-full max-w-5xl mb-6">
           <ModuleCoverFlow />
         </div>
-
-        {/* Institutional Commercial Hubs Strip */}
-        <div className="w-full max-w-5xl mt-6 sm:mt-8 pt-6 sm:pt-8 border-t border-white/15">
-          <p className="text-[10px] sm:text-[11px] font-extrabold uppercase tracking-widest text-slate-300 text-center mb-3 sm:mb-4">
-            COMMERCIAL OPERATING HUBS ACROSS TIER-1 METROS
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-x-6 sm:gap-x-10 gap-y-2.5 text-xs sm:text-sm font-black tracking-wider text-slate-100">
-            <span>DELHI NCR</span>
-            <span className="text-[#7fe3cf]">•</span>
-            <span>BENGALURU</span>
-            <span className="text-[#7fe3cf]">•</span>
-            <span>MUMBAI MMR</span>
-            <span className="text-[#7fe3cf]">•</span>
-            <span>PUNE</span>
-            <span className="text-[#7fe3cf]">•</span>
-            <span>HYDERABAD</span>
-          </div>
-        </div>
       </HeroFilm>
 
       {/* ═══════════════════════════════════════════════════════════
