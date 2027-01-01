@@ -383,9 +383,14 @@ export async function GET(request: Request) {
     }
 
     if (isSubscribedAny) {
-      const daysRemaining = maxEndsAtMs > 0
-        ? Math.max(1, Math.ceil((maxEndsAtMs - Date.now()) / (1000 * 60 * 60 * 24)))
-        : 30;
+      const isPerpetual =
+        primaryBillingCycle === "perpetual" ||
+        maxEndsAtMs >= Date.UTC(2090, 0, 1);
+      const daysRemaining = isPerpetual
+        ? null
+        : maxEndsAtMs > 0
+          ? Math.max(1, Math.ceil((maxEndsAtMs - Date.now()) / (1000 * 60 * 60 * 24)))
+          : 30;
       const activeKeys = Object.entries(mergedModules).filter(([k, v]) => v && k !== "allInOne").map(([k]) => k);
       const effectiveSqftCap = bestSubscribedSqft && bestSubscribedSqft > 0
         ? bestSubscribedSqft
@@ -396,10 +401,13 @@ export async function GET(request: Request) {
         email,
         plan: primaryPlan,
         plan_name: primaryPlanName || "OfficeX Commercial Suite",
-        billing_cycle: primaryBillingCycle,
-        duration_months: primaryDurationMonths,
+        billing_cycle: isPerpetual ? "perpetual" : primaryBillingCycle,
+        is_perpetual: isPerpetual,
+        duration_months: isPerpetual ? 0 : primaryDurationMonths,
         starts_at: primaryStartsAt || new Date().toISOString(),
-        ends_at: primaryEndsAt || new Date(Date.now() + daysRemaining * 86400000).toISOString(),
+        ends_at: isPerpetual
+          ? "2099-12-31T23:59:59.000Z"
+          : (primaryEndsAt || new Date(Date.now() + (daysRemaining || 30) * 86400000).toISOString()),
         days_remaining: daysRemaining,
         payment_id: primaryPaymentId,
         coupon: primaryCoupon,
@@ -666,13 +674,23 @@ export async function POST(request: Request) {
     const plan = (body.plan || "commercial-suite").toLowerCase().trim();
     const planName = body.plan_name || (plan === "commercial-suite" ? "OfficeX Commercial Suite" : plan === "starter" ? "Commercial Starter" : plan === "reit-mega" ? "REIT Mega-Portfolio" : "Commercial Operating Suite");
 
-    const durationMonths = Number(body.duration_months) || (body.billing_cycle === "annual" ? 12 : body.billing_cycle === "half_yearly" ? 6 : body.billing_cycle === "quarterly" ? 3 : 1);
-    const billingCycle = body.billing_cycle || (durationMonths === 12 ? "annual" : durationMonths === 6 ? "half_yearly" : durationMonths === 3 ? "quarterly" : "monthly");
+    const requestedCycle = String(body.billing_cycle || "").toLowerCase().trim();
+    const isPerpetual =
+      requestedCycle === "perpetual" ||
+      (!requestedCycle && Number(body.duration_months) === 0) ||
+      (!requestedCycle && body.duration_months === undefined);
+    const durationMonths = isPerpetual
+      ? 0
+      : (Number(body.duration_months) || (requestedCycle === "annual" ? 12 : requestedCycle === "half_yearly" ? 6 : requestedCycle === "quarterly" ? 3 : 1));
+    const billingCycle = isPerpetual
+      ? "perpetual"
+      : (requestedCycle || (durationMonths === 12 ? "annual" : durationMonths === 6 ? "half_yearly" : durationMonths === 3 ? "quarterly" : "monthly"));
 
-    // Calculate exact start and expiration dates (30 days/mo, 365 days for 1 year)
+    // One-time sq.ft capacity plans never expire (far-future sentinel keeps all existing ends_at > now checks working)
     const startsAt = new Date();
-    const daysToAdd = durationMonths === 12 ? 365 : durationMonths * 30;
-    const endsAt = new Date(startsAt.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
+    const endsAt = isPerpetual
+      ? new Date("2099-12-31T23:59:59.000Z")
+      : new Date(startsAt.getTime() + (durationMonths === 12 ? 365 : durationMonths * 30) * 24 * 60 * 60 * 1000);
 
     // 1. Persist directly to PostgreSQL user_subscriptions table (fail honestly if BOTH DB stores fail)
     let persistedSub = false;
@@ -767,16 +785,20 @@ export async function POST(request: Request) {
       plan_name: planName,
       billing_cycle: billingCycle,
       duration_months: durationMonths,
+      is_perpetual: isPerpetual,
       starts_at: startsAt.toISOString(),
       ends_at: endsAt.toISOString(),
-      days_remaining: durationMonths * 30,
+      days_remaining: isPerpetual ? null : durationMonths * 30,
       subscribed_sqft: body.subscribed_sqft ? Number(body.subscribed_sqft) : null,
-      message: `Commercial Pro subscription activated for ${durationMonths} month(s) until ${endsAt.toLocaleDateString("en-IN")}`
+      message: isPerpetual
+        ? `Commercial Pro capacity (${body.subscribed_sqft ? Number(body.subscribed_sqft).toLocaleString("en-IN") + " sq.ft" : "unlimited"}) activated — never expires`
+        : `Commercial Pro subscription activated for ${durationMonths} month(s) until ${endsAt.toLocaleDateString("en-IN")}`
     }, { status: 200 });
 
-    response.cookies.set("officex_subscription", "active", { path: "/", maxAge: durationMonths * 30 * 86400, sameSite: "lax" });
-    response.cookies.set("officex_owner_subscribed", "true", { path: "/", maxAge: durationMonths * 30 * 86400, sameSite: "lax" });
-    response.cookies.set("officex_subscription_status", "active", { path: "/", maxAge: durationMonths * 30 * 86400, sameSite: "lax" });
+    const cookieMaxAge = isPerpetual ? 365 * 86400 : durationMonths * 30 * 86400;
+    response.cookies.set("officex_subscription", "active", { path: "/", maxAge: cookieMaxAge, sameSite: "lax" });
+    response.cookies.set("officex_owner_subscribed", "true", { path: "/", maxAge: cookieMaxAge, sameSite: "lax" });
+    response.cookies.set("officex_subscription_status", "active", { path: "/", maxAge: cookieMaxAge, sameSite: "lax" });
 
     return response;
   } catch (error: any) {

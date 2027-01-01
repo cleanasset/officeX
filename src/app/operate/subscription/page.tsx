@@ -72,7 +72,7 @@ export default function SubscriptionAndQuotaPage() {
     }
     return 25000;
   });
-  const [durationMonths, setDurationMonths] = useState<number>(1);
+  const [isPerpetualState, setIsPerpetualState] = useState<boolean>(true);
   const [couponCode, setCouponCode] = useState("");
   const [couponApplied, setCouponApplied] = useState<string | null>(null);
   const [couponMsg, setCouponMsg] = useState<{ text: string; type: "success" | "error" } | null>(null);
@@ -147,23 +147,18 @@ export default function SubscriptionAndQuotaPage() {
   const currentCapSqft = Number(subData?.subscribed_sqft || 0) || (isSubscribed ? storedCustomCap : 0);
   const remainingSqft = currentCapSqft > 0 ? Math.max(0, currentCapSqft - currentPortfolioSqft) : 0;
   const currentUsagePct = currentCapSqft > 0 ? Math.min(100, Math.round((currentPortfolioSqft / currentCapSqft) * 100)) : 0;
-  const daysRemainingInCycle = isSubscribed ? (subData?.days_remaining || 30) : 0;
+  const isPerpetual = isSubscribed ? Boolean(subData?.is_perpetual || subData?.billing_cycle === "perpetual" || (subData?.days_remaining && subData.days_remaining > 3650) || isPerpetualState) : true;
+  const daysRemainingInCycle = isSubscribed ? (isPerpetual ? 99999 : (subData?.days_remaining || 30)) : 0;
 
-  // Unsubscribed Page Calculations
-  const durationDiscountPct =
-    durationMonths === 12 ? 20 :
-    durationMonths === 6 ? 10 :
-    durationMonths === 4 ? 7 :
-    durationMonths === 2 ? 3 : 0;
-
+  // Unsubscribed Page Calculations — One-Time Sq.Ft Capacity (Never Expires)
   const effectiveSubscribeSqft = Math.max(customSqft, minAllowedSqft);
   const [couponDiscountPct, setCouponDiscountPct] = useState<number>(0);
   const [modalCouponDiscountPct, setModalCouponDiscountPct] = useState<number>(0);
 
   const baseMonthlyPrice = effectiveSubscribeSqft * RATE_PER_SQFT;
-  const grossTotal = baseMonthlyPrice * durationMonths;
-  const durationDiscountAmount = Math.round(grossTotal * (durationDiscountPct / 100));
-  const netTaxable = grossTotal - durationDiscountAmount;
+  const grossTotal = baseMonthlyPrice;
+  const durationDiscountAmount = 0;
+  const netTaxable = grossTotal;
   const gstAmount = Math.round(netTaxable * 0.18);
   const is100PercentDiscount = couponDiscountPct === 100 && Boolean(couponApplied);
   const effectiveCouponDiscount = !is100PercentDiscount && couponDiscountPct > 0
@@ -255,8 +250,8 @@ export default function SubscriptionAndQuotaPage() {
             plan: planId,
             plan_name: planName,
             subscribed_sqft: effectiveSubscribeSqft,
-            duration_months: durationMonths,
-            billing_cycle: durationMonths === 12 ? "annual" : durationMonths === 6 ? "half_yearly" : durationMonths === 4 ? "4_months" : durationMonths === 2 ? "bimonthly" : "monthly",
+            duration_months: 0,
+            billing_cycle: "perpetual",
             amount: finalPayableRupees,
           }),
         });
@@ -281,8 +276,11 @@ export default function SubscriptionAndQuotaPage() {
           plan: planId,
           plan_name: planName,
           subscribed_sqft: effectiveSubscribeSqft,
-          days_remaining: durationMonths === 12 ? 365 : durationMonths * 30,
+          billing_cycle: "perpetual",
+          is_perpetual: true,
+          days_remaining: null,
         });
+        setIsPerpetualState(true);
 
         setSuccessToast(`Subscription to ${planName} (${effectiveSubscribeSqft.toLocaleString("en-IN")} sq.ft) activated!`);
         setTimeout(() => setSuccessToast(null), 6000);
@@ -302,7 +300,7 @@ export default function SubscriptionAndQuotaPage() {
         notes: {
           rate: "1 INR per sqft",
           sqft: String(effectiveSubscribeSqft),
-          duration_months: String(durationMonths),
+          billing_cycle: "perpetual",
         },
         onSuccess: async (response) => {
           await persistSuccess({
@@ -344,8 +342,8 @@ export default function SubscriptionAndQuotaPage() {
             plan: "commercial-suite",
             plan_name: "OfficeX Commercial Suite",
             subscribed_sqft: finalCap,
-            duration_months: 12,
-            billing_cycle: "annual",
+            duration_months: 0,
+            billing_cycle: "perpetual",
             amount: modalTotalPayable,
           }),
         });
@@ -494,10 +492,10 @@ export default function SubscriptionAndQuotaPage() {
             <span className="text-[10px] uppercase font-black tracking-wider text-teal-200 block">Official Rate</span>
             <div className="flex items-baseline justify-center gap-1 mt-1">
               <span className="text-3xl sm:text-4xl font-black text-white">₹1.00</span>
-              <span className="text-xs font-bold text-teal-100">/ sq.ft / mo</span>
+              <span className="text-xs font-bold text-teal-100">/ sq.ft (One-Time)</span>
             </div>
             <span className="text-[11px] text-teal-200 font-medium block mt-1">
-              Pay strictly for the square footage you operate
+              Pay once for your sq.ft limit — never expires
             </span>
           </div>
         </div>
@@ -580,55 +578,16 @@ export default function SubscriptionAndQuotaPage() {
           </div>
         </div>
 
-        {/* Subscription Duration Selector */}
-        <div className="p-5 sm:p-6 rounded-3xl bg-white border border-slate-200 shadow-2xs space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <label className="text-xs font-black uppercase tracking-wider text-slate-900 block">
-                2. Select Billing Commitment Duration
-              </label>
-              <span className="text-xs text-slate-500 font-medium">
-                Longer commitments receive automated annual discounts.
-              </span>
-            </div>
-            {durationDiscountPct > 0 && (
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase border border-emerald-300">
-                Save {durationDiscountPct}%
-              </span>
-            )}
+        {/* One-Time Lifetime Capacity — No Time Commitment Needed */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-teal-50/70 border border-teal-200 flex items-center gap-3 text-teal-950">
+          <div className="w-9 h-9 rounded-xl bg-[#0F8B7D] text-white flex items-center justify-center shrink-0">
+            <ShieldCheck size={18} />
           </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            {[
-              { months: 1, days: "30 Days", label: "1 Month", tag: "Monthly", discount: 0 },
-              { months: 2, days: "60 Days", label: "2 Months", tag: "Bi-Monthly", discount: 3 },
-              { months: 4, days: "120 Days", label: "4 Months", tag: "4 Months", discount: 7 },
-              { months: 6, days: "180 Days", label: "6 Months", tag: "Half-Year", discount: 10 },
-              { months: 12, days: "365 Days", label: "1 Year", tag: "Annual · Best Value", discount: 20 },
-            ].map((d) => (
-              <button
-                key={d.months}
-                type="button"
-                onClick={() => setDurationMonths(d.months)}
-                className={`p-3 rounded-2xl border-2 text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
-                  durationMonths === d.months
-                    ? "border-[#0F8B7D] bg-teal-50/70 text-slate-900 shadow-2xs font-black ring-1 ring-[#0F8B7D]"
-                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-                }`}
-              >
-                <span className="text-xs sm:text-sm font-black">{d.label}</span>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full mt-1 ${
-                  durationMonths === d.months
-                    ? "bg-[#0F8B7D] text-white"
-                    : "bg-slate-100 text-slate-700"
-                }`}>
-                  {d.days}
-                </span>
-                <span className={`text-[10px] font-bold mt-1 ${d.discount > 0 ? "text-emerald-700" : "text-slate-400"}`}>
-                  {d.discount > 0 ? `${d.discount}% OFF` : d.tag}
-                </span>
-              </button>
-            ))}
+          <div className="text-xs">
+            <p className="font-black text-slate-900">One-Time Sq.Ft Capacity · No Expiry Clock</p>
+            <p className="text-slate-600 mt-0.5">
+              Buy your sq.ft limit once and use it anytime — even if you start adding properties months later.
+            </p>
           </div>
         </div>
 
@@ -656,28 +615,21 @@ export default function SubscriptionAndQuotaPage() {
             <div className="flex items-center justify-between">
               <span>Single Fixed Rate:</span>
               <span className="font-mono font-bold text-[#0D7B6C]">
-                ₹1.00 / sq.ft / month
+                ₹1.00 / sq.ft (One-Time)
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Monthly Base Fee:</span>
+              <span>Capacity Base Fee:</span>
               <span className="font-mono font-bold text-slate-900">
-                ₹{baseMonthlyPrice.toLocaleString("en-IN")} / mo
+                ₹{baseMonthlyPrice.toLocaleString("en-IN")}
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Duration Commitment:</span>
+              <span>Validity:</span>
               <span className="font-mono text-[#0D7B6C] font-bold">
-                × {durationMonths === 12 ? "1 Year (365 Days)" : `${durationMonths} Month${durationMonths > 1 ? "s" : ""} (${durationMonths * 30} Days)`}
+                Lifetime · Never Expires
               </span>
             </div>
-
-            {durationDiscountAmount > 0 && (
-              <div className="flex items-center justify-between text-emerald-700 font-bold">
-                <span>Duration Discount ({durationDiscountPct}%):</span>
-                <span className="font-mono">-₹{durationDiscountAmount.toLocaleString("en-IN")}</span>
-              </div>
-            )}
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-200 text-slate-600">
               <span>Net Taxable Amount:</span>
@@ -815,8 +767,8 @@ export default function SubscriptionAndQuotaPage() {
         </div>
       )}
 
-      {/* 5-Day Expiration Red Warning Alert Banner */}
-      {daysRemainingInCycle <= 5 && (
+      {/* 5-Day Expiration Red Warning Alert Banner (hidden for perpetual capacity plans) */}
+      {!isPerpetual && daysRemainingInCycle <= 5 && (
         <div className="p-4 sm:p-5 rounded-2xl bg-rose-50 border-2 border-rose-400 text-rose-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm animate-in fade-in">
           <div className="flex items-start sm:items-center gap-3.5">
             <div className="w-11 h-11 rounded-2xl bg-rose-600 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
@@ -858,7 +810,7 @@ export default function SubscriptionAndQuotaPage() {
           <span className="text-base sm:text-lg font-black text-slate-900 leading-snug">OfficeX Commercial Suite</span>
           <div className="flex items-center justify-between mt-3 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
             <span>Rate</span>
-            <strong className="text-teal-700 font-bold">₹1.00 / sq.ft / mo</strong>
+            <strong className="text-teal-700 font-bold">₹1.00 / sq.ft (One-Time)</strong>
           </div>
         </div>
 
@@ -875,10 +827,14 @@ export default function SubscriptionAndQuotaPage() {
             <span className="text-[10px] sm:text-xs text-slate-400 font-medium">sq.ft</span>
           </div>
           <div className="flex items-center justify-between mt-3 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
-            <span>Renewal</span>
-            <strong className={`font-bold ${daysRemainingInCycle <= 5 ? "text-rose-600 font-black animate-pulse flex items-center gap-1" : "text-slate-700"}`}>
-              {daysRemainingInCycle <= 5 && <AlertTriangle size={12} className="text-rose-600" />}
-              {daysRemainingInCycle <= 0 ? "Expired Today" : `${daysRemainingInCycle} Day${daysRemainingInCycle === 1 ? "" : "s"} Left`}
+            <span>Validity</span>
+            <strong className={`font-bold ${!isPerpetual && daysRemainingInCycle <= 5 ? "text-rose-600 font-black animate-pulse flex items-center gap-1" : "text-emerald-700"}`}>
+              {isPerpetual ? "Never Expires" : (
+                <>
+                  {daysRemainingInCycle <= 5 && <AlertTriangle size={12} className="text-rose-600" />}
+                  {daysRemainingInCycle <= 0 ? "Expired Today" : `${daysRemainingInCycle} Day${daysRemainingInCycle === 1 ? "" : "s"} Left`}
+                </>
+              )}
             </strong>
           </div>
         </div>

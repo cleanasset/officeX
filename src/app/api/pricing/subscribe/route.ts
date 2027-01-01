@@ -151,10 +151,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const durationMonths = billingCycle === "annual" ? 12 : 1;
-    const daysToAdd = durationMonths === 12 ? 365 : 30;
+    const isPerpetual = billingCycle === "perpetual";
+    const durationMonths = isPerpetual ? 0 : (billingCycle === "annual" ? 12 : 1);
+    const daysToAdd = isPerpetual ? 365 : (durationMonths === 12 ? 365 : 30);
     const startsAt = new Date();
-    const validUntil = new Date(startsAt.getTime() + daysToAdd * 24 * 3600 * 1000);
+    const validUntil = isPerpetual
+      ? new Date("2099-12-31T23:59:59.000Z")
+      : new Date(startsAt.getTime() + daysToAdd * 24 * 3600 * 1000);
 
     // Upsert entitlement
     const existing = await db
